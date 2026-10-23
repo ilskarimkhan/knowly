@@ -531,3 +531,32 @@ class Offline(unittest.IsolatedAsyncioTestCase):
                         lambda r: httpx.Response(200, json={"embeddings": [[1, "invalid"]]})
                     ),
                 )
+
+    async def test_supabase_server_requires_database_and_modern_publishable_key(self):
+        from app.security import owner
+
+        with patch.dict(
+            os.environ,
+            {"KNOWLY_NODE_ROLE": "server", "KNOWLY_AUTH_MODE": "supabase", "DATABASE_URL": ""},
+        ):
+            with self.assertRaises(RuntimeError):
+                with db():
+                    pass
+
+        def authenticate(request):
+            self.assertEqual(request.headers["apikey"], "sb_publishable_test")
+            return httpx.Response(200, json={"id": self.user})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(authenticate))
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "KNOWLY_AUTH_MODE": "supabase",
+                    "SUPABASE_URL": "https://example.supabase.co",
+                    "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_test",
+                },
+            ),
+            patch("app.security.httpx.AsyncClient", return_value=client),
+        ):
+            self.assertEqual(await owner("Bearer test-user-session"), self.user)

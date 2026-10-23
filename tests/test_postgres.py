@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS storage.buckets(id text PRIMARY KEY,name text,public 
 CREATE TABLE IF NOT EXISTS storage.objects(id text PRIMARY KEY,bucket_id text,name text);
 CREATE OR REPLACE FUNCTION storage.foldername(name text) RETURNS text[] LANGUAGE sql AS $$ SELECT string_to_array(name,'/') $$;
 ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+ALTER TABLE storage.buckets ADD COLUMN IF NOT EXISTS allowed_mime_types text[];
 """)
         from app.db import db
         from app.offline_schema import SCHEMA
@@ -56,6 +57,12 @@ ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
                     Path("supabase/migrations/202610230002_offline_sync.sql").read_text()
                 )
                 c.execute("INSERT INTO test_migrated VALUES('v03')")
+            for file in sorted(Path("supabase/migrations").glob("*_knowly_supabase_hardening.sql")):
+                if not c.execute(
+                    "SELECT 1 FROM test_migrated WHERE name=?", (file.name,)
+                ).fetchone():
+                    c.executescript(file.read_text())
+                    c.execute("INSERT INTO test_migrated VALUES(?)", (file.name,))
 
     @classmethod
     def tearDownClass(cls):

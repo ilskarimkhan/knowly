@@ -1,0 +1,44 @@
+{
+  "organization_id": "khycdwwdepmzwpquplzd",
+  "organization_name": "knowly",
+  "project_id": "komgscpsbbdceldjuvgh",
+  "project_name": "knowly",
+  "region": "ap-northeast-2",
+  "project_url": "https://komgscpsbbdceldjuvgh.supabase.co",
+  "applied_via": "Supabase MCP apply_migration",
+  "application_migration_ledger": "public.knowly_migrations",
+  "migrations": [
+    {
+      "source_file": "202610230001_knowly.sql",
+      "source_sha256": "69c3ffec101a4a0cf24e9f2f9772c77b5e1993c13c46bae3610c728483c976e5",
+      "remote_version": "20261023163446",
+      "remote_name": "knowly_core"
+    },
+    {
+      "source_file": "202610230002_offline_sync.sql",
+      "source_sha256": "0838c8ae1be0881cd70951e91f4ecca458fa7fe302cc2e97891139ca40f81153",
+      "remote_version": "20261023163525",
+      "remote_name": "knowly_offline_sync"
+    },
+    {
+      "source_file": "20261023163857_knowly_supabase_hardening.sql",
+      "source_sha256": "9e6b42a1249169c1bb8adae95c27fbf0c91777886ebf9edfe2e05349e8a7dbe8",
+      "remote_version": "20261023164313",
+      "remote_name": "knowly_supabase_hardening"
+    }
+  ],
+  "verification": {
+    "public_tables": 36,
+    "tables_without_rls": 0,
+    "application_rows_after_rollback": 0,
+    "backend_only_tables": 18,
+    "vector_schema": "extensions",
+    "vector_version": "0.8.2",
+    "bucket": "knowly-private",
+    "bucket_public": false,
+    "bucket_limit_bytes": 10485760,
+    "security_advisor_findings": 0,
+    "performance_warning_or_error_findings": 0,
+    "performance_unused_index_info_count": 16
+  }
+}

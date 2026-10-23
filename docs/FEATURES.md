@@ -4,7 +4,7 @@
 
 | Область | Реализовано | Граница / следующий шаг |
 |---|---|---|
-| БД | SQLite/SQLCipher на устройстве, PostgreSQL/Supabase на сервере, tenant FK, RLS, pgvector | Managed Supabase ещё не создан; нужен pool, нагрузочная проверка и backup/restore |
+| БД | SQLite/SQLCipher на устройстве, PostgreSQL/Supabase на сервере, tenant FK, RLS, pgvector | Managed Supabase schema применена через MCP; runtime DSN/секреты API ещё нужны, далее pool/load/backup проверки |
 | Auth | Provisioned local tokens; проверка Supabase access token через Auth API; desktop OS vault | Frontend login/refresh отдельно; local token revoke/rotation не автоматизированы |
 | Приватность | Allowlist до записи/AI, повторная проверка разрешений, шифрование source credentials, private storage | Regex не удаляет все PII; не включать request-body logging; retention/delete account ещё нужны |
 | Telegram | Official bot webhook, текст/правки/document, личный агент, link-code, исходящий ответ | Без MTProto, QR и полного доступа к истории; один source на bot token |

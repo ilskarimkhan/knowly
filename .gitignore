@@ -12,3 +12,7 @@ work/
 build/
 dist/
 *.egg-info/
+
+# Supabase CLI local state (not project schema/configuration).
+supabase/.temp/
+supabase/.branches/

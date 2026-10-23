@@ -48,7 +48,7 @@ async def owner(authorization: str = Header(default="")):
 
         require_network()
         url = os.getenv("SUPABASE_URL", "").rstrip("/")
-        key = os.getenv("SUPABASE_ANON_KEY", "")
+        key = os.getenv("SUPABASE_PUBLISHABLE_KEY") or os.getenv("SUPABASE_ANON_KEY", "")
         if not url.startswith("https://") or not key:
             raise HTTPException(503, "Supabase Auth is not configured")
         try:

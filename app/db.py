@@ -62,13 +62,22 @@ def db(write=False):
     from app.runtime import deployment_mode, node_role
 
     url = os.getenv("DATABASE_URL") if node_role() == "server" else None
+    if not url and node_role() == "server" and os.getenv("KNOWLY_AUTH_MODE") == "supabase":
+        raise RuntimeError(
+            "Supabase server requires DATABASE_URL; refusing a local database fallback"
+        )
     if url:
         if deployment_mode() == "local" or os.getenv("KNOWLY_OFFLINE") == "1":
             raise RuntimeError("Offline mode cannot use a remote database; use the device role")
         import psycopg
         from psycopg.rows import dict_row
 
-        raw = psycopg.connect(url, row_factory=dict_row, connect_timeout=10)
+        raw = psycopg.connect(
+            url,
+            row_factory=dict_row,
+            connect_timeout=10,
+            options="-c search_path=public,extensions",
+        )
         c = Connection(raw, True)
     else:
         path = os.getenv("KNOWLY_DB", "work/knowly.db")
