@@ -1,37 +1,68 @@
-# Knowly Backend — первый локальный этап
+# Knowly Backend
 
-Фронтенд не входит в проект. FastAPI, Pydantic, SQLite; внешний API и AI пока не подключены.
+Knowly превращает разрешённые учебные сообщения и документы в задачи, расписание и учебные материалы. Этот репозиторий содержит API и отдельный worker. Фронтенд разрабатывается отдельно.
 
-## Запуск
+**Состояние: v0.2, интеграционный фундамент.** Локальный сценарий работает на SQLite. Есть PostgreSQL/Supabase-миграция, адаптеры Groq/Gemini и официальных API мессенджеров. Аккаунты, ключи и публичный сервер не настроены: живая работа с провайдерами ещё не проверялась. Голосовой тьютор, новостной crawler и точное отображение Office не реализованы.
 
-Python 3.11+. Выполнять из корня проекта:
+## Возможности
+
+- Allowlist до записи сообщения, идемпотентность, повторная проверка разрешений перед скачиванием/AI, зашифрованные credentials.
+- Telegram: Bot API, сообщения/правки/документы, приватный чат с агентом через одноразовую привязку.
+- WhatsApp: Cloud API, HMAC вебхуков, документы, личный чат с бизнес-номером. QR/WhatsApp Web и чтение произвольных групп отсутствуют.
+- Teams: Graph-подписки разрешённых каналов с продлением; личный чат через Bot Connector с проверкой JWT, tenant и service URL.
+- Groq/Gemini: JSON Schema + локальная Pydantic-валидация, timeout, суточная квота попыток. Извлечённые задачи требуют проверки пользователем.
+- Расписание: IANA timezone, свободные/занятые окна, исключения дат, дедлайны, вес экзамена, дневной и недельный preview.
+- Сохранённые планы: версии, optimistic concurrency, обнаружение устаревания и автоматическая перестройка worker-ом.
+- Агент: контекст задач и плана, ограниченные предложения действий, отдельное подтверждение, атомарное применение.
+- PDF/DOCX/PPTX/XLSX/TXT: ограниченный subprocess для парсинга; изображения расписания через Gemini Vision с confidence.
+- Документы: private storage, семантическое JSON-превью и скачивание оригинала. Study Station: конспект, слайды, вопросы, серверная проверка ответов, экспорт DOCX/PPTX.
+- RAG: Gemini embeddings + pgvector в PostgreSQL; локальный lexical fallback.
+
+Полная [матрица функций и границ](docs/FEATURES.md), [настройка сервисов](docs/SETUP.md), [контракт фронтенда](docs/FRONTEND.md), [архитектура и порядок дальнейшей работы](docs/PLAN.md).
+
+## Локальный запуск
+
+Python 3.11+ на Linux/macOS; парсер использует Unix resource limits. Из корня репозитория:
 
 ```sh
 python -m venv .venv
 . .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env
 mkdir -p work
 python -m app.provision
-uvicorn app.main:app --host 127.0.0.1 --port 8000
+uvicorn app.main:app --env-file .env --host 127.0.0.1 --port 8000
 ```
 
-Команда provision создаёт пользователя и единственный раз печатает секретный токен. Используйте `Authorization: Bearer <access_token>`. В БД хранится SHA-256 токена. Это локальная схема доступа; до публичного запуска нужны полноценный IdP/JWT, отзыв и ротация токенов. Не помещайте этот токен в git.
+`app.provision` печатает токен для локального пользователя. Передавайте его в `Authorization: Bearer <token>`. В базе хранится хеш. Для публичного приложения используйте Supabase Auth, а не локальные токены. `.env` и каталог `work/` не коммитятся.
 
-Swagger: http://127.0.0.1:8000/docs. Контракт: `docs/openapi.json`.
-Переменные: `KNOWLY_DB` (по умолчанию `work/knowly.db`), `KNOWLY_CORS_ORIGINS` (список origins через запятую, по умолчанию localhost:3000).
+Во втором терминале с активной venv:
 
-## Сквозной сценарий для отдельного фронтенда
+```sh
+python -m dotenv run -- python -m app.worker
+```
 
-1. `POST /api/sources`: `{"platform":"telegram","allowed_channels":["physics"]}`. Это регистрация источника, не подключение Telegram.
-2. `POST /api/sources/{id}/messages`: `{"event_id":"event-1","channel_id":"physics","text":"Подготовить механику"}`. Возвращает id сообщения. Запрос авторизуется токеном владельца; это ещё не публичный webhook.
-3. `POST /api/tasks`: `{"title":"Механика","duration_minutes":30,"deadline":"2026-12-01T18:00:00+05:00","message_id":"<id>"}`. На данном этапе задачи создаются структурированным запросом, без LLM.
-4. `PUT /api/timetable`: `{"timezone":"Asia/Qyzylorda","available_windows":[{"weekday":0,"start":"16:00","end":"18:00"}]}`. Monday=0. Передаются явно доступные окна; автоматическое вычитание сна и занятий — следующий этап.
-5. `GET /api/plan/today?plan_date=2026-11-30` возвращает до четырёх шагов, UTC-время, IANA timezone и unscheduled. Это пересчитываемый preview; план не сохраняется. Задачи сортируются по дедлайну, помещаются целиком до дедлайна, без пересечений. Большие задачи автоматически не дробятся. Прошедшие окна исключаются.
+Worker запускается отдельно; API не выполняет jobs автоматически. `--once` обработает одну задачу. Swagger: `http://127.0.0.1:8000/docs`; контракт: [docs/openapi.json](docs/openapi.json). `GET /api/capabilities` показывает, какие провайдеры настроены.
 
-Запуск проверок: `python -m unittest discover -s tests -v`.
+## Минимальный сценарий без внешних сервисов
 
-## Ограничения
+1. `PUT /api/timetable`: `{"timezone":"Asia/Qyzylorda","available_windows":[{"weekday":0,"start":"16:00","end":"18:00"}],"blocked_windows":[{"weekday":0,"start":"16:30","end":"17:00"}]}`.
+2. `POST /api/tasks`: `{"title":"Механика","subject":"Physics","duration_minutes":30,"deadline":"2030-01-08T18:00:00+05:00"}`.
+3. `GET /api/plan/today?plan_date=2030-01-07` — получить preview и revision.
+4. `POST /api/plan/save`: `{"plan_date":"2030-01-07","expected_version":0,"expected_revision":<revision>}`.
+5. `PATCH /api/tasks/{id}/status`: `{"status":"completed"}` — watcher пометит/перестроит сохранённый план.
 
-Нет OAuth, реальных коннекторов, LLM, файлов, RAG, фоновых jobs, ресурсов Study Station, отметки выполнения и истории планов. Нет rate limiting и мониторинга. Regex удаляет некоторые email/числовые последовательности, но не гарантирует обезличивание (имена и секреты могут сохраниться). Текст запрещённых каналов не записывается приложением; инфраструктурные логи также не должны записывать тела запросов. SQLite предназначен для локальной разработки. Для часовых зон с DST необходима отдельная политика несуществующих/двойных локальных часов перед production.
+При подключённых AI и мессенджере добавляется цепочка webhook → jobs → task `needs_review` → подтверждение `scheduled` → план → Study Station. Личные сообщения в неразрешённых чатах не сохраняются. Автоматическое извлечение ограничено одной кандидатной задачей на сообщение.
 
-Технический долг локального этапа: SQLite-запросы выполняются синхронно в обработчиках async. Для коротких локальных запросов это допустимо, но перед нагрузкой необходимо перейти на async PostgreSQL driver/pool; текущую сборку не следует использовать как публичный многопользовательский сервис.
+## Проверки
+
+```sh
+python -m unittest discover -s tests -v
+pip install -r requirements-dev.txt
+ruff check app tests
+ruff format --check app tests
+```
+
+Опциональная проверка PostgreSQL/pgvector: отдельная **одноразовая** БД, переменные `KNOWLY_TEST_POSTGRES=<dsn>` и `KNOWLY_TEST_DISPOSABLE=1`, затем `python -m unittest discover -s tests -p test_postgres.py -v`. Тест эмулирует схемы Supabase Auth/Storage. Никогда не запускайте его на рабочем Supabase-проекте.
+
+Перед публичным запуском нужны нагрузочная проверка, пул соединений/async DB, ingress rate limiting, мониторинг, политика удаления/retention, резервное копирование и живые тесты всех внешних интеграций. См. конкретные ограничения в матрице функций.

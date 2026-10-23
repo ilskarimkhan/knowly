@@ -1,0 +1,145 @@
+import hashlib
+import hmac
+import json
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response
+
+from app import connectors
+from app.db import db
+from app.models import Message
+from app.service import (
+    enqueue,
+    ingest_message,
+)
+
+router = APIRouter()
+
+
+async def hook_source(source_id, platform):
+    with db() as c:
+        source = c.execute(
+            "SELECT * FROM sources WHERE id=? AND platform=?", (source_id, platform)
+        ).fetchone()
+    if not source:
+        raise HTTPException(404, "Source not found")
+    return source, connectors.source_credentials(source["user_id"], source_id)
+
+
+@router.post("/hooks/telegram/{source_id}")
+async def telegram_hook(source_id: str, request: Request):
+    source, creds = await hook_source(source_id, "telegram")
+    if not hmac.compare_digest(
+        request.headers.get("x-telegram-bot-api-secret-token", ""), creds["webhook_secret"]
+    ):
+        raise HTTPException(401, "Invalid webhook secret")
+    payload = await request.json()
+    results = []
+    for message in connectors.telegram_messages(payload):
+        raw = payload.get("message", {})
+        private = (
+            raw.get("chat", {}).get("type") == "private"
+            and str(raw.get("from", {}).get("id")) == message.channel_id
+        )
+        if private and connectors.bind_private(source, message):
+            results.append({"status": "linked"})
+            continue
+        with db() as c:
+            opts = c.execute(
+                "SELECT agent_channels FROM source_options WHERE source_id=?", (source_id,)
+            ).fetchone()
+        if opts and message.channel_id in json.loads(opts["agent_channels"]) and not private:
+            continue
+        results.append(ingest_message(source_id, message, source["user_id"]))
+    return {"ok": True, "results": results}
+
+
+@router.get("/hooks/whatsapp/{source_id}")
+async def whatsapp_verify(source_id: str, request: Request):
+    _, creds = await hook_source(source_id, "whatsapp")
+    query = request.query_params
+    if query.get("hub.mode") != "subscribe" or not hmac.compare_digest(
+        query.get("hub.verify_token", ""), creds["verify_token"]
+    ):
+        raise HTTPException(401, "Invalid verification token")
+    return Response(query.get("hub.challenge", ""), media_type="text/plain")
+
+
+@router.post("/hooks/whatsapp/{source_id}")
+async def whatsapp_hook(source_id: str, request: Request):
+    source, creds = await hook_source(source_id, "whatsapp")
+    raw = await request.body()
+    connectors.verify_whatsapp(raw, request.headers.get("x-hub-signature-256"), creds)
+    results = []
+    for message in connectors.whatsapp_messages(json.loads(raw), creds):
+        if connectors.bind_private(source, message):
+            results.append({"status": "linked"})
+            continue
+        results.append(ingest_message(source_id, message, source["user_id"]))
+    return {"ok": True, "results": results}
+
+
+@router.post("/hooks/ms_teams/{source_id}")
+async def teams_hook(source_id: str, request: Request):
+    source, creds = await hook_source(source_id, "ms_teams")
+    if request.query_params.get("validationToken"):
+        return Response(request.query_params["validationToken"], media_type="text/plain")
+    jobs = []
+    for notification in (await request.json()).get("value", []):
+        if not hmac.compare_digest(notification.get("clientState", ""), creds["client_state"]):
+            raise HTTPException(401, "Invalid client state")
+        team, channel, message = connectors.graph_resource(notification.get("resource", ""))
+        if team + "/" + channel not in json.loads(source["channels"]):
+            continue
+        # Fetch asynchronously. Provider notification bodies never enter LLM context.
+        with db(write=True) as c:
+            key = (
+                "teams:"
+                + hashlib.sha256(json.dumps(notification, sort_keys=True).encode()).hexdigest()
+            )
+            jobs.append(
+                enqueue(
+                    c,
+                    source["user_id"],
+                    "teams_fetch",
+                    {"source_id": source_id, "resource": notification["resource"]},
+                    key,
+                )
+            )
+    return {"status": "accepted", "job_ids": jobs}
+
+
+@router.post("/hooks/teams-bot/{source_id}")
+async def teams_bot_hook(source_id: str, request: Request):
+    source, creds = await hook_source(source_id, "ms_teams")
+    activity = await request.json()
+    await connectors.verify_bot_activity(request.headers.get("authorization", ""), activity, creds)
+    if (
+        activity.get("type") != "message"
+        or activity.get("conversation", {}).get("conversationType") != "personal"
+    ):
+        return {"status": "ignored"}
+    message = Message(
+        event_id=activity["id"],
+        external_id=activity["id"],
+        channel_id=activity["conversation"]["id"],
+        text=activity.get("text", ""),
+        occurred_at=activity["timestamp"],
+    )
+    linked = connectors.bind_private(source, message)
+    with db(write=True) as c:
+        opts = c.execute(
+            "SELECT agent_channels,enabled FROM source_options WHERE source_id=? AND user_id=?",
+            (source_id, source["user_id"]),
+        ).fetchone()
+        if (
+            not opts
+            or not opts["enabled"]
+            or message.channel_id not in json.loads(opts["agent_channels"])
+        ):
+            return {"status": "discarded"}
+        c.execute(
+            "INSERT INTO bot_routes VALUES(?,?,?,?) ON CONFLICT(source_id,channel_id) DO UPDATE SET service_url=excluded.service_url",
+            (source_id, source["user_id"], message.channel_id, activity["serviceUrl"]),
+        )
+    return {"status": "linked"} if linked else ingest_message(source_id, message, source["user_id"])

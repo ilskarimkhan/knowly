@@ -1,0 +1,284 @@
+import hashlib
+import json
+import os
+import secrets
+import time
+from typing import Literal
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import Field
+
+from app import connectors
+from app.agent import apply_proposal, chat
+from app.db import changed, db
+from app.models import Chat, Message, Model, Source, Task
+from app.security import encrypt, owner
+from app.service import add_task, ingest_message, set_status, source_owned
+
+router = APIRouter()
+
+
+@router.get("/api/capabilities")
+async def capabilities(user=Depends(owner)):
+    return {
+        "database": "postgresql" if os.getenv("DATABASE_URL") else "sqlite",
+        "auth": os.getenv("KNOWLY_AUTH_MODE", "local"),
+        "ai": {
+            p: bool(os.getenv(k) and os.getenv(m))
+            for p, k, m in [
+                ("groq", "GROQ_API_KEY", "GROQ_MODEL"),
+                ("gemini", "GEMINI_API_KEY", "GEMINI_MODEL"),
+            ]
+        },
+        "storage": os.getenv("KNOWLY_STORAGE", "local"),
+        "preview": {
+            "docx": True,
+            "pptx": True,
+            "fullscreen_data": True,
+            "pixel_perfect_office": False,
+        },
+        "voice_tutor": False,
+        "news_crawler": False,
+    }
+
+
+@router.post("/api/sources", status_code=201)
+async def create_source(body: Source, user=Depends(owner)):
+    if body.agent_channels:
+        raise HTTPException(422, "Bind private agent chats with a one-time link code")
+    ident = str(uuid4())
+    with db(write=True) as c:
+        c.execute(
+            "INSERT INTO sources VALUES(?,?,?,?)",
+            (ident, user, body.platform, json.dumps(sorted(set(body.allowed_channels)))),
+        )
+        c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (ident, user, "[]"))
+    return {"id": ident, "status": "configured", **body.model_dump()}
+
+
+@router.get("/api/sources")
+async def sources(user=Depends(owner)):
+    with db() as c:
+        rows = c.execute(
+            "SELECT s.*,o.agent_channels,o.enabled FROM sources s JOIN source_options o ON o.source_id=s.id WHERE s.user_id=?",
+            (user,),
+        ).fetchall()
+    return [
+        {
+            **dict(s),
+            "channels": json.loads(s["channels"]),
+            "agent_channels": json.loads(s["agent_channels"]),
+        }
+        for s in rows
+    ]
+
+
+class SourceUpdate(Model):
+    allowed_channels: list[str] = Field(max_length=100)
+    enabled: bool = True
+
+
+@router.put("/api/sources/{source_id}")
+async def update_source(source_id: str, body: SourceUpdate, user=Depends(owner)):
+    with db(write=True) as c:
+        source_owned(c, user, source_id)
+        options = c.execute(
+            "SELECT agent_channels FROM source_options WHERE source_id=? AND user_id=?",
+            (source_id, user),
+        ).fetchone()
+        agents = set(json.loads(options["agent_channels"])) if options else set()
+        c.execute(
+            "UPDATE sources SET channels=? WHERE id=? AND user_id=?",
+            (json.dumps(sorted(set(body.allowed_channels))), source_id, user),
+        )
+        c.execute(
+            "UPDATE source_options SET enabled=?,agent_channels=? WHERE source_id=? AND user_id=?",
+            (
+                int(body.enabled),
+                json.dumps(sorted(agents & set(body.allowed_channels))),
+                source_id,
+                user,
+            ),
+        )
+        changed(c, user, "source.updated", source_id)
+    return {"status": "updated"}
+
+
+class Credentials(Model):
+    bot_token: str | None = None
+    webhook_secret: str | None = Field(
+        default=None, min_length=32, max_length=200, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+    access_token: str | None = None
+    phone_number_id: str | None = None
+    app_secret: str | None = None
+    verify_token: str | None = Field(default=None, min_length=32)
+    tenant_id: str | None = None
+    client_id: str | None = None
+    client_secret: str | None = None
+    client_state: str | None = Field(default=None, min_length=32)
+
+
+@router.put("/api/sources/{source_id}/credentials")
+async def credentials(source_id: str, body: Credentials, user=Depends(owner)):
+    with db(write=True) as c:
+        source = source_owned(c, user, source_id)
+        required = {
+            "telegram": ["bot_token", "webhook_secret"],
+            "whatsapp": ["access_token", "phone_number_id", "app_secret", "verify_token"],
+            "ms_teams": ["tenant_id", "client_id", "client_secret", "client_state"],
+        }[source["platform"]]
+        data = body.model_dump(exclude_none=True)
+        if any(not data.get(k) for k in required):
+            raise HTTPException(422, "Required fields: " + ", ".join(required))
+        ciphertext = encrypt(json.dumps(data))
+        c.execute(
+            "INSERT INTO source_secrets VALUES(?,?,?) ON CONFLICT(source_id) DO UPDATE SET ciphertext=excluded.ciphertext",
+            (source_id, user, ciphertext),
+        )
+    return {"status": "stored"}
+
+
+@router.post("/api/sources/{source_id}/register")
+async def register_source(source_id: str, user=Depends(owner)):
+    with db() as c:
+        source = source_owned(c, user, source_id)
+    return await connectors.register(
+        source,
+        connectors.source_credentials(user, source_id),
+        os.getenv("KNOWLY_PUBLIC_BASE_URL", ""),
+    )
+
+
+@router.post("/api/sources/{source_id}/subscriptions/{subscription_id}/renew")
+async def renew(source_id: str, subscription_id: str, user=Depends(owner)):
+    with db() as c:
+        source = source_owned(c, user, source_id)
+        if source["platform"] != "ms_teams":
+            raise HTTPException(422, "Teams source required")
+        if not c.execute(
+            "SELECT 1 FROM subscriptions WHERE id=? AND source_id=? AND user_id=?",
+            (subscription_id, source_id, user),
+        ).fetchone():
+            raise HTTPException(404, "Subscription not found")
+    # Caller supplies a subscription belonging to the configured Entra application.
+    return await connectors.renew_teams(
+        connectors.source_credentials(user, source_id), subscription_id
+    )
+
+
+@router.post("/api/sources/{source_id}/link-code")
+async def link_code(source_id: str, user=Depends(owner)):
+    with db(write=True) as c:
+        source = source_owned(c, user, source_id)
+        code = secrets.token_urlsafe(24)
+        c.execute("DELETE FROM link_codes WHERE user_id=? AND platform=?", (user, source_id))
+        c.execute(
+            "INSERT INTO link_codes VALUES(?,?,?,?)",
+            (hashlib.sha256(code.encode()).hexdigest(), user, source_id, time.time() + 600),
+        )
+    return {
+        "code": code,
+        "expires_in_seconds": 600,
+        "command": ("/start " if source["platform"] == "telegram" else "/link ") + code,
+    }
+
+
+@router.post("/api/sources/{source_id}/messages")
+async def ingest(source_id: str, body: Message, user=Depends(owner)):
+    return ingest_message(source_id, body, user)
+
+
+@router.post("/api/tasks", status_code=201)
+async def create_task(body: Task, user=Depends(owner)):
+    with db(write=True) as c:
+        ident = add_task(c, user, body)
+    return {"id": ident, **body.model_dump()}
+
+
+@router.get("/api/tasks")
+async def list_tasks(user=Depends(owner)):
+    with db() as c:
+        rows = c.execute(
+            "SELECT t.*,d.status,d.subject,d.confidence FROM tasks t LEFT JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=? ORDER BY deadline LIMIT 500",
+            (user,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+class Status(Model):
+    status: Literal["scheduled", "completed", "cancelled"]
+
+
+@router.patch("/api/tasks/{task_id}/status")
+async def task_status(task_id: str, body: Status, user=Depends(owner)):
+    with db(write=True) as c:
+        set_status(c, user, task_id, body.status)
+    return {"status": body.status}
+
+
+@router.post("/api/agent/chat")
+async def agent_chat(body: Chat, user=Depends(owner)):
+    return await chat(user, body)
+
+
+@router.post("/api/plan/write-changes")
+async def write_changes(body: Chat, user=Depends(owner)):
+    return await chat(user, body)
+
+
+@router.post("/api/agent/proposals/{proposal_id}/apply")
+async def apply(proposal_id: str, user=Depends(owner)):
+    return apply_proposal(user, proposal_id)
+
+
+@router.get("/api/jobs/{job_id}")
+async def job(job_id: str, user=Depends(owner)):
+    with db() as c:
+        row = c.execute(
+            "SELECT id,kind,status,attempts,result,error FROM jobs WHERE id=? AND user_id=?",
+            (job_id, user),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Job not found")
+    result = dict(row)
+    result["result"] = json.loads(result["result"]) if result["result"] else None
+    return result
+
+
+@router.get("/api/messages/{message_id}")
+async def get_message(message_id: str, user=Depends(owner)):
+    with db() as c:
+        row = c.execute(
+            "SELECT m.id,m.source_id,m.text,d.channel_id,d.occurred_at,d.external_id FROM messages m LEFT JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id WHERE m.id=? AND m.user_id=?",
+            (message_id, user),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Message not found")
+    return dict(row)
+
+
+@router.get("/api/onboarding/parsed-vs-planned")
+async def onboarding_summary(user=Depends(owner)):
+    with db() as c:
+        messages = c.execute(
+            "SELECT count(*) AS n FROM messages WHERE user_id=?", (user,)
+        ).fetchone()["n"]
+        candidates = c.execute(
+            "SELECT count(*) AS n FROM task_details WHERE user_id=? AND status='needs_review'",
+            (user,),
+        ).fetchone()["n"]
+        pending = c.execute(
+            "SELECT count(*) AS n FROM jobs WHERE user_id=? AND status IN ('pending','running')",
+            (user,),
+        ).fetchone()["n"]
+        plans = c.execute("SELECT count(*) AS n FROM plans WHERE user_id=?", (user,)).fetchone()[
+            "n"
+        ]
+    return {
+        "parsed_messages": messages,
+        "tasks_needing_review": candidates,
+        "pending_jobs": pending,
+        "saved_plans": plans,
+    }

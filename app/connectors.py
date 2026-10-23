@@ -1,0 +1,469 @@
+"""Official Telegram Bot API, WhatsApp Cloud API and Graph channel adapters."""
+
+import hashlib
+import hmac
+import html
+import json
+import os
+import re
+import time
+from datetime import datetime, timezone
+from urllib.parse import quote
+
+import httpx
+from fastapi import HTTPException
+
+from app.db import changed, db
+from app.models import Message
+from app.security import decrypt
+from app.service import ingest_message, source_owned
+
+
+def source_credentials(user, source_id):
+    with db() as c:
+        row = c.execute(
+            "SELECT ciphertext FROM source_secrets WHERE source_id=? AND user_id=?",
+            (source_id, user),
+        ).fetchone()
+    if not row:
+        raise HTTPException(503, "Source credentials are not configured")
+    return json.loads(decrypt(row["ciphertext"]))
+
+
+async def request_json(method, url, **kwargs):
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            r = await client.request(method, url, **kwargs)
+        if r.status_code >= 400:
+            raise HTTPException(502, "Messenger request failed")
+        result = r.json()
+        if result.get("ok") is False:
+            raise HTTPException(502, "Messenger rejected request")
+        return result
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(502, "Messenger unavailable") from None
+
+
+async def graph_token(credentials):
+    return (
+        await request_json(
+            "POST",
+            f"https://login.microsoftonline.com/{quote(credentials['tenant_id'], safe='')}/oauth2/v2.0/token",
+            data={
+                "client_id": credentials["client_id"],
+                "client_secret": credentials["client_secret"],
+                "grant_type": "client_credentials",
+                "scope": "https://graph.microsoft.com/.default",
+            },
+        )
+    )["access_token"]
+
+
+async def register(source, credentials, public_base):
+    callback = public_base.rstrip("/") + "/hooks/" + source["platform"] + "/" + source["id"]
+    if not public_base.startswith("https://"):
+        raise HTTPException(422, "Webhook base must be HTTPS")
+    if source["platform"] == "telegram":
+        await request_json(
+            "POST",
+            f"https://api.telegram.org/bot{credentials['bot_token']}/setWebhook",
+            json={
+                "url": callback,
+                "secret_token": credentials["webhook_secret"],
+                "allowed_updates": [
+                    "message",
+                    "edited_message",
+                    "channel_post",
+                    "edited_channel_post",
+                ],
+            },
+        )
+        return {"status": "registered", "callback": callback}
+    if source["platform"] == "whatsapp":
+        return {
+            "status": "manual_setup_required",
+            "callback": callback,
+            "instructions": "Set callback and verify_token in Meta app; subscribe to messages. Use WhatsApp Business Cloud API.",
+        }
+    token = await graph_token(credentials)
+    registered = []
+    # Channel-scoped subscriptions only. No tenant-wide scraping.
+    for channel in json.loads(source["channels"]):
+        if "/" not in channel:
+            raise HTTPException(422, "Teams channel format: team_id/channel_id")
+        team, chan = channel.split("/", 1)
+        result = await request_json(
+            "POST",
+            "https://graph.microsoft.com/v1.0/subscriptions",
+            headers={"Authorization": "Bearer " + token},
+            json={
+                "changeType": "created,updated",
+                "notificationUrl": callback,
+                "resource": f"teams/{quote(team, safe='')}/channels/{quote(chan, safe='')}/messages",
+                "expirationDateTime": datetime.fromtimestamp(
+                    time.time() + 2700, timezone.utc
+                ).isoformat(),
+                "clientState": credentials["client_state"],
+            },
+        )
+        with db(write=True) as c:
+            expiry = datetime.fromisoformat(
+                result["expirationDateTime"].replace("Z", "+00:00")
+            ).timestamp()
+            c.execute(
+                "INSERT INTO subscriptions VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET expires_at=excluded.expires_at",
+                (result["id"], source["user_id"], source["id"], expiry),
+            )
+        registered.append({"id": result["id"], "expires_at": result["expirationDateTime"]})
+    return {"status": "registered", "subscriptions": registered, "renew_before_expiry": True}
+
+
+async def renew_teams(credentials, subscription_id):
+    token = await graph_token(credentials)
+    return await request_json(
+        "PATCH",
+        "https://graph.microsoft.com/v1.0/subscriptions/" + quote(subscription_id, safe=""),
+        headers={"Authorization": "Bearer " + token},
+        json={
+            "expirationDateTime": datetime.fromtimestamp(
+                time.time() + 2700, timezone.utc
+            ).isoformat()
+        },
+    )
+
+
+async def send_reply(source, credentials, channel, text):
+    if source["platform"] == "telegram":
+        await request_json(
+            "POST",
+            f"https://api.telegram.org/bot{credentials['bot_token']}/sendMessage",
+            json={"chat_id": channel, "text": text[:4000]},
+        )
+    elif source["platform"] == "whatsapp":
+        version = os.getenv("META_GRAPH_VERSION")
+        if not version or not re.fullmatch(r"v\d+\.\d+", version):
+            raise HTTPException(503, "Set META_GRAPH_VERSION to a supported version")
+        await request_json(
+            "POST",
+            f"https://graph.facebook.com/{version}/{quote(credentials['phone_number_id'], safe='')}/messages",
+            headers={"Authorization": "Bearer " + credentials["access_token"]},
+            json={
+                "messaging_product": "whatsapp",
+                "to": channel,
+                "type": "text",
+                "text": {"body": text[:4000]},
+            },
+        )
+    else:
+        return await send_teams_bot(source, credentials, channel, text)
+    return {"status": "sent"}
+
+
+def telegram_messages(payload):
+    m = next(
+        (
+            payload.get(k)
+            for k in ("edited_message", "message", "edited_channel_post", "channel_post")
+            if payload.get(k)
+        ),
+        None,
+    )
+    if not m or m.get("from", {}).get("is_bot"):
+        return []
+    text = m.get("text") or m.get("caption")
+    attachment = m.get("document")
+    if not text and not attachment:
+        return []
+    text = text or "Attached study document"
+    return [
+        Message(
+            event_id=str(payload["update_id"]),
+            external_id=str(m["message_id"]),
+            channel_id=str(m["chat"]["id"]),
+            text=text,
+            occurred_at=datetime.fromtimestamp(m.get("edit_date", m["date"]), timezone.utc),
+            attachments=[
+                {
+                    "file_id": attachment["file_id"],
+                    "filename": attachment.get("file_name", "document.pdf"),
+                }
+            ]
+            if attachment
+            else [],
+        )
+    ]
+
+
+def whatsapp_messages(payload, credentials):
+    result = []
+    for entry in payload.get("entry", []):
+        for change in entry.get("changes", []):
+            value = change.get("value", {})
+            if value.get("metadata", {}).get("phone_number_id") != credentials["phone_number_id"]:
+                continue
+            for m in value.get("messages", []):
+                if m.get("type") in ("text", "document"):
+                    attachment = m.get("document")
+                    result.append(
+                        Message(
+                            event_id=m["id"],
+                            external_id=m["id"],
+                            channel_id=m["from"],
+                            text=m.get("text", {}).get("body")
+                            or (attachment or {}).get("caption")
+                            or "Attached study document",
+                            occurred_at=datetime.fromtimestamp(int(m["timestamp"]), timezone.utc),
+                            attachments=[
+                                {
+                                    "file_id": attachment["id"],
+                                    "filename": attachment.get("filename", "document.pdf"),
+                                }
+                            ]
+                            if attachment
+                            else [],
+                        )
+                    )
+    return result
+
+
+def verify_whatsapp(raw, signature, credentials):
+    expected = (
+        "sha256=" + hmac.new(credentials["app_secret"].encode(), raw, hashlib.sha256).hexdigest()
+    )
+    if not hmac.compare_digest(expected, signature or ""):
+        raise HTTPException(401, "Invalid webhook signature")
+
+
+def bind_private(source, message):
+    words = message.text.split()
+    if len(words) != 2 or words[0] not in ("/start", "/link"):
+        return False
+    digest = hashlib.sha256(words[1].encode()).hexdigest()
+    with db(write=True) as c:
+        row = c.execute(
+            "SELECT * FROM link_codes WHERE code_hash=? AND user_id=? AND platform=? AND expires>?",
+            (digest, source["user_id"], source["id"], time.time()),
+        ).fetchone()
+        if not row:
+            return False
+        current = source_owned(c, source["user_id"], source["id"])
+        channels = set(json.loads(current["channels"]))
+        channels.add(message.channel_id)
+        opts = c.execute(
+            "SELECT * FROM source_options WHERE source_id=?", (source["id"],)
+        ).fetchone()
+        agent = set(json.loads(opts["agent_channels"])) if opts else set()
+        agent.add(message.channel_id)
+        c.execute(
+            "UPDATE sources SET channels=? WHERE id=?", (json.dumps(sorted(channels)), source["id"])
+        )
+        c.execute(
+            "INSERT INTO source_options VALUES(?,?,?,1) ON CONFLICT(source_id) DO UPDATE SET agent_channels=excluded.agent_channels,enabled=1",
+            (source["id"], source["user_id"], json.dumps(sorted(agent))),
+        )
+        c.execute("DELETE FROM link_codes WHERE code_hash=?", (digest,))
+        changed(c, source["user_id"], "agent.linked", source["id"])
+    return True
+
+
+def graph_resource(resource):
+    # Notifications use either OData entity notation or slash notation.
+    matches = re.fullmatch(
+        r"teams\('([^']+)'\)/channels\('([^']+)'\)/messages\('([^']+)'\)", resource
+    )
+    if not matches:
+        matches = re.fullmatch(r"teams/([^/]+)/channels/([^/]+)/messages/([^/]+)", resource)
+    if not matches:
+        raise HTTPException(422, "Unsupported Teams resource")
+    return matches.groups()
+
+
+async def fetch_teams_message(user, payload):
+    with db() as c:
+        source = source_owned(c, user, payload["source_id"])
+    team, chan, message_id = graph_resource(payload["resource"])
+    channel = team + "/" + chan
+    if channel not in json.loads(source["channels"]):
+        return {"status": "discarded"}
+    with db() as c:
+        opts = c.execute(
+            "SELECT enabled FROM source_options WHERE source_id=? AND user_id=?",
+            (source["id"], user),
+        ).fetchone()
+        if opts and not opts["enabled"]:
+            return {"status": "discarded"}
+    credentials = source_credentials(user, source["id"])
+    token = await graph_token(credentials)
+    path = (
+        "/teams/"
+        + quote(team, safe="")
+        + "/channels/"
+        + quote(chan, safe="")
+        + "/messages/"
+        + quote(message_id, safe="")
+    )
+    m = await request_json(
+        "GET",
+        "https://graph.microsoft.com/v1.0" + path,
+        headers={"Authorization": "Bearer " + token},
+    )
+    text = html.unescape(re.sub("<[^>]+>", " ", m["body"]["content"]))
+    if not text.strip():
+        return {"status": "empty"}
+    timestamp = m.get("lastModifiedDateTime") or m["createdDateTime"]
+    event_id = hashlib.sha256((message_id + timestamp).encode()).hexdigest()
+    return ingest_message(
+        source["id"],
+        Message(
+            event_id=event_id,
+            external_id=message_id,
+            channel_id=channel,
+            text=text[:20000],
+            occurred_at=timestamp,
+        ),
+        user,
+    )
+
+
+# Teams personal agent chat uses the Bot Connector, independently of Graph ingestion.
+_BOT_KEYS = {"expires": 0, "keys": []}
+
+
+async def verify_bot_activity(authorization, activity, credentials):
+    import jwt
+
+    if not authorization.startswith("Bearer ") or activity.get("channelId") != "msteams":
+        raise HTTPException(401, "Bot authorization required")
+    token = authorization[7:]
+    try:
+        header = jwt.get_unverified_header(token)
+        if header.get("alg") != "RS256":
+            raise ValueError("algorithm")
+        if time.time() > _BOT_KEYS["expires"] or not any(
+            k["kid"] == header.get("kid") for k in _BOT_KEYS["keys"]
+        ):
+            metadata = await request_json(
+                "GET", "https://login.botframework.com/v1/.well-known/openidconfiguration"
+            )
+            if metadata.get("jwks_uri") != "https://login.botframework.com/v1/.well-known/keys":
+                raise ValueError("Unexpected keys endpoint")
+            result = await request_json("GET", metadata["jwks_uri"])
+            _BOT_KEYS.update(keys=result["keys"], expires=time.time() + 3600)
+        key = next(k for k in _BOT_KEYS["keys"] if k["kid"] == header.get("kid"))
+        if "msteams" not in key.get("endorsements", []):
+            raise ValueError("Missing channel endorsement")
+        claims = jwt.decode(
+            token,
+            jwt.PyJWK.from_dict(key).key,
+            algorithms=["RS256"],
+            issuer="https://api.botframework.com",
+            audience=credentials["client_id"],
+            leeway=300,
+            options={"require": ["exp", "nbf", "iss", "aud", "serviceurl"]},
+        )
+        if claims["serviceurl"] != activity.get("serviceUrl"):
+            raise ValueError("Service URL mismatch")
+        from urllib.parse import urlparse
+
+        parsed = urlparse(activity["serviceUrl"])
+        if (
+            parsed.scheme != "https"
+            or parsed.username
+            or parsed.port not in (None, 443)
+            or not parsed.hostname
+            or not (
+                parsed.hostname.endswith(".trafficmanager.net")
+                or parsed.hostname.endswith(".botframework.com")
+            )
+        ):
+            raise ValueError("Untrusted service URL")
+        if activity.get("channelData", {}).get("tenant", {}).get("id") != credentials["tenant_id"]:
+            raise ValueError("Tenant mismatch")
+    except (jwt.PyJWTError, ValueError, KeyError, StopIteration):
+        raise HTTPException(401, "Invalid Bot Connector token") from None
+
+
+async def send_teams_bot(source, credentials, channel, text):
+    with db() as c:
+        route = c.execute(
+            "SELECT service_url FROM bot_routes WHERE source_id=? AND user_id=? AND channel_id=?",
+            (source["id"], source["user_id"], channel),
+        ).fetchone()
+    if not route:
+        raise HTTPException(404, "Verified Teams route not found")
+    token = await request_json(
+        "POST",
+        f"https://login.microsoftonline.com/{quote(credentials['tenant_id'], safe='')}/oauth2/v2.0/token",
+        data={
+            "client_id": credentials["client_id"],
+            "client_secret": credentials["client_secret"],
+            "grant_type": "client_credentials",
+            "scope": "https://api.botframework.com/.default",
+        },
+    )
+    await request_json(
+        "POST",
+        route["service_url"].rstrip("/")
+        + "/v3/conversations/"
+        + quote(channel, safe="")
+        + "/activities",
+        headers={"Authorization": "Bearer " + token["access_token"]},
+        json={"type": "message", "text": text[:4000]},
+    )
+    return {"status": "sent"}
+
+
+async def download_attachment(source, credentials, attachment):
+    from urllib.parse import urlparse
+
+    from app.documents import MAX_BYTES
+
+    headers = {}
+    if source["platform"] == "telegram":
+        info = await request_json(
+            "POST",
+            f"https://api.telegram.org/bot{credentials['bot_token']}/getFile",
+            json={"file_id": attachment["file_id"]},
+        )
+        path = info["result"]["file_path"]
+        if ".." in path or not re.fullmatch(r"[a-zA-Z0-9_./-]+", path):
+            raise HTTPException(422, "Invalid Telegram file path")
+        if info["result"].get("file_size", 0) > MAX_BYTES:
+            raise HTTPException(413, "File exceeds size limit")
+        url = f"https://api.telegram.org/file/bot{credentials['bot_token']}/" + path
+    elif source["platform"] == "whatsapp":
+        version = os.getenv("META_GRAPH_VERSION", "")
+        if not re.fullmatch(r"v\d+\.\d+", version):
+            raise HTTPException(503, "Set META_GRAPH_VERSION")
+        headers = {"Authorization": "Bearer " + credentials["access_token"]}
+        info = await request_json(
+            "GET",
+            f"https://graph.facebook.com/{version}/" + quote(attachment["file_id"], safe=""),
+            headers=headers,
+        )
+        url = info["url"]
+        parsed = urlparse(url)
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname not in ("lookaside.fbsbx.com", "lookaside.facebook.com")
+            or parsed.port not in (None, 443)
+            or parsed.username
+        ):
+            raise HTTPException(422, "Unexpected media host")
+    else:
+        raise HTTPException(
+            422, "Upload Teams files through the document API; Graph file consent is separate"
+        )
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            async with client.stream("GET", url, headers=headers) as response:
+                if response.status_code != 200:
+                    raise HTTPException(502, "Media download failed")
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    data.extend(chunk)
+                    if len(data) > MAX_BYTES:
+                        raise HTTPException(413, "File exceeds size limit")
+        return bytes(data)
+    except httpx.HTTPError:
+        raise HTTPException(502, "Media download unavailable") from None

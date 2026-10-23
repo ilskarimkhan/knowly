@@ -1,0 +1,225 @@
+"""Durable jobs: run `python -m app.worker` separately from the API."""
+
+import argparse
+import asyncio
+import json
+import time
+from uuid import uuid4
+
+from fastapi import HTTPException
+
+from app.db import db
+
+
+def claim():
+    now = time.time()
+    with db(write=True) as c:
+        c.execute(
+            "UPDATE jobs SET status='failed',error='LeaseExpired' WHERE status='running' AND lease_until<? AND attempts>=5",
+            (now,),
+        )
+        c.execute(
+            "UPDATE jobs SET status='delivery_unknown',error='LeaseExpired' WHERE kind='reply' AND status='running' AND lease_until<?",
+            (now,),
+        )
+        suffix = " FOR UPDATE SKIP LOCKED" if c.postgres else ""
+        row = c.execute(
+            "SELECT * FROM jobs WHERE attempts<5 AND ((status='pending' AND available_at<=?) OR (status='running' AND lease_until<?)) ORDER BY available_at LIMIT 1"
+            + suffix,
+            (now, now),
+        ).fetchone()
+        if not row:
+            return None
+        token = str(uuid4())
+        c.execute(
+            "UPDATE jobs SET status='running',attempts=attempts+1,lease_until=?,lease_token=? WHERE id=?",
+            (now + 180, token, row["id"]),
+        )
+        result = dict(row)
+        result["lease_token"] = token
+        result["attempts"] += 1
+        return result
+
+
+async def dispatch(job):
+    from app.agent import apply_proposal, chat
+    from app.connectors import fetch_teams_message, send_reply, source_credentials
+    from app.models import Chat
+    from app.service import enqueue, extract_message, source_owned, study_pack
+
+    payload = json.loads(job["payload"])
+    user = job["user_id"]
+    if job["kind"] == "replan":
+        from datetime import date
+
+        from app.db import revision
+        from app.service import preview
+
+        with db(write=True) as c:
+            current = revision(c, user)
+            old = c.execute(
+                "SELECT * FROM plans WHERE id=? AND user_id=?", (payload["plan_id"], user)
+            ).fetchone()
+            if not old or old["base_revision"] == current:
+                return {"status": "unchanged"}
+            result = preview(c, user, date.fromisoformat(old["plan_date"]))
+            result.update(persisted=True, version=old["version"] + 1, id=old["id"])
+            c.execute(
+                "UPDATE plans SET content=?,version=?,base_revision=? WHERE id=? AND user_id=?",
+                (json.dumps(result), old["version"] + 1, current, old["id"], user),
+            )
+        return {"status": "rebuilt", "version": result["version"]}
+    if job["kind"] == "renew":
+        from datetime import datetime
+
+        from app.connectors import renew_teams
+
+        result = await renew_teams(
+            source_credentials(user, payload["source_id"]), payload["subscription_id"]
+        )
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE subscriptions SET expires_at=? WHERE id=? AND user_id=?",
+                (
+                    datetime.fromisoformat(
+                        result["expirationDateTime"].replace("Z", "+00:00")
+                    ).timestamp(),
+                    payload["subscription_id"],
+                    user,
+                ),
+            )
+        return {"status": "renewed"}
+    if job["kind"] == "embed":
+        from app.knowledge import index
+
+        return await index(user, payload["document_id"])
+    if job["kind"] == "embed_chunk":
+        from app.knowledge import index_chunk
+
+        return await index_chunk(user, payload["chunk_id"])
+    if job["kind"] == "attachment":
+        from app.service import process_attachment
+
+        return await process_attachment(user, payload)
+    if job["kind"] == "extract":
+        return await extract_message(user, payload["message_id"])
+    if job["kind"] == "study":
+        return await study_pack(user, payload["task_id"], payload["provider"])
+    if job["kind"] == "teams_fetch":
+        return await fetch_teams_message(user, payload)
+    if job["kind"] == "chat":
+        with db() as c:
+            m = c.execute(
+                "SELECT m.*,d.channel_id FROM messages m JOIN message_details d ON d.message_id=m.id WHERE m.user_id=? AND m.id=?",
+                (user, payload["message_id"]),
+            ).fetchone()
+            if not m:
+                return {"status": "discarded"}
+            source = source_owned(c, user, m["source_id"])
+            opts = c.execute(
+                "SELECT * FROM source_options WHERE source_id=? AND user_id=?", (source["id"], user)
+            ).fetchone()
+            if (
+                not opts
+                or not opts["enabled"]
+                or m["channel_id"] not in json.loads(opts["agent_channels"])
+                or m["channel_id"] not in json.loads(source["channels"])
+            ):
+                return {"status": "discarded"}
+        # Explicit confirmation command, processed only in a bound private agent chat.
+        if m["text"].startswith("/apply "):
+            r = apply_proposal(user, m["text"][7:].strip())
+            reply = "Изменения применены."
+        else:
+            r = await chat(user, Chat(text=m["text"], request_id="message:" + m["id"]))
+            reply = r["reply"]
+            if r["proposal_id"]:
+                reply += "\n\nПодтвердить: /apply " + r["proposal_id"]
+        with db(write=True) as c:
+            enqueue(
+                c,
+                user,
+                "reply",
+                {"source_id": source["id"], "channel_id": m["channel_id"], "text": reply},
+                "reply:" + m["id"],
+            )
+        return {"status": "reply_queued"}
+    if job["kind"] == "reply":
+        with db() as c:
+            source = source_owned(c, user, payload["source_id"])
+            opts = c.execute(
+                "SELECT * FROM source_options WHERE source_id=? AND user_id=?", (source["id"], user)
+            ).fetchone()
+            if (
+                not opts
+                or not opts["enabled"]
+                or payload["channel_id"] not in json.loads(opts["agent_channels"])
+                or payload["channel_id"] not in json.loads(source["channels"])
+            ):
+                return {"status": "discarded"}
+        return await send_reply(
+            source, source_credentials(user, source["id"]), payload["channel_id"], payload["text"]
+        )
+    raise HTTPException(422, "Unknown job kind")
+
+
+async def run_once():
+    job = claim()
+    if not job:
+        return False
+    try:
+        result = await dispatch(job)
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE jobs SET status='completed',result=?,lease_until=NULL WHERE id=? AND lease_token=?",
+                (json.dumps(result), job["id"], job["lease_token"]),
+            )
+    except Exception as error:
+        permanent = isinstance(error, HTTPException) and error.status_code in (
+            400,
+            401,
+            403,
+            404,
+            409,
+            413,
+            415,
+            422,
+        )
+        terminal = permanent or job["attempts"] >= 5
+        # Avoid duplicate outbound messages after an ambiguous network failure.
+        status = (
+            "delivery_unknown" if job["kind"] == "reply" else ("failed" if terminal else "pending")
+        )
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE jobs SET status=?,error=?,available_at=?,lease_until=NULL WHERE id=? AND lease_token=?",
+                (
+                    status,
+                    type(error).__name__,
+                    time.time() + min(300, 2 ** job["attempts"] * 5),
+                    job["id"],
+                    job["lease_token"],
+                ),
+            )
+    return True
+
+
+async def loop(once=False):
+    from app.watch import tick
+
+    last_tick = 0
+    while True:
+        if time.time() - last_tick > 30:
+            tick()
+            last_tick = time.time()
+        did_work = await run_once()
+        if once:
+            return
+        if not did_work:
+            await asyncio.sleep(1)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--once", action="store_true")
+    asyncio.run(loop(parser.parse_args().once))

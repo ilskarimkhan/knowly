@@ -1,0 +1,133 @@
+import json
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from fastapi import HTTPException
+
+from app.models import Schedule
+
+
+def wall(day, value, zone):
+    naive = datetime.combine(day, value)
+    aware = naive.replace(tzinfo=zone)
+    # Reject DST gaps and repeated hours rather than quietly choosing a fold.
+    if (
+        aware.astimezone(timezone.utc).astimezone(zone).replace(tzinfo=None) != naive
+        or aware.utcoffset() != aware.replace(fold=1).utcoffset()
+    ):
+        raise HTTPException(
+            422, "Ambiguous or nonexistent local timetable time; use a different interval"
+        )
+    return aware.astimezone(timezone.utc)
+
+
+def subtract(windows, busy):
+    for left, right in busy:
+        result = []
+        for start, end in windows:
+            if right <= start or left >= end:
+                result.append((start, end))
+                continue
+            if start < left:
+                result.append((start, left))
+            if right < end:
+                result.append((right, end))
+        windows = result
+    return windows
+
+
+def load_schedule(c, user):
+    row = c.execute("SELECT * FROM schedules WHERE user_id=?", (user,)).fetchone()
+    if not row:
+        raise HTTPException(409, "Configure timetable first")
+    details = c.execute("SELECT * FROM schedule_details WHERE user_id=?", (user,)).fetchone()
+    return Schedule(
+        timezone=row["timezone"],
+        available_windows=json.loads(row["slots"]),
+        blocked_windows=json.loads(details["blocked"]) if details else [],
+        exceptions=json.loads(details["exceptions"]) if details else [],
+    )
+
+
+def tasks_for(c, user):
+    rows = c.execute(
+        "SELECT t.*,d.status,d.subject,d.exam_weight,d.not_before FROM tasks t LEFT JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=?",
+        (user,),
+    ).fetchall()
+    return [dict(r) for r in rows if r["status"] not in ("completed", "cancelled", "needs_review")]
+
+
+def make_plan(schedule, tasks, day, now=None, max_steps=4, exclude=None):
+    now = now or datetime.now(timezone.utc)
+    zone = ZoneInfo(schedule.timezone)
+    windows = [
+        (max(wall(day, s.start, zone), now), wall(day, s.end, zone))
+        for s in schedule.available_windows
+        if s.weekday == day.weekday()
+    ]
+    windows = [w for w in windows if w[0] < w[1]]
+    busy = [
+        (wall(day, s.start, zone), wall(day, s.end, zone))
+        for s in schedule.blocked_windows
+        if s.weekday == day.weekday()
+    ]
+    busy += [
+        (wall(day, s.start, zone), wall(day, s.end, zone))
+        for s in schedule.exceptions
+        if s.date == day
+    ]
+    windows = sorted(subtract(windows, busy))
+    steps, unscheduled = [], []
+
+    def priority(t):
+        hours = max((datetime.fromisoformat(t["deadline"]) - now).total_seconds() / 3600, 0.25)
+        return (-min(4, 24 / hours) - 2 * (t.get("exam_weight") or 0), t["deadline"], t["id"])
+
+    for task in sorted(tasks, key=priority):
+        if task["id"] in (exclude or set()):
+            continue
+        duration = timedelta(minutes=task["minutes"])
+        deadline = datetime.fromisoformat(task["deadline"])
+        not_before = datetime.fromisoformat(task["not_before"]) if task.get("not_before") else now
+        placed = False
+        if len(steps) < max_steps:
+            for i, (left, right) in enumerate(windows):
+                start = max(left, not_before)
+                end = start + duration
+                if end <= min(right, deadline):
+                    steps.append(
+                        {
+                            "task_id": task["id"],
+                            "title": task["title"],
+                            "subject": task.get("subject") or "General",
+                            "start": start.isoformat(),
+                            "end": end.isoformat(),
+                            "step_order": len(steps) + 1,
+                            "status": "scheduled",
+                        }
+                    )
+                    # Preserve any interval before a task's not_before.
+                    windows[i : i + 1] = ([(left, start)] if left < start else []) + (
+                        [(end, right)] if end < right else []
+                    )
+                    placed = True
+                    break
+        if not placed:
+            unscheduled.append(
+                {
+                    "task_id": task["id"],
+                    "reason": "deadline_passed"
+                    if deadline <= now
+                    else "no_capacity_before_deadline_or_step_limit",
+                }
+            )
+    steps.sort(key=lambda s: s["start"])
+    for i, s in enumerate(steps):
+        s["step_order"] = i + 1
+    return {
+        "plan_date": day.isoformat(),
+        "timezone": schedule.timezone,
+        "steps": steps,
+        "unscheduled": unscheduled,
+        "persisted": False,
+    }

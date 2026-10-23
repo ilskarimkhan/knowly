@@ -1,0 +1,110 @@
+"""Transactional SQLite development store / Supabase PostgreSQL store.
+
+Postgres schema is installed explicitly with `python -m app.migrate`.
+Never use the service connection string in a browser.
+"""
+
+import os
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+
+BASE = """
+CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,platform TEXT NOT NULL,channels TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,source_id TEXT NOT NULL,event_id TEXT NOT NULL,text TEXT NOT NULL,UNIQUE(source_id,event_id));
+CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,message_id TEXT,title TEXT NOT NULL,minutes INTEGER NOT NULL,deadline TEXT NOT NULL,UNIQUE(user_id,message_id));
+CREATE TABLE IF NOT EXISTS schedules(user_id TEXT PRIMARY KEY,timezone TEXT NOT NULL,slots TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS user_state(user_id TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS task_details(task_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,status TEXT NOT NULL,subject TEXT NOT NULL,exam_weight DOUBLE PRECISION NOT NULL DEFAULT 0,confidence DOUBLE PRECISION NOT NULL DEFAULT 1,not_before TEXT);
+CREATE TABLE IF NOT EXISTS schedule_details(user_id TEXT PRIMARY KEY,blocked TEXT NOT NULL,exceptions TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS message_details(message_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,channel_id TEXT NOT NULL,external_id TEXT NOT NULL,occurred_at TEXT NOT NULL,mode TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,kind TEXT NOT NULL,payload TEXT NOT NULL,status TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,available_at DOUBLE PRECISION NOT NULL,lease_until DOUBLE PRECISION,lease_token TEXT,result TEXT,error TEXT,dedupe_key TEXT NOT NULL,UNIQUE(user_id,dedupe_key));
+CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,plan_date TEXT NOT NULL,version INTEGER NOT NULL,base_revision INTEGER NOT NULL,content TEXT NOT NULL,UNIQUE(user_id,plan_date));
+CREATE TABLE IF NOT EXISTS changes(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,revision INTEGER NOT NULL,kind TEXT NOT NULL,created_at TEXT NOT NULL,entity_id TEXT);
+CREATE TABLE IF NOT EXISTS documents(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,name TEXT NOT NULL,kind TEXT NOT NULL,preview TEXT NOT NULL,text TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS chunks(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,document_id TEXT NOT NULL,ordinal INTEGER NOT NULL,text TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS resources(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,task_id TEXT NOT NULL,content TEXT NOT NULL,UNIQUE(user_id,task_id));
+CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,resource_id TEXT NOT NULL,question_id TEXT NOT NULL,request_id TEXT NOT NULL,correct INTEGER NOT NULL,created_at TEXT NOT NULL,UNIQUE(user_id,request_id));
+CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,request_id TEXT NOT NULL,response TEXT NOT NULL,UNIQUE(user_id,request_id));
+CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,base_revision INTEGER NOT NULL,actions TEXT NOT NULL,status TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS source_secrets(source_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,ciphertext TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS source_options(source_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,agent_channels TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS link_codes(code_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,platform TEXT NOT NULL,expires DOUBLE PRECISION NOT NULL);
+CREATE TABLE IF NOT EXISTS usage_daily(user_id TEXT NOT NULL,usage_date TEXT NOT NULL,calls INTEGER NOT NULL,PRIMARY KEY(user_id,usage_date));
+CREATE TABLE IF NOT EXISTS bot_routes(source_id TEXT NOT NULL,user_id TEXT NOT NULL,channel_id TEXT NOT NULL,service_url TEXT NOT NULL,PRIMARY KEY(source_id,channel_id));
+CREATE TABLE IF NOT EXISTS subscriptions(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,source_id TEXT NOT NULL,expires_at DOUBLE PRECISION NOT NULL);
+CREATE INDEX IF NOT EXISTS jobs_ready ON jobs(status,available_at);
+CREATE INDEX IF NOT EXISTS tasks_owner ON tasks(user_id,deadline);
+CREATE INDEX IF NOT EXISTS changes_owner ON changes(user_id,revision);
+CREATE INDEX IF NOT EXISTS chunks_owner ON chunks(user_id,document_id);
+"""
+
+
+class Connection:
+    def __init__(self, raw, postgres=False):
+        self.raw, self.postgres = raw, postgres
+
+    def execute(self, sql, args=()):
+        return self.raw.execute(sql.replace("?", "%s") if self.postgres else sql, args)
+
+    def executescript(self, script):
+        if self.postgres:
+            self.raw.execute(script)
+        else:
+            self.raw.executescript(script)
+
+
+@contextmanager
+def db(write=False):
+    url = os.getenv("DATABASE_URL")
+    if url:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        raw = psycopg.connect(url, row_factory=dict_row, connect_timeout=10)
+        c = Connection(raw, True)
+    else:
+        path = os.getenv("KNOWLY_DB", "work/knowly.db")
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        raw = sqlite3.connect(path, timeout=10)
+        raw.row_factory = sqlite3.Row
+        raw.execute("PRAGMA foreign_keys=ON")
+        raw.executescript(BASE)
+        if write:
+            raw.execute("BEGIN IMMEDIATE")
+        c = Connection(raw)
+    try:
+        yield c
+        raw.commit()
+    except BaseException:
+        raw.rollback()
+        raise
+    finally:
+        raw.close()
+
+
+def revision(c, user):
+    c.execute(
+        "INSERT INTO user_state(user_id,revision) VALUES(?,0) ON CONFLICT(user_id) DO NOTHING",
+        (user,),
+    )
+    # Serialize writes per user in PostgreSQL. SQLite uses BEGIN IMMEDIATE.
+    row = c.execute(
+        "SELECT revision FROM user_state WHERE user_id=?" + (" FOR UPDATE" if c.postgres else ""),
+        (user,),
+    ).fetchone()
+    return row["revision"]
+
+
+def changed(c, user, kind, entity_id=None):
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    value = revision(c, user) + 1
+    c.execute("UPDATE user_state SET revision=? WHERE user_id=?", (value, user))
+    c.execute(
+        "INSERT INTO changes VALUES(?,?,?,?,?,?)",
+        (str(uuid4()), user, value, kind, datetime.now(timezone.utc).isoformat(), entity_id),
+    )
+    return value
