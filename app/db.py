@@ -9,6 +9,8 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
+from app.offline_schema import SCHEMA
+
 BASE = """
 CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL);
 CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,platform TEXT NOT NULL,channels TEXT NOT NULL);
@@ -57,8 +59,12 @@ class Connection:
 
 @contextmanager
 def db(write=False):
-    url = os.getenv("DATABASE_URL")
+    from app.runtime import deployment_mode, node_role
+
+    url = os.getenv("DATABASE_URL") if node_role() == "server" else None
     if url:
+        if deployment_mode() == "local" or os.getenv("KNOWLY_OFFLINE") == "1":
+            raise RuntimeError("Offline mode cannot use a remote database; use the device role")
         import psycopg
         from psycopg.rows import dict_row
 
@@ -67,12 +73,41 @@ def db(write=False):
     else:
         path = os.getenv("KNOWLY_DB", "work/knowly.db")
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        raw = sqlite3.connect(path, timeout=10)
-        raw.row_factory = sqlite3.Row
-        raw.execute("PRAGMA foreign_keys=ON")
-        raw.executescript(BASE)
-        if write:
-            raw.execute("BEGIN IMMEDIATE")
+        driver = sqlite3
+        cipher = os.getenv("KNOWLY_SQLITE_CIPHER", "sqlite")
+        if cipher not in ("sqlite", "sqlcipher"):
+            raise RuntimeError("Invalid KNOWLY_SQLITE_CIPHER")
+        if cipher == "sqlcipher":
+            try:
+                import sqlcipher3 as driver
+            except ImportError:
+                raise RuntimeError("Install a supported SQLCipher Python driver first") from None
+            if not os.getenv("KNOWLY_ENCRYPTION_KEY"):
+                raise RuntimeError("SQLCipher requires the profile encryption key")
+        raw = driver.connect(path, timeout=10)
+        try:
+            if cipher == "sqlcipher":
+                import hashlib
+
+                key = hashlib.sha256(
+                    ("knowly-sqlite-v1:" + os.environ["KNOWLY_ENCRYPTION_KEY"]).encode()
+                ).hexdigest()
+                raw.execute("PRAGMA key=\"x'" + key + "'\"")
+                if not raw.execute("PRAGMA cipher_version").fetchone():
+                    raw.close()
+                    raise RuntimeError("SQLCipher support is missing; refusing plaintext fallback")
+                raw.execute("PRAGMA cipher_memory_security=ON")
+            if path != ":memory:":
+                Path(path).chmod(0o600)
+            raw.row_factory = driver.Row
+            raw.execute("PRAGMA foreign_keys=ON")
+            raw.execute("PRAGMA journal_mode=WAL")
+            raw.executescript(BASE + SCHEMA)
+            if write:
+                raw.execute("BEGIN IMMEDIATE")
+        except BaseException:
+            raw.close()
+            raise
         c = Connection(raw)
     try:
         yield c
@@ -107,4 +142,7 @@ def changed(c, user, kind, entity_id=None):
         "INSERT INTO changes VALUES(?,?,?,?,?,?)",
         (str(uuid4()), user, value, kind, datetime.now(timezone.utc).isoformat(), entity_id),
     )
+    from app.sync import capture
+
+    capture(c, user, kind, entity_id, value)
     return value

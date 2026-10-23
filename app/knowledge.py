@@ -1,4 +1,4 @@
-"""Gemini embeddings + pgvector, with a portable lexical development fallback."""
+"""Local embeddings/cosine search, pgvector on the server, and offline lexical search."""
 
 import json
 import math
@@ -10,18 +10,54 @@ import httpx
 from fastapi import HTTPException
 
 from app.db import db
+from app.runtime import choose_provider, mode, require_cloud_grant
+
+
+def embedding_profile(user=None):
+    provider = os.getenv("KNOWLY_EMBED_PROVIDER", "auto")
+    if provider == "auto":
+        if mode(user) == "cloud" and os.getenv("GEMINI_EMBED_MODEL"):
+            provider = "gemini"
+        elif os.getenv("OLLAMA_EMBED_MODEL"):
+            provider = "ollama"
+        elif os.getenv("LLAMACPP_EMBED_MODEL"):
+            provider = "llamacpp"
+        else:
+            return None
+    model = os.getenv(
+        {
+            "gemini": "GEMINI_EMBED_MODEL",
+            "ollama": "OLLAMA_EMBED_MODEL",
+            "llamacpp": "LLAMACPP_EMBED_MODEL",
+        }.get(provider, ""),
+        "",
+    )
+    return (provider, model if provider == "gemini" else provider + ":" + model) if model else None
+
+
+def embedding_configured():
+    return embedding_profile() is not None
 
 
 async def embed(user, text):
     from app.ai import reserve_call
 
+    profile = embedding_profile(user)
+    if not profile:
+        raise HTTPException(503, "No embedding model configured")
+    provider, model = profile
+    choose_provider(user, provider, "embedding")
+    if provider != "gemini":
+        from app.local_ai import embed as local_embed
+
+        return await local_embed(provider, text)
     key = os.getenv("GEMINI_API_KEY")
-    model = os.getenv("GEMINI_EMBED_MODEL")
-    if not key or not model:
-        raise HTTPException(503, "Gemini embedding model/key not configured")
+    if not key:
+        raise HTTPException(503, "Gemini embedding key not configured")
     reserve_call(user)
     try:
         async with httpx.AsyncClient(timeout=30) as client:
+            require_cloud_grant(user, provider, "embedding")
             response = await client.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{quote(model, safe='')}:embedContent",
                 headers={"x-goog-api-key": key},
@@ -31,9 +67,9 @@ async def embed(user, text):
             raise HTTPException(502, "Embedding provider failed")
         values = response.json()["embedding"]["values"]
         if (
-            not values
-            or len(values) > 4096
-            or any(not isinstance(v, (float, int)) or not math.isfinite(v) for v in values)
+            not isinstance(values, list)
+            or not 1 <= len(values) <= 4096
+            or any(type(v) not in (int, float) or not math.isfinite(v) for v in values)
         ):
             raise ValueError("Invalid vector")
         return values
@@ -42,10 +78,11 @@ async def embed(user, text):
 
 
 async def index(user, document_id):
-    if not os.getenv("DATABASE_URL"):
-        raise HTTPException(409, "Vector indexing requires PostgreSQL")
     from app.service import enqueue
 
+    profile = embedding_profile(user)
+    if not profile:
+        raise HTTPException(503, "No embedding model configured")
     with db(write=True) as c:
         chunks = c.execute(
             "SELECT id FROM chunks WHERE user_id=? AND document_id=?", (user, document_id)
@@ -56,49 +93,133 @@ async def index(user, document_id):
                 user,
                 "embed_chunk",
                 {"chunk_id": chunk["id"]},
-                "embed-chunk:" + chunk["id"] + ":" + os.getenv("GEMINI_EMBED_MODEL", ""),
+                "embed-chunk:" + chunk["id"] + ":" + profile[1],
             )
     return {"chunks_queued": len(chunks)}
 
 
+def eligible_documents(c, user):
+    rows = c.execute(
+        "SELECT d.id,p.ai_allowed,p.source_id,p.channel_id FROM documents d LEFT JOIN document_policy p ON p.document_id=d.id AND p.user_id=d.user_id WHERE d.user_id=?",
+        (user,),
+    ).fetchall()
+    result = set()
+    for row in rows:
+        if row["ai_allowed"] == 0:
+            continue
+        if row["source_id"]:
+            source = c.execute(
+                "SELECT s.channels,o.enabled FROM sources s JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id WHERE s.id=? AND s.user_id=?",
+                (row["source_id"], user),
+            ).fetchone()
+            if (
+                not source
+                or not source["enabled"]
+                or row["channel_id"] not in json.loads(source["channels"])
+            ):
+                continue
+        result.add(row["id"])
+    return result
+
+
 async def index_chunk(user, chunk_id):
-    model = os.getenv("GEMINI_EMBED_MODEL")
+    profile = embedding_profile(user)
+    if not profile:
+        raise HTTPException(503, "No embedding model configured")
+    model = profile[1]
     with db() as c:
         chunk = c.execute(
-            "SELECT id,text FROM chunks WHERE user_id=? AND id=?", (user, chunk_id)
+            "SELECT * FROM chunks WHERE user_id=? AND id=?", (user, chunk_id)
         ).fetchone()
         if not chunk:
             raise HTTPException(404, "Chunk not found")
+        if chunk["document_id"] not in eligible_documents(c, user):
+            return {"status": "discarded"}
         if c.execute(
-            "SELECT 1 FROM knowledge_vectors WHERE user_id=? AND chunk_id=? AND model=?",
+            "SELECT 1 FROM local_vectors WHERE user_id=? AND chunk_id=? AND model=?",
             (user, chunk_id, model),
         ).fetchone():
             return {"status": "already_indexed"}
     values = await embed(user, chunk["text"])
     with db(write=True) as c:
+        if chunk["document_id"] not in eligible_documents(c, user):
+            return {"status": "discarded"}
         c.execute(
-            "INSERT INTO knowledge_vectors(id,user_id,chunk_id,model,embedding) VALUES(?,?,?,?,?::vector) ON CONFLICT(user_id,chunk_id,model) DO NOTHING",
-            (str(uuid4()), user, chunk_id, model, json.dumps(values)),
+            "INSERT INTO local_vectors VALUES(?,?,?,?) ON CONFLICT(user_id,chunk_id,model) DO NOTHING",
+            (user, chunk_id, model, json.dumps(values)),
         )
+        if c.postgres:
+            c.execute(
+                "INSERT INTO knowledge_vectors VALUES(?,?,?,?,?::vector) ON CONFLICT(user_id,chunk_id,model) DO NOTHING",
+                (str(uuid4()), user, chunk_id, model, json.dumps(values)),
+            )
     return {"chunk_id": chunk_id}
 
 
+def cosine(a, b):
+    if len(a) != len(b):
+        return -1
+    length = math.sqrt(sum(x * x for x in a) * sum(x * x for x in b))
+    return sum(x * y for x, y in zip(a, b, strict=True)) / length if length else -1
+
+
 async def retrieve(user, query, limit=10):
-    if os.getenv("DATABASE_URL") and os.getenv("GEMINI_EMBED_MODEL"):
-        values = await embed(user, query)
+    profile = embedding_profile(user)
+    if profile:
+        # A local mode must not query a cloud embedding service even if its env is present.
+        if profile[0] == "gemini" and mode(user) == "local":
+            profile = None
+    semantic_error = None
+    if profile:
+        try:
+            values = await embed(user, query)
+        except HTTPException as error:
+            if error.status_code not in (403, 429, 502, 503, 504):
+                raise
+            semantic_error = error.status_code
+            profile = None
+    if profile:
         with db() as c:
+            allowed = eligible_documents(c, user)
+            if c.postgres:
+                rows = c.execute(
+                    "SELECT c.id,c.document_id,c.ordinal,c.text FROM knowledge_vectors v JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id WHERE v.user_id=? AND v.model=? AND vector_dims(v.embedding)=? ORDER BY v.embedding <=> ?::vector LIMIT 2000",
+                    (user, profile[1], len(values), json.dumps(values)),
+                ).fetchall()
+                return {
+                    "items": [dict(r) for r in rows if r["document_id"] in allowed][:limit],
+                    "method": "pgvector",
+                }
             rows = c.execute(
-                "SELECT c.id,c.document_id,c.ordinal,c.text FROM knowledge_vectors v JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id WHERE v.user_id=? AND v.model=? AND vector_dims(v.embedding)=? ORDER BY v.embedding <=> ?::vector LIMIT ?",
-                (user, os.getenv("GEMINI_EMBED_MODEL"), len(values), json.dumps(values), limit),
+                "SELECT c.id,c.document_id,c.ordinal,c.text,v.embedding FROM local_vectors v JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id WHERE v.user_id=? AND v.model=? LIMIT 2000",
+                (user, profile[1]),
             ).fetchall()
-        return {"items": [dict(r) for r in rows], "method": "pgvector"}
+        scores = [
+            (
+                cosine(values, json.loads(r["embedding"])),
+                {k: r[k] for k in ("id", "document_id", "ordinal", "text")},
+            )
+            for r in rows
+            if r["document_id"] in allowed
+        ]
+        if scores:
+            return {
+                "items": [r for _, r in sorted(scores, key=lambda x: -x[0])[:limit]],
+                "method": "local_cosine",
+            }
     terms = query.casefold().split()
     with db() as c:
+        allowed = eligible_documents(c, user)
         rows = c.execute(
             "SELECT id,document_id,ordinal,text FROM chunks WHERE user_id=? LIMIT 2000", (user,)
         ).fetchall()
-    scores = [(sum(t in r["text"].casefold() for t in terms), dict(r)) for r in rows]
+    scores = [
+        (sum(t in r["text"].casefold() for t in terms), dict(r))
+        for r in rows
+        if r["document_id"] in allowed
+    ]
     return {
         "items": [r for score, r in sorted(scores, key=lambda x: -x[0])[:limit] if score],
         "method": "lexical",
+        "semantic_unavailable": semantic_error is not None,
     }

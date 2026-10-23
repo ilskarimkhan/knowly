@@ -1,9 +1,14 @@
+import argparse
 import json
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-resolved = json.loads(Path("work/security/dependencies.json").read_text())["install"]
+parser = argparse.ArgumentParser()
+parser.add_argument("--input", type=Path, default=Path("work/security/dependencies.json"))
+parser.add_argument("--output", type=Path, default=Path("work/security/dependency-review.json"))
+args = parser.parse_args()
+resolved = json.loads(args.input.read_text())["install"]
 items = []
 for package in resolved:
     meta = package["metadata"]
@@ -40,12 +45,11 @@ for package in resolved:
 report = {
     "audited_at_utc": datetime.now(timezone.utc).isoformat(),
     "method": "pip dry-run resolution plus version-specific PyPI JSON vulnerability records; not a complete SCA guarantee",
-    "environment": "CPython 3.12 Linux x86_64; optional CLI extras resolved",
+    "environment": "Resolution environment recorded by the supplied pip report; optional extras depend on input",
     "packages": items,
 }
-Path("docs/reviews/dependencies-2026-10-23.json").write_text(
-    json.dumps(report, ensure_ascii=False, indent=2) + "\n"
-)
+args.output.parent.mkdir(parents=True, exist_ok=True)
+args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
 print(
     "Packages:",
     len(items),

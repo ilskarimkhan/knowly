@@ -1,0 +1,127 @@
+import os
+import shutil
+import time
+from typing import Literal
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from pydantic import Field
+
+from app.db import changed, db
+from app.models import Model
+from app.runtime import PURPOSES, deployment_mode, hardware, mode, node_role, preferences
+from app.security import owner
+
+router = APIRouter(prefix="/api/runtime", tags=["local runtime"])
+
+
+class Preferences(Model):
+    mode: Literal["local", "hybrid", "cloud"]
+    age_group: Literal["unknown", "minor", "adult"] = "unknown"
+    country: str = Field(default="unknown", pattern=r"^(unknown|[A-Z]{2})$")
+
+
+@router.get("")
+async def runtime(user=Depends(owner)):
+    from app.local_ai import status
+
+    return {
+        "deployment_mode": deployment_mode(),
+        "effective_mode": mode(user),
+        "node_role": node_role(),
+        "preferences": preferences(user),
+        "hardware": hardware(),
+        "local_models": {p: await status(p) for p in ("ollama", "llamacpp")},
+        "local_tools": {
+            "ocr": bool(shutil.which("tesseract")),
+            "pdf_rasterizer": bool(shutil.which("pdftoppm")),
+            "speech": bool(
+                os.getenv("WHISPER_MODEL_PATH")
+                and shutil.which(os.getenv("WHISPER_CPP_BIN", "whisper-cli"))
+            ),
+            "tts": bool(shutil.which("espeak-ng")),
+        },
+        "parser_isolation": os.getenv("KNOWLY_PARSER_SANDBOX", "limits"),
+        "cloud_fallback": "never_automatic",
+        "database_encrypted": os.getenv("KNOWLY_SQLITE_CIPHER", "sqlite") == "sqlcipher"
+        and node_role() == "device",
+    }
+
+
+@router.put("/preferences")
+async def set_preferences(body: Preferences, user=Depends(owner)):
+    if deployment_mode() == "local" and body.mode != "local":
+        raise HTTPException(409, "Restart the deployment in hybrid/cloud mode first")
+    with db(write=True) as c:
+        c.execute(
+            "INSERT INTO runtime_preferences VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET mode=excluded.mode,age_group=excluded.age_group,country=excluded.country",
+            (user, body.mode, body.age_group, body.country),
+        )
+        # A policy change requires fresh permission; queued jobs cannot reuse old grants.
+        c.execute("DELETE FROM cloud_grants WHERE user_id=?", (user,))
+        changed(c, user, "privacy.preferences")
+    return preferences(user)
+
+
+class Consent(Model):
+    provider: Literal["groq", "gemini"]
+    purposes: list[Literal["chat", "extraction", "timetable", "study", "embedding"]] = Field(
+        min_length=1, max_length=len(PURPOSES)
+    )
+    expires_in_seconds: int = Field(default=3600, ge=60, le=86400)
+    acknowledged_external_processing: Literal[True]
+
+
+@router.post("/cloud-consent")
+async def consent(body: Consent, user=Depends(owner)):
+    from app.runtime import check_provider_policy, require_network
+
+    require_network(user)
+    check_provider_policy(user, body.provider)
+    expires = time.time() + body.expires_in_seconds
+    with db(write=True) as c:
+        for purpose in set(body.purposes):
+            c.execute(
+                "INSERT INTO cloud_grants VALUES(?,?,?,?) ON CONFLICT(user_id,provider,purpose) DO UPDATE SET expires_at=excluded.expires_at",
+                (user, body.provider, purpose, expires),
+            )
+        changed(c, user, "privacy.cloud-granted")
+    return {"expires_at": expires, "provider": body.provider, "purposes": body.purposes}
+
+
+@router.delete("/cloud-consent")
+async def revoke(user=Depends(owner)):
+    with db(write=True) as c:
+        c.execute("DELETE FROM cloud_grants WHERE user_id=?", (user,))
+        changed(c, user, "privacy.cloud-revoked")
+    return {"status": "revoked"}
+
+
+@router.post("/ocr")
+async def ocr(file: UploadFile = File(...), user=Depends(owner)):
+    from app.documents import MAX_BYTES
+    from app.local_media import recognize
+
+    return await recognize(file.filename or "image.png", await file.read(MAX_BYTES + 1))
+
+
+@router.post("/transcribe")
+async def transcribe(file: UploadFile = File(...), user=Depends(owner)):
+    from app.documents import MAX_BYTES
+    from app.local_media import transcribe as speech
+
+    return await speech(await file.read(MAX_BYTES + 1))
+
+
+class Speech(Model):
+    text: str = Field(min_length=1, max_length=4000)
+
+
+@router.post("/speak")
+async def speak(body: Speech, user=Depends(owner)):
+    from fastapi.responses import Response
+
+    from app.local_media import speak as tts
+
+    return Response(
+        await tts(body.text), media_type="audio/wav", headers={"Cache-Control": "no-store"}
+    )

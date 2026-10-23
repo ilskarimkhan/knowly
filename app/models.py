@@ -146,10 +146,13 @@ class AgentReply(Model):
     actions: list[Action] = Field(default_factory=list, max_length=8)
 
 
+Provider = Literal["auto", "ollama", "llamacpp", "groq", "gemini"]
+
+
 class Chat(Model):
     text: str = Field(min_length=1, max_length=8000)
     request_id: str = Field(min_length=1, max_length=200)
-    provider: Literal["groq", "gemini"] = "groq"
+    provider: Provider = "auto"
 
 
 class Slide(Model):

@@ -1,6 +1,6 @@
 # Контракт для отдельного фронтенда
 
-Бэкенд не содержит пользовательский интерфейс. Базовый URL задаётся окружением фронтенда. Все `/api/*` требуют Bearer; `/hooks/*` используют аутентификацию провайдера. Форматы запросов находятся в `openapi.json`. Ответы перечислены ниже; пока не все response schemas типизированы в OpenAPI.
+Основной frontend разрабатывается отдельно; здесь есть только техническая desktop-оболочка и автономный viewer документов. Базовый URL задаётся окружением фронтенда. Все `/api/*` требуют Bearer; `/hooks/*` используют аутентификацию провайдера. Форматы запросов находятся в `openapi.json`. Ответы перечислены ниже; пока не все response schemas типизированы в OpenAPI.
 
 ## План и обновления
 
@@ -49,3 +49,14 @@
 ## Ошибки и конфигурация
 
 401 — обновить сессию/войти; 404 — ресурс не найден или принадлежит другому пользователю; 409 — конфликт версии/состояния; 413 — размер; 415 — формат; 422 — ошибки данных/OCR/низкая уверенность; 429 — квота; 502/503/504 — провайдер или его настройка. Без настроенных ключей показывайте понятное состояние подключения, а не «генерация идёт» бесконечно. Не логируйте Bearer и содержимое credentials запросов.
+
+
+## Локальный runtime v0.3
+
+Полный контракт режимов, consent и sync: [LOCAL.md](LOCAL.md). Все AI request providers теперь `auto|ollama|llamacpp|groq|gemini`, default `auto`. В local/hybrid это локальная модель; при ошибке облако не вызывается. `/api/runtime` даёт effective mode, OS/CPU/RAM и состояние inference runtimes; не показывайте hints как доказательство GPU acceleration.
+
+Для desktop используйте `window.pywebview.api.bootstrap()`/пример `app/desktop_assets/bridge.js`. Изменения UI остаются в отдельной среде. `/api/documents/{id}/viewer` — автономный HTML: authenticated fetch → Blob URL; для скачивания используйте тот же подход. `/api/documents` перечисляет локально доступные документы. `PUT /api/documents/{id}/permissions` управляет дальнейшим retrieval; не обещайте удаление уже созданных материалов. DELETE document/task создаёт sync tombstone. Удаление оригинала выполняется job.
+
+В sync UI обязательно покажите целевой cloud account и состав данных, затем получите явное включение. Конфликты не разрешаются молча; `keep=remote` для документа завершает загрузку оригинала при следующем run. Отдельные локальные профили нужны для разных аккаунтов. `/api/sync/status` сообщает pending, conflicts и deferred inbox; обновление Supabase access token выполняет frontend. Секреты сервисов в desktop не передаются.
+
+`POST /api/jobs/{id}/retry` разрешён для failed replay-safe jobs после восстановления модели/разрешения; `delivery_unknown` нельзя повторять через этот endpoint. STT/TTS — отдельные вызовы, не realtime voice. Обрабатывайте 403 с кодами OFFLINE_MODE, CLOUD_PROFILE_REQUIRED, PROVIDER_DISABLED, PROVIDER_POLICY и CLOUD_CONSENT_REQUIRED как состояние настроек, без бесконечного retry.

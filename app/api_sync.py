@@ -1,0 +1,156 @@
+import json
+from typing import Literal
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import Field
+
+from app.db import changed, db, revision
+from app.models import Model
+from app.runtime import node_role, require_network
+from app.security import owner
+from app.sync import Operation, apply_data, dumps, receive, remember, run, seed
+
+router = APIRouter(prefix="/api/sync", tags=["sync"])
+
+
+def server(user):
+    if node_role() != "server":
+        raise HTTPException(409, "This endpoint belongs to the canonical server")
+    require_network(user)
+
+
+@router.get("/identity")
+async def identity(user=Depends(owner)):
+    server(user)
+    return {"user_id": user, "protocol": 1}
+
+
+@router.post("/push")
+async def push(body: Operation, user=Depends(owner)):
+    server(user)
+    return await receive(user, body)
+
+
+@router.get("/pull")
+async def pull(after: int = Query(default=0, ge=0), user=Depends(owner)):
+    server(user)
+    with db(write=True) as c:
+        revision(c, user)
+        seed(c, user)
+        rows = c.execute(
+            "SELECT * FROM sync_entities WHERE user_id=? AND seq>? ORDER BY seq LIMIT 101",
+            (user, after),
+        ).fetchall()
+        items, size = [], 0
+        for row in rows[:100]:
+            item = {k: row[k] for k in ("entity_type", "entity_id", "version", "seq")}
+            item.update(payload=json.loads(row["payload"]), deleted=bool(row["deleted"]))
+            size += len(dumps(item).encode())
+            if size > 8 * 1024 * 1024:
+                break
+            items.append(item)
+    return {
+        "items": items,
+        "next_cursor": items[-1]["seq"] if items else after,
+        "has_more": len(rows) > len(items),
+    }
+
+
+class Settings(Model):
+    enabled: bool
+    remote_user_id: UUID
+
+
+@router.put("/settings")
+async def settings(body: Settings, user=Depends(owner)):
+    if node_role() != "device":
+        raise HTTPException(409, "Settings belong to a device")
+    with db(write=True) as c:
+        old = c.execute("SELECT * FROM sync_settings WHERE user_id=?", (user,)).fetchone()
+        if old and old["remote_user_id"] != str(body.remote_user_id):
+            raise HTTPException(409, "Use a separate local profile for a different cloud account")
+        c.execute(
+            "INSERT INTO sync_settings(user_id,enabled,remote_user_id) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET enabled=excluded.enabled",
+            (user, int(body.enabled), str(body.remote_user_id)),
+        )
+        if body.enabled:
+            seed(c, user)
+    return {"enabled": body.enabled, "remote_user_id": str(body.remote_user_id)}
+
+
+@router.get("/status")
+async def status(user=Depends(owner)):
+    with db() as c:
+        settings_row = c.execute("SELECT * FROM sync_settings WHERE user_id=?", (user,)).fetchone()
+        deferred = c.execute(
+            "SELECT count(*) AS n FROM sync_inbox WHERE user_id=?", (user,)
+        ).fetchone()["n"]
+        pending = c.execute(
+            "SELECT count(*) AS n FROM sync_outbox WHERE user_id=?", (user,)
+        ).fetchone()["n"]
+        conflicts = c.execute(
+            "SELECT entity_type,entity_id,remote FROM sync_conflicts WHERE user_id=?", (user,)
+        ).fetchall()
+    return {
+        "settings": dict(settings_row) if settings_row else None,
+        "pending": pending,
+        "deferred": deferred,
+        "conflicts": [{**dict(r), "remote": json.loads(r["remote"])} for r in conflicts],
+    }
+
+
+class Run(Model):
+    access_token: str = Field(min_length=1, max_length=10000)
+
+
+@router.post("/run")
+async def synchronize(body: Run, user=Depends(owner)):
+    return await run(user, body.access_token)
+
+
+class Resolution(Model):
+    entity_type: Literal["task", "timetable", "document", "resource"]
+    entity_id: str = Field(max_length=100)
+    keep: Literal["local", "remote"]
+
+
+@router.post("/resolve")
+async def resolve(body: Resolution, user=Depends(owner)):
+    with db(write=True) as c:
+        revision(c, user)
+        args = (user, body.entity_type, body.entity_id)
+        row = c.execute(
+            "SELECT * FROM sync_conflicts WHERE user_id=? AND entity_type=? AND entity_id=?", args
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Conflict not found")
+        remote = json.loads(row["remote"])
+        if body.keep == "remote" and body.entity_type == "document" and not remote["deleted"]:
+            # Download in a normal sync pass before making a remote document authoritative.
+            c.execute(
+                "DELETE FROM sync_outbox WHERE user_id=? AND entity_type=? AND entity_id=?", args
+            )
+            c.execute("UPDATE sync_settings SET cursor=0 WHERE user_id=?", (user,))
+            c.execute(
+                "DELETE FROM sync_entities WHERE user_id=? AND entity_type=? AND entity_id=?", args
+            )
+        elif body.keep == "remote":
+            apply_data(
+                c, user, body.entity_type, body.entity_id, remote["payload"], remote["deleted"]
+            )
+            remember(c, user, remote)
+            c.execute(
+                "DELETE FROM sync_outbox WHERE user_id=? AND entity_type=? AND entity_id=?", args
+            )
+        else:
+            remember(c, user, remote)
+            c.execute(
+                "UPDATE sync_outbox SET id=?,base_version=? WHERE user_id=? AND entity_type=? AND entity_id=?",
+                (str(uuid4()), remote["version"], *args),
+            )
+        c.execute(
+            "DELETE FROM sync_conflicts WHERE user_id=? AND entity_type=? AND entity_id=?", args
+        )
+        changed(c, user, "sync.resolved", body.entity_id)
+    return {"status": "resolved", "keep": body.keep}

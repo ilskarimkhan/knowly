@@ -4,9 +4,9 @@
 
 ## 1. Supabase
 
-1. Создайте проект, сохраните server-side PostgreSQL DSN из Connect (с `sslmode=require`), Project URL, publishable/anon key и service role key. Supabase service role key обходит RLS — разрешён только бэкенду.
+1. Когда будете подключать Supabase, задайте `KNOWLY_NODE_ROLE=server`, `KNOWLY_MODE=cloud` для сервера (API и worker). Desktop остаётся `device` и получает только адрес Knowly API и пользовательскую сессию. Создайте проект, сохраните server-side PostgreSQL DSN из Connect (с `sslmode=require`), Project URL, publishable/anon key и service role key. Supabase service role key обходит RLS — разрешён только бэкенду.
 2. Добавьте `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` в окружение API и worker. Для этого проекта используется прямой PostgreSQL-драйвер; PostgREST для бизнес-мутаций не применяется.
-3. Примените миграцию: `python -m dotenv run -- python -m app.migrate`. Она создаёт таблицы, pgvector, RLS, tenant FK и закрытый bucket `knowly-private`. Альтернатива — один раз выполнить SQL из `supabase/migrations` в SQL Editor. Runner ведёт таблицу миграций; способы не следует смешивать без синхронизации журнала.
+3. Примените обе миграции: `python -m dotenv run -- python -m app.migrate`. Она создаёт таблицы, pgvector, RLS, tenant FK и закрытый bucket `knowly-private`. Альтернатива — один раз выполнить SQL из `supabase/migrations` в SQL Editor. Runner ведёт таблицу миграций; способы не следует смешивать без синхронизации журнала.
 4. Выставьте `KNOWLY_AUTH_MODE=supabase`, `KNOWLY_STORAGE=supabase`. Фронтенд входит через Supabase Auth и передаёт access_token в Knowly API. API проверяет сессию через `/auth/v1/user`; refresh сессии остаётся на клиенте Supabase.
 5. Сгенерируйте Fernet key для `KNOWLY_ENCRYPTION_KEY`: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Сохраните ключ отдельно от БД. При его потере коннекторы придётся переподключить. Ротация с перешифрованием пока ручная.
 
@@ -17,7 +17,9 @@
 - `GROQ_API_KEY` + `GROQ_MODEL`: выберите доступную в вашем аккаунте модель с `json_schema` response format. Адаптер использует best-effort JSON Schema с обязательной локальной валидацией; неверный JSON не становится задачей или действием.
 - `GEMINI_API_KEY` + `GEMINI_MODEL`: модель с JSON Schema/vision для расписаний и Study Station.
 - `GEMINI_EMBED_MODEL`: опциональная модель embeddings. Размерность берётся из ответа, а не предполагается равной 1536. При смене модели нужны новые embedding jobs; разные модели не сравниваются.
-- `KNOWLY_EXTRACT_PROVIDER=groq|gemini`, `KNOWLY_AI_DAILY_CALLS=100`: суточный лимит попыток на пользователя в UTC. Это лимит вызовов, не точный денежный/токенный бюджет. Ошибочные попытки также расходуют квоту.
+- `KNOWLY_EXTRACT_PROVIDER=auto|ollama|llamacpp|groq|gemini`, `KNOWLY_AI_DAILY_CALLS=100`: суточный лимит попыток на пользователя в UTC. Это лимит вызовов, не точный денежный/токенный бюджет. Ошибочные попытки также расходуют квоту.
+
+В v0.3 облачный AI требует adult/country profile и expiring purpose-specific grant через `/api/runtime/cloud-consent`; для minor/unknown он заблокирован. Gemini дополнительно выключен по умолчанию (`KNOWLY_GEMINI_ENABLED=0`), его включение требует допустимого целевого сценария по условиям провайдера. Подробности и локальные альтернативы — [LOCAL.md](LOCAL.md). Это не заменяет правовую оценку.
 
 Модели не захардкожены: их IDs и поддержка схем меняются. Проверьте каталог и текущий доступ до выставления переменных. При отсутствующем ключе API возвращает 503. Автоматической передачи контекста другому AI-провайдеру нет.
 

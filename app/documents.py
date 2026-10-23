@@ -4,7 +4,6 @@ import io
 import json
 import os
 import subprocess
-import sys
 import zipfile
 from pathlib import Path
 from uuid import UUID
@@ -18,6 +17,9 @@ MIMES = {
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "pdf": "application/pdf",
     "txt": "text/plain",
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
 }
 MAX_BYTES = 10 * 1024 * 1024
 
@@ -27,7 +29,11 @@ def inspect_file(name, data):
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "Maximum file size is 10 MiB")
     if ext not in MIMES:
-        raise HTTPException(415, "Supported: PDF, DOCX, PPTX, XLSX, TXT")
+        raise HTTPException(415, "Supported: PDF, DOCX, PPTX, XLSX, TXT, PNG, JPEG")
+    if ext == "png" and not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise HTTPException(415, "Invalid PNG signature")
+    if ext in ("jpg", "jpeg") and not data.startswith(b"\xff\xd8\xff"):
+        raise HTTPException(415, "Invalid JPEG signature")
     if ext == "pdf" and not data.startswith(b"%PDF-"):
         raise HTTPException(415, "Invalid PDF signature")
     if ext in ("docx", "pptx", "xlsx"):
@@ -51,16 +57,23 @@ def inspect_file(name, data):
 
 
 def parse_isolated(name, data):
+    import tempfile
+
+    from app.local_process import clean_env, command
+
     ext = inspect_file(name, data)
     try:
-        result = subprocess.run(
-            [sys.executable, "-m", "app.parse_file", ext],
-            input=data,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=15,
-            check=True,
-        )
+        with tempfile.TemporaryDirectory(prefix="knowly-parser-") as directory:
+            result = subprocess.run(
+                command("parse_file.py", [ext], directory),
+                input=data,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                check=True,
+                cwd=directory,
+                env=clean_env(),
+            )
         if len(result.stdout) > 2 * 1024 * 1024:
             raise ValueError("Text too large")
         return json.loads(result.stdout)
@@ -174,6 +187,8 @@ def export_pack(pack, ext):
 
 
 def object_path(user, document, ext):
+    if ext not in MIMES:
+        raise HTTPException(422, "Invalid document extension")
     # No user-supplied filename in a storage path.
     return f"{UUID(user)}/{UUID(document)}/original.{ext}"
 
@@ -182,7 +197,7 @@ async def store_original(user, document, ext, data):
     path = object_path(user, document, ext)
     url = os.getenv("SUPABASE_URL", "").rstrip("/")
     key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
-    if os.getenv("KNOWLY_STORAGE", "local") == "supabase":
+    if storage_mode() == "supabase":
         if not url or not key:
             raise HTTPException(503, "Supabase Storage not configured")
         try:
@@ -202,13 +217,18 @@ async def store_original(user, document, ext, data):
             raise HTTPException(502, "Supabase Storage unavailable") from None
     else:
         target = Path(os.getenv("KNOWLY_FILE_ROOT", "work/files")) / path
-        target.parent.mkdir(parents=True, exist_ok=True)
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if os.getenv("KNOWLY_ENCRYPTION_KEY"):
+            from cryptography.fernet import Fernet
+
+            data = b"KNOWLY1:" + Fernet(os.environ["KNOWLY_ENCRYPTION_KEY"].encode()).encrypt(data)
         target.write_bytes(data)
+        target.chmod(0o600)
 
 
 async def original(user, document, ext):
     path = object_path(user, document, ext)
-    if os.getenv("KNOWLY_STORAGE", "local") == "supabase":
+    if storage_mode() == "supabase":
         url = os.getenv("SUPABASE_URL", "").rstrip("/")
         key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
         try:
@@ -225,44 +245,61 @@ async def original(user, document, ext):
     target = Path(os.getenv("KNOWLY_FILE_ROOT", "work/files")) / path
     if not target.exists():
         raise HTTPException(404, "Original not found")
-    return target.read_bytes()
+    data = target.read_bytes()
+    if data.startswith(b"KNOWLY1:"):
+        from cryptography.fernet import Fernet, InvalidToken
+
+        try:
+            return Fernet(os.environ["KNOWLY_ENCRYPTION_KEY"].encode()).decrypt(data[8:])
+        except (KeyError, ValueError, InvalidToken):
+            raise HTTPException(503, "Local original cannot be decrypted") from None
+    return data
+
+
+def storage_mode():
+    from app.runtime import node_role, require_network
+
+    if node_role() == "device":
+        return "local"
+    value = os.getenv("KNOWLY_STORAGE", "local")
+    if value not in ("local", "supabase"):
+        raise HTTPException(503, "Invalid KNOWLY_STORAGE")
+    if value == "supabase":
+        require_network()
+    return value
+
+
+async def delete_original(user, document, ext):
+    path = object_path(user, document, ext)
+    if storage_mode() == "supabase":
+        key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+        async with httpx.AsyncClient(timeout=30) as client:
+            response = await client.request(
+                "DELETE",
+                os.getenv("SUPABASE_URL", "").rstrip("/") + "/storage/v1/object/knowly-private",
+                json={"prefixes": [path]},
+                headers={"Authorization": "Bearer " + key, "apikey": key},
+            )
+        if response.status_code not in (200, 204, 404):
+            raise HTTPException(502, "Original deletion failed")
+    else:
+        (Path(os.getenv("KNOWLY_FILE_ROOT", "work/files")) / path).unlink(missing_ok=True)
 
 
 async def parse_async(name, data):
-    """Poll a resource-limited subprocess without blocking the API or using threads."""
-    import asyncio
-    import tempfile
-    import time
+    from app.local_process import run
 
     ext = inspect_file(name, data)
-    root = Path("work")
-    root.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=root) as directory:
-        input_path = Path(directory) / "input"
-        output_path = Path(directory) / "output"
-        input_path.write_bytes(data)
-        with input_path.open("rb") as stdin, output_path.open("wb") as stdout:
-            process = subprocess.Popen(
-                [sys.executable, "-m", "app.parse_file", ext],
-                stdin=stdin,
-                stdout=stdout,
-                stderr=subprocess.DEVNULL,
-            )
-            deadline = time.monotonic() + 15
-            try:
-                while process.poll() is None:
-                    if time.monotonic() > deadline:
-                        raise HTTPException(422, "Parser time limit exceeded")
-                    await asyncio.sleep(0.05)
-                if process.returncode != 0:
-                    raise HTTPException(422, "File could not be parsed within resource limits")
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                process.wait()
-        if output_path.stat().st_size > 2 * 1024 * 1024:
-            raise HTTPException(422, "Extracted text exceeds limit")
+    try:
+        parsed = json.loads(await run("parse_file.py", [ext], data, 15))
+    except ValueError:
+        raise HTTPException(422, "Invalid parser output") from None
+    if parsed["needs_ocr"] and ext in ("pdf", "png", "jpg", "jpeg"):
+        from app.local_media import recognize
+
         try:
-            return json.loads(output_path.read_text())
-        except ValueError:
-            raise HTTPException(422, "Invalid parser output") from None
+            return await recognize(name, data)
+        except HTTPException as error:
+            if error.status_code != 503:
+                raise
+    return parsed

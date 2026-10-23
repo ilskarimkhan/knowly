@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'">
+<title>Knowly</title>
+<link rel="stylesheet" href="shell.css">
+<main>
+  <h1>Knowly</h1>
+  <p>Локальный движок запущен. Документы, планер и поиск доступны без интернета.</p>
+  <p id="status" role="status">Подключение к локальному API…</p>
+  <button id="fullscreen">Полный экран</button>
+  <p>Это техническая оболочка. Для подключения интерфейса передайте его сборку через <code>--frontend /путь/к/dist</code>.</p>
+</main>
+<script src="bridge.js"></script>
+</html>

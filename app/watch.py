@@ -19,7 +19,7 @@ def tick():
                     f"replan:{row['id']}:{current}",
                 )
         rows = c.execute(
-            "SELECT id,user_id,source_id,expires_at FROM subscriptions WHERE expires_at<?",
+            "SELECT s.id,s.user_id,s.source_id,s.expires_at FROM subscriptions s JOIN source_options o ON o.source_id=s.source_id AND o.user_id=s.user_id WHERE o.enabled=1 AND s.expires_at<?",
             (time.time() + 600,),
         ).fetchall()
         for row in rows:

@@ -1,0 +1,4 @@
+body { font: 18px/1.6 system-ui; color: #172033; background: #f3f5f9; margin: 3rem; }
+main { max-width: 800px; margin: auto; }
+button { font: inherit; padding: .5rem 1rem; }
+code { overflow-wrap: anywhere; }

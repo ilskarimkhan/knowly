@@ -12,6 +12,7 @@ import httpx
 from fastapi import HTTPException
 
 from app.db import db
+from app.runtime import LOCAL_PROVIDERS, choose_provider, require_cloud_grant
 
 
 def reserve_call(user):
@@ -33,9 +34,12 @@ class AI:
     def __init__(self, transport=None):
         self.transport = transport
 
-    async def generate(self, user, provider, schema, system, payload, image=None):
-        if provider not in ("groq", "gemini"):
-            raise HTTPException(422, "Unsupported AI provider")
+    async def generate(self, user, provider, schema, system, payload, image=None, purpose="chat"):
+        provider = choose_provider(user, provider, purpose)
+        if provider in LOCAL_PROVIDERS:
+            from app.local_ai import generate
+
+            return await generate(provider, schema, system, payload, image, self.transport)
         key = os.getenv("GROQ_API_KEY" if provider == "groq" else "GEMINI_API_KEY")
         model = os.getenv("GROQ_MODEL" if provider == "groq" else "GEMINI_MODEL")
         if not key or not model:
@@ -89,6 +93,7 @@ class AI:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(60, connect=10), transport=self.transport
             ) as client:
+                require_cloud_grant(user, provider, purpose)
                 response = await client.post(url, headers=headers, json=body)
             if response.status_code == 429:
                 raise HTTPException(503, f"{provider} rate limited; retry later")

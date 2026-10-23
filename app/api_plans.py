@@ -10,7 +10,7 @@ from pydantic import Field
 from app.ai import UNTRUSTED, ai
 from app.db import db, revision
 from app.documents import MAX_BYTES, parse_async
-from app.models import Model, Schedule, TimetableExtraction
+from app.models import Model, Provider, Schedule, TimetableExtraction
 from app.planner import load_schedule, make_plan, tasks_for
 from app.security import owner, scrub
 from app.service import (
@@ -36,7 +36,7 @@ async def timetable(body: Schedule, user=Depends(owner)):
 
 class TextParse(Model):
     text: str = Field(min_length=1, max_length=20000)
-    provider: Literal["groq", "gemini"] = "groq"
+    provider: Provider = "auto"
 
 
 @router.post("/api/timetable/parse-text")
@@ -48,6 +48,7 @@ async def parse_schedule(body: TextParse, user=Depends(owner)):
         UNTRUSTED
         + " Extract available study windows, busy periods and timezone. Ask for review on ambiguous times; this is a draft and must not be saved automatically.",
         {"text": scrub(body.text)},
+        purpose="timetable",
     )
     if result.confidence < 0.6:
         raise HTTPException(422, {"code": "LOW_CONFIDENCE", "fields": result.uncertain_fields})
@@ -58,38 +59,17 @@ async def parse_schedule(body: TextParse, user=Depends(owner)):
 async def parse_schedule_file(file: UploadFile = File(...), user=Depends(owner)):
     data = await file.read(MAX_BYTES + 1)
     name = file.filename or ""
-    if name.lower().endswith((".png", ".jpg", ".jpeg")):
-        if len(data) > MAX_BYTES:
-            raise HTTPException(413, "Maximum size 10 MiB")
-        mime = (
-            "image/png"
-            if data.startswith(b"\x89PNG\r\n\x1a\n")
-            else "image/jpeg"
-            if data.startswith(b"\xff\xd8\xff")
-            else None
-        )
-        if not mime:
-            raise HTTPException(415, "Invalid image signature")
-        result = await ai.generate(
-            user,
-            "gemini",
-            TimetableExtraction,
-            UNTRUSTED
-            + " Extract timetable into explicit available and blocked windows. Do not guess unreadable fields.",
-            {"request": "Extract timetable draft"},
-            image=(mime, data),
-        )
-    else:
-        parsed = await parse_async(name, data)
-        if parsed["needs_ocr"]:
-            raise HTTPException(422, {"code": "OCR_REQUIRED", "fields": ["file"]})
-        result = await ai.generate(
-            user,
-            "gemini",
-            TimetableExtraction,
-            UNTRUSTED + " Extract timetable as a draft.",
-            {"text": scrub(parsed["text"])},
-        )
+    parsed = await parse_async(name, data)
+    if parsed["needs_ocr"]:
+        raise HTTPException(422, {"code": "OCR_REQUIRED", "fields": ["file"]})
+    result = await ai.generate(
+        user,
+        "auto",
+        TimetableExtraction,
+        UNTRUSTED + " Extract timetable as a draft; do not guess unreadable fields.",
+        {"text": scrub(parsed["text"])},
+        purpose="timetable",
+    )
     if result.confidence < 0.6:
         raise HTTPException(422, {"code": "LOW_CONFIDENCE", "fields": result.uncertain_fields})
     return {"draft": result.model_dump(), "requires_confirmation": True}

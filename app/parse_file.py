@@ -1,13 +1,15 @@
 """Subprocess entrypoint. Never import this from the API process."""
 
 import json
-import resource
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 if __name__ == "__main__":
-    resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
-    resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (4 * 1024 * 1024, 4 * 1024 * 1024))
+    from app.local_process import child_limits
+
+    child_limits(10)
     from app.documents import MAX_BYTES, parse_bytes
 
     data = sys.stdin.buffer.read(MAX_BYTES + 1)

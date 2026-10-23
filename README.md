@@ -2,7 +2,7 @@
 
 Knowly превращает разрешённые учебные сообщения и документы в задачи, расписание и учебные материалы. Этот репозиторий содержит API и отдельный worker. Фронтенд разрабатывается отдельно.
 
-**Состояние: v0.2, интеграционный фундамент.** Локальный сценарий работает на SQLite. Есть PostgreSQL/Supabase-миграция, адаптеры Groq/Gemini и официальных API мессенджеров. Аккаунты, ключи и публичный сервер не настроены: живая работа с провайдерами ещё не проверялась. Голосовой тьютор, новостной crawler и точное отображение Office не реализованы.
+**Состояние: v0.3, локальный и гибридный backend.** Supabase остаётся основной серверной БД; подключим его позже. Устройство работает на SQLite или опциональном SQLCipher. Есть локальные Ollama/llama.cpp, OCR, адаптер whisper.cpp, нативный launcher, автономный viewer и явная синхронизация с конфликтами. Аккаунты внешних сервисов, реальные модели и GPU не настроены: их живая работа ещё требует проверки. Основной frontend разрабатывается отдельно. [Локальный запуск, CPU/GPU, desktop и sync](docs/LOCAL.md).
 
 ## Возможности
 
@@ -14,15 +14,18 @@ Knowly превращает разрешённые учебные сообщен
 - Расписание: IANA timezone, свободные/занятые окна, исключения дат, дедлайны, вес экзамена, дневной и недельный preview.
 - Сохранённые планы: версии, optimistic concurrency, обнаружение устаревания и автоматическая перестройка worker-ом.
 - Агент: контекст задач и плана, ограниченные предложения действий, отдельное подтверждение, атомарное применение.
-- PDF/DOCX/PPTX/XLSX/TXT: ограниченный subprocess для парсинга; изображения расписания через Gemini Vision с confidence.
+- PDF/DOCX/PPTX/XLSX/TXT/PNG/JPEG: ограниченный subprocess и локальный OCR; извлечение расписания с confidence и подтверждением.
 - Документы: private storage, семантическое JSON-превью и скачивание оригинала. Study Station: конспект, слайды, вопросы, серверная проверка ответов, экспорт DOCX/PPTX.
-- RAG: Gemini embeddings + pgvector в PostgreSQL; локальный lexical fallback.
+- RAG: локальные embeddings + cosine search, Gemini/pgvector на сервере и lexical search без модели.
+- Режимы local/hybrid/cloud; внешние вызовы заблокированы в local, cloud AI требует отдельного разрешения с expiry. Автоматического cloud fallback нет.
+- Desktop: Python/pywebview, локальный API + worker, OS vault, подключение отдельно собранного frontend.
+- Sync: account binding, durable outbox/inbox, per-entity CAS, receipts, конфликты и tombstones; серверная миграция Supabase подготовлена.
 
 Полная [матрица функций и границ](docs/FEATURES.md), [настройка сервисов](docs/SETUP.md), [контракт фронтенда](docs/FRONTEND.md), [архитектура и порядок дальнейшей работы](docs/PLAN.md).
 
 ## Локальный запуск
 
-Python 3.11+ на Linux/macOS; парсер использует Unix resource limits. Из корня репозитория:
+Python 3.11+. Проверен Linux; границы Windows/macOS и системные зависимости описаны в [LOCAL.md](docs/LOCAL.md). Из корня репозитория:
 
 ```sh
 python -m venv .venv
@@ -42,7 +45,7 @@ uvicorn app.main:app --env-file .env --host 127.0.0.1 --port 8000
 python -m dotenv run -- python -m app.worker
 ```
 
-Worker запускается отдельно; API не выполняет jobs автоматически. `--once` обработает одну задачу. Swagger: `http://127.0.0.1:8000/docs`; контракт: [docs/openapi.json](docs/openapi.json). `GET /api/capabilities` показывает, какие провайдеры настроены.
+При запуске через uvicorn worker запускается отдельно; desktop launcher включает его сам. `--once` обработает одну задачу. Swagger: `http://127.0.0.1:8000/docs`; контракт: [docs/openapi.json](docs/openapi.json). `GET /api/capabilities` показывает, какие провайдеры настроены.
 
 ## Минимальный сценарий без внешних сервисов
 

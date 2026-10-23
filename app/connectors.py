@@ -31,6 +31,9 @@ def source_credentials(user, source_id):
 
 
 async def request_json(method, url, **kwargs):
+    from app.runtime import require_network
+
+    require_network()
     try:
         async with httpx.AsyncClient(timeout=20) as client:
             r = await client.request(method, url, **kwargs)
@@ -60,6 +63,9 @@ async def graph_token(credentials):
 
 
 async def register(source, credentials, public_base):
+    from app.runtime import require_network
+
+    require_network(source["user_id"])
     callback = public_base.rstrip("/") + "/hooks/" + source["platform"] + "/" + source["id"]
     if not public_base.startswith("https://"):
         raise HTTPException(422, "Webhook base must be HTTPS")
@@ -133,6 +139,9 @@ async def renew_teams(credentials, subscription_id):
 
 
 async def send_reply(source, credentials, channel, text):
+    from app.runtime import require_network
+
+    require_network(source["user_id"])
     if source["platform"] == "telegram":
         await request_json(
             "POST",
@@ -279,6 +288,9 @@ def graph_resource(resource):
 
 
 async def fetch_teams_message(user, payload):
+    from app.runtime import require_network
+
+    require_network(user)
     with db() as c:
         source = source_owned(c, user, payload["source_id"])
     team, chan, message_id = graph_resource(payload["resource"])
@@ -384,6 +396,9 @@ async def verify_bot_activity(authorization, activity, credentials):
 
 
 async def send_teams_bot(source, credentials, channel, text):
+    from app.runtime import require_network
+
+    require_network(source["user_id"])
     with db() as c:
         route = c.execute(
             "SELECT service_url FROM bot_routes WHERE source_id=? AND user_id=? AND channel_id=?",
@@ -414,6 +429,9 @@ async def send_teams_bot(source, credentials, channel, text):
 
 
 async def download_attachment(source, credentials, attachment):
+    from app.runtime import require_network
+
+    require_network(source["user_id"])
     from urllib.parse import urlparse
 
     from app.documents import MAX_BYTES

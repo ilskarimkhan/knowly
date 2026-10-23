@@ -21,8 +21,17 @@ router = APIRouter()
 
 @router.get("/api/capabilities")
 async def capabilities(user=Depends(owner)):
+    from app.runtime import mode, node_role
+
     return {
-        "database": "postgresql" if os.getenv("DATABASE_URL") else "sqlite",
+        "mode": mode(user),
+        "node_role": node_role(),
+        "local_inference": ["ollama", "llamacpp"],
+        "offline": ["documents", "planner", "preview", "search", "agent_with_installed_model"],
+        "sync_protocol": 1,
+        "database": "postgresql"
+        if node_role() == "server" and os.getenv("DATABASE_URL")
+        else "sqlite",
         "auth": os.getenv("KNOWLY_AUTH_MODE", "local"),
         "ai": {
             p: bool(os.getenv(k) and os.getenv(m))
@@ -31,7 +40,7 @@ async def capabilities(user=Depends(owner)):
                 ("gemini", "GEMINI_API_KEY", "GEMINI_MODEL"),
             ]
         },
-        "storage": os.getenv("KNOWLY_STORAGE", "local"),
+        "storage": "local" if node_role() == "device" else os.getenv("KNOWLY_STORAGE", "local"),
         "preview": {
             "docx": True,
             "pptx": True,
@@ -101,6 +110,7 @@ async def update_source(source_id: str, body: SourceUpdate, user=Depends(owner))
                 user,
             ),
         )
+        c.execute("DELETE FROM link_codes WHERE user_id=? AND platform=?", (user, source_id))
         changed(c, user, "source.updated", source_id)
     return {"status": "updated"}
 
@@ -207,6 +217,19 @@ async def list_tasks(user=Depends(owner)):
     return [dict(r) for r in rows]
 
 
+@router.delete("/api/tasks/{task_id}")
+async def delete_task(task_id: str, user=Depends(owner)):
+    from app.service import owned_task
+    from app.sync import apply_data
+
+    with db(write=True) as c:
+        owned_task(c, user, task_id)
+        apply_data(c, user, "task", task_id, {}, True)
+        changed(c, user, "resources.deleted", task_id)
+        changed(c, user, "task.deleted", task_id)
+    return {"status": "deleted"}
+
+
 class Status(Model):
     status: Literal["scheduled", "completed", "cancelled"]
 
@@ -245,6 +268,18 @@ async def job(job_id: str, user=Depends(owner)):
     result = dict(row)
     result["result"] = json.loads(result["result"]) if result["result"] else None
     return result
+
+
+@router.post("/api/jobs/{job_id}/retry")
+async def retry_job(job_id: str, user=Depends(owner)):
+    with db(write=True) as c:
+        result = c.execute(
+            "UPDATE jobs SET status='pending',attempts=0,available_at=?,error=NULL,result=NULL,lease_token=NULL,lease_until=NULL WHERE id=? AND user_id=? AND status='failed' AND kind IN ('study','extract','embed','embed_chunk','attachment','replan','delete_original')",
+            (time.time(), job_id, user),
+        )
+        if result.rowcount != 1:
+            raise HTTPException(409, "Only failed replay-safe owned jobs can be retried")
+    return {"status": "pending", "job_id": job_id}
 
 
 @router.get("/api/messages/{message_id}")

@@ -23,6 +23,9 @@ async def hook_source(source_id, platform):
         ).fetchone()
     if not source:
         raise HTTPException(404, "Source not found")
+    from app.runtime import require_network
+
+    require_network(source["user_id"])
     return source, connectors.source_credentials(source["user_id"], source_id)
 
 

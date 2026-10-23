@@ -33,7 +33,7 @@ def claim():
         token = str(uuid4())
         c.execute(
             "UPDATE jobs SET status='running',attempts=attempts+1,lease_until=?,lease_token=? WHERE id=?",
-            (now + 180, token, row["id"]),
+            (now + 420, token, row["id"]),
         )
         result = dict(row)
         result["lease_token"] = token
@@ -49,6 +49,11 @@ async def dispatch(job):
 
     payload = json.loads(job["payload"])
     user = job["user_id"]
+    if job["kind"] == "delete_original":
+        from app.documents import delete_original
+
+        await delete_original(user, payload["document_id"], payload["kind"])
+        return {"status": "deleted"}
     if job["kind"] == "replan":
         from datetime import date
 
@@ -70,6 +75,9 @@ async def dispatch(job):
             )
         return {"status": "rebuilt", "version": result["version"]}
     if job["kind"] == "renew":
+        from app.runtime import require_network
+
+        require_network(user)
         from datetime import datetime
 
         from app.connectors import renew_teams

@@ -35,7 +35,10 @@ class Platform(unittest.IsolatedAsyncioTestCase):
                 "GROQ_MODEL": "test",
                 "GEMINI_API_KEY": "test",
                 "GEMINI_MODEL": "test",
+                "KNOWLY_GEMINI_ENABLED": "1",
                 "KNOWLY_AUTH_MODE": "local",
+                "KNOWLY_MODE": "hybrid",
+                "KNOWLY_NODE_ROLE": "device",
                 "KNOWLY_STORAGE": "local",
                 "DATABASE_URL": "",
             },
@@ -224,6 +227,18 @@ class Platform(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_ai_adapters_validate_outputs(self):
+        import time
+
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                (self.user, "hybrid", "adult", "KZ"),
+            )
+            for provider in ("groq", "gemini"):
+                c.execute(
+                    "INSERT INTO cloud_grants VALUES(?,?,?,?)",
+                    (self.user, provider, "chat", time.time() + 60),
+                )
         for provider in ("groq", "gemini"):
 
             def mock(request, provider=provider):

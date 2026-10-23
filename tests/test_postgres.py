@@ -20,7 +20,14 @@ class PostgreSQL(unittest.TestCase):
     def setUpClass(cls):
         import psycopg
 
-        cls.env = patch.dict(os.environ, {"DATABASE_URL": os.environ["KNOWLY_TEST_POSTGRES"]})
+        cls.env = patch.dict(
+            os.environ,
+            {
+                "DATABASE_URL": os.environ["KNOWLY_TEST_POSTGRES"],
+                "KNOWLY_NODE_ROLE": "server",
+                "KNOWLY_MODE": "cloud",
+            },
+        )
         cls.env.start()
         with psycopg.connect(os.environ["DATABASE_URL"]) as c:
             c.execute("""
@@ -36,12 +43,19 @@ CREATE OR REPLACE FUNCTION storage.foldername(name text) RETURNS text[] LANGUAGE
 ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
 """)
         from app.db import db
+        from app.offline_schema import SCHEMA
 
         with db() as c:
+            c.executescript(SCHEMA)
             c.execute("CREATE TABLE IF NOT EXISTS test_migrated(name text PRIMARY KEY)")
             if not c.execute("SELECT 1 FROM test_migrated WHERE name='v02'").fetchone():
                 c.executescript(Path("supabase/migrations/202610230001_knowly.sql").read_text())
                 c.execute("INSERT INTO test_migrated VALUES('v02')")
+            if not c.execute("SELECT 1 FROM test_migrated WHERE name='v03'").fetchone():
+                c.executescript(
+                    Path("supabase/migrations/202610230002_offline_sync.sql").read_text()
+                )
+                c.execute("INSERT INTO test_migrated VALUES('v03')")
 
     @classmethod
     def tearDownClass(cls):
@@ -122,3 +136,35 @@ ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
             self.assertEqual(result["items"][0]["id"], chunk)
             self.assertEqual(asyncio.run(retrieve(other, "force"))["items"], [])
         self.assertIsNotNone(claim())
+
+    def test_sync_cas_idempotency_and_private_tables(self):
+        import psycopg
+
+        from app.db import db
+        from app.sync import Operation, receive
+
+        user = str(uuid4())
+        ident = str(uuid4())
+        operation = Operation(
+            id=uuid4(),
+            entity_type="task",
+            entity_id=ident,
+            base_version=0,
+            payload={
+                "task": {
+                    "title": "Offline sync",
+                    "duration_minutes": 30,
+                    "deadline": "2030-01-10T12:00:00Z",
+                },
+                "status": "scheduled",
+                "not_before": None,
+            },
+        )
+        first = asyncio.run(receive(user, operation))
+        self.assertEqual(first["status"], "accepted")
+        self.assertEqual(first, asyncio.run(receive(user, operation)))
+        stale = operation.model_copy(update={"id": uuid4()})
+        self.assertEqual(asyncio.run(receive(user, stale))["status"], "conflict")
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege), db() as c:
+            c.execute("SET LOCAL ROLE authenticated")
+            c.execute("SELECT * FROM sync_entities")

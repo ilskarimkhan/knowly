@@ -40,7 +40,13 @@ async def owner(authorization: str = Header(default="")):
     if not authorization.startswith("Bearer ") or len(authorization) > 10000:
         raise HTTPException(401, "Bearer token required")
     token = authorization[7:]
-    if os.getenv("KNOWLY_AUTH_MODE", "local") == "supabase":
+    auth_mode = os.getenv("KNOWLY_AUTH_MODE", "local")
+    if auth_mode not in ("local", "supabase"):
+        raise HTTPException(503, "Invalid KNOWLY_AUTH_MODE")
+    if auth_mode == "supabase":
+        from app.runtime import require_network
+
+        require_network()
         url = os.getenv("SUPABASE_URL", "").rstrip("/")
         key = os.getenv("SUPABASE_ANON_KEY", "")
         if not url.startswith("https://") or not key:

@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
-from app import api_core, api_hooks, api_learning, api_plans
+from app import api_core, api_hooks, api_learning, api_plans, api_runtime, api_sync
 from app.db import db as db
 from app.documents import MAX_BYTES
 
@@ -21,6 +21,8 @@ class BodyLimit:
         if scope["type"] != "http" or scope.get("method") in ("GET", "OPTIONS"):
             return await self.app(scope, receive, send)
         limit = 1024 * 1024 if scope["path"].startswith("/hooks/") else MAX_BYTES + 1024 * 1024
+        if scope["path"] == "/api/sync/push":
+            limit = 20 * 1024 * 1024
         chunks = []
         size = 0
         while True:
@@ -49,7 +51,7 @@ class BodyLimit:
 
 app = FastAPI(
     title="Knowly Backend",
-    version="0.2.0",
+    version="0.3.0",
     description="API, durable worker, Supabase, typed AI, planning and messenger adapters. Configure providers before live use.",
 )
 app.add_middleware(BodyLimit)
@@ -61,13 +63,13 @@ app.add_middleware(
 )
 
 
-for module in (api_core, api_plans, api_learning, api_hooks):
+for module in (api_core, api_plans, api_learning, api_hooks, api_runtime, api_sync):
     app.include_router(module.router)
 
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "version": "0.2.0"}
+    return {"status": "ok", "version": "0.3.0"}
 
 
 @app.exception_handler(RequestValidationError)

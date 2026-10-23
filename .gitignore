@@ -8,3 +8,7 @@ work/
 
 .env.*
 !.env.example
+
+build/
+dist/
+*.egg-info/
