@@ -1,0 +1,35 @@
+-- Device cache / canonical Supabase sync protocol v1. No direct browser access.
+
+CREATE TABLE IF NOT EXISTS runtime_preferences(user_id TEXT PRIMARY KEY,mode TEXT NOT NULL,age_group TEXT NOT NULL,country TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS cloud_grants(user_id TEXT NOT NULL,provider TEXT NOT NULL,purpose TEXT NOT NULL,expires_at DOUBLE PRECISION NOT NULL,PRIMARY KEY(user_id,provider,purpose));
+CREATE TABLE IF NOT EXISTS document_policy(user_id TEXT NOT NULL,document_id TEXT PRIMARY KEY,ai_allowed INTEGER NOT NULL DEFAULT 1,source_id TEXT,channel_id TEXT);
+CREATE TABLE IF NOT EXISTS local_vectors(user_id TEXT NOT NULL,chunk_id TEXT NOT NULL,model TEXT NOT NULL,embedding TEXT NOT NULL,PRIMARY KEY(user_id,chunk_id,model));
+CREATE TABLE IF NOT EXISTS sync_entities(user_id TEXT NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,version INTEGER NOT NULL,seq INTEGER NOT NULL,payload TEXT NOT NULL,deleted INTEGER NOT NULL,PRIMARY KEY(user_id,entity_type,entity_id));
+CREATE TABLE IF NOT EXISTS sync_outbox(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,base_version INTEGER NOT NULL,payload TEXT NOT NULL,deleted INTEGER NOT NULL,UNIQUE(user_id,entity_type,entity_id));
+CREATE TABLE IF NOT EXISTS sync_receipts(user_id TEXT NOT NULL,operation_id TEXT NOT NULL,fingerprint TEXT NOT NULL,response TEXT NOT NULL,PRIMARY KEY(user_id,operation_id));
+CREATE TABLE IF NOT EXISTS sync_settings(user_id TEXT PRIMARY KEY,enabled INTEGER NOT NULL,remote_user_id TEXT NOT NULL,cursor INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS sync_inbox(user_id TEXT NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,remote TEXT NOT NULL,PRIMARY KEY(user_id,entity_type,entity_id));
+CREATE TABLE IF NOT EXISTS sync_conflicts(user_id TEXT NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,remote TEXT NOT NULL,PRIMARY KEY(user_id,entity_type,entity_id));
+CREATE INDEX IF NOT EXISTS sync_pull ON sync_entities(user_id,seq);
+ALTER TABLE runtime_preferences ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON runtime_preferences FROM anon,authenticated;
+ALTER TABLE cloud_grants ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON cloud_grants FROM anon,authenticated;
+ALTER TABLE document_policy ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON document_policy FROM anon,authenticated;
+ALTER TABLE local_vectors ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON local_vectors FROM anon,authenticated;
+ALTER TABLE sync_entities ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON sync_entities FROM anon,authenticated;
+ALTER TABLE sync_outbox ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON sync_outbox FROM anon,authenticated;
+ALTER TABLE sync_receipts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON sync_receipts FROM anon,authenticated;
+ALTER TABLE sync_settings ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON sync_settings FROM anon,authenticated;
+ALTER TABLE sync_inbox ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON sync_inbox FROM anon,authenticated;
+ALTER TABLE sync_conflicts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON sync_conflicts FROM anon,authenticated;
+ALTER TABLE document_policy ADD CONSTRAINT document_policy_owner FOREIGN KEY(user_id,document_id) REFERENCES documents(user_id,id) ON DELETE CASCADE;
+ALTER TABLE local_vectors ADD CONSTRAINT local_vectors_owner FOREIGN KEY(user_id,chunk_id) REFERENCES chunks(user_id,id) ON DELETE CASCADE;
