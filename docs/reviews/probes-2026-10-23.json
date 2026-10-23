@@ -1,0 +1,42 @@
+{
+  "audited_commit": "adbb93b875342882d09060ffb41ffd4bffa33363",
+  "network_calls_to_providers": 0,
+  "results": [
+    {
+      "id": "S04",
+      "finding": "unexpired link code re-enables disabled source",
+      "reproduced": true
+    },
+    {
+      "id": "S03",
+      "finding": "revoked source content remains eligible for a later AI study request",
+      "reproduced": true
+    },
+    {
+      "id": "S07",
+      "finding": "permission revocation during processing leaves an untracked original file",
+      "reproduced": true
+    },
+    {
+      "id": "S06",
+      "finding": "names, national identifiers and passwords survive scrubber",
+      "reproduced": true
+    },
+    {
+      "id": "S10",
+      "finding": "three invalid JWTs caused six attempted metadata/JWKS fetches (mocked)",
+      "reproduced": true
+    },
+    {
+      "id": "X01",
+      "finding": "attempt to reproduce nested-header RecursionError; false means not reproduced",
+      "reproduced": false
+    },
+    {
+      "id": "S02",
+      "finding": "parser Popen inherits parent environment; no secret values inspected",
+      "reproduced": true,
+      "method": "AST inspection"
+    }
+  ]
+}

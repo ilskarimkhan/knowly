@@ -1,0 +1,1451 @@
+{
+  "audited_at_utc": "2026-10-23T08:10:19.206419+00:00",
+  "method": "pip dry-run resolution plus version-specific PyPI JSON vulnerability records; not a complete SCA guarantee",
+  "environment": "CPython 3.12 Linux x86_64; optional CLI extras resolved",
+  "packages": [
+    {
+      "name": "fastapi",
+      "version": "0.141.1",
+      "license_expression": "MIT",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "bfb91aa2d334c61cb35ba9a116fc123b3d3df31640b801cf57a7a78ec3f603b3",
+      "vulnerabilities": []
+    },
+    {
+      "name": "pydantic",
+      "version": "2.13.4",
+      "license_expression": "MIT",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "45a282cde31d808236fd7ea9d919b128653c8b38b393d1c4ab335c62924d9aba",
+      "vulnerabilities": []
+    },
+    {
+      "name": "uvicorn",
+      "version": "0.52.1",
+      "license_expression": "BSD-3-Clause",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "e4403f9d93188cf9d1088e9f40e3acd12630e2df8675316704379a7fc20fff6a",
+      "vulnerabilities": []
+    },
+    {
+      "name": "httpx",
+      "version": "0.28.1",
+      "license_expression": null,
+      "license": "BSD-3-Clause",
+      "license_classifiers": [
+        "License :: OSI Approved :: BSD License"
+      ],
+      "sha256": "d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad",
+      "vulnerabilities": []
+    },
+    {
+      "name": "python-multipart",
+      "version": "0.0.32",
+      "license_expression": "Apache-2.0",
+      "license": "",
+      "license_classifiers": [
+        "License :: OSI Approved :: Apache Software License"
+      ],
+      "sha256": "ff6d3f776f16878c894e52e107296ffc890e913c611b1a4ec6c44e2821fe2e23",
+      "vulnerabilities": []
+    },
+    {
+      "name": "python-docx",
+      "version": "1.2.0",
+      "license_expression": null,
+      "license": "MIT",
+      "license_classifiers": [
+        "License :: OSI Approved :: MIT License"
+      ],
+      "sha256": "3fd478f3250fbbbfd3b94fe1e985955737c145627498896a8a6bf81f4baf66c7",
+      "vulnerabilities": []
+    },
+    {
+      "name": "python-pptx",
+      "version": "1.0.2",
+      "license_expression": null,
+      "license": "MIT",
+      "license_classifiers": [
+        "License :: OSI Approved :: MIT License"
+      ],
+      "sha256": "160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba",
+      "vulnerabilities": []
+    },
+    {
+      "name": "pypdf",
+      "version": "6.10.0",
+      "license_expression": "BSD-3-Clause",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "90005e959e1596c6e6c84c8b0ad383285b3e17011751cedd17f2ce8fcdfc86de",
+      "vulnerabilities": [
+        {
+          "id": "GHSA-jj6c-8h6c-hppx",
+          "aliases": [
+            "CVE-2026-41168",
+            "PYSEC-2026-3021"
+          ],
+          "fixed_in": [
+            "6.10.1"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-jj6c-8h6c-hppx",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-4pxv-j86v-mhcw",
+          "aliases": [
+            "CVE-2026-41313",
+            "PYSEC-2026-3007"
+          ],
+          "fixed_in": [
+            "6.10.2"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-4pxv-j86v-mhcw",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-7gw9-cf7v-778f",
+          "aliases": [
+            "CVE-2026-41312",
+            "PYSEC-2026-3011"
+          ],
+          "fixed_in": [
+            "6.10.2"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-7gw9-cf7v-778f",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-x284-j5p8-9c5p",
+          "aliases": [
+            "CVE-2026-41314",
+            "PYSEC-2026-3026"
+          ],
+          "fixed_in": [
+            "6.10.2"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-x284-j5p8-9c5p",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-248m-82v9-q6g6",
+          "aliases": [
+            "CVE-2026-48156",
+            "PYSEC-2026-3004"
+          ],
+          "fixed_in": [
+            "6.12.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-248m-82v9-q6g6",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-cj93-chg6-vgv8",
+          "aliases": [
+            "CVE-2026-48155",
+            "PYSEC-2026-3016"
+          ],
+          "fixed_in": [
+            "6.12.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-cj93-chg6-vgv8",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-wjqc-6w8f-h24c",
+          "aliases": [
+            "CVE-2026-48735",
+            "PYSEC-2026-3025"
+          ],
+          "fixed_in": [
+            "6.12.1"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-wjqc-6w8f-h24c",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-j543-4vmf-qm7v",
+          "aliases": [
+            "CVE-2026-49461",
+            "PYSEC-2026-3020"
+          ],
+          "fixed_in": [
+            "6.12.2"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-j543-4vmf-qm7v",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-5hgr-hg42-57jg",
+          "aliases": [
+            "CVE-2026-49460",
+            "PYSEC-2026-3010"
+          ],
+          "fixed_in": [
+            "6.12.2"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-5hgr-hg42-57jg",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-m2v9-299j-rv96",
+          "aliases": [
+            "CVE-2026-54531",
+            "PYSEC-2026-3022"
+          ],
+          "fixed_in": [
+            "6.13.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-m2v9-299j-rv96",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-52x6-gq3r-vpf4",
+          "aliases": [
+            "CVE-2026-54530",
+            "PYSEC-2026-3009"
+          ],
+          "fixed_in": [
+            "6.13.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-52x6-gq3r-vpf4",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-jm82-fx9c-mx94",
+          "aliases": [
+            "CVE-2026-57204"
+          ],
+          "fixed_in": [
+            "6.13.3"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-jm82-fx9c-mx94",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-g9xf-7f8q-9mcj",
+          "aliases": [
+            "CVE-2026-54651",
+            "PYSEC-2026-3018"
+          ],
+          "fixed_in": [
+            "6.13.1"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-g9xf-7f8q-9mcj",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3022",
+          "aliases": [
+            "CVE-2026-54531",
+            "GHSA-m2v9-299j-rv96"
+          ],
+          "fixed_in": [
+            "6.13.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3022",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3020",
+          "aliases": [
+            "CVE-2026-49461",
+            "GHSA-j543-4vmf-qm7v"
+          ],
+          "fixed_in": [
+            "6.12.2"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3020",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3018",
+          "aliases": [
+            "CVE-2026-54651",
+            "GHSA-g9xf-7f8q-9mcj"
+          ],
+          "fixed_in": [
+            "6.13.1"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3018",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3021",
+          "aliases": [
+            "CVE-2026-41168",
+            "GHSA-jj6c-8h6c-hppx"
+          ],
+          "fixed_in": [
+            "6.10.1"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3021",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3011",
+          "aliases": [
+            "CVE-2026-41312",
+            "GHSA-7gw9-cf7v-778f"
+          ],
+          "fixed_in": [
+            "6.10.2"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3011",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3007",
+          "aliases": [
+            "CVE-2026-41313",
+            "GHSA-4pxv-j86v-mhcw"
+          ],
+          "fixed_in": [
+            "6.10.2"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3007",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3004",
+          "aliases": [
+            "CVE-2026-48156",
+            "GHSA-248m-82v9-q6g6"
+          ],
+          "fixed_in": [
+            "6.12.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3004",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3026",
+          "aliases": [
+            "CVE-2026-41314",
+            "GHSA-x284-j5p8-9c5p"
+          ],
+          "fixed_in": [
+            "6.10.2"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3026",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3016",
+          "aliases": [
+            "CVE-2026-48155",
+            "GHSA-cj93-chg6-vgv8"
+          ],
+          "fixed_in": [
+            "6.12.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3016",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3010",
+          "aliases": [
+            "CVE-2026-49460",
+            "GHSA-5hgr-hg42-57jg"
+          ],
+          "fixed_in": [
+            "6.12.2"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3010",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3025",
+          "aliases": [
+            "CVE-2026-48735",
+            "GHSA-wjqc-6w8f-h24c"
+          ],
+          "fixed_in": [
+            "6.12.1"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3025",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3009",
+          "aliases": [
+            "CVE-2026-54530",
+            "GHSA-52x6-gq3r-vpf4"
+          ],
+          "fixed_in": [
+            "6.13.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3009",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-5qjq-93h5-hrgp",
+          "aliases": [
+            "CVE-2026-59938",
+            "PYSEC-2026-3611"
+          ],
+          "fixed_in": [
+            "6.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-5qjq-93h5-hrgp",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-55h5-xmcq-c37v",
+          "aliases": [
+            "CVE-2026-59937",
+            "PYSEC-2026-3610"
+          ],
+          "fixed_in": [
+            "6.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-55h5-xmcq-c37v",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-g867-7843-wf8q",
+          "aliases": [
+            "CVE-2026-59935",
+            "PYSEC-2026-3613"
+          ],
+          "fixed_in": [
+            "6.14.2"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-g867-7843-wf8q",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-5xf7-4p34-54qr",
+          "aliases": [
+            "CVE-2026-59936",
+            "PYSEC-2026-3612"
+          ],
+          "fixed_in": [
+            "6.14.1"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-5xf7-4p34-54qr",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3613",
+          "aliases": [
+            "CVE-2026-59935",
+            "GHSA-g867-7843-wf8q"
+          ],
+          "fixed_in": [
+            "6.14.2"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3613",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3610",
+          "aliases": [
+            "CVE-2026-59937",
+            "GHSA-55h5-xmcq-c37v"
+          ],
+          "fixed_in": [
+            "6.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3610",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3612",
+          "aliases": [
+            "CVE-2026-59936",
+            "GHSA-5xf7-4p34-54qr"
+          ],
+          "fixed_in": [
+            "6.14.1"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3612",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3611",
+          "aliases": [
+            "CVE-2026-59938",
+            "GHSA-5qjq-93h5-hrgp"
+          ],
+          "fixed_in": [
+            "6.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3611",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-fwg2-594c-jp42",
+          "aliases": [
+            "CVE-2026-71852",
+            "PYSEC-2026-3656"
+          ],
+          "fixed_in": [
+            "6.15.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-fwg2-594c-jp42",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-fp3f-mc75-235c",
+          "aliases": [
+            "CVE-2026-71870",
+            "PYSEC-2026-3655"
+          ],
+          "fixed_in": [
+            "6.15.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-fp3f-mc75-235c",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3655",
+          "aliases": [
+            "CVE-2026-71870",
+            "GHSA-fp3f-mc75-235c"
+          ],
+          "fixed_in": [
+            "6.15.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3655",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3656",
+          "aliases": [
+            "CVE-2026-71852",
+            "GHSA-fwg2-594c-jp42"
+          ],
+          "fixed_in": [
+            "6.15.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3656",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-qv6h-rv94-w285",
+          "aliases": [
+            "CVE-2026-102993"
+          ],
+          "fixed_in": [
+            "6.17.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-qv6h-rv94-w285",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-w23x-9jrw-r45c",
+          "aliases": [
+            "CVE-2026-103000"
+          ],
+          "fixed_in": [
+            "6.19.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-w23x-9jrw-r45c",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-fp3h-c4fm-7vvf",
+          "aliases": [
+            "CVE-2026-102995"
+          ],
+          "fixed_in": [
+            "6.18.1"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-fp3h-c4fm-7vvf",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-5jq2-8x83-x246",
+          "aliases": [
+            "CVE-2026-102994"
+          ],
+          "fixed_in": [
+            "6.18.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-5jq2-8x83-x246",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-jp53-mhqp-8xcg",
+          "aliases": [
+            "CVE-2026-84309"
+          ],
+          "fixed_in": [
+            "6.16.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-jp53-mhqp-8xcg",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-23w6-3w8w-8484",
+          "aliases": [
+            "CVE-2026-84310"
+          ],
+          "fixed_in": [
+            "6.16.1"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-23w6-3w8w-8484",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-763m-79hh-57f2",
+          "aliases": [
+            "CVE-2026-84311"
+          ],
+          "fixed_in": [
+            "6.16.1"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-763m-79hh-57f2",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-php9-fj8v-98fj",
+          "aliases": [
+            "CVE-2026-102998"
+          ],
+          "fixed_in": [
+            "6.19.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-php9-fj8v-98fj",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-g9cg-prrw-2r8q",
+          "aliases": [
+            "CVE-2026-102996"
+          ],
+          "fixed_in": [
+            "6.18.1"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-g9cg-prrw-2r8q",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-fc8x-2rww-xw9m",
+          "aliases": [
+            "CVE-2026-82398"
+          ],
+          "fixed_in": [
+            "6.15.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-fc8x-2rww-xw9m",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-jw7q-gvrg-4vj3",
+          "aliases": [
+            "CVE-2026-102997"
+          ],
+          "fixed_in": [
+            "6.18.1"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-jw7q-gvrg-4vj3",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-v247-6f48-mgcj",
+          "aliases": [
+            "CVE-2026-102999"
+          ],
+          "fixed_in": [
+            "6.19.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-v247-6f48-mgcj",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3910",
+          "aliases": [
+            "CVE-2026-84310",
+            "GHSA-23w6-3w8w-8484"
+          ],
+          "fixed_in": [
+            "6.16.1"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3910",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3912",
+          "aliases": [
+            "CVE-2026-82398",
+            "GHSA-fc8x-2rww-xw9m"
+          ],
+          "fixed_in": [
+            "6.15.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3912",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3911",
+          "aliases": [
+            "CVE-2026-84311",
+            "GHSA-763m-79hh-57f2"
+          ],
+          "fixed_in": [
+            "6.16.1"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3911",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-3913",
+          "aliases": [
+            "CVE-2026-84309",
+            "GHSA-jp53-mhqp-8xcg"
+          ],
+          "fixed_in": [
+            "6.16.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-3913",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4160",
+          "aliases": [
+            "CVE-2026-103000",
+            "GHSA-w23x-9jrw-r45c"
+          ],
+          "fixed_in": [
+            "6.19.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4160",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4153",
+          "aliases": [
+            "CVE-2026-102994",
+            "GHSA-5jq2-8x83-x246"
+          ],
+          "fixed_in": [
+            "6.18.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4153",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4154",
+          "aliases": [
+            "CVE-2026-102995",
+            "GHSA-fp3h-c4fm-7vvf"
+          ],
+          "fixed_in": [
+            "6.18.1"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4154",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4159",
+          "aliases": [
+            "CVE-2026-102999",
+            "GHSA-v247-6f48-mgcj"
+          ],
+          "fixed_in": [
+            "6.19.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4159",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4156",
+          "aliases": [
+            "CVE-2026-102997",
+            "GHSA-jw7q-gvrg-4vj3"
+          ],
+          "fixed_in": [
+            "6.18.1"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4156",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4155",
+          "aliases": [
+            "CVE-2026-102996",
+            "GHSA-g9cg-prrw-2r8q"
+          ],
+          "fixed_in": [
+            "6.18.1"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4155",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4158",
+          "aliases": [
+            "CVE-2026-102993",
+            "GHSA-qv6h-rv94-w285"
+          ],
+          "fixed_in": [
+            "6.17.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4158",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4157",
+          "aliases": [
+            "CVE-2026-102998",
+            "GHSA-php9-fj8v-98fj"
+          ],
+          "fixed_in": [
+            "6.19.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4157",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-qfv9-64jg-mh7p",
+          "aliases": [
+            "CVE-2026-113792"
+          ],
+          "fixed_in": [
+            "6.20.1"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-qfv9-64jg-mh7p",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-7mh2-4gg2-979f",
+          "aliases": [
+            "CVE-2026-113795"
+          ],
+          "fixed_in": [
+            "6.20.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-7mh2-4gg2-979f",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-9mx8-4j7g-633p",
+          "aliases": [
+            "CVE-2026-113793"
+          ],
+          "fixed_in": [
+            "6.20.1"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-9mx8-4j7g-633p",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-39mj-jf6j-2qj3",
+          "aliases": [
+            "CVE-2026-113794"
+          ],
+          "fixed_in": [
+            "6.20.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-39mj-jf6j-2qj3",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-5hx5-vpf9-5wcv",
+          "aliases": [
+            "CVE-2026-113786"
+          ],
+          "fixed_in": [
+            "6.21.1"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-5hx5-vpf9-5wcv",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-cgf9-327m-v77c",
+          "aliases": [
+            "CVE-2026-113791"
+          ],
+          "fixed_in": [
+            "6.21.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-cgf9-327m-v77c",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-f54x-cmq8-qg57",
+          "aliases": [
+            "CVE-2026-113790"
+          ],
+          "fixed_in": [
+            "6.21.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-f54x-cmq8-qg57",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-6vvc-x485-93v7",
+          "aliases": [
+            "CVE-2026-113789"
+          ],
+          "fixed_in": [
+            "6.21.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-6vvc-x485-93v7",
+          "withdrawn": null
+        }
+      ]
+    },
+    {
+      "name": "openpyxl",
+      "version": "3.1.5",
+      "license_expression": null,
+      "license": "MIT",
+      "license_classifiers": [
+        "License :: OSI Approved :: MIT License"
+      ],
+      "sha256": "5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2",
+      "vulnerabilities": []
+    },
+    {
+      "name": "cryptography",
+      "version": "50.0.0",
+      "license_expression": "Apache-2.0 OR BSD-3-Clause",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "82148ec5bddac30b51a5b3c1945075f896fa022cb93f8e4a01e9f6ee95292c5f",
+      "vulnerabilities": []
+    },
+    {
+      "name": "PyJWT",
+      "version": "2.13.0",
+      "license_expression": "MIT",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "66adcc2aff09b3f1bbd95fc1e1577df8ac8723c978552fd43304c8a290ac5728",
+      "vulnerabilities": [
+        {
+          "id": "GHSA-w6j9-cwv2-h6wq",
+          "aliases": [
+            "CVE-2026-102274"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-w6j9-cwv2-h6wq",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-2gx3-rcp4-g85q",
+          "aliases": [
+            "CVE-2026-101917"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-2gx3-rcp4-g85q",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-w2cx-738m-mc7w",
+          "aliases": [
+            "CVE-2026-102273"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-w2cx-738m-mc7w",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-hxm8-2xgr-2p9m",
+          "aliases": [
+            "CVE-2026-102269"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-hxm8-2xgr-2p9m",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-9v7f-9g4p-ffgj",
+          "aliases": [
+            "CVE-2026-102267"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-9v7f-9g4p-ffgj",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-ffc3-869f-jxw9",
+          "aliases": [
+            "CVE-2026-102268"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-ffc3-869f-jxw9",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-r6x4-923q-g947",
+          "aliases": [
+            "CVE-2026-102272"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-r6x4-923q-g947",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-p4g4-x82p-q773",
+          "aliases": [
+            "CVE-2026-102271"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-p4g4-x82p-q773",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-8wjv-2p76-3863",
+          "aliases": [
+            "CVE-2026-102265"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-8wjv-2p76-3863",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-9j54-fg26-wv3r",
+          "aliases": [
+            "CVE-2026-102266"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-9j54-fg26-wv3r",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-jwrc-g2q2-pq5p",
+          "aliases": [
+            "CVE-2026-102270"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-jwrc-g2q2-pq5p",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-42vr-xj54-vc7v",
+          "aliases": [
+            "CVE-2026-101918"
+          ],
+          "fixed_in": [
+            "2.15.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-42vr-xj54-vc7v",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-gvp8-978c-rx2q",
+          "aliases": [
+            "CVE-2026-103001"
+          ],
+          "fixed_in": [],
+          "link": "https://osv.dev/vulnerability/GHSA-gvp8-978c-rx2q",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4145",
+          "aliases": [
+            "CVE-2026-102268",
+            "GHSA-ffc3-869f-jxw9"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4145",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4146",
+          "aliases": [
+            "CVE-2026-103001",
+            "GHSA-gvp8-978c-rx2q"
+          ],
+          "fixed_in": [],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4146",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4149",
+          "aliases": [
+            "CVE-2026-102271",
+            "GHSA-p4g4-x82p-q773"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4149",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4152",
+          "aliases": [
+            "CVE-2026-102274",
+            "GHSA-w6j9-cwv2-h6wq"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4152",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4144",
+          "aliases": [
+            "CVE-2026-102267",
+            "GHSA-9v7f-9g4p-ffgj"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4144",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4143",
+          "aliases": [
+            "CVE-2026-102266",
+            "GHSA-9j54-fg26-wv3r"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4143",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4148",
+          "aliases": [
+            "CVE-2026-102270",
+            "GHSA-jwrc-g2q2-pq5p"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4148",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4140",
+          "aliases": [
+            "CVE-2026-101917",
+            "GHSA-2gx3-rcp4-g85q"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4140",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4141",
+          "aliases": [
+            "CVE-2026-101918",
+            "GHSA-42vr-xj54-vc7v"
+          ],
+          "fixed_in": [
+            "2.15.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4141",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4147",
+          "aliases": [
+            "CVE-2026-102269",
+            "GHSA-hxm8-2xgr-2p9m"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4147",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4151",
+          "aliases": [
+            "CVE-2026-102273",
+            "GHSA-w2cx-738m-mc7w"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4151",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4150",
+          "aliases": [
+            "CVE-2026-102272",
+            "GHSA-r6x4-923q-g947"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4150",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4142",
+          "aliases": [
+            "CVE-2026-102265",
+            "GHSA-8wjv-2p76-3863"
+          ],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4142",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-x33g-cr3x-6449",
+          "aliases": [
+            "CVE-2026-102275"
+          ],
+          "fixed_in": [
+            "2.15.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-x33g-cr3x-6449",
+          "withdrawn": null
+        },
+        {
+          "id": "PYSEC-2026-4183",
+          "aliases": [
+            "CVE-2026-102275",
+            "GHSA-x33g-cr3x-6449"
+          ],
+          "fixed_in": [
+            "2.15.0"
+          ],
+          "link": "https://osv.dev/vulnerability/PYSEC-2026-4183",
+          "withdrawn": null
+        },
+        {
+          "id": "GHSA-pxh4-856f-4h89",
+          "aliases": [],
+          "fixed_in": [
+            "2.14.0"
+          ],
+          "link": "https://osv.dev/vulnerability/GHSA-pxh4-856f-4h89",
+          "withdrawn": null
+        }
+      ]
+    },
+    {
+      "name": "python-dotenv",
+      "version": "1.2.2",
+      "license_expression": null,
+      "license": "BSD-3-Clause",
+      "license_classifiers": [],
+      "sha256": "1d8214789a24de455a8b8bd8ae6fe3c6b69a5e3d64aa8a8e5d68e694bbcb285a",
+      "vulnerabilities": []
+    },
+    {
+      "name": "pydantic_core",
+      "version": "2.46.4",
+      "license_expression": "MIT",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "926c9541b14b12b1681dca8a0b75feb510b06c6341b70a8e500c2fdcff837cce",
+      "vulnerabilities": []
+    },
+    {
+      "name": "psycopg",
+      "version": "3.3.6",
+      "license_expression": "LGPL-3.0-only",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "a1db9f7148b06a28606767efaca51fa6f9398c5c0a3810519be69d7000bdb631",
+      "vulnerabilities": []
+    },
+    {
+      "name": "httpcore",
+      "version": "1.0.9",
+      "license_expression": "BSD-3-Clause",
+      "license": "",
+      "license_classifiers": [
+        "License :: OSI Approved :: BSD License"
+      ],
+      "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55",
+      "vulnerabilities": []
+    },
+    {
+      "name": "psycopg-binary",
+      "version": "3.3.6",
+      "license_expression": "LGPL-3.0-only",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "1679a1cb93fbe5a6d1fd58d82cbddcc6fcb8c61446ba7cae6eb2a7b19bc585de",
+      "vulnerabilities": []
+    },
+    {
+      "name": "annotated-doc",
+      "version": "0.0.5",
+      "license_expression": "MIT",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "117bac03a25ede5df5440e855b32d556049ca169ead221505badf432fed4b101",
+      "vulnerabilities": []
+    },
+    {
+      "name": "annotated-types",
+      "version": "0.8.0",
+      "license_expression": "MIT",
+      "license": "",
+      "license_classifiers": [
+        "License :: OSI Approved :: MIT License"
+      ],
+      "sha256": "f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0",
+      "vulnerabilities": []
+    },
+    {
+      "name": "cffi",
+      "version": "2.1.1",
+      "license_expression": "MIT-0",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "c1453022f490d2459a11819d83ad1d586e9ff65a12ac3e705ffebd46d3685dcf",
+      "vulnerabilities": []
+    },
+    {
+      "name": "click",
+      "version": "8.5.0",
+      "license_expression": "BSD-3-Clause",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360",
+      "vulnerabilities": []
+    },
+    {
+      "name": "h11",
+      "version": "0.16.0",
+      "license_expression": null,
+      "license": "MIT",
+      "license_classifiers": [
+        "License :: OSI Approved :: MIT License"
+      ],
+      "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86",
+      "vulnerabilities": []
+    },
+    {
+      "name": "lxml",
+      "version": "6.1.3",
+      "license_expression": null,
+      "license": "BSD-3-Clause",
+      "license_classifiers": [],
+      "sha256": "909f4e927bb051f7740d6367285fc60cdcfdaf0258c2dba4ff5ba7eadadc250c",
+      "vulnerabilities": []
+    },
+    {
+      "name": "pillow",
+      "version": "13.0.0",
+      "license_expression": "MIT-CMU",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca",
+      "vulnerabilities": []
+    },
+    {
+      "name": "starlette",
+      "version": "1.9.0",
+      "license_expression": "BSD-3-Clause",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "fd3f159936e882d06c1108f84688f7cda2cf85fc6a592a50edbd175e882c2ddc",
+      "vulnerabilities": []
+    },
+    {
+      "name": "anyio",
+      "version": "4.15.1",
+      "license_expression": "MIT",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101",
+      "vulnerabilities": []
+    },
+    {
+      "name": "idna",
+      "version": "3.20",
+      "license_expression": "BSD-3-Clause",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c",
+      "vulnerabilities": []
+    },
+    {
+      "name": "typing_extensions",
+      "version": "4.16.0",
+      "license_expression": "PSF-2.0",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+      "vulnerabilities": []
+    },
+    {
+      "name": "typing-inspection",
+      "version": "0.4.4",
+      "license_expression": "MIT",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "65b8397ba37ccbce054456aaccddfc91e6e3083c92824df348d96ca832f3f147",
+      "vulnerabilities": []
+    },
+    {
+      "name": "xlsxwriter",
+      "version": "3.3.0",
+      "license_expression": "BSD-2-Clause",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "5f04772d43281da5109af66f39b65153359a203e896847c416476e709b024469",
+      "vulnerabilities": []
+    },
+    {
+      "name": "certifi",
+      "version": "2026.10.19",
+      "license_expression": null,
+      "license": "MPL-2.0",
+      "license_classifiers": [
+        "License :: OSI Approved :: Mozilla Public License 2.0 (MPL 2.0)"
+      ],
+      "sha256": "42d35340cc5b9ba78e818ddbff0c5b1c2b779de448a340fd1b989f5fa8670e1b",
+      "vulnerabilities": []
+    },
+    {
+      "name": "et_xmlfile",
+      "version": "2.0.0",
+      "license_expression": null,
+      "license": "MIT",
+      "license_classifiers": [
+        "License :: OSI Approved :: MIT License"
+      ],
+      "sha256": "7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa",
+      "vulnerabilities": []
+    },
+    {
+      "name": "pycparser",
+      "version": "3.12",
+      "license_expression": "BSD-3-Clause",
+      "license": "",
+      "license_classifiers": [],
+      "sha256": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e",
+      "vulnerabilities": []
+    }
+  ]
+}
