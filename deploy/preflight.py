@@ -20,12 +20,13 @@ def main():
         "KNOWLY_DOMAIN",
         "DATABASE_URL",
         "SUPABASE_URL",
-        "SUPABASE_SERVICE_ROLE_KEY",
         "KNOWLY_ENCRYPTION_KEY",
     )
     for name in required:
         if not os.getenv(name):
             errors.append(name + " is required")
+    if not (os.getenv("SUPABASE_SECRET_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY")):
+        errors.append("SUPABASE_SECRET_KEY is required (legacy SERVICE_ROLE_KEY also supported)")
     if not (os.getenv("SUPABASE_PUBLISHABLE_KEY") or os.getenv("SUPABASE_ANON_KEY")):
         errors.append("SUPABASE_PUBLISHABLE_KEY is required")
     domain = os.getenv("KNOWLY_DOMAIN", "")

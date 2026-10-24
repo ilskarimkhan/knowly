@@ -31,7 +31,7 @@ Security Advisor: 0 findings. Performance Advisor: нет WARN/ERROR, есть I
 Для запуска **тестового** сервера нужно безопасно добавить:
 
 - `DATABASE_URL`: server-only connection/pooler DSN из Connect, с TLS. Не отправляйте пароль в чат и не коммитьте его. Migration/admin DSN и production runtime identity должны разделяться; ограничение реального runtime DSN и сквозной tenant context из security review всё ещё требуют отдельной работы.
-- `SUPABASE_SERVICE_ROLE_KEY`: только серверу, для private Storage.
+- `SUPABASE_SECRET_KEY` (legacy fallback: `SUPABASE_SERVICE_ROLE_KEY`): только серверу, для private Storage.
 - `KNOWLY_ENCRYPTION_KEY`: постоянный Fernet key для source credentials; хранить отдельно от БД.
 
 После заполнения секретов:

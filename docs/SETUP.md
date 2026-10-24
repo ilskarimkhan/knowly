@@ -2,10 +2,20 @@
 
 Все секреты — только в `.env` сервера или secret manager. В чат и frontend их передавать не нужно. Supabase проект и схема уже настроены: [состояние и подключение](../supabase/README.md). Современный publishable key помещён в локальный `.env.supabase`; серверные секреты ещё не настроены. Подключайте оставшиеся сервисы по одному.
 
+Для тестового сервера на телефоне с уже подготовленным `.env.phone.cloud` из корня
+репозитория и активной venv: `python -m tools.phone_connect storage`, затем
+`python -m tools.phone_connect groq`. Ввод ключей виден только в локальном терминале;
+не делитесь скриншотами. Storage проверяет приватность bucket, загружает синтетический
+TXT в уникальный UUID-prefix, сравнивает скачанные байты и удаляет тестовый объект.
+Groq проверяет ключ и наличие `openai/gpt-oss-20b` в списке моделей; генерацию не вызывает
+и пользовательские cloud grants не создаёт. После настройки перезапустите API и worker.
+Новые `SUPABASE_SECRET_KEY` передаются только через `apikey`; старые service-role JWT
+остаются поддержаны. Живую проверку выполняют на телефоне: ключи в репозиторий не входят.
+
 ## 1. Supabase
 
 1. Когда будете подключать Supabase, задайте `KNOWLY_NODE_ROLE=server`, `KNOWLY_MODE=cloud` для сервера (API и worker). Desktop остаётся `device` и получает только адрес Knowly API и пользовательскую сессию. Создайте проект, сохраните server-side PostgreSQL DSN из Connect (с `sslmode=require`), Project URL, publishable key и server-only service role key. Supabase service role key обходит RLS — разрешён только бэкенду.
-2. Добавьте `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY` в окружение API и worker. Для этого проекта используется прямой PostgreSQL-драйвер; PostgREST для бизнес-мутаций не применяется.
+2. Добавьте `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY` (legacy fallback: `SUPABASE_SERVICE_ROLE_KEY`) в окружение API и worker. Для этого проекта используется прямой PostgreSQL-драйвер; PostgREST для бизнес-мутаций не применяется.
 3. На новом проекте примените все миграции: `python -m dotenv run -- python -m app.migrate`. Она создаёт таблицы, pgvector, RLS, tenant FK и закрытый bucket `knowly-private`. Альтернатива — один раз выполнить SQL из `supabase/migrations` в SQL Editor. Runner ведёт таблицу миграций; способы не следует смешивать без синхронизации журнала.
 4. Выставьте `KNOWLY_AUTH_MODE=supabase`, `KNOWLY_STORAGE=supabase`. Фронтенд входит через Supabase Auth и передаёт access_token в Knowly API. API проверяет сессию через `/auth/v1/user`; refresh сессии остаётся на клиенте Supabase.
 5. Сгенерируйте Fernet key для `KNOWLY_ENCRYPTION_KEY`: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Сохраните ключ отдельно от БД. При его потере коннекторы придётся переподключить. Ротация с перешифрованием пока ручная.

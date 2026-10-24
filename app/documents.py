@@ -193,21 +193,29 @@ def object_path(user, document, ext):
     return f"{UUID(user)}/{UUID(document)}/original.{ext}"
 
 
+def storage_headers():
+    key = os.getenv("SUPABASE_SECRET_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+    if not os.getenv("SUPABASE_URL") or not key:
+        raise HTTPException(503, "Supabase Storage not configured")
+    headers = {"apikey": key}
+    # Modern API keys are not JWTs. Only legacy service-role JWTs use Bearer.
+    if not key.startswith("sb_secret_"):
+        headers["Authorization"] = "Bearer " + key
+    return headers
+
+
 async def store_original(user, document, ext, data):
     path = object_path(user, document, ext)
     url = os.getenv("SUPABASE_URL", "").rstrip("/")
-    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
     if storage_mode() == "supabase":
-        if not url or not key:
-            raise HTTPException(503, "Supabase Storage not configured")
+        headers = storage_headers()
         try:
             async with httpx.AsyncClient(timeout=30) as client:
                 r = await client.post(
                     url + "/storage/v1/object/knowly-private/" + path,
                     content=data,
                     headers={
-                        "Authorization": f"Bearer {key}",
-                        "apikey": key,
+                        **headers,
                         "Content-Type": MIMES[ext],
                     },
                 )
@@ -230,12 +238,12 @@ async def original(user, document, ext):
     path = object_path(user, document, ext)
     if storage_mode() == "supabase":
         url = os.getenv("SUPABASE_URL", "").rstrip("/")
-        key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+        headers = storage_headers()
         try:
             async with httpx.AsyncClient(timeout=30) as client:
                 r = await client.get(
                     url + "/storage/v1/object/authenticated/knowly-private/" + path,
-                    headers={"Authorization": f"Bearer {key}", "apikey": key},
+                    headers=headers,
                 )
             if r.status_code != 200:
                 raise HTTPException(404, "Original not found")
@@ -272,13 +280,13 @@ def storage_mode():
 async def delete_original(user, document, ext):
     path = object_path(user, document, ext)
     if storage_mode() == "supabase":
-        key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+        headers = storage_headers()
         async with httpx.AsyncClient(timeout=30) as client:
             response = await client.request(
                 "DELETE",
                 os.getenv("SUPABASE_URL", "").rstrip("/") + "/storage/v1/object/knowly-private",
                 json={"prefixes": [path]},
-                headers={"Authorization": "Bearer " + key, "apikey": key},
+                headers=headers,
             )
         if response.status_code not in (200, 204, 404):
             raise HTTPException(502, "Original deletion failed")
