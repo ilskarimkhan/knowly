@@ -16,3 +16,6 @@ dist/
 # Supabase CLI local state (not project schema/configuration).
 supabase/.temp/
 supabase/.branches/
+
+# Hosted pilot secrets
+deploy/.env

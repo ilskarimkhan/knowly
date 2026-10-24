@@ -1,0 +1,66 @@
+name: knowly-pilot
+x-backend: &backend
+  image: knowly-backend:pilot
+  restart: unless-stopped
+  init: true
+  env_file: ${KNOWLY_ENV_FILE:-.env}
+  environment:
+    KNOWLY_NODE_ROLE: server
+    KNOWLY_MODE: cloud
+    KNOWLY_AUTH_MODE: supabase
+    KNOWLY_STORAGE: supabase
+    KNOWLY_PUBLIC_BASE_URL: https://${KNOWLY_DOMAIN:?Set KNOWLY_DOMAIN in deploy/.env}
+    KNOWLY_PARSER_SANDBOX: limits
+    KNOWLY_GEMINI_ENABLED: "0"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 128
+  mem_limit: 768m
+  cpus: 1.0
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=256m,mode=1777
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+services:
+  api:
+    <<: *backend
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    expose: ["8000"]
+  worker:
+    <<: *backend
+    command: [python, -m, app.worker]
+    healthcheck:
+      disable: true
+  edge:
+    image: caddy:2-alpine@sha256:eb4d35b7452d1ab6171fbdbe8d9275b2301dad6dad92115d91e19fb9b24d510f
+    restart: unless-stopped
+    environment:
+      KNOWLY_DOMAIN: ${KNOWLY_DOMAIN:?Set KNOWLY_DOMAIN in deploy/.env}
+    depends_on:
+      api:
+        condition: service_healthy
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+volumes:
+  caddy_data:
+  caddy_config:

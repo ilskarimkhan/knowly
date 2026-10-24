@@ -1,0 +1,20 @@
+# Allowlist: credentials, work/, .git and desktop build artifacts never enter the context.
+**
+!requirements.txt
+!app/
+!app/**
+!supabase/
+!supabase/migrations/
+!supabase/migrations/*.sql
+!deploy/
+!deploy/Dockerfile
+!deploy/constraints.txt
+!deploy/preflight.py
+**/__pycache__/
+**/*.pyc
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.db
+**/*.sqlite*

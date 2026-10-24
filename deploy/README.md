@@ -1,0 +1,76 @@
+# Закрытый пилот Knowly на недорогом VPS
+
+Выбор пользователя: каждый подключает своего бота; первый тестовый аккаунт — взрослый (18+); бюджет сервера $5–10/месяц. Этот комплект готовит развёртывание, но VPS ещё не арендован, DNS и внешние аккаунты не подключены.
+
+## Рекомендуемая конфигурация
+
+Для первого небольшого теста: **Hoster.kz Cloud 1-2-25**, Казахстан, 1 vCPU, 2 GB RAM, 25 GB NVMe, Ubuntu 24.04 LTS без платной панели управления. На [официальной странице](https://hoster.kz/cloud/vps/) указан тариф **3 800 ₸/месяц**. По [курсу НБК 24.10.2026](https://nationalbank.kz/ru/exchangerates/ezhednevnye-oficialnye-rynochnye-kursy-valyut/) 451,05 ₸ за USD это примерно **$8,43**. Конечную цену, наличие и публичный IPv4 проверить в заказе до оплаты.
+
+Это оценка для малой нагрузки: API, один worker и HTTPS proxy. Потребление и задержки на самом VPS ещё не измерялись; массовый OCR и большие файлы могут потребовать больше RAM. Контейнеры ограничены по памяти/процессам, но это не полноценная защита от публичной нагрузки. GPU и серверная LLM в этот бюджет не входят; AI первого теста — Groq API. Локальный режим на компьютере пользователя остаётся отдельным вариантом.
+
+Страна VPS — физическое место сервера, а не список стран пользователей. Для первого теста достаточно одного VPS. Supabase сейчас размещён в Сеуле и использует Free plan; казахстанский VPS сам по себе не переносит туда БД/Auth/Storage/backup и не решает требования локализации школьных данных.
+
+Цена VPS не включает платные вызовы AI, WhatsApp и другие будущие услуги. Ограничение KNOWLY_AI_DAILY_CALLS=20 — число попыток на пользователя, не денежный лимит и не общий бюджет организации. Для теста держать доступ закрытым и контролировать usage провайдеров; платные тарифы не активировать без отдельного решения владельца.
+
+## Домен покупать пока не обязательно
+
+Для первого теста подходит бесплатный поддомен [DuckDNS](https://www.duckdns.org/), например `<свободное-имя>.duckdns.org`. Имя выбирает владелец аккаунта, его доступность не проверялась. После получения VPS укажите его публичный IPv4 в DuckDNS. Токен DuckDNS не нужно отправлять в чат; для статичного IP достаточно настройки записи в панели, без фонового DNS updater.
+
+Caddy получит HTTPS certificate после корректного DNS и доступности 80/443. Получение/продление сертификата ещё не проверено на вашем домене: поддомен и VPS пока не созданы. Для собственного домена впоследствии достаточно направить API hostname на VPS и сменить KNOWLY_DOMAIN.
+
+## Состав
+
+- `Dockerfile`: Python 3.12, API/worker, Poppler и Tesseract eng/rus/kaz, непривилегированный UID 10001. Desktop/GPU binaries и модели не устанавливаются.
+- `compose.yaml`: API + worker + Caddy, наружу только 80/443, API port 8000 внутри Docker network, read-only rootfs, tmpfs, process/memory limits, ограниченные Docker logs.
+- `Caddyfile`: автоматический HTTPS; docs/openapi endpoints не публикуются; webhook routes идут в API и проверяются адаптерами.
+- `preflight.py`: проверка конфигурации без вывода credential values; `--database` добавляет read-only readiness check миграций/RLS/bucket.
+- `constraints.txt`: pins из проверенной 0.3 inventory; optional desktop dependencies от этого не устанавливаются. Образы Python/Caddy также закреплены digest. Это не заменяет регулярное обновление ОС и security scan.
+- `../.dockerignore`: allowlist не пускает .env, work/, .git и локальные credentials в build context.
+
+`KNOWLY_PARSER_SANDBOX=limits` здесь означает только resource limits и очищенный env. Настоящая изоляция парсера без доступа к app secrets/egress из review ещё не завершена. Не включайте privileged Docker ради bubblewrap. Этот комплект предназначен для ограниченного теста на синтетических материалах; public rollout требует закрыть оставшиеся [риски](../docs/reviews/FOLLOWUP-0.3.md).
+
+## Порядок развёртывания после получения VPS
+
+Docker Engine + Compose plugin устанавливаются по [официальной инструкции Ubuntu](https://docs.docker.com/engine/install/ubuntu/). В firewall разрешить входящий SSH для администратора и 80/443; не открывать 8000 и PostgreSQL. Установить security updates. Доступ к серверу — SSH keys/защищённые настройки окружения, не пароль в чате.
+
+Из корня clone репозитория:
+
+```sh
+cp deploy/.env.example deploy/.env
+chmod 600 deploy/.env
+# Заполнить deploy/.env в защищённой сессии на сервере.
+docker compose --env-file deploy/.env -f deploy/compose.yaml build api
+docker compose --env-file deploy/.env -f deploy/compose.yaml run --rm --no-deps api python deploy/preflight.py --database
+docker compose --env-file deploy/.env -f deploy/compose.yaml up -d
+```
+
+Нужны реальный KNOWLY_DOMAIN, server-only DATABASE_URL с TLS, Supabase publishable key, Storage service key, постоянный Fernet key, GROQ_API_KEY и совместимая модель. URL Supabase и схема уже подготовлены; MCP не настроил рабочий DSN/секреты API. API и worker получают одинаковый профиль. Ключ шифрования создаётся один раз и сохраняется отдельно: не менять его при каждом restart, иначе source credentials станут недоступны.
+
+Не используйте `docker compose config` без `--quiet` в публичных логах: resolved config может содержать секреты. `/health` — только liveness, он не доказывает готовность БД/AI. Preflight не проверяет платежи, права провайдеров и сценарий целиком. При Supabase Auth backend отказывается от SQLite fallback.
+
+```sh
+docker compose --env-file deploy/.env -f deploy/compose.yaml ps
+# После изменения кода:
+docker compose --env-file deploy/.env -f deploy/compose.yaml build api
+docker compose --env-file deploy/.env -f deploy/compose.yaml up -d
+```
+
+Рабочие таблицы и originals — в Supabase, TLS certificates — в caddy volumes. Миграции этой hosted БД уже применены через MCP; контейнеры не запускают их автоматически. Пароли и ключи отсутствуют в Git/Docker image. Это не отменяет необходимости защитить сам Docker host и процесс, которому выданы серверные credentials.
+
+## Первое подключение ботов
+
+1. Войти тестовым 18+ аккаунтом через Supabase Auth. Указать фактическую страну/adult profile и дать expiring permission для нужных AI purposes. Gemini остаётся выключенным. Adult self-declaration не является проверкой возраста или разрешением на обработку данных детей.
+2. Настроить source, зашифрованные credentials и webhook по [SETUP.md](../docs/SETUP.md). Взять link code и привязать личный чат. У одного Telegram token один source/webhook.
+3. Проверить сообщение → job → AI reply, подтверждение изменения плана, retries и отключение источника. Только после этой проверки расширять тестирование.
+
+Для Telegram собственный бот создаётся через BotFather. Для WhatsApp индивидуальное подключение означает собственный WhatsApp Business Platform account/номер и разрешённый Meta сценарий, а не QR-вход в обычный личный аккаунт. Сначала можно использовать тестовый номер Meta. Teams требует своего tenant/app registration и администраторских разрешений. Регистрация аккаунтов, ключи и Meta eligibility ещё не выполнены этим комплектом.
+
+## Что проверено здесь
+
+- Docker image реально собран; Compose и Caddy configuration валидны.
+- `tools/pilot_container_probe.py` проверяет непривилегированный read-only container: HTTP API → task/plan → upload → parser subprocess → viewer/download → реальный worker rebuild. Используются отдельная SQLite в tmpfs и синтетические данные; managed Supabase/реальные provider API этот probe не вызывает.
+- Preflight обрабатывает незаполненную конфигурацию без раскрытия значений. Live DSN readiness, публичный HTTPS certificate и реальный хостинг ещё требуют проверки после предоставления доступа.
+
+```sh
+python tools/pilot_container_probe.py --image knowly-backend:pilot
+```

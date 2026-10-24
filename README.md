@@ -69,3 +69,5 @@ ruff format --check app tests
 Опциональная проверка PostgreSQL/pgvector: отдельная **одноразовая** БД, переменные `KNOWLY_TEST_POSTGRES=<dsn>` и `KNOWLY_TEST_DISPOSABLE=1`, затем `python -m unittest discover -s tests -p test_postgres.py -v`. Тест эмулирует схемы Supabase Auth/Storage. Никогда не запускайте его на рабочем Supabase-проекте.
 
 Перед публичным запуском нужны нагрузочная проверка, пул соединений/async DB, ingress rate limiting, мониторинг, политика удаления/retention, резервное копирование и живые тесты всех внешних интеграций. См. конкретные ограничения в матрице функций.
+
+Развёртывание закрытого пилота на VPS $5–10/месяц: [deploy/README.md](deploy/README.md). Комплект Docker/HTTPS подготовлен; VPS и публичный домен ещё не подключены.
