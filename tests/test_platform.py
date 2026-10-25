@@ -199,7 +199,7 @@ class Platform(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(r.json()["results"][0]["status"], "accepted")
         with db() as c:
-            self.assertEqual(c.execute("SELECT kind FROM jobs").fetchone()["kind"], "chat")
+            self.assertIsNotNone(c.execute("SELECT id FROM jobs WHERE kind='chat'").fetchone())
             self.assertNotIn(
                 "123:abc",
                 c.execute("SELECT ciphertext FROM source_secrets").fetchone()["ciphertext"],

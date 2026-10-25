@@ -175,3 +175,56 @@ ALTER TABLE storage.buckets ADD COLUMN IF NOT EXISTS allowed_mime_types text[];
         with self.assertRaises(psycopg.errors.InsufficientPrivilege), db() as c:
             c.execute("SET LOCAL ROLE authenticated")
             c.execute("SELECT * FROM sync_entities")
+
+    def test_concurrent_telegram_confirmation_and_cancellation(self):
+        import json
+        from concurrent.futures import ThreadPoolExecutor
+
+        from fastapi import HTTPException
+
+        from app.agent import apply_proposal
+        from app.db import db, revision
+        from app.telegram_ui import act
+
+        user, source, proposal = (str(uuid4()) for _ in range(3))
+        actions = [
+            {
+                "tool": "create_task",
+                "task": {
+                    "title": "One confirmation",
+                    "duration_minutes": 30,
+                    "deadline": "2030-01-01T18:00:00+05:00",
+                },
+            }
+        ]
+        with db(write=True) as c:
+            base = revision(c, user)
+            c.execute("INSERT INTO sources VALUES(?,?,?,?)", (source, user, "telegram", '["77"]'))
+            c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (source, user, '["77"]'))
+            c.execute(
+                "INSERT INTO proposals VALUES(?,?,?,?,?)",
+                (proposal, user, base, json.dumps(actions), "pending"),
+            )
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(
+                executor.map(
+                    lambda _: apply_proposal(user, proposal, binding=(source, "77")), range(2)
+                )
+            )
+        self.assertTrue(all(r["status"] == "applied" for r in results))
+        cancelled = str(uuid4())
+        with db(write=True) as c:
+            self.assertEqual(
+                c.execute("SELECT count(*) AS n FROM tasks WHERE user_id=?", (user,)).fetchone()[
+                    "n"
+                ],
+                1,
+            )
+            c.execute(
+                "INSERT INTO proposals VALUES(?,?,?,?,?)",
+                (cancelled, user, revision(c, user), json.dumps(actions), "pending"),
+            )
+        act(user, "c:" + cancelled, binding=(source, "77"))
+        with self.assertRaises(HTTPException) as error:
+            apply_proposal(user, cancelled, binding=(source, "77"))
+        self.assertEqual(error.exception.status_code, 409)

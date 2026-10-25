@@ -1,0 +1,510 @@
+"""Telegram controls. Every action is scoped to a bound private chat and account."""
+
+import json
+import time
+from datetime import datetime, timedelta, timezone
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from fastapi import HTTPException
+
+from app.db import changed, db, revision
+from app.planner import load_schedule, make_plan, tasks_for
+from app.service import enqueue, owned_task, set_status
+
+MENU = {
+    "keyboard": [
+        [{"text": "📋 Задачи"}, {"text": "📅 План на сегодня"}],
+        [{"text": "📆 План на неделю"}, {"text": "📎 Документы"}],
+        [{"text": "⚙️ Настройки"}, {"text": "❓ Помощь"}],
+    ],
+    "resize_keyboard": True,
+    "is_persistent": True,
+    "input_field_placeholder": "Напишите агенту или выберите действие",
+}
+
+
+def button(text, action):
+    return {"text": text, "callback_data": "k:" + action}
+
+
+def inline(*rows):
+    return {"inline_keyboard": list(rows)}
+
+
+def proposal_buttons(ident):
+    ident = str(UUID(ident))
+    return inline([button("✅ Подтвердить", "a:" + ident), button("✖️ Отменить", "c:" + ident)])
+
+
+def bound(c, user, source, channel):
+    row = c.execute(
+        "SELECT s.channels,o.agent_channels,o.enabled FROM sources s JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id WHERE s.id=? AND s.user_id=? AND s.platform='telegram'",
+        (source, user),
+    ).fetchone()
+    return bool(
+        row
+        and row["enabled"]
+        and channel in json.loads(row["channels"])
+        and channel in json.loads(row["agent_channels"])
+    )
+
+
+def parse_action(data):
+    if not isinstance(data, str) or not data.startswith("k:"):
+        return None
+    try:
+        if len(data.encode()) > 64:
+            return None
+    except UnicodeError:
+        return None
+    action = data[2:]
+    if action in (
+        "menu",
+        "today",
+        "week",
+        "settings",
+        "help",
+        "documents",
+        "consent",
+        "grant",
+        "revoke",
+    ):
+        return action
+    parts = action.split(":")
+    try:
+        if parts[0] == "tasks" and (
+            len(parts) == 1
+            or (len(parts) == 2 and parts[1].isdigit() and 0 <= int(parts[1]) <= 100000)
+        ):
+            return action
+        if (
+            len(parts) == 2
+            and parts[0] in ("a", "c", "t", "done", "restore")
+            and str(UUID(parts[1])) == parts[1]
+        ):
+            return action
+    except ValueError:
+        pass
+    return None
+
+
+async def receive_callback(source, credentials, query):
+    from app.connectors import request_json
+
+    if not isinstance(query, dict):
+        return {"status": "discarded"}
+    message = query.get("message", {})
+    if (
+        not isinstance(message, dict)
+        or not isinstance(message.get("chat"), dict)
+        or not isinstance(query.get("from"), dict)
+    ):
+        return {"status": "discarded"}
+    channel = str(message.get("chat", {}).get("id", ""))
+    action = parse_action(query.get("data"))
+    valid = (
+        action is not None
+        and message.get("chat", {}).get("type") == "private"
+        and not query.get("from", {}).get("is_bot")
+        and str(query.get("from", {}).get("id", "")) == channel
+        and isinstance(message.get("message_id"), int)
+        and message["message_id"] > 0
+        and isinstance(query.get("id"), str)
+        and 0 < len(query["id"]) <= 256
+    )
+    job = None
+    with db(write=True) as c:
+        if valid and bound(c, source["user_id"], source["id"], channel):
+            job = enqueue(
+                c,
+                source["user_id"],
+                "telegram_ui",
+                {
+                    "source_id": source["id"],
+                    "channel_id": channel,
+                    "action": action,
+                    "message_id": message["message_id"],
+                    "requested_at": time.time(),
+                },
+                "telegram-ui:" + source["id"] + ":" + query["id"],
+            )
+    if isinstance(query.get("id"), str) and len(query["id"]) <= 256:
+        try:
+            await request_json(
+                "POST",
+                f"https://api.telegram.org/bot{credentials['bot_token']}/answerCallbackQuery",
+                json={
+                    "callback_query_id": query["id"],
+                    "text": "Готовлю ответ…"
+                    if job
+                    else "Кнопка недоступна. Откройте меню в подключённом личном чате.",
+                },
+            )
+        except HTTPException:
+            pass  # The durable action remains queued if acknowledging Telegram fails.
+    return {"status": "accepted", "job_id": job} if job else {"status": "discarded"}
+
+
+def command_action(text):
+    value = text.strip()
+    labels = {
+        "📋 Задачи": "tasks",
+        "📅 План на сегодня": "today",
+        "📆 План на неделю": "week",
+        "📎 Документы": "documents",
+        "⚙️ Настройки": "settings",
+        "❓ Помощь": "help",
+    }
+    commands = {
+        "/start": "menu",
+        "/menu": "menu",
+        "/tasks": "tasks",
+        "/today": "today",
+        "/week": "week",
+        "/documents": "documents",
+        "/settings": "settings",
+        "/help": "help",
+    }
+    return labels.get(value) or commands.get(value.split("@", 1)[0])
+
+
+def user_zone(user):
+    with db() as c:
+        try:
+            return ZoneInfo(load_schedule(c, user).timezone)
+        except HTTPException:
+            return ZoneInfo("Asia/Qyzylorda")
+
+
+def local_time(value, user, zone=None):
+    return (
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+        .astimezone(zone or user_zone(user))
+        .strftime("%d.%m.%Y %H:%M")
+    )
+
+
+def render(user, action):
+    nav = inline(
+        [button("📋 Задачи", "tasks"), button("📅 Сегодня", "today")], [button("🏠 Меню", "menu")]
+    )
+    if action == "menu":
+        return (
+            "Knowly\n\nВыберите действие в меню или напишите, с чем помочь. Можно прислать учебный документ. Изменения задач подтверждаются отдельно.",
+            MENU,
+        )
+    if action == "help":
+        return (
+            "Как пользоваться Knowly\n\n• Напишите вопрос или попросите подготовить задачу.\n• Пришлите TXT, DOCX, PPTX или текстовый PDF.\n• Проверьте предложения и нажмите «Подтвердить» или «Отменить».\n• В «Задачах» можно завершить задачу и вернуть её в работу.\n• «Настройки» показывают разрешения ИИ.\n\nМеню, задачи и план работают без обращения к ИИ. Для чата и разбора документов нужно действующее разрешение. /menu открывает меню заново.",
+            nav,
+        )
+    if action.startswith("tasks"):
+        zone = user_zone(user)
+        page = int(action.partition(":")[2] or "0")
+        with db() as c:
+            rows = c.execute(
+                "SELECT t.id,t.title,t.minutes,t.deadline,d.status FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=? AND d.status NOT IN ('cancelled','needs_review') ORDER BY CASE WHEN d.status='completed' THEN 1 ELSE 0 END,t.deadline,t.id LIMIT 6 OFFSET ?",
+                (user, page * 5),
+            ).fetchall()
+        text, buttons = ["Ваши задачи"], []
+        for row in rows[:5]:
+            mark = "✅" if row["status"] == "completed" else "▫️"
+            text.append(
+                f"\n{mark} {row['title'][:160]}\n{row['minutes']} мин · до {local_time(row['deadline'], user, zone)}"
+            )
+            buttons.append([button(mark + " " + row["title"][:45], "t:" + row["id"])])
+        if not rows:
+            text.append("\nЗадач пока нет. Напишите агенту или пришлите документ.")
+        paging = ([button("← Назад", f"tasks:{page - 1}")] if page else []) + (
+            [button("Далее →", f"tasks:{page + 1}")] if len(rows) > 5 else []
+        )
+        if paging:
+            buttons.append(paging)
+        buttons.append([button("Обновить", f"tasks:{page}"), button("🏠 Меню", "menu")])
+        return "\n".join(text), inline(*buttons)
+    if action.startswith("t:"):
+        zone = user_zone(user)
+        ident = action.partition(":")[2]
+        with db() as c:
+            task = owned_task(c, user, ident)
+            details = c.execute(
+                "SELECT status FROM task_details WHERE task_id=? AND user_id=?", (ident, user)
+            ).fetchone()
+        complete = details and details["status"] == "completed"
+        return (
+            f"{'✅ Выполнено' if complete else '📌 Задача'}\n{task['title']}\n\nДлительность: {task['minutes']} мин\nДедлайн: {local_time(task['deadline'], user, zone)}\nЧасовой пояс: {zone.key}",
+            inline(
+                [
+                    button(
+                        "↩️ Вернуть в работу" if complete else "✅ Завершить задачу",
+                        ("restore:" if complete else "done:") + ident,
+                    )
+                ],
+                [button("📋 К списку", "tasks")],
+            ),
+        )
+    if action in ("today", "week"):
+        with db() as c:
+            try:
+                schedule = load_schedule(c, user)
+            except HTTPException:
+                return (
+                    "Учебные окна пока не настроены. Задайте расписание в Knowly, затем откройте план.",
+                    nav,
+                )
+            tasks = tasks_for(c, user)
+        zone = ZoneInfo(schedule.timezone)
+        today = datetime.now(timezone.utc).astimezone(zone).date()
+        text = [
+            "План на неделю" if action == "week" else "План на сегодня",
+            "Часовой пояс: " + zone.key,
+        ]
+        used = set()
+        for offset in range(7 if action == "week" else 1):
+            plan = make_plan(schedule, tasks, today + timedelta(days=offset), exclude=used)
+            used.update(step["task_id"] for step in plan["steps"])
+            text.append("\n" + (today + timedelta(days=offset)).strftime("%d.%m"))
+            for step in plan["steps"]:
+                start = datetime.fromisoformat(step["start"]).astimezone(zone).strftime("%H:%M")
+                end = datetime.fromisoformat(step["end"]).astimezone(zone).strftime("%H:%M")
+                text.append(f"{start}–{end} · {step['title'][:65]}")
+            if not plan["steps"]:
+                text.append("Нет запланированных шагов.")
+            if action == "today" and plan["unscheduled"]:
+                text.append(
+                    f"Не размещено задач: {len(plan['unscheduled'])}. Проверьте окна и дедлайны."
+                )
+        return "\n".join(text), inline(
+            [
+                button("Обновить", action),
+                button(
+                    "Сегодня" if action == "week" else "Неделя",
+                    "today" if action == "week" else "week",
+                ),
+            ],
+            [button("📋 Задачи", "tasks"), button("🏠 Меню", "menu")],
+        )
+    if action == "documents":
+        with db() as c:
+            rows = c.execute(
+                "SELECT name,kind FROM documents WHERE user_id=? ORDER BY id LIMIT 5", (user,)
+            ).fetchall()
+            total = c.execute(
+                "SELECT count(*) AS n FROM documents WHERE user_id=?", (user,)
+            ).fetchone()["n"]
+        text = "Документы\n\nПришлите небольшой TXT, DOCX, PPTX или текстовый PDF без пароля как файл. Для извлечения задач нужно разрешение ИИ."
+        text += f"\n\nВ аккаунте: {total}." + (
+            "\nПримеры:\n" + "\n".join("• " + r["name"][:120] for r in rows) if rows else ""
+        )
+        return text, inline([button("Разрешения ИИ", "settings")], [button("🏠 Меню", "menu")])
+    if action == "settings":
+        from app.runtime import mode
+
+        with db() as c:
+            grants = c.execute(
+                "SELECT purpose,expires_at FROM cloud_grants WHERE user_id=? AND provider='groq' AND expires_at>?",
+                (user, time.time()),
+            ).fetchall()
+        expiry = {r["purpose"]: r["expires_at"] for r in grants}
+        text = [
+            "Настройки ИИ",
+            "Режим: " + mode(user),
+            "Провайдер: Groq",
+            "Часовой пояс: " + user_zone(user).key,
+        ]
+        for purpose, label in (("chat", "Чат"), ("extraction", "Извлечение задач из документов")):
+            remaining = max(0, int((expiry.get(purpose, 0) - time.time()) / 60))
+            text.append(
+                label
+                + (
+                    f": разрешено, осталось около {remaining} мин"
+                    if purpose in expiry
+                    else ": разрешение отсутствует или истекло"
+                )
+            )
+        return "\n".join(text), inline(
+            [button("Разрешить / продлить на час", "consent")],
+            [button("Отозвать разрешения Groq", "revoke")],
+            [button("🏠 Меню", "menu")],
+        )
+    if action == "consent":
+        return (
+            "Разрешить обработку в Groq на 1 час?\n\nGroq получит текст ваших сообщений и присланных документов, задачи, план и последние ответы аккаунта. Разрешение касается чата и извлечения задач; embeddings не включаются. Можно отозвать разрешение в настройках. Обработка расходует квоту ИИ.\n\nНажмите «Разрешаю» только если согласны.",
+            inline([button("Разрешаю на 1 час", "grant")], [button("Назад", "settings")]),
+        )
+    raise HTTPException(400, "Unknown Telegram action")
+
+
+def check_binding(c, user, binding):
+    if binding and not bound(c, user, *binding):
+        raise HTTPException(403, "Private chat no longer bound")
+
+
+def remember_effect(c, user, job_id):
+    if job_id:
+        c.execute(
+            "UPDATE jobs SET result=? WHERE id=? AND user_id=? AND kind='telegram_ui'",
+            (json.dumps({"telegram_ui_effect": True}), job_id, user),
+        )
+
+
+def act(user, action, binding=None, job_id=None, requested_at=None):
+    if action.startswith(("a:", "c:")):
+        from app.agent import apply_proposal
+
+        kind, ident = action.split(":")
+        if kind == "a":
+            apply_proposal(user, ident, binding=binding)
+            return "✅ Изменения применены. Задачи доступны в списке.", inline(
+                [button("📋 Задачи", "tasks"), button("📅 Сегодня", "today")]
+            )
+        with db(write=True) as c:
+            revision(c, user)
+            check_binding(c, user, binding)
+            row = c.execute(
+                "SELECT status FROM proposals WHERE id=? AND user_id=?"
+                + (" FOR UPDATE" if c.postgres else ""),
+                (ident, user),
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Proposal not found")
+            if row["status"] == "applied":
+                return "Это предложение уже применено. Изменить задачи можно через список.", inline(
+                    [button("📋 Задачи", "tasks")]
+                )
+            c.execute(
+                "UPDATE proposals SET status='cancelled' WHERE id=? AND user_id=?", (ident, user)
+            )
+            remember_effect(c, user, job_id)
+        return "Предложение отменено. Задачи из него не добавлены.", inline(
+            [button("🏠 Меню", "menu")]
+        )
+    if action.startswith(("done:", "restore:")):
+        kind, ident = action.split(":")
+        target = "completed" if kind == "done" else "scheduled"
+        with db(write=True) as c:
+            revision(c, user)
+            check_binding(c, user, binding)
+            owned_task(c, user, ident)
+            row = c.execute(
+                "SELECT status FROM task_details WHERE task_id=? AND user_id=?", (ident, user)
+            ).fetchone()
+            if row and row["status"] not in ("completed", "scheduled"):
+                raise HTTPException(409, "Task requires review")
+            if not row or row["status"] != target:
+                set_status(c, user, ident, target)
+            remember_effect(c, user, job_id)
+        return render(user, "t:" + ident)
+    if action in ("grant", "revoke"):
+        from app.runtime import check_provider_policy, require_network
+
+        if action == "grant":
+            if (
+                not isinstance(requested_at, (int, float))
+                or not 0 <= time.time() - requested_at < 3600
+            ):
+                return (
+                    "Этот запрос разрешения истёк. Откройте настройки и подтвердите новое разрешение.",
+                    inline([button("Настройки", "settings")]),
+                )
+            require_network(user)
+            check_provider_policy(user, "groq")
+        with db(write=True) as c:
+            revision(c, user)
+            check_binding(c, user, binding)
+            if action == "revoke":
+                c.execute("DELETE FROM cloud_grants WHERE user_id=? AND provider='groq'", (user,))
+                changed(c, user, "privacy.cloud-revoked")
+            else:
+                profile = c.execute(
+                    "SELECT mode,age_group,country FROM runtime_preferences WHERE user_id=?",
+                    (user,),
+                ).fetchone()
+                if (
+                    not profile
+                    or profile["mode"] == "local"
+                    or profile["age_group"] != "adult"
+                    or profile["country"] == "unknown"
+                ):
+                    raise HTTPException(403, "Adult cloud profile required")
+                for purpose in ("chat", "extraction"):
+                    c.execute(
+                        "INSERT INTO cloud_grants VALUES(?,?,?,?) ON CONFLICT(user_id,provider,purpose) DO UPDATE SET expires_at=excluded.expires_at",
+                        (user, "groq", purpose, requested_at + 3600),
+                    )
+                changed(c, user, "privacy.cloud-granted")
+            remember_effect(c, user, job_id)
+        return render(user, "settings")
+    return render(user, action)
+
+
+def process(user, payload, key):
+    channel, source = payload["channel_id"], payload["source_id"]
+    action = parse_action("k:" + payload["action"])
+    with db() as c:
+        if not action or not bound(c, user, source, channel):
+            return {"status": "discarded"}
+        receipt = c.execute(
+            "SELECT result FROM jobs WHERE id=? AND user_id=? AND kind='telegram_ui'", (key, user)
+        ).fetchone()
+        applied = bool(
+            receipt
+            and receipt["result"]
+            and json.loads(receipt["result"]).get("telegram_ui_effect")
+        )
+    try:
+        if applied:
+            view = (
+                "settings"
+                if action in ("grant", "revoke")
+                else "t:" + action.partition(":")[2]
+                if action.startswith(("done:", "restore:"))
+                else "menu"
+            )
+            text, markup = render(user, view)
+        else:
+            text, markup = act(
+                user,
+                action,
+                binding=(source, channel),
+                job_id=key,
+                requested_at=payload.get("requested_at"),
+            )
+    except HTTPException as error:
+        messages = {
+            403: "Действие недоступно. Проверьте разрешения и настройки аккаунта.",
+            404: "Запись не найдена или недоступна этому аккаунту.",
+            409: "Предложение отменено или план изменился. Откройте актуальные задачи и запросите новое предложение.",
+        }
+        text, markup = (
+            messages.get(
+                error.status_code,
+                "Не удалось выполнить действие. Откройте меню и попробуйте снова.",
+            ),
+            inline([button("🏠 Меню", "menu")]),
+        )
+    with db(write=True) as c:
+        if not bound(c, user, source, channel):
+            return {"status": "discarded"}
+        enqueue(
+            c,
+            user,
+            "reply",
+            {
+                "source_id": source,
+                "channel_id": channel,
+                "text": text[:3900],
+                "reply_markup": markup,
+            },
+            "ui-reply:" + key,
+        )
+        if action.startswith(("a:", "c:", "done:", "restore:")) and payload.get("message_id"):
+            enqueue(
+                c,
+                user,
+                "telegram_edit",
+                {"source_id": source, "channel_id": channel, "message_id": payload["message_id"]},
+                "ui-clear:" + key,
+            )
+    return {"status": "reply_queued"}

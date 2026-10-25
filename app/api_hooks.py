@@ -37,6 +37,13 @@ async def telegram_hook(source_id: str, request: Request):
     ):
         raise HTTPException(401, "Invalid webhook secret")
     payload = await request.json()
+    if "callback_query" in payload:
+        from app.telegram_ui import receive_callback
+
+        return {
+            "ok": True,
+            "results": [await receive_callback(source, creds, payload["callback_query"])],
+        }
     results = []
     for message in connectors.telegram_messages(payload):
         raw = payload.get("message", {})
@@ -45,6 +52,14 @@ async def telegram_hook(source_id: str, request: Request):
             and str(raw.get("from", {}).get("id")) == message.channel_id
         )
         if private and connectors.bind_private(source, message):
+            with db(write=True) as c:
+                enqueue(
+                    c,
+                    source["user_id"],
+                    "telegram_ui",
+                    {"source_id": source_id, "channel_id": message.channel_id, "action": "menu"},
+                    "telegram-welcome:" + source_id + ":" + str(payload["update_id"]),
+                )
             results.append({"status": "linked"})
             continue
         with db() as c:

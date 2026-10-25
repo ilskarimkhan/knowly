@@ -1,18 +1,19 @@
 # Матрица функций Knowly v0.3
 
-«Реализовано» означает наличие кода и локальной/контрактной проверки. Это не означает, что внешний аккаунт уже подключён. Реальных ключей и проектов при разработке не было.
+«Реализовано» означает наличие кода и локальной/контрактной проверки. В закрытом тесте на телефоне отдельно проверены Supabase, Groq, Telegram, документы и планер; это не означает подключения всех остальных внешних сервисов или готовности к production. Ключи не входят в репозиторий.
 
 | Область | Реализовано | Граница / следующий шаг |
 |---|---|---|
-| БД | SQLite/SQLCipher на устройстве, PostgreSQL/Supabase на сервере, tenant FK, RLS, pgvector | Managed Supabase schema применена через MCP; runtime DSN/секреты API ещё нужны, далее pool/load/backup проверки |
+| БД | SQLite/SQLCipher на устройстве, PostgreSQL/Supabase на сервере, tenant FK, RLS, pgvector | Managed Supabase schema применена через MCP и подключена в телефонном пилоте; далее pool/load/backup проверки |
 | Auth | Provisioned local tokens; проверка Supabase access token через Auth API; desktop OS vault | Frontend login/refresh отдельно; local token revoke/rotation не автоматизированы |
 | Приватность | Allowlist до записи/AI, повторная проверка разрешений, шифрование source credentials, private storage | Regex не удаляет все PII; не включать request-body logging; retention/delete account ещё нужны |
 | Telegram | Official bot webhook, текст/правки/document, личный агент, link-code, исходящий ответ | Без MTProto, QR и полного доступа к истории; один source на bot token |
+| Telegram UI | Меню, задачи с пагинацией, план на день/неделю, документы, подтверждение/отмена предложений, завершение/возврат задач, consent/отзыв в чате | Нужны обновлённые API/worker и повторная регистрация webhook с callback_query; GUI проверяется в клиенте Telegram |
 | WhatsApp | Cloud API verify/HMAC, текст/document, агент с привязкой номера, ответы | Без Baileys/личной сессии; группы не гарантируются, templates/кампании отсутствуют |
 | Teams Graph | Разрешённые каналы, app-only auth, webhook fetch worker, subscription renewal | Нет user OAuth wizard, истории, replies, delete reconciliation, file download |
 | Teams agent | Personal Bot Connector, проверка подписи/tenant/URL, link-code, ответы | Нужно зарегистрировать Azure Bot/Teams app; single-tenant public cloud |
-| AI | Ollama/llama.cpp CPU/GPU runtimes, Groq/Gemini, typed JSON, timeout, cloud grants и запрет fallback | Проверены mock transport, не live; стоимость в токенах/деньгах пока не считается |
-| Извлечение | Задача с evidence/confidence и учётом времени источника, подтверждение | Одна кандидатная задача на сообщение; нет benchmark-набора ru/kk/en и edit form API |
+| AI | Ollama/llama.cpp CPU/GPU runtimes, Groq/Gemini, typed JSON, timeout, cloud grants и запрет fallback | Groq проверен вживую в пилоте; Gemini и локальные модели требуют отдельной живой проверки; стоимость в токенах/деньгах пока не считается |
+| Извлечение | Задача с evidence/confidence и учётом времени источника, подтверждение; личный агент извлекает задания из документа отдельными предложениями | Для source-сообщения одна кандидатная задача; для документа личного агента до восьми предложений; нет benchmark-набора ru/kk/en и edit form API |
 | Планировщик | Свободные/занятые окна, исключения дат, дедлайны, exam weight, max 4 шага, unscheduled | Задачи целиком, без дробления/дороги/автокалибровки нагрузки; независимые daily snapshots могут повторять задачу |
 | Изменения | Revision feed, saved plan version, watcher/rebuild, проверка конкурирующих правок | Нет SSE, push, external calendar sync и сверки пропущенных provider events |
 | Агент | Контекст задач/плана, typed action proposals, подтверждение, atomic apply, идемпотентный ответ | Не выполняет произвольный код/поиск в интернете; без длительной автономной декомпозиции и долговременной памяти |

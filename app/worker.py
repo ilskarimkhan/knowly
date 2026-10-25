@@ -49,6 +49,22 @@ async def dispatch(job):
 
     payload = json.loads(job["payload"])
     user = job["user_id"]
+    if job["kind"] == "telegram_ui":
+        from app.telegram_ui import process
+
+        return process(user, payload, job["id"])
+    if job["kind"] == "telegram_edit":
+        from app.connectors import clear_telegram_buttons
+        from app.telegram_ui import bound
+
+        with db() as c:
+            if not bound(c, user, payload["source_id"], payload["channel_id"]):
+                return {"status": "discarded"}
+        return await clear_telegram_buttons(
+            source_credentials(user, payload["source_id"]),
+            payload["channel_id"],
+            payload["message_id"],
+        )
     if job["kind"] == "delete_original":
         from app.documents import delete_original
 
@@ -135,6 +151,17 @@ async def dispatch(job):
             ):
                 return {"status": "discarded"}
         # Explicit confirmation command, processed only in a bound private agent chat.
+        if source["platform"] == "telegram" and not payload.get("document_id"):
+            from app.telegram_ui import command_action, process
+
+            action = command_action(m["text"])
+            if action:
+                return process(
+                    user,
+                    {"source_id": source["id"], "channel_id": m["channel_id"], "action": action},
+                    job["id"],
+                )
+        markup = None
         if m["text"].startswith("/apply ") and not payload.get("document_id"):
             r = apply_proposal(user, m["text"][7:].strip())
             reply = "Изменения применены."
@@ -146,18 +173,31 @@ async def dispatch(job):
             )
             reply = r["reply"][:1500]
             if payload.get("document_id") and r["actions"]:
+                from app.telegram_ui import local_time, user_zone
+
+                zone = user_zone(user)
                 reply += "\n\nПроверьте задачи перед подтверждением:"
                 for i, action in enumerate(r["actions"], 1):
                     task = action["task"]
-                    reply += f"\n{i}. {task['title'][:120]} — {task['duration_minutes']} мин; дедлайн {task['deadline']}"
+                    reply += f"\n{i}. {task['title'][:120]} — {task['duration_minutes']} мин; до {local_time(task['deadline'], user, zone)}"
+                reply += "\nЧасовой пояс: " + zone.key
             if r["proposal_id"]:
                 reply += "\n\nПодтвердить: /apply " + r["proposal_id"]
+                if source["platform"] == "telegram":
+                    from app.telegram_ui import proposal_buttons
+
+                    markup = proposal_buttons(r["proposal_id"])
         with db(write=True) as c:
             enqueue(
                 c,
                 user,
                 "reply",
-                {"source_id": source["id"], "channel_id": m["channel_id"], "text": reply},
+                {
+                    "source_id": source["id"],
+                    "channel_id": m["channel_id"],
+                    "text": reply,
+                    **({"reply_markup": markup} if markup else {}),
+                },
                 "reply:" + m["id"],
             )
         return {"status": "reply_queued"}
@@ -175,7 +215,11 @@ async def dispatch(job):
             ):
                 return {"status": "discarded"}
         return await send_reply(
-            source, source_credentials(user, source["id"]), payload["channel_id"], payload["text"]
+            source,
+            source_credentials(user, source["id"]),
+            payload["channel_id"],
+            payload["text"],
+            **({"reply_markup": payload["reply_markup"]} if "reply_markup" in payload else {}),
         )
     raise HTTPException(422, "Unknown job kind")
 

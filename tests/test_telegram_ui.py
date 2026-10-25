@@ -1,0 +1,339 @@
+import hashlib
+import json
+import os
+import tempfile
+import time
+import unittest
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+import httpx
+from cryptography.fernet import Fernet
+
+from app.connectors import send_reply
+from app.db import db, revision
+from app.main import app
+from app.telegram_ui import MENU, parse_action, proposal_buttons
+from app.worker import run_once
+
+
+class TelegramUI(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.user, self.other = str(uuid4()), str(uuid4())
+        self.env = patch.dict(
+            os.environ,
+            {
+                "KNOWLY_DB": self.tmp.name + "/db",
+                "DATABASE_URL": "",
+                "KNOWLY_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+                "KNOWLY_AUTH_MODE": "local",
+                "KNOWLY_MODE": "cloud",
+                "KNOWLY_NODE_ROLE": "device",
+            },
+            clear=True,
+        )
+        self.env.start()
+        with db() as c:
+            for user in (self.user, self.other):
+                c.execute(
+                    "INSERT INTO users VALUES(?,?)",
+                    (user, hashlib.sha256(user.encode()).hexdigest()),
+                )
+            c.execute(
+                "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                (self.user, "cloud", "adult", "KZ"),
+            )
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"Authorization": "Bearer " + self.user},
+        )
+        self.source = (
+            await self.client.post(
+                "/api/sources", json={"platform": "telegram", "allowed_channels": []}
+            )
+        ).json()["id"]
+        self.secret = "s" * 32
+        await self.client.put(
+            f"/api/sources/{self.source}/credentials",
+            json={"bot_token": "123:test-token", "webhook_secret": self.secret},
+        )
+        self.sent = AsyncMock(return_value={"status": "sent"})
+        self.send_patch = patch("app.connectors.send_reply", self.sent)
+        self.send_patch.start()
+        self.ack = AsyncMock(return_value={"ok": True})
+        self.ack_patch = patch("app.connectors.request_json", self.ack)
+        self.ack_patch.start()
+        self.clear = AsyncMock(return_value={"status": "cleared"})
+        self.clear_patch = patch("app.connectors.clear_telegram_buttons", self.clear)
+        self.clear_patch.start()
+        link = (await self.client.post(f"/api/sources/{self.source}/link-code")).json()["command"]
+        self.event = 0
+        await self.message(link)
+        await self.drain()
+        self.sent.reset_mock()
+
+    async def asyncTearDown(self):
+        self.clear_patch.stop()
+        self.ack_patch.stop()
+        self.send_patch.stop()
+        await self.client.aclose()
+        self.env.stop()
+        self.tmp.cleanup()
+
+    async def post(self, payload):
+        return await self.client.post(
+            f"/hooks/telegram/{self.source}",
+            headers={"X-Telegram-Bot-Api-Secret-Token": self.secret},
+            json=payload,
+        )
+
+    async def message(self, text):
+        self.event += 1
+        response = await self.post(
+            {
+                "update_id": self.event,
+                "message": {
+                    "message_id": self.event,
+                    "date": int(time.time()),
+                    "from": {"id": 77},
+                    "chat": {"id": 77, "type": "private"},
+                    "text": text,
+                },
+            }
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    async def callback(self, action, query_id=None, actor=77, channel=77, chat_type="private"):
+        response = await self.post(
+            {
+                "update_id": 100,
+                "callback_query": {
+                    "id": query_id or str(uuid4()),
+                    "from": {"id": actor},
+                    "message": {"message_id": 200, "chat": {"id": channel, "type": chat_type}},
+                    "data": "k:" + action,
+                },
+            }
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["results"][0]
+
+    async def drain(self):
+        for _ in range(20):
+            if not await run_once():
+                return
+        self.fail("Queue not drained")
+
+    def proposal(self, user=None):
+        user = user or self.user
+        ident = str(uuid4())
+        action = {
+            "tool": "create_task",
+            "task": {
+                "title": "Алгебра",
+                "duration_minutes": 30,
+                "deadline": "2026-10-27T13:00:00+00:00",
+            },
+        }
+        with db(write=True) as c:
+            base = revision(c, user)
+            c.execute(
+                "INSERT INTO proposals VALUES(?,?,?,?,?)",
+                (ident, user, base, json.dumps([action]), "pending"),
+            )
+        return ident
+
+    async def test_menu_commands_do_not_call_ai(self):
+        with patch(
+            "app.agent.ai.generate", AsyncMock(side_effect=AssertionError("No AI for menus"))
+        ):
+            for command in (
+                "/menu",
+                "📋 Задачи",
+                "/today",
+                "/week",
+                "/documents",
+                "/settings",
+                "/help",
+            ):
+                await self.message(command)
+                await self.drain()
+        self.assertEqual(len(self.sent.call_args_list), 7)
+        self.assertEqual(self.sent.call_args_list[0].kwargs["reply_markup"], MENU)
+        self.assertTrue(all("reply_markup" in call.kwargs for call in self.sent.call_args_list))
+
+    async def test_callback_apply_is_idempotent_and_clears_old_buttons(self):
+        proposal = self.proposal()
+        query = str(uuid4())
+        await self.callback("a:" + proposal, query)
+        await self.callback("a:" + proposal, query)
+        await self.drain()
+        await self.callback("a:" + proposal)
+        await self.drain()
+        with db() as c:
+            self.assertEqual(c.execute("SELECT count(*) AS n FROM tasks").fetchone()["n"], 1)
+            self.assertEqual(
+                c.execute(
+                    "SELECT count(*) AS n FROM jobs WHERE kind='telegram_ui' AND dedupe_key LIKE ?",
+                    ("%" + query,),
+                ).fetchone()["n"],
+                1,
+            )
+        self.assertTrue(self.clear.called)
+        self.assertTrue(self.ack.called)
+
+    async def test_cancel_blocks_later_apply(self):
+        proposal = self.proposal()
+        await self.callback("c:" + proposal)
+        await self.drain()
+        await self.callback("a:" + proposal)
+        await self.drain()
+        with db() as c:
+            self.assertEqual(
+                c.execute("SELECT status FROM proposals WHERE id=?", (proposal,)).fetchone()[
+                    "status"
+                ],
+                "cancelled",
+            )
+            self.assertIsNone(c.execute("SELECT id FROM tasks").fetchone())
+
+    async def test_foreign_proposal_and_invalid_origins_cannot_write(self):
+        proposal = self.proposal(self.other)
+        for kwargs in ({"actor": 88}, {"channel": 88, "actor": 88}, {"chat_type": "group"}):
+            result = await self.callback("a:" + proposal, **kwargs)
+            self.assertEqual(result["status"], "discarded")
+        await self.callback("a:" + proposal)
+        await self.drain()
+        with db() as c:
+            self.assertEqual(
+                c.execute("SELECT status FROM proposals WHERE id=?", (proposal,)).fetchone()[
+                    "status"
+                ],
+                "pending",
+            )
+            self.assertIsNone(c.execute("SELECT id FROM tasks").fetchone())
+
+    async def test_binding_revoked_after_click_prevents_action(self):
+        proposal = self.proposal()
+        await self.callback("a:" + proposal)
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_options SET agent_channels='[]' WHERE source_id=?", (self.source,)
+            )
+        await self.drain()
+        self.sent.assert_not_called()
+        with db() as c:
+            self.assertIsNone(c.execute("SELECT id FROM tasks").fetchone())
+
+    async def test_task_complete_restore_and_local_deadline(self):
+        proposal = self.proposal()
+        await self.callback("a:" + proposal)
+        await self.drain()
+        task = (await self.client.get("/api/tasks")).json()[0]["id"]
+        await self.callback("t:" + task)
+        await self.drain()
+        self.assertIn("27.10.2026 18:00", self.sent.call_args_list[-1].args[3])
+        await self.callback("done:" + task)
+        await self.drain()
+        with db() as c:
+            completed_revision = revision(c, self.user)
+        await self.callback("done:" + task)
+        await self.drain()
+        with db() as c:
+            self.assertEqual(revision(c, self.user), completed_revision)
+        await self.callback("restore:" + task)
+        await self.drain()
+        self.assertEqual((await self.client.get("/api/tasks")).json()[0]["status"], "scheduled")
+
+    async def test_consent_preview_does_not_grant_and_explicit_grant_can_be_revoked(self):
+        await self.callback("consent")
+        await self.drain()
+        with db() as c:
+            self.assertIsNone(c.execute("SELECT purpose FROM cloud_grants").fetchone())
+        query = str(uuid4())
+        await self.callback("grant", query)
+        await self.drain()
+        with db() as c:
+            rows = c.execute("SELECT purpose,expires_at FROM cloud_grants").fetchall()
+            self.assertEqual({r["purpose"] for r in rows}, {"chat", "extraction"})
+            self.assertTrue(all(3500 < r["expires_at"] - time.time() <= 3600 for r in rows))
+            expiry = rows[0]["expires_at"]
+        await self.callback("grant", query)
+        await self.drain()
+        with db() as c:
+            self.assertEqual(
+                c.execute("SELECT expires_at FROM cloud_grants").fetchone()["expires_at"], expiry
+            )
+        await self.callback("revoke")
+        await self.drain()
+        with db() as c:
+            self.assertIsNone(c.execute("SELECT purpose FROM cloud_grants").fetchone())
+
+    async def test_unknown_age_cannot_grant(self):
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE runtime_preferences SET age_group='unknown' WHERE user_id=?", (self.user,)
+            )
+        await self.callback("grant")
+        await self.drain()
+        with db() as c:
+            self.assertIsNone(c.execute("SELECT purpose FROM cloud_grants").fetchone())
+
+    async def test_retry_after_revoke_does_not_restore_an_old_grant(self):
+        query = str(uuid4())
+        accepted = await self.callback("grant", query)
+        with patch("app.telegram_ui.enqueue", side_effect=RuntimeError("crash after grant commit")):
+            self.assertTrue(await run_once())
+        with db() as c:
+            self.assertIsNotNone(c.execute("SELECT purpose FROM cloud_grants").fetchone())
+        await self.callback("revoke")
+        await self.drain()
+        with db(write=True) as c:
+            self.assertIsNone(c.execute("SELECT purpose FROM cloud_grants").fetchone())
+            c.execute("UPDATE jobs SET available_at=0 WHERE id=?", (accepted["job_id"],))
+        await self.drain()
+        with db() as c:
+            self.assertIsNone(c.execute("SELECT purpose FROM cloud_grants").fetchone())
+
+    async def test_stale_proposal_cannot_be_applied_with_a_button(self):
+        proposal = self.proposal()
+        await self.client.post(
+            "/api/tasks",
+            json={
+                "title": "Changed plan",
+                "duration_minutes": 20,
+                "deadline": "2026-10-30T18:00:00+05:00",
+            },
+        )
+        await self.callback("a:" + proposal)
+        await self.drain()
+        self.assertEqual(len((await self.client.get("/api/tasks")).json()), 1)
+        self.assertIn("план изменился", self.sent.call_args_list[-1].args[3])
+
+    async def test_wire_reply_markup_and_callback_limits(self):
+        with patch("app.connectors.request_json", AsyncMock(return_value={"ok": True})) as remote:
+            await send_reply(
+                {"platform": "telegram", "user_id": self.user},
+                {"bot_token": "123:test"},
+                "77",
+                "Menu",
+            )
+            self.assertEqual(remote.call_args.kwargs["json"]["reply_markup"], MENU)
+            markup = proposal_buttons(str(uuid4()))
+            await send_reply(
+                {"platform": "telegram", "user_id": self.user},
+                {"bot_token": "123:test"},
+                "77",
+                "Apply?",
+                reply_markup=markup,
+            )
+            self.assertEqual(remote.call_args.kwargs["json"]["reply_markup"], markup)
+        for row in markup["inline_keyboard"]:
+            for button in row:
+                self.assertLessEqual(len(button["callback_data"].encode()), 64)
+                self.assertIsNotNone(parse_action(button["callback_data"]))
+        for invalid in (None, "k:grant:extra", "k:a:not-uuid", "k:tasks:-1", "x" * 100):
+            self.assertIsNone(parse_action(invalid))

@@ -127,9 +127,14 @@ async def chat(user, body, document_id=None):
         return result
 
 
-def apply_proposal(user, proposal_id):
+def apply_proposal(user, proposal_id, binding=None):
     with db(write=True) as c:
         current = revision(c, user)
+        if binding:
+            from app.telegram_ui import bound
+
+            if not bound(c, user, *binding):
+                raise HTTPException(403, "Private chat no longer bound")
         proposal = c.execute(
             "SELECT * FROM proposals WHERE id=? AND user_id=?", (proposal_id, user)
         ).fetchone()
@@ -137,6 +142,8 @@ def apply_proposal(user, proposal_id):
             raise HTTPException(404, "Proposal not found")
         if proposal["status"] == "applied":
             return {"status": "applied", "revision": current}
+        if proposal["status"] != "pending":
+            raise HTTPException(409, "Proposal cancelled")
         if current != proposal["base_revision"]:
             raise HTTPException(409, "Plan changed; request a new proposal")
         actions = json.loads(proposal["actions"])

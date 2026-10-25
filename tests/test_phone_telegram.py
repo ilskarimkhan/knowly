@@ -34,6 +34,11 @@ class PhoneTelegram(unittest.IsolatedAsyncioTestCase):
                     result = {"id": 12345, "username": "knowly_test_bot"}
                 elif method == "getWebhookInfo":
                     result = {"url": webhook}
+                elif method == "setMyCommands":
+                    self.assertIn(
+                        "menu", {c["command"] for c in json.loads(request.content)["commands"]}
+                    )
+                    result = True
                 else:
                     self.assertEqual(method, "setWebhook")
                     body = json.loads(request.content)
@@ -110,3 +115,51 @@ class PhoneTelegram(unittest.IsolatedAsyncioTestCase):
 
     async def test_foreign_webhook_is_preserved(self):
         await self.check_setup(foreign=True)
+
+
+class PhoneTelegramUIRegistration(unittest.IsolatedAsyncioTestCase):
+    async def check_registration(self, features):
+        calls = []
+        source = "ea1c8ebd-09fe-42e3-a687-4fd41fb85245"
+
+        def respond(request):
+            calls.append(request.url.path)
+            if request.url.path == "/health":
+                self.assertNotIn("authorization", request.headers)
+                return httpx.Response(200, json={"status": "ok", "features": features})
+            self.assertEqual(request.headers["authorization"], "Bearer user-session")
+            if request.url.path == "/api/sources":
+                return httpx.Response(
+                    200, json=[{"id": source, "platform": "telegram", "enabled": 1}]
+                )
+            self.assertEqual(request.url.path, f"/api/sources/{source}/register")
+            return httpx.Response(200, json={"status": "registered"})
+
+        real_client = httpx.AsyncClient
+
+        def client(**kwargs):
+            return real_client(transport=httpx.MockTransport(respond), **kwargs)
+
+        with tempfile.TemporaryDirectory() as folder:
+            with (
+                patch.object(phone_connect, "TELEGRAM_LINK", Path(folder) / "missing.json"),
+                patch.object(phone_connect, "login", AsyncMock(return_value="user-session")),
+                patch.dict(
+                    os.environ, {"KNOWLY_PUBLIC_BASE_URL": "https://current.trycloudflare.com"}
+                ),
+                patch("tools.phone_connect.httpx.AsyncClient", side_effect=client),
+                redirect_stdout(io.StringIO()),
+            ):
+                if features:
+                    await phone_connect.telegram_ui()
+                    self.assertEqual(calls[-1], f"/api/sources/{source}/register")
+                else:
+                    with self.assertRaises(SystemExit):
+                        await phone_connect.telegram_ui()
+                    self.assertEqual(calls, ["/health"])
+
+    async def test_registers_ui_for_owned_bot_without_asking_for_bot_token(self):
+        await self.check_registration({"telegram_ui": True})
+
+    async def test_old_running_api_is_detected_before_registering(self):
+        await self.check_registration({})

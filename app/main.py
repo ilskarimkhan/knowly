@@ -69,7 +69,11 @@ for module in (api_core, api_plans, api_learning, api_hooks, api_runtime, api_sy
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "version": "0.3.0"}
+    return {
+        "status": "ok",
+        "version": "0.3.0",
+        "features": {"agent_documents": True, "telegram_ui": True},
+    }
 
 
 @app.exception_handler(RequestValidationError)

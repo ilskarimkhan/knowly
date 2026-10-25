@@ -77,6 +77,7 @@ async def register(source, credentials, public_base):
                 "url": callback,
                 "secret_token": credentials["webhook_secret"],
                 "allowed_updates": [
+                    "callback_query",
                     "message",
                     "edited_message",
                     "channel_post",
@@ -84,6 +85,7 @@ async def register(source, credentials, public_base):
                 ],
             },
         )
+        await configure_telegram_menu(credentials)
         return {"status": "registered", "callback": callback}
     if source["platform"] == "whatsapp":
         return {
@@ -138,15 +140,62 @@ async def renew_teams(credentials, subscription_id):
     )
 
 
-async def send_reply(source, credentials, channel, text):
+TELEGRAM_COMMANDS = [
+    {"command": command, "description": label}
+    for command, label in (
+        ("menu", "Открыть меню"),
+        ("tasks", "Мои задачи"),
+        ("today", "План на сегодня"),
+        ("week", "План на неделю"),
+        ("documents", "Учебные документы"),
+        ("settings", "Настройки и разрешения ИИ"),
+        ("help", "Помощь"),
+    )
+]
+
+
+async def configure_telegram_menu(credentials):
+    return await request_json(
+        "POST",
+        f"https://api.telegram.org/bot{credentials['bot_token']}/setMyCommands",
+        json={"commands": TELEGRAM_COMMANDS},
+    )
+
+
+async def clear_telegram_buttons(credentials, channel, message_id):
+    async with httpx.AsyncClient(timeout=20) as client:
+        response = await client.post(
+            f"https://api.telegram.org/bot{credentials['bot_token']}/editMessageReplyMarkup",
+            json={
+                "chat_id": channel,
+                "message_id": message_id,
+                "reply_markup": {"inline_keyboard": []},
+            },
+        )
+    if response.status_code in (400, 404):
+        return {
+            "status": "not_editable"
+        }  # Already edited/deleted or outside Telegram's edit window.
+    if response.status_code >= 400:
+        raise HTTPException(502, "Telegram keyboard update failed")
+    return {"status": "cleared"}
+
+
+async def send_reply(source, credentials, channel, text, reply_markup=None):
     from app.runtime import require_network
 
     require_network(source["user_id"])
     if source["platform"] == "telegram":
+        from app.telegram_ui import MENU
+
         await request_json(
             "POST",
             f"https://api.telegram.org/bot{credentials['bot_token']}/sendMessage",
-            json={"chat_id": channel, "text": text[:4000]},
+            json={
+                "chat_id": channel,
+                "text": text[:4000],
+                "reply_markup": reply_markup if reply_markup is not None else MENU,
+            },
         )
     elif source["platform"] == "whatsapp":
         version = os.getenv("META_GRAPH_VERSION")
@@ -183,7 +232,7 @@ def telegram_messages(payload):
     attachment = m.get("document")
     if not text and not attachment:
         return []
-    text = text or "Attached study document"
+    text = text or "Разберите учебные задания из прикреплённого документа. Ответьте по-русски."
     return [
         Message(
             event_id=str(payload["update_id"]),

@@ -118,6 +118,8 @@ class AgentDocuments(unittest.IsolatedAsyncioTestCase):
             )
 
         ai.transport = httpx.MockTransport(model)
+        await self.drain()  # Welcome/menu queued by private binding.
+        self.sent.reset_mock()
 
     async def asyncTearDown(self):
         ai.transport = self.old_transport

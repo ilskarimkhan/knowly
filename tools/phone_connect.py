@@ -346,9 +346,18 @@ async def telegram_check(client):
         json={
             "url": public + "/hooks/telegram/" + source_id,
             "secret_token": webhook_secret,
-            "allowed_updates": ["message", "edited_message", "channel_post", "edited_channel_post"],
+            "allowed_updates": [
+                "message",
+                "edited_message",
+                "channel_post",
+                "edited_channel_post",
+                "callback_query",
+            ],
         },
     )
+    from app.connectors import TELEGRAM_COMMANDS
+
+    await telegram_request("setMyCommands", json={"commands": TELEGRAM_COMMANDS})
     save({"KNOWLY_PUBLIC_BASE_URL": public})
     response = await client.post(api + "/api/sources/" + source_id + "/link-code", headers=headers)
     response.raise_for_status()
@@ -365,10 +374,45 @@ async def telegram():
         await telegram_check(client)
 
 
+async def telegram_ui():
+    async with httpx.AsyncClient(timeout=30) as client:
+        health = await client.get("http://127.0.0.1:8000/health")
+        health.raise_for_status()
+        if not health.json().get("features", {}).get("telegram_ui"):
+            raise SystemExit("На порту 8000 старый API. Останови его и запусти обновлённый код.")
+        public = os.getenv("KNOWLY_PUBLIC_BASE_URL", "").rstrip("/")
+        if not public.startswith("https://"):
+            raise SystemExit(
+                "Сначала настрой текущий туннель: python -m tools.phone_connect telegram"
+            )
+        public_health = await client.get(public + "/health")
+        public_health.raise_for_status()
+        if not public_health.json().get("features", {}).get("telegram_ui"):
+            raise SystemExit("Туннель ведёт на старый API. Проверь адрес и перезапуск сервера.")
+        token = await login(client)
+        headers = {"Authorization": "Bearer " + token}
+        sources = await client.get("http://127.0.0.1:8000/api/sources", headers=headers)
+        sources.raise_for_status()
+        owned = {s["id"] for s in sources.json() if s["platform"] == "telegram" and s["enabled"]}
+        cached = json.loads(TELEGRAM_LINK.read_text()) if TELEGRAM_LINK.exists() else {}
+        source = cached.get("source_id")
+        if source not in owned:
+            if len(owned) != 1:
+                raise SystemExit("Выбери бота через python -m tools.phone_connect telegram")
+            source = next(iter(owned))
+        response = await client.post(
+            f"http://127.0.0.1:8000/api/sources/{source}/register", headers=headers
+        )
+        response.raise_for_status()
+    print("Telegram UI: OK")
+    print("Отправь своему боту /menu. API, worker и текущий туннель должны работать.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "service", choices=("storage", "groq", "chat", "telegram", "document-consent")
+        "service",
+        choices=("storage", "groq", "chat", "telegram", "document-consent", "telegram-ui"),
     )
     args = parser.parse_args()
     if not PROFILE.is_file():
@@ -383,6 +427,7 @@ def main():
                 "chat": chat,
                 "telegram": telegram,
                 "document-consent": document_consent,
+                "telegram-ui": telegram_ui,
             }[args.service]()
         )
     except httpx.HTTPStatusError as error:
