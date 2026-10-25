@@ -63,7 +63,19 @@ def ingest_message(source_id, body, user):
                 "agent" if agent else "source",
             ),
         )
-        if body.attachments and not agent:
+        if body.attachments:
+            if agent:
+                enqueue(
+                    c,
+                    user,
+                    "reply",
+                    {
+                        "source_id": source_id,
+                        "channel_id": body.channel_id,
+                        "text": "Файл получен. Проверю формат и прочитаю документ. Задачи добавлю только после вашего подтверждения.",
+                    },
+                    "attachment-received:" + ident,
+                )
             job = enqueue(
                 c,
                 user,
@@ -289,19 +301,25 @@ async def process_attachment(user, payload):
     with db() as c:
         source = source_owned(c, user, payload["source_id"])
         m = c.execute(
-            "SELECT m.text,d.channel_id FROM messages m JOIN message_details d ON d.message_id=m.id WHERE m.id=? AND m.user_id=?",
+            "SELECT m.text,d.channel_id,d.mode FROM messages m JOIN message_details d ON d.message_id=m.id WHERE m.id=? AND m.user_id=?",
             (payload["message_id"], user),
         ).fetchone()
         opts = c.execute(
-            "SELECT enabled FROM source_options WHERE source_id=?", (source["id"],)
+            "SELECT enabled,agent_channels FROM source_options WHERE source_id=?", (source["id"],)
         ).fetchone()
         if (
             not m
             or m["channel_id"] not in json.loads(source["channels"])
             or (opts and not opts["enabled"])
+            or (
+                m
+                and m["mode"] == "agent"
+                and (not opts or m["channel_id"] not in json.loads(opts["agent_channels"]))
+            )
         ):
             return {"status": "discarded"}
     attachment = payload["attachment"]
+    agent = m["mode"] == "agent"
     ident = str(uuid5(NAMESPACE_URL, "knowly:" + user + ":" + payload["message_id"]))
     with db() as c:
         if c.execute("SELECT 1 FROM documents WHERE id=? AND user_id=?", (ident, user)).fetchone():
@@ -317,10 +335,16 @@ async def process_attachment(user, payload):
             # Check permissions again after network and parsing.
             source = source_owned(c, user, source["id"])
             opts = c.execute(
-                "SELECT enabled FROM source_options WHERE source_id=?", (source["id"],)
+                "SELECT enabled,agent_channels FROM source_options WHERE source_id=?",
+                (source["id"],),
             ).fetchone()
-            if m["channel_id"] not in json.loads(source["channels"]) or (
-                opts and not opts["enabled"]
+            if (
+                m["channel_id"] not in json.loads(source["channels"])
+                or (opts and not opts["enabled"])
+                or (
+                    agent
+                    and (not opts or m["channel_id"] not in json.loads(opts["agent_channels"]))
+                )
             ):
                 await delete_original(user, ident, ext)
                 return {"status": "discarded"}
@@ -345,16 +369,20 @@ async def process_attachment(user, payload):
                     "INSERT INTO chunks VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
                     (chunk_id, user, ident, i // 1500, scrub(parsed["text"][i : i + 1700])),
                 )
-            text = scrub((m["text"] + "\n" + parsed["text"])[:20000])
-            c.execute(
-                "UPDATE messages SET text=? WHERE id=? AND user_id=?",
-                (text, payload["message_id"], user),
-            )
+            if not agent:
+                text = scrub((m["text"] + "\n" + parsed["text"])[:20000])
+                c.execute(
+                    "UPDATE messages SET text=? WHERE id=? AND user_id=?",
+                    (text, payload["message_id"], user),
+                )
+            next_payload = {"message_id": payload["message_id"]}
+            if agent:
+                next_payload["document_id"] = ident
             job = enqueue(
                 c,
                 user,
-                "extract",
-                {"message_id": payload["message_id"]},
+                "chat" if agent else "extract",
+                next_payload,
                 "attachment-extract:" + payload["message_id"],
             )
             changed(c, user, "document.created", ident)

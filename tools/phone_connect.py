@@ -223,6 +223,30 @@ async def chat():
         await chat_check(client)
 
 
+async def document_consent():
+    print("Разрешение на 1 час: Groq будет обрабатывать тексты чата и присланных документов,")
+    print(
+        "задачи, план и последние ответы аккаунта. Только извлечение задач и чат; без embeddings."
+    )
+    if input("Разрешить? [да/нет]: ").strip().lower() != "да":
+        print("Разрешение не выдано.")
+        return
+    async with httpx.AsyncClient(timeout=30) as client:
+        token = await login(client)
+        response = await client.post(
+            "http://127.0.0.1:8000/api/runtime/cloud-consent",
+            headers={"Authorization": "Bearer " + token},
+            json={
+                "provider": "groq",
+                "purposes": ["chat", "extraction"],
+                "expires_in_seconds": 3600,
+                "acknowledged_external_processing": True,
+            },
+        )
+        response.raise_for_status()
+    print("Document consent: OK (1 час)")
+
+
 async def telegram_check(client):
     api = "http://127.0.0.1:8000"
     public = input("HTTPS-адрес туннеля (без /health): ").strip().rstrip("/")
@@ -343,7 +367,9 @@ async def telegram():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("service", choices=("storage", "groq", "chat", "telegram"))
+    parser.add_argument(
+        "service", choices=("storage", "groq", "chat", "telegram", "document-consent")
+    )
     args = parser.parse_args()
     if not PROFILE.is_file():
         raise SystemExit("Run from the repository root with .env.phone.cloud present.")
@@ -351,7 +377,13 @@ def main():
     print("Input is visible on this phone. Do not share screenshots or keys.")
     try:
         asyncio.run(
-            {"storage": storage, "groq": groq, "chat": chat, "telegram": telegram}[args.service]()
+            {
+                "storage": storage,
+                "groq": groq,
+                "chat": chat,
+                "telegram": telegram,
+                "document-consent": document_consent,
+            }[args.service]()
         )
     except httpx.HTTPStatusError as error:
         if error.request.url.host == "api.telegram.org":

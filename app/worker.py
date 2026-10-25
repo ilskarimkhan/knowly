@@ -135,12 +135,21 @@ async def dispatch(job):
             ):
                 return {"status": "discarded"}
         # Explicit confirmation command, processed only in a bound private agent chat.
-        if m["text"].startswith("/apply "):
+        if m["text"].startswith("/apply ") and not payload.get("document_id"):
             r = apply_proposal(user, m["text"][7:].strip())
             reply = "Изменения применены."
         else:
-            r = await chat(user, Chat(text=m["text"], request_id="message:" + m["id"]))
-            reply = r["reply"]
+            r = await chat(
+                user,
+                Chat(text=m["text"][:8000], request_id="message:" + m["id"]),
+                document_id=payload.get("document_id"),
+            )
+            reply = r["reply"][:1500]
+            if payload.get("document_id") and r["actions"]:
+                reply += "\n\nПроверьте задачи перед подтверждением:"
+                for i, action in enumerate(r["actions"], 1):
+                    task = action["task"]
+                    reply += f"\n{i}. {task['title'][:120]} — {task['duration_minutes']} мин; дедлайн {task['deadline']}"
             if r["proposal_id"]:
                 reply += "\n\nПодтвердить: /apply " + r["proposal_id"]
         with db(write=True) as c:
@@ -171,6 +180,47 @@ async def dispatch(job):
     raise HTTPException(422, "Unknown job kind")
 
 
+def notify_failure(c, job, error, terminal):
+    """Queue safe diagnostics only for a still-bound private chat; no raw exception text."""
+    if job["kind"] not in ("attachment", "chat") or (not terminal and job["attempts"] != 1):
+        return
+    from app.service import enqueue
+
+    payload = json.loads(job["payload"])
+    message = c.execute(
+        "SELECT m.source_id,d.channel_id FROM messages m JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id JOIN sources s ON s.id=m.source_id AND s.user_id=m.user_id JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id WHERE m.id=? AND m.user_id=? AND d.mode='agent' AND o.enabled=1",
+        (payload.get("message_id"), job["user_id"]),
+    ).fetchone()
+    if not message:
+        return
+    if not terminal:
+        text = "Возникла временная ошибка обработки. Попробую повторно; задачи пока не добавлены."
+    elif isinstance(error, HTTPException) and error.status_code == 403:
+        detail = error.detail if isinstance(error.detail, dict) else {}
+        text = (
+            "Обработка остановлена: нет разрешения на использование документа. Проверьте доступ к документу в Knowly."
+            if detail.get("code") == "DOCUMENT_PERMISSION_REQUIRED"
+            else "Обработка остановлена: разрешение на облачный ИИ отсутствует или истекло. Продлите разрешение в Knowly и отправьте запрос заново. Для файлов требуется отдельное разрешение на извлечение задач."
+        )
+    elif isinstance(error, HTTPException) and error.status_code == 413:
+        text = "Документ слишком большой для этой обработки. Отправьте меньший файл или разделите его на части."
+    elif isinstance(error, HTTPException) and error.status_code in (415, 422):
+        text = "Не удалось обработать документ или результат ИИ. Попробуйте небольшой TXT, DOCX, PPTX или текстовый PDF без пароля. Задачи автоматически не добавлены."
+    elif isinstance(error, HTTPException) and error.status_code == 409:
+        text = "План изменился после подготовки предложения. Попросите подготовить его заново."
+    elif isinstance(error, HTTPException) and error.status_code == 429:
+        text = "Достигнут суточный лимит обращений к ИИ. Повторите запрос после обновления лимита."
+    else:
+        text = "Обработку завершить не удалось. Проверьте подключение сервисов и повторите запрос. Задачи автоматически не добавлены."
+    enqueue(
+        c,
+        job["user_id"],
+        "reply",
+        {"source_id": message["source_id"], "channel_id": message["channel_id"], "text": text},
+        "job-notice:" + job["id"] + (":failed" if terminal else ":retry"),
+    )
+
+
 async def run_once():
     job = claim()
     if not job:
@@ -192,6 +242,7 @@ async def run_once():
             413,
             415,
             422,
+            429,
         )
         terminal = permanent or job["attempts"] >= 5
         # Avoid duplicate outbound messages after an ambiguous network failure.
@@ -209,6 +260,7 @@ async def run_once():
                     job["lease_token"],
                 ),
             )
+            notify_failure(c, job, error, terminal)
     return True
 
 
