@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import os
+import secrets
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -16,6 +17,7 @@ from fastapi import HTTPException
 PROFILE = Path(".env.phone.cloud")
 GROQ_MODEL = "openai/gpt-oss-20b"
 SESSION = Path("work/phone-session.json")
+TELEGRAM_LINK = Path("work/phone-telegram.json")
 
 
 def save(values):
@@ -219,17 +221,133 @@ async def chat():
         await chat_check(client)
 
 
+async def telegram_check(client):
+    api = "http://127.0.0.1:8000"
+    public = input("HTTPS-адрес туннеля (без /health): ").strip().rstrip("/")
+    parsed = urlsplit(public)
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or not parsed.hostname.endswith(".trycloudflare.com")
+        or parsed.username
+        or parsed.password
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+        or parsed.port not in (None, 443)
+    ):
+        raise SystemExit("Нужен HTTPS-адрес текущего Quick Tunnel без пути.")
+    health = await client.get(public + "/health")
+    health.raise_for_status()
+    if health.json().get("status") != "ok":
+        raise SystemExit("Туннель не отвечает как Knowly API.")
+    headers = {"Authorization": "Bearer " + await login(client)}
+    response = await client.get(api + "/api/capabilities", headers=headers)
+    response.raise_for_status()
+    capabilities = response.json()
+    if (
+        capabilities.get("auth") != "supabase"
+        or capabilities.get("database") != "postgresql"
+        or capabilities.get("mode") == "local"
+    ):
+        raise SystemExit("Запусти API с .env.phone.cloud.")
+    token = input("Токен твоего бота от BotFather (ввод виден): ").strip()
+    number, separator, secret = token.partition(":")
+    if not separator or not number.isdigit() or not secret or any(
+        ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+        for ch in secret
+    ):
+        raise SystemExit("Нужен полный токен бота от BotFather.")
+    bot_api = "https://api.telegram.org/bot" + token
+
+    async def telegram_request(method, **kwargs):
+        result = await client.post(bot_api + "/" + method, **kwargs)
+        result.raise_for_status()
+        payload = result.json()
+        if payload.get("ok") is not True:
+            raise SystemExit("Telegram отклонил запрос " + method + ".")
+        return payload["result"]
+
+    bot = await telegram_request("getMe")
+    webhook = await telegram_request("getWebhookInfo")
+    response = await client.get(api + "/api/sources", headers=headers)
+    response.raise_for_status()
+    owned = {s["id"] for s in response.json() if s["platform"] == "telegram"}
+    source_id = None
+    if TELEGRAM_LINK.exists():
+        link = json.loads(TELEGRAM_LINK.read_text())
+        if link.get("bot_id") == bot["id"] and link.get("source_id") in owned:
+            source_id = link["source_id"]
+    old_url = webhook.get("url", "")
+    if old_url:
+        old_path = urlsplit(old_url).path
+        prefix = "/hooks/telegram/"
+        old_source = old_path.removeprefix(prefix)
+        if old_path.startswith(prefix) and old_source in owned:
+            source_id = old_source
+        else:
+            raise SystemExit("У бота уже настроен другой webhook. Создай отдельного тестового бота.")
+    if not source_id:
+        response = await client.post(
+            api + "/api/sources",
+            headers=headers,
+            json={"platform": "telegram", "allowed_channels": []},
+        )
+        response.raise_for_status()
+        source_id = response.json()["id"]
+    TELEGRAM_LINK.parent.mkdir(exist_ok=True)
+    fd = os.open(TELEGRAM_LINK, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w") as file:
+        json.dump({"bot_id": bot["id"], "source_id": source_id}, file)
+    webhook_secret = secrets.token_urlsafe(32)
+    response = await client.put(
+        api + "/api/sources/" + source_id + "/credentials",
+        headers=headers,
+        json={"bot_token": token, "webhook_secret": webhook_secret},
+    )
+    response.raise_for_status()
+    # Register directly from the phone so the running API need not restart for a new URL.
+    await telegram_request(
+        "setWebhook",
+        json={
+            "url": public + "/hooks/telegram/" + source_id,
+            "secret_token": webhook_secret,
+            "allowed_updates": ["message", "edited_message", "channel_post", "edited_channel_post"],
+        },
+    )
+    save({"KNOWLY_PUBLIC_BASE_URL": public})
+    response = await client.post(
+        api + "/api/sources/" + source_id + "/link-code", headers=headers
+    )
+    response.raise_for_status()
+    print("Telegram webhook: OK")
+    print("Открой своего бота @" + bot["username"] + " и отправь ему команду в течение 10 минут:")
+    print(response.json()["command"])
+    print("Затем отправь: Привет! Чем ты можешь помочь?")
+    print("Для ответа должны работать API, worker и туннель; разрешение Groq должно быть активно.")
+    print("Код привязки, токен бота и пароли не отправляй в чат поддержки.")
+
+
+async def telegram():
+    async with httpx.AsyncClient(timeout=30) as client:
+        await telegram_check(client)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("service", choices=("storage", "groq", "chat"))
+    parser.add_argument("service", choices=("storage", "groq", "chat", "telegram"))
     args = parser.parse_args()
     if not PROFILE.is_file():
         raise SystemExit("Run from the repository root with .env.phone.cloud present.")
     load_dotenv(PROFILE, override=True)
     print("Input is visible on this phone. Do not share screenshots or keys.")
     try:
-        asyncio.run({"storage": storage, "groq": groq, "chat": chat}[args.service]())
+        asyncio.run({"storage": storage, "groq": groq, "chat": chat, "telegram": telegram}[args.service]())
     except httpx.HTTPStatusError as error:
+        if error.request.url.host == "api.telegram.org":
+            # Telegram tokens are part of request paths; never include this URL in diagnostics.
+            raise SystemExit("Telegram HTTP status: " + str(error.response.status_code)) from None
         raise SystemExit(
             "HTTP status: " + str(error.response.status_code) + " Path: " + error.request.url.path
         ) from None
