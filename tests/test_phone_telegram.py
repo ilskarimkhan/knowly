@@ -41,7 +41,9 @@ class PhoneTelegram(unittest.IsolatedAsyncioTestCase):
                     self.assertGreaterEqual(len(body["secret_token"]), 32)
                     self.assertNotIn("drop_pending_updates", body)
                     webhook = body["url"]
-                    self.assertEqual(webhook, "https://current.trycloudflare.com/hooks/telegram/" + source_id)
+                    self.assertEqual(
+                        webhook, "https://current.trycloudflare.com/hooks/telegram/" + source_id
+                    )
                     result = True
                 return httpx.Response(200, json={"ok": True, "result": result})
             self.assertEqual(request.url.host, "127.0.0.1")

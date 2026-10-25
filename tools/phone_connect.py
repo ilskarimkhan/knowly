@@ -171,7 +171,9 @@ async def chat_check(client):
         or capabilities.get("mode") == "local"
         or not capabilities.get("ai", {}).get("groq")
     ):
-        raise SystemExit("Перезапусти API с .env.phone.cloud: Supabase и Groq должны быть включены.")
+        raise SystemExit(
+            "Перезапусти API с .env.phone.cloud: Supabase и Groq должны быть включены."
+        )
     if input("Тестовый аккаунт принадлежит взрослому 18+? [да/нет]: ").strip().lower() != "да":
         print("Проверка отменена; разрешение не выдано.")
         return
@@ -253,9 +255,14 @@ async def telegram_check(client):
         raise SystemExit("Запусти API с .env.phone.cloud.")
     token = input("Токен твоего бота от BotFather (ввод виден): ").strip()
     number, separator, secret = token.partition(":")
-    if not separator or not number.isdigit() or not secret or any(
-        ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
-        for ch in secret
+    if (
+        not separator
+        or not number.isdigit()
+        or not secret
+        or any(
+            ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+            for ch in secret
+        )
     ):
         raise SystemExit("Нужен полный токен бота от BotFather.")
     bot_api = "https://api.telegram.org/bot" + token
@@ -286,7 +293,9 @@ async def telegram_check(client):
         if old_path.startswith(prefix) and old_source in owned:
             source_id = old_source
         else:
-            raise SystemExit("У бота уже настроен другой webhook. Создай отдельного тестового бота.")
+            raise SystemExit(
+                "У бота уже настроен другой webhook. Создай отдельного тестового бота."
+            )
     if not source_id:
         response = await client.post(
             api + "/api/sources",
@@ -317,9 +326,7 @@ async def telegram_check(client):
         },
     )
     save({"KNOWLY_PUBLIC_BASE_URL": public})
-    response = await client.post(
-        api + "/api/sources/" + source_id + "/link-code", headers=headers
-    )
+    response = await client.post(api + "/api/sources/" + source_id + "/link-code", headers=headers)
     response.raise_for_status()
     print("Telegram webhook: OK")
     print("Открой своего бота @" + bot["username"] + " и отправь ему команду в течение 10 минут:")
@@ -343,7 +350,9 @@ def main():
     load_dotenv(PROFILE, override=True)
     print("Input is visible on this phone. Do not share screenshots or keys.")
     try:
-        asyncio.run({"storage": storage, "groq": groq, "chat": chat, "telegram": telegram}[args.service]())
+        asyncio.run(
+            {"storage": storage, "groq": groq, "chat": chat, "telegram": telegram}[args.service]()
+        )
     except httpx.HTTPStatusError as error:
         if error.request.url.host == "api.telegram.org":
             # Telegram tokens are part of request paths; never include this URL in diagnostics.
