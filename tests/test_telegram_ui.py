@@ -146,6 +146,23 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
             )
         return ident
 
+    async def test_correct_draft_in_private_chat_without_ai(self):
+        ident = self.proposal()
+        await self.callback(f"d:0:{ident}")
+        await self.drain()
+        self.assertIn("ГГГГ-ММ-ДД", self.sent.call_args_list[-1].args[3])
+        await self.message("2030-01-10 18:00")
+        await self.drain()
+        await self.callback(f"m:0:{ident}")
+        await self.drain()
+        await self.message("55")
+        await self.drain()
+        await self.callback("a:" + ident)
+        await self.drain()
+        tasks = (await self.client.get("/api/tasks")).json()
+        self.assertEqual(tasks[0]["minutes"], 55)
+        self.assertEqual(tasks[0]["deadline"], "2030-01-10T13:00:00+00:00")
+
     async def test_menu_commands_do_not_call_ai(self):
         with patch(
             "app.agent.ai.generate", AsyncMock(side_effect=AssertionError("No AI for menus"))

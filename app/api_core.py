@@ -10,13 +10,44 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import Field
 
 from app import connectors
-from app.agent import apply_proposal, chat
+from app.agent import apply_proposal, chat, edit_proposal, proposal_view
 from app.db import changed, db
 from app.models import Chat, Message, Model, Source, Task
 from app.security import encrypt, owner
 from app.service import add_task, ingest_message, set_status, source_owned
 
 router = APIRouter()
+
+
+class ErasureConfirmation(Model):
+    confirmation: Literal["DELETE MY KNOWLY DATA"]
+
+
+@router.post("/api/privacy/erase", status_code=202)
+async def erase_data(body: ErasureConfirmation, user=Depends(owner)):
+    from app.privacy import request_erasure
+
+    with db(write=True) as c:
+        return request_erasure(c, user)
+
+
+@router.get("/api/privacy/erasure")
+async def erasure_status(user=Depends(owner)):
+    with db() as c:
+        row = c.execute(
+            "SELECT status,requested_at,completed_at FROM account_erasure WHERE user_id=?", (user,)
+        ).fetchone()
+        return dict(row) if row else {"status": "not_requested"}
+
+
+@router.get("/api/usage")
+async def usage(user=Depends(owner)):
+    with db() as c:
+        rows = c.execute(
+            "SELECT substr(started_at,1,10) AS day,provider,model,count(*) AS requests,sum(reserved_tokens) AS reserved_tokens,sum(input_tokens) AS input_tokens,sum(output_tokens) AS output_tokens,sum(cost_usd) AS estimated_cost_usd FROM ai_usage WHERE user_id=? GROUP BY substr(started_at,1,10),provider,model ORDER BY day DESC LIMIT 60",
+            (user,),
+        ).fetchall()
+        return {"usage": [dict(r) for r in rows], "cost_is_estimate": True}
 
 
 @router.get("/api/capabilities")
@@ -254,6 +285,45 @@ async def write_changes(body: Chat, user=Depends(owner)):
 @router.post("/api/agent/proposals/{proposal_id}/apply")
 async def apply(proposal_id: str, user=Depends(owner)):
     return apply_proposal(user, proposal_id)
+
+
+@router.get("/api/agent/proposals/{proposal_id}")
+async def get_proposal(proposal_id: str, user=Depends(owner)):
+    with db() as c:
+        return proposal_view(c, user, proposal_id)
+
+
+class ProposalCorrection(Model):
+    expected_version: int = Field(ge=0)
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    duration_minutes: int | None = Field(default=None, ge=5, le=480)
+    deadline: str | None = Field(default=None, max_length=100)
+
+
+@router.patch("/api/agent/proposals/{proposal_id}/actions/{index}")
+async def correct_proposal(
+    proposal_id: str, index: int, body: ProposalCorrection, user=Depends(owner)
+):
+    fields = body.model_dump(exclude_unset=True, exclude={"expected_version"})
+    with db(write=True) as c:
+        return edit_proposal(c, user, proposal_id, index, body.expected_version, fields)
+
+
+@router.get("/api/tasks/{task_id}/evidence")
+async def task_evidence(task_id: str, user=Depends(owner)):
+    from app.service import owned_task
+
+    with db() as c:
+        owned_task(c, user, task_id)
+        row = c.execute(
+            "SELECT e.*,d.name FROM task_evidence e JOIN documents d ON d.id=e.document_id AND d.user_id=e.user_id WHERE e.task_id=? AND e.user_id=?",
+            (task_id, user),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Source evidence is unavailable")
+        result = dict(row)
+        result["corrected_fields"] = json.loads(result["corrected_fields"])
+        return result
 
 
 @router.get("/api/jobs/{job_id}")

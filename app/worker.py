@@ -91,6 +91,10 @@ async def dispatch(job):
 
     payload = json.loads(job["payload"])
     user = job["user_id"]
+    if job["kind"] == "erase_account":
+        from app.privacy import erase_account
+
+        return await erase_account(user)
     if job["kind"] == "telegram_typing":
         from app.telegram_activity import send_typing
 
@@ -127,7 +131,10 @@ async def dispatch(job):
             old = c.execute(
                 "SELECT * FROM plans WHERE id=? AND user_id=?", (payload["plan_id"], user)
             ).fetchone()
-            if not old or old["base_revision"] == current:
+            if not old or (
+                old["base_revision"] == current
+                and json.loads(old["content"]).get("engine_version") == 2
+            ):
                 return {"status": "unchanged"}
             result = preview(c, user, date.fromisoformat(old["plan_date"]))
             result.update(persisted=True, version=old["version"] + 1, id=old["id"])
@@ -229,14 +236,26 @@ async def dispatch(job):
                 reply += "\n\nПроверьте задачи перед подтверждением:"
                 for i, action in enumerate(r["actions"], 1):
                     task = action["task"]
-                    reply += f"\n{i}. {task['title'][:120]} — {task['duration_minutes']} мин; до {local_time(task['deadline'], user, zone)}"
+                    duration = (
+                        f"{task['duration_minutes']} мин"
+                        if task["duration_minutes"]
+                        else "уточните длительность"
+                    )
+                    deadline = (
+                        local_time(task["deadline"], user, zone)
+                        if task["deadline"]
+                        else "уточните срок"
+                    )
+                    reply += f"\n{i}. {task['title'][:100]} — {duration}; до {deadline}"
+                    if action.get("evidence"):
+                        reply += "\nИсточник: «" + action["evidence"][:180] + "»"
                 reply += "\nЧасовой пояс: " + zone.key
             if r["proposal_id"]:
                 reply += "\n\nПодтвердить: /apply " + r["proposal_id"]
                 if source["platform"] == "telegram":
                     from app.telegram_ui import proposal_buttons
 
-                    markup = proposal_buttons(r["proposal_id"])
+                    markup = proposal_buttons(r["proposal_id"], r["actions"])
         with db(write=True) as c:
             enqueue(
                 c,
@@ -345,7 +364,7 @@ async def run_once(lane=None, *, active_users=None, claim_lock=None):
         result = await dispatch(job)
         with db(write=True) as c:
             c.execute(
-                "UPDATE jobs SET status='completed',result=?,error=NULL,lease_until=NULL WHERE id=? AND lease_token=?",
+                "UPDATE jobs SET status='completed',result=?,error=NULL,lease_until=NULL WHERE id=? AND lease_token=? AND status='running'",
                 (json.dumps(result), job["id"], job["lease_token"]),
             )
     except Exception as error:
@@ -366,8 +385,8 @@ async def run_once(lane=None, *, active_users=None, claim_lock=None):
             "delivery_unknown" if job["kind"] == "reply" else ("failed" if terminal else "pending")
         )
         with db(write=True) as c:
-            c.execute(
-                "UPDATE jobs SET status=?,error=?,available_at=?,lease_until=NULL WHERE id=? AND lease_token=?",
+            updated = c.execute(
+                "UPDATE jobs SET status=?,error=?,available_at=?,lease_until=NULL WHERE id=? AND lease_token=? AND status='running'",
                 (
                     status,
                     type(error).__name__,
@@ -376,7 +395,13 @@ async def run_once(lane=None, *, active_users=None, claim_lock=None):
                     job["lease_token"],
                 ),
             )
-            notify_failure(c, job, error, terminal)
+            if updated.rowcount:
+                if job["kind"] == "erase_account" and terminal:
+                    c.execute(
+                        "UPDATE account_erasure SET status='failed' WHERE user_id=? AND status<>'completed'",
+                        (job["user_id"],),
+                    )
+                notify_failure(c, job, error, terminal)
     finally:
         if active_users is not None:
             active_users.discard(job["user_id"])
@@ -394,7 +419,9 @@ async def loop(once=False):
     from app.db_pool import close_pools
     from app.http_client import close_http_client
     from app.telegram_activity import typing_loop
-    from app.watch import tick
+    from app.watch import invalidate_legacy_plans, tick
+
+    await asyncio.to_thread(invalidate_legacy_plans)
 
     fast_wake = asyncio.Event()
 

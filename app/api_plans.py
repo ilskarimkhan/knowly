@@ -1,5 +1,5 @@
 import json
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from typing import Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -11,7 +11,7 @@ from app.ai import UNTRUSTED, ai
 from app.db import db, revision
 from app.documents import MAX_BYTES, parse_async
 from app.models import Model, Provider, Schedule, TimetableExtraction
-from app.planner import load_schedule, make_plan, tasks_for
+from app.planner import load_schedule, plan_period
 from app.security import owner, scrub
 from app.service import (
     preview,
@@ -57,6 +57,9 @@ async def parse_schedule(body: TextParse, user=Depends(owner)):
 
 @router.post("/api/timetable/parse")
 async def parse_schedule_file(file: UploadFile = File(...), user=Depends(owner)):
+    from app.limits import parse_attempt
+
+    parse_attempt(user)
     data = await file.read(MAX_BYTES + 1)
     name = file.filename or ""
     parsed = await parse_async(name, data)
@@ -84,13 +87,7 @@ async def plan(
         day = plan_date or datetime.now(timezone.utc).astimezone(ZoneInfo(schedule.timezone)).date()
         if view == "day":
             return preview(c, user, day)
-        tasks = tasks_for(c, user)
-        used = set()
-        days = []
-        for i in range(7):
-            p = make_plan(schedule, tasks, day + timedelta(days=i), exclude=used)
-            used.update(s["task_id"] for s in p["steps"])
-            days.append(p)
+        days = plan_period(c, user, day, count=7)
         return {"days": days, "revision": revision(c, user)}
 
 
@@ -132,7 +129,9 @@ async def saved_plan(plan_date: date, user=Depends(owner)):
         if not row:
             raise HTTPException(404, "Saved plan not found")
         result = json.loads(row["content"])
-        result["stale"] = row["base_revision"] != revision(c, user)
+        result["stale"] = (
+            row["base_revision"] != revision(c, user) or result.get("engine_version") != 2
+        )
     return result
 
 

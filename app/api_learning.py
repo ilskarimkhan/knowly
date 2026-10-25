@@ -30,6 +30,9 @@ router = APIRouter()
 
 @router.post("/api/documents", status_code=201)
 async def upload_document(file: UploadFile = File(...), user=Depends(owner)):
+    from app.limits import parse_attempt
+
+    parse_attempt(user)
     data = await file.read(MAX_BYTES + 1)
     name = (file.filename or "document").replace("\\", "/").split("/")[-1][:200]
     parsed = await parse_async(name, data)
@@ -51,6 +54,9 @@ async def upload_document(file: UploadFile = File(...), user=Depends(owner)):
                     scrub(parsed["text"]),
                 ),
             )
+            from app.limits import register_document
+
+            register_document(c, user, ident, len(data))
             for i in range(0, len(parsed["text"]), 1500):
                 c.execute(
                     "INSERT INTO chunks VALUES(?,?,?,?,?)",

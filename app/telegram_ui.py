@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 
 from app.db import changed, db, revision
-from app.planner import load_schedule, make_plan, tasks_for
+from app.planner import load_schedule, plan_period
 from app.service import enqueue, owned_task, set_status
 
 MENU = {
@@ -32,9 +32,15 @@ def inline(*rows):
     return {"inline_keyboard": list(rows)}
 
 
-def proposal_buttons(ident):
+def proposal_buttons(ident, actions=None):
     ident = str(UUID(ident))
-    return inline([button("✅ Подтвердить", "a:" + ident), button("✖️ Отменить", "c:" + ident)])
+    rows = [[button("✅ Подтвердить", "a:" + ident), button("✖️ Отменить", "c:" + ident)]]
+    for index, action in enumerate(actions or []):
+        if action["tool"] == "create_task":
+            rows.append(
+                [button(f"✏️ Задание {index + 1}: проверить / исправить", f"e:{index}:{ident}")]
+            )
+    return inline(*rows)
 
 
 def bound(c, user, source, channel):
@@ -69,10 +75,19 @@ def parse_action(data):
         "consent",
         "grant",
         "revoke",
+        "cancel_edit",
     ):
         return action
     parts = action.split(":")
     try:
+        if (
+            len(parts) == 3
+            and parts[0] in ("e", "d", "m")
+            and parts[1].isdigit()
+            and 0 <= int(parts[1]) < 8
+            and str(UUID(parts[2])) == parts[2]
+        ):
+            return action
         if parts[0] == "tasks" and (
             len(parts) == 1
             or (len(parts) == 2 and parts[1].isdigit() and 0 <= int(parts[1]) <= 100000)
@@ -166,6 +181,7 @@ def command_action(text):
         "/today": "today",
         "/week": "week",
         "/documents": "documents",
+        "/cancel": "cancel_edit",
         "/settings": "settings",
         "/help": "help",
     }
@@ -205,7 +221,7 @@ def render(user, action):
     if action.startswith("tasks"):
         zone = user_zone(user)
         page = int(action.partition(":")[2] or "0")
-        with db() as c:
+        with db(write=True) as c:
             rows = c.execute(
                 "SELECT t.id,t.title,t.minutes,t.deadline,d.status FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=? AND d.status NOT IN ('cancelled','needs_review') ORDER BY CASE WHEN d.status='completed' THEN 1 ELSE 0 END,t.deadline,t.id LIMIT 6 OFFSET ?",
                 (user, page * 5),
@@ -234,9 +250,19 @@ def render(user, action):
             details = c.execute(
                 "SELECT status FROM task_details WHERE task_id=? AND user_id=?", (ident, user)
             ).fetchone()
+            evidence = c.execute(
+                "SELECT e.quote,e.locator,e.corrected_fields,d.name FROM task_evidence e JOIN documents d ON d.id=e.document_id AND d.user_id=e.user_id WHERE e.task_id=? AND e.user_id=?",
+                (ident, user),
+            ).fetchone()
         complete = details and details["status"] == "completed"
+        source_text = ""
+        if evidence:
+            source_text = f"\n\nИсточник: {evidence['name'][:120]}\n{evidence['locator']}\n«{evidence['quote'][:500]}»"
+            if json.loads(evidence["corrected_fields"]):
+                source_text += "\nПоля уточнены пользователем."
         return (
-            f"{'✅ Выполнено' if complete else '📌 Задача'}\n{task['title']}\n\nДлительность: {task['minutes']} мин\nДедлайн: {local_time(task['deadline'], user, zone)}\nЧасовой пояс: {zone.key}",
+            f"{'✅ Выполнено' if complete else '📌 Задача'}\n{task['title']}\n\nДлительность: {task['minutes']} мин\nДедлайн: {local_time(task['deadline'], user, zone)}\nЧасовой пояс: {zone.key}"
+            + source_text,
             inline(
                 [
                     button(
@@ -248,7 +274,7 @@ def render(user, action):
             ),
         )
     if action in ("today", "week"):
-        with db() as c:
+        with db(write=True) as c:
             try:
                 schedule = load_schedule(c, user)
             except HTTPException:
@@ -256,17 +282,15 @@ def render(user, action):
                     "Учебные окна пока не настроены. Задайте расписание в Knowly, затем откройте план.",
                     nav,
                 )
-            tasks = tasks_for(c, user)
+            today = datetime.now(timezone.utc).astimezone(ZoneInfo(schedule.timezone)).date()
+            days = plan_period(c, user, today, count=7 if action == "week" else 1)
         zone = ZoneInfo(schedule.timezone)
         today = datetime.now(timezone.utc).astimezone(zone).date()
         text = [
             "План на неделю" if action == "week" else "План на сегодня",
             "Часовой пояс: " + zone.key,
         ]
-        used = set()
-        for offset in range(7 if action == "week" else 1):
-            plan = make_plan(schedule, tasks, today + timedelta(days=offset), exclude=used)
-            used.update(step["task_id"] for step in plan["steps"])
+        for offset, plan in enumerate(days):
             text.append("\n" + (today + timedelta(days=offset)).strftime("%d.%m"))
             for step in plan["steps"]:
                 start = datetime.fromisoformat(step["start"]).astimezone(zone).strftime("%H:%M")
@@ -352,7 +376,113 @@ def remember_effect(c, user, job_id):
         )
 
 
-def act(user, action, binding=None, job_id=None, requested_at=None):
+def draft_card(user, ident, index):
+    from app.agent import proposal_view
+
+    with db() as c:
+        view = proposal_view(c, user, ident)
+    if view["status"] != "pending" or not 0 <= index < len(view["actions"]):
+        raise HTTPException(409, "Proposal no longer pending")
+    raw = view["actions"][index]
+    task = raw.get("task")
+    if not task:
+        raise HTTPException(422, "Not a task draft")
+    deadline = local_time(task["deadline"], user) if task.get("deadline") else "не указан"
+    text = f"Задание {index + 1}: {task['title']}\nДлительность: {task.get('duration_minutes') or 'не указана'} мин\nДедлайн: {deadline}"
+    if raw.get("evidence"):
+        text += "\n\nИсточник: «" + raw["evidence"][:700] + "»"
+    if view["issues"][index]:
+        text += "\n\nПеред подтверждением уточните срок или длительность отмеченных заданий."
+    return text, inline(
+        [
+            button("📅 Исправить срок", f"d:{index}:{ident}"),
+            button("⏱ Минуты", f"m:{index}:{ident}"),
+        ],
+        *proposal_buttons(ident, view["actions"])["inline_keyboard"],
+    )
+
+
+def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
+    if action == "cancel_edit":
+        with db(write=True) as c:
+            revision(c, user)
+            if not bound(c, user, *binding):
+                raise HTTPException(403, "Private chat no longer bound")
+            c.execute(
+                "DELETE FROM telegram_edits WHERE user_id=? AND source_id=? AND channel_id=?",
+                (user, *binding),
+            )
+            remember_effect(c, user, job_id)
+        return "Редактирование отменено.", MENU
+    if action.startswith(("e:", "d:", "m:")):
+        from app.agent import proposal_view
+
+        kind, raw_index, ident = action.split(":")
+        index = int(raw_index)
+        if kind == "e":
+            return draft_card(user, ident, index)
+        with db(write=True) as c:
+            revision(c, user)
+            if not bound(c, user, *binding):
+                raise HTTPException(403, "Private chat no longer bound")
+            view = proposal_view(c, user, ident)
+            if view["status"] != "pending" or not 0 <= index < len(view["actions"]):
+                raise HTTPException(409, "Proposal changed")
+            field = "deadline" if kind == "d" else "duration_minutes"
+            c.execute(
+                "INSERT INTO telegram_edits VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(user_id,source_id,channel_id) DO UPDATE SET proposal_id=excluded.proposal_id,action_index=excluded.action_index,field=excluded.field,version=excluded.version,expires_at=excluded.expires_at",
+                (user, *binding, ident, index, field, view["version"], time.time() + 600),
+            )
+            remember_effect(c, user, job_id)
+        prompt = (
+            "Введите срок в формате ГГГГ-ММ-ДД ЧЧ:ММ. Часовой пояс: " + user_zone(user).key
+            if kind == "d"
+            else "Введите длительность в минутах: целое число от 5 до 480."
+        )
+        return prompt + "\nДля отмены: /cancel", MENU
+    if action == "edit_input":
+        from app.agent import edit_proposal
+        from app.planner import wall
+
+        with db(write=True) as c:
+            revision(c, user)
+            if not bound(c, user, *binding):
+                raise HTTPException(403, "Private chat no longer bound")
+            pending = c.execute(
+                "SELECT * FROM telegram_edits WHERE user_id=? AND source_id=? AND channel_id=?",
+                (user, *binding),
+            ).fetchone()
+            if not pending or pending["expires_at"] <= time.time():
+                return "Время редактирования истекло. Откройте задание заново.", MENU
+            try:
+                if pending["field"] == "duration_minutes":
+                    value = int(text.strip())
+                    if not 5 <= value <= 480:
+                        raise ValueError()
+                else:
+                    value = datetime.fromisoformat(text.strip())
+                    if value.tzinfo is None:
+                        value = wall(value.date(), value.time(), user_zone(user))
+                    value = value.isoformat()
+            except (ValueError, TypeError):
+                return (
+                    "Не удалось прочитать значение. Срок: ГГГГ-ММ-ДД ЧЧ:ММ; длительность: 5–480 минут. /cancel — отмена.",
+                    MENU,
+                )
+            edit_proposal(
+                c,
+                user,
+                pending["proposal_id"],
+                pending["action_index"],
+                pending["version"],
+                {pending["field"]: value},
+            )
+            c.execute(
+                "DELETE FROM telegram_edits WHERE user_id=? AND source_id=? AND channel_id=?",
+                (user, *binding),
+            )
+            remember_effect(c, user, job_id)
+        return draft_card(user, pending["proposal_id"], pending["action_index"])
     if action.startswith(("a:", "c:")):
         from app.agent import apply_proposal
 
@@ -445,6 +575,8 @@ def act(user, action, binding=None, job_id=None, requested_at=None):
 def process(user, payload, key):
     channel, source = payload["channel_id"], payload["source_id"]
     action = parse_action("k:" + payload["action"])
+    if payload["action"] == "edit_input":
+        action = "edit_input"
     with db() as c:
         if not action or not bound(c, user, source, channel):
             return {"status": "discarded"}
@@ -473,12 +605,14 @@ def process(user, payload, key):
                 binding=(source, channel),
                 job_id=key,
                 requested_at=payload.get("requested_at"),
+                text=payload.get("text"),
             )
     except HTTPException as error:
         messages = {
             403: "Действие недоступно. Проверьте разрешения и настройки аккаунта.",
             404: "Запись не найдена или недоступна этому аккаунту.",
             409: "Предложение отменено или план изменился. Откройте актуальные задачи и запросите новое предложение.",
+            422: "Сначала уточните недостающий срок или длительность через «Проверить / исправить», затем подтвердите предложение.",
         }
         text, markup = (
             messages.get(

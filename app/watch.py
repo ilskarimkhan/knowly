@@ -1,17 +1,41 @@
 """Periodic reconciliation: stale plan previews and Graph subscription renewal."""
 
+import json
 import time
+
+from fastapi import HTTPException
 
 from app.db import db
 from app.service import enqueue
 
 
+def schedule(c, user, kind, payload, key):
+    c.execute("SAVEPOINT watch_job")
+    try:
+        enqueue(c, user, kind, payload, key)
+    except HTTPException as error:
+        c.execute("ROLLBACK TO SAVEPOINT watch_job")
+        if error.status_code not in (403, 429):
+            raise
+    finally:
+        c.execute("RELEASE SAVEPOINT watch_job")
+
+
+def invalidate_legacy_plans():
+    # Run once at new-worker startup. An old worker may have recomputed a plan
+    # between the additive DB migration and deployment of the new application.
+    with db(write=True) as c:
+        for row in c.execute("SELECT id,content FROM plans WHERE base_revision<>-1").fetchall():
+            if json.loads(row["content"]).get("engine_version") != 2:
+                c.execute("UPDATE plans SET base_revision=-1 WHERE id=?", (row["id"],))
+
+
 def tick():
     with db(write=True) as c:
         for row in c.execute(
-            "SELECT p.id,p.user_id,s.revision FROM plans p JOIN user_state s ON s.user_id=p.user_id WHERE p.base_revision<>s.revision"
+            "SELECT p.id,p.user_id,s.revision FROM plans p JOIN user_state s ON s.user_id=p.user_id WHERE p.base_revision<>s.revision AND NOT EXISTS(SELECT 1 FROM account_erasure e WHERE e.user_id=p.user_id) ORDER BY p.user_id,p.plan_date"
         ).fetchall():
-            enqueue(
+            schedule(
                 c,
                 row["user_id"],
                 "replan",
@@ -23,7 +47,7 @@ def tick():
             (time.time() + 600,),
         ).fetchall()
         for row in rows:
-            enqueue(
+            schedule(
                 c,
                 row["user_id"],
                 "renew",

@@ -5,7 +5,7 @@ from uuid import UUID
 
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import Header, HTTPException
+from fastapi import Header, HTTPException, Request
 
 from app.db import db
 from app.http_client import http_client
@@ -37,7 +37,9 @@ def decrypt(value):
         raise HTTPException(503, "Source credentials cannot be decrypted") from None
 
 
-async def owner(authorization: str = Header(default="")):
+async def owner(authorization: str = Header(default=""), request: Request = None):
+    from app.limits import write_request
+
     if not authorization.startswith("Bearer ") or len(authorization) > 10000:
         raise HTTPException(401, "Bearer token required")
     token = authorization[7:]
@@ -63,7 +65,7 @@ async def owner(authorization: str = Header(default="")):
                 raise HTTPException(503, "Supabase Auth unavailable")
             if response.status_code != 200:
                 raise HTTPException(401, "Invalid or expired session")
-            return str(UUID(response.json()["id"]))
+            return write_request(str(UUID(response.json()["id"])), request)
         except (httpx.HTTPError, ValueError, KeyError):
             raise HTTPException(503, "Supabase Auth unavailable") from None
     digest = hashlib.sha256(token.encode()).hexdigest()
@@ -71,4 +73,4 @@ async def owner(authorization: str = Header(default="")):
         row = c.execute("SELECT id FROM users WHERE token_hash=?", (digest,)).fetchone()
     if not row:
         raise HTTPException(401, "Invalid token")
-    return row["id"]
+    return write_request(row["id"], request)

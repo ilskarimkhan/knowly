@@ -44,10 +44,10 @@ class Message(Model):
         return v.astimezone(timezone.utc)
 
 
-class Task(Model):
+class TaskDraft(Model):
     title: str = Field(min_length=1, max_length=300)
-    duration_minutes: int = Field(ge=5, le=480)
-    deadline: datetime
+    duration_minutes: int | None = Field(default=None, ge=5, le=480)
+    deadline: datetime | None = None
     message_id: str | None = None
     subject: str = Field(default="General", max_length=100)
     exam_weight: float = Field(default=0, ge=0, le=1)
@@ -55,9 +55,16 @@ class Task(Model):
     @field_validator("deadline")
     @classmethod
     def aware(cls, v):
+        if v is None:
+            return None
         if v.tzinfo is None:
             raise ValueError("Timezone required")
         return v.astimezone(timezone.utc)
+
+
+class Task(TaskDraft):
+    duration_minutes: int = Field(ge=5, le=480)
+    deadline: datetime
 
 
 class ExtractedTask(Task):
@@ -124,7 +131,11 @@ class Schedule(Model):
 class Action(Model):
     tool: Literal["create_task", "resize_task", "move_task", "complete_task"]
     task_id: str | None = None
-    task: Task | None = None
+    task: TaskDraft | None = None
+    evidence: str | None = Field(default=None, min_length=1, max_length=1000)
+    uncertain_fields: list[Literal["deadline", "duration_minutes", "title", "subject"]] = Field(
+        default_factory=list, max_length=4
+    )
     duration_minutes: int | None = Field(default=None, ge=5, le=480)
     not_before: datetime | None = None
 

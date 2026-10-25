@@ -21,6 +21,8 @@ def main():
         "DATABASE_URL",
         "SUPABASE_URL",
         "KNOWLY_ENCRYPTION_KEY",
+        "KNOWLY_PARSER_URL",
+        "KNOWLY_PARSER_TOKEN",
     )
     for name in required:
         if not os.getenv(name):

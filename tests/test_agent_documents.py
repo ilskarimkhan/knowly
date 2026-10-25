@@ -97,6 +97,7 @@ class AgentDocuments(unittest.IsolatedAsyncioTestCase):
                 {
                     "tool": "create_task",
                     "task": {"title": name, "duration_minutes": minutes, "deadline": self.deadline},
+                    "evidence": f"{name}: выполнить за {minutes} минут, дедлайн {self.deadline}.",
                 }
                 for name, minutes in (("Алгебра", 30), ("Биология", 25), ("История", 40))
             ]

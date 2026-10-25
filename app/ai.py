@@ -8,7 +8,9 @@ import logging
 import os
 import time
 from datetime import datetime, timezone
+from decimal import ROUND_CEILING, Decimal
 from urllib.parse import quote
+from uuid import uuid4
 
 import httpx
 from fastapi import HTTPException
@@ -18,9 +20,50 @@ from app.http_client import http_client
 from app.runtime import LOCAL_PROVIDERS, choose_provider, require_cloud_grant
 
 
-def reserve_call(user):
+def rates(provider):
+    prefix = "KNOWLY_" + provider.upper()
+    values = [
+        os.getenv(prefix + suffix)
+        for suffix in ("_INPUT_USD_PER_MILLION", "_OUTPUT_USD_PER_MILLION")
+    ]
+    if any(v is None for v in values):
+        return None
+    try:
+        parsed = tuple(Decimal(v) for v in values)
+        if any(not v.is_finite() or v < 0 for v in parsed):
+            raise ValueError()
+        return parsed
+    except (ValueError, ArithmeticError):
+        raise HTTPException(503, "Invalid configured AI prices") from None
+
+
+def reserve_call(user, provider, model, purpose, token_bound):
+    from app.limits import consume, paired
+
     today = datetime.now(timezone.utc).date().isoformat()
+    ident = str(uuid4())
     with db(write=True) as c:
+        paired(
+            c,
+            "ai_tokens_reserved",
+            user,
+            int(os.getenv("KNOWLY_AI_DAILY_TOKENS", "1000000")),
+            int(os.getenv("KNOWLY_GLOBAL_AI_DAILY_TOKENS", "5000000")),
+            amount=token_bound,
+        )
+        consume(c, "ai_calls", "global", int(os.getenv("KNOWLY_GLOBAL_AI_DAILY_CALLS", "1000")))
+        budget = os.getenv("KNOWLY_AI_DAILY_BUDGET_USD")
+        if budget:
+            prices = rates(provider)
+            if prices is None:
+                raise HTTPException(503, "A daily USD budget requires configured provider prices")
+            try:
+                cap = int(Decimal(budget) * 1000000)
+            except (ValueError, ArithmeticError):
+                raise HTTPException(503, "Invalid AI daily budget") from None
+            # Conservative reservation in microdollars; no refund on unknown delivery.
+            cost = int((token_bound * max(prices)).to_integral_value(rounding=ROUND_CEILING))
+            consume(c, "ai_cost_micro_usd", "global", cap, amount=cost)
         c.execute(
             "INSERT INTO usage_daily VALUES(?,?,0) ON CONFLICT(user_id,usage_date) DO NOTHING",
             (user, today),
@@ -31,6 +74,54 @@ def reserve_call(user):
         )
         if result.rowcount != 1:
             raise HTTPException(429, "Daily AI call limit reached")
+        c.execute(
+            "INSERT INTO ai_usage(id,user_id,provider,model,purpose,started_at,status,reserved_tokens) VALUES(?,?,?,?,?,?,?,?)",
+            (
+                ident,
+                user,
+                provider,
+                model,
+                purpose,
+                datetime.now(timezone.utc).isoformat(),
+                "reserved",
+                token_bound,
+            ),
+        )
+    return ident
+
+
+def finish_call(ident, provider, response, status):
+    data = {}
+    if response is not None and len(response.content) <= 500000:
+        try:
+            data = response.json()
+        except (ValueError, TypeError):
+            pass
+    if not isinstance(data, dict):
+        data = {}
+    usage = data.get("usage", {}) if provider == "groq" else data.get("usageMetadata", {})
+    if not isinstance(usage, dict):
+        usage = {}
+    incoming = usage.get("prompt_tokens" if provider == "groq" else "promptTokenCount")
+    outgoing = usage.get("completion_tokens" if provider == "groq" else "candidatesTokenCount")
+    if provider == "gemini" and isinstance(outgoing, int):
+        thoughts = usage.get("thoughtsTokenCount", 0)
+        outgoing += thoughts if isinstance(thoughts, int) and thoughts >= 0 else 0
+    incoming, outgoing = [
+        v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+        for v in (incoming, outgoing)
+    ]
+    prices = rates(provider)
+    cost = (
+        float((incoming * prices[0] + outgoing * prices[1]) / 1000000)
+        if prices and incoming is not None and outgoing is not None
+        else None
+    )
+    with db(write=True) as c:
+        c.execute(
+            "UPDATE ai_usage SET status=?,input_tokens=?,output_tokens=?,cost_usd=? WHERE id=?",
+            (status, incoming, outgoing, cost, ident),
+        )
 
 
 class AI:
@@ -47,9 +138,9 @@ class AI:
         model = os.getenv("GROQ_MODEL" if provider == "groq" else "GEMINI_MODEL")
         if not key or not model:
             raise HTTPException(503, f"{provider} is not configured: key and model required")
+        rates(provider)  # Validate prices before sending a potentially billable request.
         if image and provider != "gemini":
             raise HTTPException(422, "Vision requests require Gemini")
-        reserve_call(user)
         text = json.dumps(payload, ensure_ascii=False, default=str)
         if len(text) > 80000:
             raise HTTPException(413, "AI context exceeds limit")
@@ -98,6 +189,9 @@ class AI:
                     "responseJsonSchema": schema.model_json_schema(),
                 },
             }
+        token_bound = len(json.dumps(body, ensure_ascii=False).encode()) + 6000
+        usage_id = reserve_call(user, provider, model, purpose, token_bound)
+        response, status = None, "failed"
         try:
             async with http_client(transport=self.transport) as client:
                 require_cloud_grant(user, provider, purpose)
@@ -127,13 +221,17 @@ class AI:
                 content = "".join(
                     p.get("text", "") for p in data["candidates"][0]["content"]["parts"]
                 )
-            return schema.model_validate_json(content)
+            result = schema.model_validate_json(content)
+            status = "ok"
+            return result
         except httpx.TimeoutException:
             raise HTTPException(504, f"{provider} timed out") from None
         except httpx.HTTPError:
             raise HTTPException(502, f"{provider} network unavailable") from None
         except (ValueError, KeyError, IndexError, TypeError):
             raise HTTPException(502, f"{provider} returned invalid structured output") from None
+        finally:
+            finish_call(usage_id, provider, response, status)
 
 
 ai = AI()

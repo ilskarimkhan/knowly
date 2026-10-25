@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from app.offline_schema import SCHEMA
+from app.review_schema import SCHEMA as REVIEW_SCHEMA
 
 _sqlite_ready = set()
 _sqlite_lock = threading.Lock()
@@ -128,7 +129,7 @@ def db(write=False):
                 )
                 if not ready:
                     raw.execute("PRAGMA journal_mode=WAL")
-                    raw.executescript(BASE + SCHEMA)
+                    raw.executescript(BASE + SCHEMA + REVIEW_SCHEMA)
                     if identity:
                         if len(_sqlite_ready) >= 128:
                             _sqlite_ready.clear()
@@ -153,6 +154,9 @@ def db(write=False):
 
 
 def revision(c, user):
+    from app.privacy import active
+
+    active(c, user)
     c.execute(
         "INSERT INTO user_state(user_id,revision) VALUES(?,0) ON CONFLICT(user_id) DO NOTHING",
         (user,),
@@ -162,6 +166,8 @@ def revision(c, user):
         "SELECT revision FROM user_state WHERE user_id=?" + (" FOR UPDATE" if c.postgres else ""),
         (user,),
     ).fetchone()
+    if c.postgres:
+        active(c, user)  # Revocation may have committed while this transaction waited.
     return row["revision"]
 
 

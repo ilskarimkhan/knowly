@@ -57,7 +57,9 @@ ALTER TABLE storage.buckets ADD COLUMN IF NOT EXISTS allowed_mime_types text[];
                     Path("supabase/migrations/202610230002_offline_sync.sql").read_text()
                 )
                 c.execute("INSERT INTO test_migrated VALUES('v03')")
-            for file in sorted(Path("supabase/migrations").glob("*_knowly_supabase_hardening.sql")):
+            for file in sorted(Path("supabase/migrations").glob("*.sql")):
+                if file.name in ("202610230001_knowly.sql", "202610230002_offline_sync.sql"):
+                    continue
                 if not c.execute(
                     "SELECT 1 FROM test_migrated WHERE name=?", (file.name,)
                 ).fetchone():
@@ -315,3 +317,74 @@ ALTER TABLE storage.buckets ADD COLUMN IF NOT EXISTS allowed_mime_types text[];
             self.assertEqual(claim("work")["id"], compute)
             with db(write=True) as c:
                 c.execute("UPDATE jobs SET status='completed' WHERE user_id=?", (user,))
+
+    def test_concurrent_daily_saves_reserve_a_task_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from app.api_plans import SavePlan, save_plan
+        from app.db import db, revision
+        from app.models import Schedule, Task
+        from app.service import add_task, save_schedule
+
+        user = str(uuid4())
+        with db(write=True) as c:
+            save_schedule(
+                c,
+                user,
+                Schedule(
+                    available_windows=[
+                        {"weekday": i, "start": "16:00", "end": "17:00"} for i in range(7)
+                    ]
+                ),
+            )
+            add_task(
+                c,
+                user,
+                Task(title="One hour", duration_minutes=60, deadline="2030-01-10T18:00:00+05:00"),
+            )
+            current = revision(c, user)
+
+        def save(day):
+            return asyncio.run(
+                save_plan(
+                    SavePlan(plan_date=day, expected_version=0, expected_revision=current),
+                    user=user,
+                )
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            plans = list(pool.map(save, [date(2030, 1, 7), date(2030, 1, 8)]))
+        self.assertEqual(sum(s["duration_minutes"] for p in plans for s in p["steps"]), 60)
+
+    def test_distributed_quota_and_private_review_tables(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        import psycopg
+        from fastapi import HTTPException
+
+        from app.db import db
+        from app.limits import paired
+
+        bucket = "test:" + str(uuid4())
+
+        def consume_once(user):
+            try:
+                with db(write=True) as c:
+                    paired(c, bucket, user, 5, 1)
+                return True
+            except HTTPException as error:
+                self.assertEqual(error.status_code, 429)
+                return False
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sum(pool.map(consume_once, [str(uuid4()), str(uuid4())])), 1)
+        for table in (
+            "conversation_turns",
+            "task_evidence",
+            "quota_counters",
+            "account_erasure",
+            "ai_usage",
+        ):
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege), db() as c:
+                c.execute("SET LOCAL ROLE authenticated")
+                c.execute(f"SELECT * FROM {table}")

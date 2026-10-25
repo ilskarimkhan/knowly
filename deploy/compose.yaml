@@ -11,6 +11,8 @@ x-backend: &backend
     KNOWLY_STORAGE: supabase
     KNOWLY_PUBLIC_BASE_URL: https://${KNOWLY_DOMAIN:?Set KNOWLY_DOMAIN in deploy/.env}
     KNOWLY_PARSER_SANDBOX: limits
+    KNOWLY_PARSER_URL: http://parser:8001
+    KNOWLY_PARSER_TOKEN: ${KNOWLY_PARSER_TOKEN:?Generate a private parser token in deploy/.env}
     KNOWLY_GEMINI_ENABLED: "0"
   read_only: true
   cap_drop: [ALL]
@@ -32,11 +34,37 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
     expose: ["8000"]
+    networks: [default, parser_net]
   worker:
     <<: *backend
     command: [python, -m, app.worker]
     healthcheck:
       disable: true
+    networks: [default, parser_net]
+  parser:
+    image: knowly-backend:pilot
+    command: [uvicorn, app.parser_service:app, --host, 0.0.0.0, --port, "8001", --no-access-log]
+    restart: unless-stopped
+    init: true
+    environment:
+      KNOWLY_PARSER_TOKEN: ${KNOWLY_PARSER_TOKEN:?Generate a private parser token in deploy/.env}
+      KNOWLY_PARSER_SANDBOX: limits
+      KNOWLY_MODE: local
+      KNOWLY_MAX_HTTP_INFLIGHT: "4"
+    networks: [parser_net]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 32
+    mem_limit: 768m
+    cpus: 1.0
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m,mode=1777
+    healthcheck:
+      test: [CMD, python, -c, "import http.client; c=http.client.HTTPConnection('127.0.0.1',8001,timeout=3); c.request('GET','/health'); assert c.getresponse().status==200"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
   edge:
     image: caddy:2-alpine@sha256:eb4d35b7452d1ab6171fbdbe8d9275b2301dad6dad92115d91e19fb9b24d510f
     restart: unless-stopped
@@ -64,3 +92,6 @@ services:
 volumes:
   caddy_data:
   caddy_config:
+networks:
+  parser_net:
+    internal: true

@@ -21,7 +21,7 @@ Caddy получит HTTPS certificate после корректного DNS и 
 ## Состав
 
 - `Dockerfile`: Python 3.12, API/worker, Poppler и Tesseract eng/rus/kaz, непривилегированный UID 10001. Desktop/GPU binaries и модели не устанавливаются.
-- `compose.yaml`: API + worker + Caddy, наружу только 80/443, API port 8000 внутри Docker network, read-only rootfs, tmpfs, process/memory limits, ограниченные Docker logs.
+- `compose.yaml`: API + worker + отдельный parser без application credentials + Caddy. Parser подключён только к internal network без интернет-маршрута. Наружу только 80/443, read-only rootfs, tmpfs, process/memory limits, ограниченные Docker logs. Для deploy/.env требуется отдельный случайный KNOWLY_PARSER_TOKEN; в parser не передаётся общий env_file.
 - `Caddyfile`: автоматический HTTPS; docs/openapi endpoints не публикуются; webhook routes идут в API и проверяются адаптерами.
 - `preflight.py`: проверка конфигурации без вывода credential values; `--database` добавляет read-only readiness check миграций/RLS/bucket.
 - `constraints.txt`: pins из проверенной 0.3 inventory; optional desktop dependencies от этого не устанавливаются. Образы Python/Caddy также закреплены digest. Это не заменяет регулярное обновление ОС и security scan.
@@ -58,6 +58,11 @@ docker compose --env-file deploy/.env -f deploy/compose.yaml up -d
 Рабочие таблицы и originals — в Supabase, TLS certificates — в caddy volumes. Миграции этой hosted БД уже применены через MCP; контейнеры не запускают их автоматически. Пароли и ключи отсутствуют в Git/Docker image. Это не отменяет необходимости защитить сам Docker host и процесс, которому выданы серверные credentials.
 
 ## Первое подключение ботов
+
+После review добавлены общие квоты, учёт токенов и опциональные консервативные
+денежные резервы по явно заданным ценам модели. Настройки, обновление и границы
+стирания/резервных копий: [RELIABILITY.md](../docs/RELIABILITY.md). Для проверки
+границы parser: `python tools/parser_container_probe.py --image knowly-backend:pilot`.
 
 1. Войти тестовым 18+ аккаунтом через Supabase Auth. Указать фактическую страну/adult profile и дать expiring permission для нужных AI purposes. Gemini остаётся выключенным. Adult self-declaration не является проверкой возраста или разрешением на обработку данных детей.
 2. Настроить source, зашифрованные credentials и webhook по [SETUP.md](../docs/SETUP.md). Взять link code и привязать личный чат. У одного Telegram token один source/webhook.

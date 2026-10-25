@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from app import api_core, api_hooks, api_learning, api_plans, api_runtime, api_sync
 from app.db import db as db
 from app.documents import MAX_BYTES
+from app.ingress import IngressGuard
 
 
 class BodyLimit:
@@ -70,6 +71,7 @@ app = FastAPI(
     description="API, durable worker, Supabase, typed AI, planning and messenger adapters. Configure providers before live use.",
 )
 app.add_middleware(BodyLimit)
+app.add_middleware(IngressGuard)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=os.getenv("KNOWLY_CORS_ORIGINS", "http://localhost:3000").split(","),
@@ -92,6 +94,9 @@ async def health():
             "telegram_ui": True,
             "responsive_worker": True,
             "telegram_typing": True,
+            "task_sessions": True,
+            "document_evidence": True,
+            "proposal_corrections": True,
         },
     }
 

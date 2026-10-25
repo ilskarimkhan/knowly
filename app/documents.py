@@ -298,6 +298,31 @@ async def parse_async(name, data):
     from app.local_process import run
 
     ext = inspect_file(name, data)
+    endpoint = os.getenv("KNOWLY_PARSER_URL")
+    if endpoint:
+        from app.http_client import http_client
+        from app.runtime import require_network
+
+        require_network()
+        token = os.getenv("KNOWLY_PARSER_TOKEN")
+        if not token:
+            raise HTTPException(503, "Parser authentication is not configured")
+        try:
+            async with http_client() as client:
+                response = await client.post(
+                    endpoint.rstrip("/") + "/parse/" + ext,
+                    content=data,
+                    headers={
+                        "X-Knowly-Parser-Token": token,
+                        "Content-Type": "application/octet-stream",
+                    },
+                    timeout=30,
+                )
+            if response.status_code != 200 or len(response.content) > 4 * 1024 * 1024:
+                raise HTTPException(422, "Isolated parser could not process the file")
+            return response.json()
+        except (httpx.HTTPError, ValueError):
+            raise HTTPException(503, "Isolated parser unavailable; no local fallback") from None
     try:
         parsed = json.loads(await run("parse_file.py", [ext], data, 15))
     except ValueError:

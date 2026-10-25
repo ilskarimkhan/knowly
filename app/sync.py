@@ -293,6 +293,11 @@ def apply_data(c, user, kind, ident, payload, deleted):
             "INSERT INTO documents VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,preview=excluded.preview,text=excluded.text",
             (ident, user, body.name, body.kind, dumps(body.preview), body.text),
         )
+        from app.limits import register_document
+
+        register_document(
+            c, user, ident, len(body.text.encode()) + len(dumps(body.preview).encode())
+        )
         c.execute(
             "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,?) ON CONFLICT(document_id) DO UPDATE SET ai_allowed=excluded.ai_allowed",
             (user, ident, int(body.ai_allowed)),

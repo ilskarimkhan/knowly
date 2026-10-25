@@ -9,11 +9,40 @@ from app.ai import UNTRUSTED, ai
 from app.db import changed, db, revision
 from app.knowledge import embedding_configured
 from app.models import Extraction, StudyPack, Task
-from app.planner import load_schedule, make_plan, tasks_for
+from app.planner import load_schedule, plan_period
 from app.security import scrub
 
 
 def enqueue(c, user, kind, payload, key):
+    from app.privacy import active
+
+    active(c, user)
+    if kind in ("chat", "extract", "attachment", "embed", "study", "replan", "renew"):
+        existing = c.execute(
+            "SELECT id FROM jobs WHERE user_id=? AND dedupe_key=?", (user, key)
+        ).fetchone()
+        if existing:
+            return existing["id"]
+        from app.limits import paired
+
+        pending = c.execute(
+            "SELECT count(*) AS n FROM jobs WHERE user_id=? AND status IN ('pending','running')",
+            (user,),
+        ).fetchone()["n"]
+        if pending >= int(os.getenv("KNOWLY_MAX_PENDING_JOBS", "100")):
+            raise HTTPException(429, {"code": "QUEUE_FULL"})
+        global_pending = c.execute(
+            "SELECT count(*) AS n FROM jobs WHERE status IN ('pending','running')"
+        ).fetchone()["n"]
+        if global_pending >= int(os.getenv("KNOWLY_MAX_GLOBAL_PENDING_JOBS", "1000")):
+            raise HTTPException(429, {"code": "QUEUE_FULL"})
+        paired(
+            c,
+            "jobs",
+            user,
+            int(os.getenv("KNOWLY_JOBS_PER_DAY", "2000")),
+            int(os.getenv("KNOWLY_GLOBAL_JOBS_PER_DAY", "20000")),
+        )
     ident = str(uuid4())
     c.execute(
         "INSERT INTO jobs(id,user_id,kind,payload,status,available_at,dedupe_key) VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,dedupe_key) DO NOTHING",
@@ -57,6 +86,14 @@ def ingest_message(source_id, body, user):
             from app.telegram_ui import command_action
 
             action = command_action(body.text)
+            if (
+                not action
+                and c.execute(
+                    "SELECT 1 FROM telegram_edits WHERE user_id=? AND source_id=? AND channel_id=? AND expires_at>?",
+                    (user, source_id, body.channel_id, time.time()),
+                ).fetchone()
+            ):
+                action = "edit_input"
         c.execute(
             "INSERT INTO message_details VALUES(?,?,?,?,?,?)",
             (
@@ -119,7 +156,12 @@ def ingest_message(source_id, body, user):
                 c,
                 user,
                 "telegram_ui" if action else "chat" if agent else "extract",
-                {"source_id": source_id, "channel_id": body.channel_id, "action": action}
+                {
+                    "source_id": source_id,
+                    "channel_id": body.channel_id,
+                    "action": action,
+                    **({"text": scrub(body.text)} if action == "edit_input" else {}),
+                }
                 if action
                 else {"message_id": ident},
                 "message:" + ident,
@@ -230,10 +272,7 @@ def set_status(c, user, task_id, status):
 
 
 def preview(c, user, day):
-    schedule = load_schedule(c, user)
-    result = make_plan(schedule, tasks_for(c, user), day)
-    result["revision"] = revision(c, user)
-    return result
+    return plan_period(c, user, day, rebuild={day.isoformat()})[0]
 
 
 async def extract_message(user, message_id, provider=None):
@@ -302,6 +341,13 @@ async def study_pack(user, task_id, provider):
             "SELECT 1 FROM resources WHERE user_id=? AND task_id=?", (user, task_id)
         ).fetchone():
             return {"task_id": task_id, "status": "already_ready"}
+        origin = c.execute(
+            "SELECT document_id FROM task_lineage WHERE task_id=? AND user_id=?", (task_id, user)
+        ).fetchone()
+        if origin:
+            from app.agent import document_context
+
+            document_context(c, user, origin["document_id"])
     from app.knowledge import retrieve
 
     context = await retrieve(user, task["title"])
@@ -359,6 +405,9 @@ async def process_attachment(user, payload):
             return {"document_id": ident}
     data = await download_attachment(source, source_credentials(user, source["id"]), attachment)
     ext = inspect_file(attachment["filename"], data)
+    from app.limits import parse_attempt
+
+    parse_attempt(user)
     parsed = await parse_async(attachment["filename"], data)
     if parsed["needs_ocr"]:
         raise HTTPException(422, "Attachment requires OCR")
@@ -392,6 +441,9 @@ async def process_attachment(user, payload):
                     scrub(parsed["text"]),
                 ),
             )
+            from app.limits import register_document
+
+            register_document(c, user, ident, len(data))
             c.execute(
                 "INSERT INTO document_policy VALUES(?,?,1,?,?) ON CONFLICT(document_id) DO NOTHING",
                 (user, ident, source["id"], m["channel_id"]),
