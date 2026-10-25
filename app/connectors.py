@@ -14,6 +14,7 @@ import httpx
 from fastapi import HTTPException
 
 from app.db import changed, db
+from app.http_client import http_client
 from app.models import Message
 from app.security import decrypt
 from app.service import ingest_message, source_owned
@@ -35,8 +36,8 @@ async def request_json(method, url, **kwargs):
 
     require_network()
     try:
-        async with httpx.AsyncClient(timeout=20) as client:
-            r = await client.request(method, url, **kwargs)
+        async with http_client() as client:
+            r = await client.request(method, url, timeout=kwargs.pop("timeout", 20), **kwargs)
         if r.status_code >= 400:
             raise HTTPException(502, "Messenger request failed")
         result = r.json()
@@ -163,7 +164,7 @@ async def configure_telegram_menu(credentials):
 
 
 async def clear_telegram_buttons(credentials, channel, message_id):
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with http_client() as client:
         response = await client.post(
             f"https://api.telegram.org/bot{credentials['bot_token']}/editMessageReplyMarkup",
             json={
@@ -171,6 +172,7 @@ async def clear_telegram_buttons(credentials, channel, message_id):
                 "message_id": message_id,
                 "reply_markup": {"inline_keyboard": []},
             },
+            timeout=20,
         )
     if response.status_code in (400, 404):
         return {

@@ -9,5 +9,6 @@ pypdf==6.21.2
 openpyxl==3.1.5
 cryptography==50.0.0
 psycopg[binary]>=3.2,<4
+psycopg-pool==3.3.3
 PyJWT[crypto]==2.15.0
 python-dotenv[cli]==1.2.2

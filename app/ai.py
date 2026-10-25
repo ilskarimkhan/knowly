@@ -4,7 +4,9 @@ All remote responses are validated locally, including tool proposals.
 
 import base64
 import json
+import logging
 import os
+import time
 from datetime import datetime, timezone
 from urllib.parse import quote
 
@@ -12,6 +14,7 @@ import httpx
 from fastapi import HTTPException
 
 from app.db import db
+from app.http_client import http_client
 from app.runtime import LOCAL_PROVIDERS, choose_provider, require_cloud_grant
 
 
@@ -56,7 +59,8 @@ class AI:
             body = {
                 "model": model,
                 "temperature": 0.1,
-                "max_tokens": 6000,
+                # Keep room for multi-task proposals; lower reasoning effort drives latency.
+                "max_completion_tokens": 6000,
                 "messages": [
                     {"role": "system", "content": system},
                     {"role": "user", "content": text},
@@ -66,6 +70,11 @@ class AI:
                     "json_schema": {"name": schema.__name__, "schema": schema.model_json_schema()},
                 },
             }
+            if model in ("openai/gpt-oss-20b", "openai/gpt-oss-120b"):
+                effort = os.getenv("GROQ_REASONING_EFFORT", "low")
+                if effort not in ("low", "medium", "high"):
+                    raise HTTPException(503, "Invalid GROQ_REASONING_EFFORT")
+                body.update(reasoning_effort=effort, include_reasoning=False)
         else:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{quote(model, safe='')}:generateContent"
             headers = {"x-goog-api-key": key}
@@ -90,11 +99,21 @@ class AI:
                 },
             }
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(60, connect=10), transport=self.transport
-            ) as client:
+            async with http_client(transport=self.transport) as client:
                 require_cloud_grant(user, provider, purpose)
-                response = await client.post(url, headers=headers, json=body)
+                started = time.monotonic()
+                try:
+                    response = await client.post(
+                        url, headers=headers, json=body, timeout=httpx.Timeout(60, connect=10)
+                    )
+                finally:
+                    logging.getLogger("knowly.performance").info(
+                        "ai provider=%s purpose=%s request_ms=%d context_chars=%d",
+                        provider,
+                        purpose,
+                        int((time.monotonic() - started) * 1000),
+                        len(text),
+                    )
             if response.status_code == 429:
                 raise HTTPException(503, f"{provider} rate limited; retry later")
             if response.status_code != 200:

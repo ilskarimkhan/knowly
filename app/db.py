@@ -4,12 +4,17 @@ Postgres schema is installed explicitly with `python -m app.migrate`.
 Never use the service connection string in a browser.
 """
 
+import hashlib
 import os
 import sqlite3
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
 from app.offline_schema import SCHEMA
+
+_sqlite_ready = set()
+_sqlite_lock = threading.Lock()
 
 BASE = """
 CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL);
@@ -69,15 +74,10 @@ def db(write=False):
     if url:
         if deployment_mode() == "local" or os.getenv("KNOWLY_OFFLINE") == "1":
             raise RuntimeError("Offline mode cannot use a remote database; use the device role")
-        import psycopg
-        from psycopg.rows import dict_row
+        from app.db_pool import pool_for
 
-        raw = psycopg.connect(
-            url,
-            row_factory=dict_row,
-            connect_timeout=10,
-            options="-c search_path=public,extensions",
-        )
+        pool = pool_for(url)
+        raw = pool.getconn()
         c = Connection(raw, True)
     else:
         path = os.getenv("KNOWLY_DB", "work/knowly.db")
@@ -96,8 +96,6 @@ def db(write=False):
         raw = driver.connect(path, timeout=10)
         try:
             if cipher == "sqlcipher":
-                import hashlib
-
                 key = hashlib.sha256(
                     ("knowly-sqlite-v1:" + os.environ["KNOWLY_ENCRYPTION_KEY"]).encode()
                 ).hexdigest()
@@ -110,8 +108,31 @@ def db(write=False):
                 Path(path).chmod(0o600)
             raw.row_factory = driver.Row
             raw.execute("PRAGMA foreign_keys=ON")
-            raw.execute("PRAGMA journal_mode=WAL")
-            raw.executescript(BASE + SCHEMA)
+            # Schema setup once per file/key, not dozens of DDL checks per query.
+            with _sqlite_lock:
+                info = Path(path).stat() if path != ":memory:" else None
+                identity = (
+                    (
+                        str(Path(path).resolve()),
+                        info.st_dev,
+                        info.st_ino,
+                        cipher,
+                        hashlib.sha256(os.getenv("KNOWLY_ENCRYPTION_KEY", "").encode()).digest(),
+                    )
+                    if info
+                    else None
+                )
+                ready = (
+                    identity in _sqlite_ready
+                    and raw.execute("SELECT 1 FROM sqlite_master WHERE name='jobs'").fetchone()
+                )
+                if not ready:
+                    raw.execute("PRAGMA journal_mode=WAL")
+                    raw.executescript(BASE + SCHEMA)
+                    if identity:
+                        if len(_sqlite_ready) >= 128:
+                            _sqlite_ready.clear()
+                        _sqlite_ready.add(identity)
             if write:
                 raw.execute("BEGIN IMMEDIATE")
         except BaseException:
@@ -125,7 +146,10 @@ def db(write=False):
         raw.rollback()
         raise
     finally:
-        raw.close()
+        if url:
+            pool.putconn(raw)
+        else:
+            raw.close()
 
 
 def revision(c, user):

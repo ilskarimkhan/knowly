@@ -37,6 +37,7 @@ class AgentDocuments(unittest.IsolatedAsyncioTestCase):
                 "GROQ_API_KEY": "private-ai-key",
                 "GROQ_MODEL": "test-model",
                 "KNOWLY_PARSER_SANDBOX": "limits",
+                "KNOWLY_TELEGRAM_TYPING": "0",
             },
             clear=True,
         )

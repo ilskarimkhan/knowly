@@ -52,6 +52,11 @@ def ingest_message(source_id, body, user):
         if saved != ident:
             return {"id": saved, "status": "duplicate"}
         agent = options and body.channel_id in json.loads(options["agent_channels"])
+        action = None
+        if agent and source["platform"] == "telegram" and not body.attachments:
+            from app.telegram_ui import command_action
+
+            action = command_action(body.text)
         c.execute(
             "INSERT INTO message_details VALUES(?,?,?,?,?,?)",
             (
@@ -76,6 +81,17 @@ def ingest_message(source_id, body, user):
                     },
                     "attachment-received:" + ident,
                 )
+            if agent and source["platform"] == "telegram":
+                from app.telegram_activity import enabled
+
+                if enabled():
+                    enqueue(
+                        c,
+                        user,
+                        "telegram_typing",
+                        {"source_id": source_id, "channel_id": body.channel_id},
+                        "typing:" + ident,
+                    )
             job = enqueue(
                 c,
                 user,
@@ -88,8 +104,25 @@ def ingest_message(source_id, body, user):
                 "message:" + ident,
             )
         else:
+            if agent and source["platform"] == "telegram" and not action:
+                from app.telegram_activity import enabled
+
+                if enabled():
+                    enqueue(
+                        c,
+                        user,
+                        "telegram_typing",
+                        {"source_id": source_id, "channel_id": body.channel_id},
+                        "typing:" + ident,
+                    )
             job = enqueue(
-                c, user, "chat" if agent else "extract", {"message_id": ident}, "message:" + ident
+                c,
+                user,
+                "telegram_ui" if action else "chat" if agent else "extract",
+                {"source_id": source_id, "channel_id": body.channel_id, "action": action}
+                if action
+                else {"message_id": ident},
+                "message:" + ident,
             )
         return {"id": ident, "status": "accepted", "job_id": job}
 

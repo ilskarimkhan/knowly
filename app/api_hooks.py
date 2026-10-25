@@ -1,6 +1,8 @@
+import asyncio
 import hashlib
 import hmac
 import json
+import os
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
@@ -16,17 +18,32 @@ from app.service import (
 router = APIRouter()
 
 
-async def hook_source(source_id, platform):
+def _hook_source(source_id, platform):
     with db() as c:
-        source = c.execute(
-            "SELECT * FROM sources WHERE id=? AND platform=?", (source_id, platform)
+        row = c.execute(
+            "SELECT s.*,r.mode AS user_mode,k.ciphertext FROM sources s LEFT JOIN runtime_preferences r ON r.user_id=s.user_id LEFT JOIN source_secrets k ON k.source_id=s.id AND k.user_id=s.user_id WHERE s.id=? AND s.platform=?",
+            (source_id, platform),
         ).fetchone()
-    if not source:
+    if not row:
         raise HTTPException(404, "Source not found")
-    from app.runtime import require_network
+    from app.runtime import deployment_mode
+    from app.security import decrypt
 
-    require_network(source["user_id"])
-    return source, connectors.source_credentials(source["user_id"], source_id)
+    if (
+        deployment_mode() == "local"
+        or os.getenv("KNOWLY_OFFLINE") == "1"
+        or row["user_mode"] == "local"
+    ):
+        raise HTTPException(403, {"code": "OFFLINE_MODE", "detail": "External network is disabled"})
+    if not row["ciphertext"]:
+        raise HTTPException(503, "Source credentials are not configured")
+    return {key: row[key] for key in ("id", "user_id", "platform", "channels")}, json.loads(
+        decrypt(row["ciphertext"])
+    )
+
+
+async def hook_source(source_id, platform):
+    return await asyncio.to_thread(_hook_source, source_id, platform)
 
 
 @router.post("/hooks/telegram/{source_id}")

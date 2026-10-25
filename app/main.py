@@ -1,6 +1,8 @@
 """Knowly application entrypoint; endpoint modules share domain services."""
 
+import asyncio
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -49,7 +51,20 @@ class BodyLimit:
         await self.app(scope, replay, send)
 
 
+@asynccontextmanager
+async def lifespan(app):
+    try:
+        yield
+    finally:
+        from app.db_pool import close_pools
+        from app.http_client import close_http_client
+
+        await close_http_client()
+        await asyncio.to_thread(close_pools)
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="Knowly Backend",
     version="0.3.0",
     description="API, durable worker, Supabase, typed AI, planning and messenger adapters. Configure providers before live use.",
@@ -72,7 +87,12 @@ async def health():
     return {
         "status": "ok",
         "version": "0.3.0",
-        "features": {"agent_documents": True, "telegram_ui": True},
+        "features": {
+            "agent_documents": True,
+            "telegram_ui": True,
+            "responsive_worker": True,
+            "telegram_typing": True,
+        },
     }
 
 

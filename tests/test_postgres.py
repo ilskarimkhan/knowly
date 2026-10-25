@@ -66,6 +66,9 @@ ALTER TABLE storage.buckets ADD COLUMN IF NOT EXISTS allowed_mime_types text[];
 
     @classmethod
     def tearDownClass(cls):
+        from app.db_pool import close_pools
+
+        close_pools()
         cls.env.stop()
 
     def test_pgvector_rls_and_cross_tenant_constraints(self):
@@ -228,3 +231,87 @@ ALTER TABLE storage.buckets ADD COLUMN IF NOT EXISTS allowed_mime_types text[];
         with self.assertRaises(HTTPException) as error:
             apply_proposal(user, cancelled, binding=(source, "77"))
         self.assertEqual(error.exception.status_code, 409)
+
+    def test_pool_reuses_connection_without_role_or_session_leak(self):
+        from app.db import db
+        from app.db_pool import close_pools
+
+        close_pools()
+        with patch.dict(os.environ, {"KNOWLY_DB_POOL_SIZE": "1"}):
+            with db() as c:
+                first = c.raw.info.backend_pid
+                c.execute("CREATE TEMP TABLE pool_private_marker(value text)")
+                c.execute("SET knowly.tenant='first-user'")
+                c.execute("SET ROLE authenticated")
+            with db() as c:
+                self.assertEqual(first, c.raw.info.backend_pid)
+                self.assertNotEqual(
+                    c.execute("SELECT current_user AS name").fetchone()["name"], "authenticated"
+                )
+                self.assertIn(
+                    c.execute("SELECT current_setting('knowly.tenant',true) AS tenant").fetchone()[
+                        "tenant"
+                    ],
+                    (None, ""),
+                )
+                self.assertIsNone(
+                    c.execute(
+                        "SELECT to_regclass('pg_temp.pool_private_marker') AS marker"
+                    ).fetchone()["marker"]
+                )
+                self.assertEqual(
+                    c.execute("SHOW search_path").fetchone()["search_path"].replace(" ", ""),
+                    "public,extensions",
+                )
+
+    def test_lanes_and_typing_lookup_on_postgres(self):
+        import json
+
+        from cryptography.fernet import Fernet
+
+        from app.db import db
+        from app.security import encrypt
+        from app.service import enqueue
+        from app.telegram_activity import active_chats, recipient
+        from app.worker import claim
+
+        user, source, message = (str(uuid4()) for _ in range(3))
+        with patch.dict(os.environ, {"KNOWLY_ENCRYPTION_KEY": Fernet.generate_key().decode()}):
+            with db(write=True) as c:
+                c.execute(
+                    "INSERT INTO sources VALUES(?,?,?,?)", (source, user, "telegram", '["77"]')
+                )
+                c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (source, user, '["77"]'))
+                c.execute(
+                    "INSERT INTO source_secrets VALUES(?,?,?)",
+                    (source, user, encrypt(json.dumps({"bot_token": "test-token"}))),
+                )
+                c.execute(
+                    "INSERT INTO messages VALUES(?,?,?,?,?)",
+                    (message, user, source, "typing-event", "hello"),
+                )
+                c.execute(
+                    "INSERT INTO message_details VALUES(?,?,?,?,?,?)",
+                    (message, user, "77", "1", "2030-01-01T00:00:00+00:00", "agent"),
+                )
+                compute = enqueue(c, user, "chat", {"message_id": message}, "typing-compute")
+                fast = enqueue(
+                    c,
+                    user,
+                    "telegram_typing",
+                    {"source_id": source, "channel_id": "77"},
+                    "typing-fast",
+                )
+                # Make these the earliest ready jobs in the shared disposable fixture.
+                earliest = c.execute(
+                    "SELECT coalesce(min(available_at),0)-1 AS value FROM jobs"
+                ).fetchone()["value"]
+                c.execute(
+                    "UPDATE jobs SET available_at=? WHERE id IN (?,?)", (earliest, compute, fast)
+                )
+            self.assertTrue(any(r["user_id"] == user for r in active_chats()))
+            self.assertEqual(recipient(user, source, "77")["bot_token"], "test-token")
+            self.assertEqual(claim("fast")["id"], fast)
+            self.assertEqual(claim("work")["id"], compute)
+            with db(write=True) as c:
+                c.execute("UPDATE jobs SET status='completed' WHERE user_id=?", (user,))

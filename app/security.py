@@ -8,6 +8,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Header, HTTPException
 
 from app.db import db
+from app.http_client import http_client
 
 
 def scrub(text):
@@ -52,9 +53,11 @@ async def owner(authorization: str = Header(default="")):
         if not url.startswith("https://") or not key:
             raise HTTPException(503, "Supabase Auth is not configured")
         try:
-            async with httpx.AsyncClient(timeout=10) as client:
+            async with http_client() as client:
                 response = await client.get(
-                    url + "/auth/v1/user", headers={"apikey": key, "Authorization": authorization}
+                    url + "/auth/v1/user",
+                    headers={"apikey": key, "Authorization": authorization},
+                    timeout=10,
                 )
             if response.status_code >= 500:
                 raise HTTPException(503, "Supabase Auth unavailable")

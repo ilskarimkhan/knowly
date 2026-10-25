@@ -140,6 +140,7 @@ async def receive_callback(source, credentials, query):
                     if job
                     else "Кнопка недоступна. Откройте меню в подключённом личном чате.",
                 },
+                timeout=2.5,
             )
         except HTTPException:
             pass  # The durable action remains queued if acknowledging Telegram fails.
@@ -148,6 +149,8 @@ async def receive_callback(source, credentials, query):
 
 def command_action(text):
     value = text.strip()
+    if value.startswith("/apply "):
+        return parse_action("k:a:" + value[7:].strip())
     labels = {
         "📋 Задачи": "tasks",
         "📅 План на сегодня": "today",

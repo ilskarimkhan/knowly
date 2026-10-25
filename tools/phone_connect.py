@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import secrets
+import statistics
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -408,11 +409,40 @@ async def telegram_ui():
     print("Отправь своему боту /menu. API, worker и текущий туннель должны работать.")
 
 
+async def speed():
+    print("Проверка скорости API: без запросов к ИИ и без изменения задач и расписания.")
+    async with httpx.AsyncClient(timeout=30) as client:
+        token = await login(client)
+        headers = {"Authorization": "Bearer " + token}
+        for path, label in (
+            ("/health", "Health"),
+            ("/api/tasks", "Задачи"),
+            ("/api/plan/today", "План"),
+            ("/api/documents", "Документы"),
+        ):
+            samples = []
+            for _ in range(5):
+                started = time.perf_counter()
+                response = await client.get(
+                    "http://127.0.0.1:8000" + path, headers=headers if path != "/health" else {}
+                )
+                if path == "/api/plan/today" and response.status_code == 409:
+                    print("План: сначала настройте расписание.")
+                    break
+                response.raise_for_status()
+                samples.append((time.perf_counter() - started) * 1000)
+            if samples:
+                print(
+                    f"{label}: median={statistics.median(samples):.0f} ms, max={max(samples):.0f} ms, n={len(samples)}"
+                )
+    print("Для задержек очереди/вычисления смотри wait_ms и run_ms в сессии worker.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "service",
-        choices=("storage", "groq", "chat", "telegram", "document-consent", "telegram-ui"),
+        choices=("storage", "groq", "chat", "telegram", "document-consent", "telegram-ui", "speed"),
     )
     args = parser.parse_args()
     if not PROFILE.is_file():
@@ -428,6 +458,7 @@ def main():
                 "telegram": telegram,
                 "document-consent": document_consent,
                 "telegram-ui": telegram_ui,
+                "speed": speed,
             }[args.service]()
         )
     except httpx.HTTPStatusError as error:

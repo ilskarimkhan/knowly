@@ -37,21 +37,23 @@ def subtract(windows, busy):
 
 
 def load_schedule(c, user):
-    row = c.execute("SELECT * FROM schedules WHERE user_id=?", (user,)).fetchone()
+    row = c.execute(
+        "SELECT s.*,d.blocked,d.exceptions FROM schedules s LEFT JOIN schedule_details d ON d.user_id=s.user_id WHERE s.user_id=?",
+        (user,),
+    ).fetchone()
     if not row:
         raise HTTPException(409, "Configure timetable first")
-    details = c.execute("SELECT * FROM schedule_details WHERE user_id=?", (user,)).fetchone()
     return Schedule(
         timezone=row["timezone"],
         available_windows=json.loads(row["slots"]),
-        blocked_windows=json.loads(details["blocked"]) if details else [],
-        exceptions=json.loads(details["exceptions"]) if details else [],
+        blocked_windows=json.loads(row["blocked"]) if row["blocked"] else [],
+        exceptions=json.loads(row["exceptions"]) if row["exceptions"] else [],
     )
 
 
 def tasks_for(c, user):
     rows = c.execute(
-        "SELECT t.*,d.status,d.subject,d.exam_weight,d.not_before FROM tasks t LEFT JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=?",
+        "SELECT t.*,d.status,d.subject,d.exam_weight,d.not_before FROM tasks t LEFT JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=? AND (d.status IS NULL OR d.status NOT IN ('completed','cancelled','needs_review'))",
         (user,),
     ).fetchall()
     return [dict(r) for r in rows if r["status"] not in ("completed", "cancelled", "needs_review")]

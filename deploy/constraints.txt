@@ -29,6 +29,7 @@ pillow==13.0.0
 proxy_tools==0.1.0
 psycopg-binary==3.3.6
 psycopg==3.3.6
+psycopg-pool==3.3.3
 pycparser==3.12
 pydantic==2.13.4
 pydantic_core==2.46.4

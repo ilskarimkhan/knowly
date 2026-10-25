@@ -3,6 +3,8 @@
 import argparse
 import asyncio
 import json
+import logging
+import os
 import time
 from uuid import uuid4
 
@@ -10,27 +12,67 @@ from fastapi import HTTPException
 
 from app.db import db
 
+FAST_JOBS = ("reply", "telegram_ui", "telegram_edit", "telegram_typing")
+_metrics = logging.getLogger("knowly.performance")
 
-def claim():
+
+def reply_context(user, payload):
+    from app.security import decrypt
+
+    with db() as c:
+        row = c.execute(
+            "SELECT s.*,o.enabled,o.agent_channels,k.ciphertext FROM sources s JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id LEFT JOIN source_secrets k ON k.source_id=s.id AND k.user_id=s.user_id WHERE s.id=? AND s.user_id=?",
+            (payload["source_id"], user),
+        ).fetchone()
+    if (
+        not row
+        or not row["enabled"]
+        or payload["channel_id"] not in json.loads(row["channels"])
+        or payload["channel_id"] not in json.loads(row["agent_channels"])
+    ):
+        return None
+    if not row["ciphertext"]:
+        raise HTTPException(503, "Source credentials are not configured")
+    return {key: row[key] for key in ("id", "user_id", "platform", "channels")}, json.loads(
+        decrypt(row["ciphertext"])
+    )
+
+
+def claim(lane=None, exclude_users=()):
     now = time.time()
     with db(write=True) as c:
+        fast = ",".join("'" + kind + "'" for kind in FAST_JOBS)
+        lane_filter = f" AND j.kind {'IN' if lane == 'fast' else 'NOT IN'} ({fast})" if lane else ""
+        eligible = (
+            "j.attempts<5 AND ((j.status='pending' AND j.available_at<=?) OR (j.status='running' AND j.lease_until<? AND j.kind<>'reply'))"
+            + lane_filter
+        )
+        arguments = (now, now)
+        if exclude_users:
+            eligible += " AND j.user_id NOT IN (" + ",".join("?" for _ in exclude_users) + ")"
+            arguments += tuple(exclude_users)
+        priority = f"CASE WHEN j.kind IN ({fast}) THEN 0 WHEN j.kind IN ('chat','attachment') THEN 1 WHEN j.kind IN ('replan','renew','delete_original','extract') THEN 2 WHEN j.kind='study' THEN 3 ELSE 4 END,j.available_at"
+        token = str(uuid4())
+        if c.postgres:
+            row = c.execute(
+                "WITH expired AS (UPDATE jobs SET status=CASE WHEN kind='reply' THEN 'delivery_unknown' ELSE 'failed' END,error='LeaseExpired' WHERE status='running' AND lease_until<? AND (attempts>=5 OR kind='reply')), picked AS (SELECT j.id FROM jobs j WHERE "
+                + eligible
+                + " ORDER BY "
+                + priority
+                + " LIMIT 1 FOR UPDATE SKIP LOCKED) UPDATE jobs SET status='running',attempts=jobs.attempts+1,lease_until=?,lease_token=? FROM picked WHERE jobs.id=picked.id RETURNING jobs.*",
+                (now, *arguments, now + 420, token),
+            ).fetchone()
+            return dict(row) if row else None
         c.execute(
-            "UPDATE jobs SET status='failed',error='LeaseExpired' WHERE status='running' AND lease_until<? AND attempts>=5",
+            "UPDATE jobs SET status=CASE WHEN kind='reply' THEN 'delivery_unknown' ELSE 'failed' END,error='LeaseExpired' WHERE status='running' AND lease_until<? AND (attempts>=5 OR kind='reply')",
             (now,),
         )
-        c.execute(
-            "UPDATE jobs SET status='delivery_unknown',error='LeaseExpired' WHERE kind='reply' AND status='running' AND lease_until<?",
-            (now,),
-        )
-        suffix = " FOR UPDATE SKIP LOCKED" if c.postgres else ""
         row = c.execute(
-            "SELECT * FROM jobs WHERE attempts<5 AND ((status='pending' AND available_at<=?) OR (status='running' AND lease_until<?)) ORDER BY available_at LIMIT 1"
-            + suffix,
-            (now, now),
+            "SELECT j.* FROM jobs j WHERE " + eligible + " ORDER BY " + priority + " LIMIT 1",
+            arguments,
         ).fetchone()
         if not row:
             return None
-        token = str(uuid4())
         c.execute(
             "UPDATE jobs SET status='running',attempts=attempts+1,lease_until=?,lease_token=? WHERE id=?",
             (now + 420, token, row["id"]),
@@ -45,14 +87,18 @@ async def dispatch(job):
     from app.agent import apply_proposal, chat
     from app.connectors import fetch_teams_message, send_reply, source_credentials
     from app.models import Chat
-    from app.service import enqueue, extract_message, source_owned, study_pack
+    from app.service import enqueue, extract_message, study_pack
 
     payload = json.loads(job["payload"])
     user = job["user_id"]
+    if job["kind"] == "telegram_typing":
+        from app.telegram_activity import send_typing
+
+        return await send_typing(user, payload["source_id"], payload["channel_id"])
     if job["kind"] == "telegram_ui":
         from app.telegram_ui import process
 
-        return process(user, payload, job["id"])
+        return await asyncio.to_thread(process, user, payload, job["id"])
     if job["kind"] == "telegram_edit":
         from app.connectors import clear_telegram_buttons
         from app.telegram_ui import bound
@@ -134,15 +180,18 @@ async def dispatch(job):
     if job["kind"] == "chat":
         with db() as c:
             m = c.execute(
-                "SELECT m.*,d.channel_id FROM messages m JOIN message_details d ON d.message_id=m.id WHERE m.user_id=? AND m.id=?",
+                "SELECT m.*,d.channel_id,s.platform,s.channels,o.enabled,o.agent_channels FROM messages m JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id JOIN sources s ON s.id=m.source_id AND s.user_id=m.user_id JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id WHERE m.user_id=? AND m.id=?",
                 (user, payload["message_id"]),
             ).fetchone()
             if not m:
                 return {"status": "discarded"}
-            source = source_owned(c, user, m["source_id"])
-            opts = c.execute(
-                "SELECT * FROM source_options WHERE source_id=? AND user_id=?", (source["id"], user)
-            ).fetchone()
+            source = {
+                "id": m["source_id"],
+                "user_id": user,
+                "platform": m["platform"],
+                "channels": m["channels"],
+            }
+            opts = m
             if (
                 not opts
                 or not opts["enabled"]
@@ -156,7 +205,8 @@ async def dispatch(job):
 
             action = command_action(m["text"])
             if action:
-                return process(
+                return await asyncio.to_thread(
+                    process,
                     user,
                     {"source_id": source["id"], "channel_id": m["channel_id"], "action": action},
                     job["id"],
@@ -202,21 +252,13 @@ async def dispatch(job):
             )
         return {"status": "reply_queued"}
     if job["kind"] == "reply":
-        with db() as c:
-            source = source_owned(c, user, payload["source_id"])
-            opts = c.execute(
-                "SELECT * FROM source_options WHERE source_id=? AND user_id=?", (source["id"], user)
-            ).fetchone()
-            if (
-                not opts
-                or not opts["enabled"]
-                or payload["channel_id"] not in json.loads(opts["agent_channels"])
-                or payload["channel_id"] not in json.loads(source["channels"])
-            ):
-                return {"status": "discarded"}
+        context = await asyncio.to_thread(reply_context, user, payload)
+        if not context:
+            return {"status": "discarded"}
+        source, credentials = context
         return await send_reply(
             source,
-            source_credentials(user, source["id"]),
+            credentials,
             payload["channel_id"],
             payload["text"],
             **({"reply_markup": payload["reply_markup"]} if "reply_markup" in payload else {}),
@@ -265,15 +307,45 @@ def notify_failure(c, job, error, terminal):
     )
 
 
-async def run_once():
-    job = claim()
+async def claim_async(lane, exclude_users=()):
+    task = asyncio.create_task(asyncio.to_thread(claim, lane, exclude_users))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        try:
+            job = await task
+            if job:
+                # Claim completed, but dispatch never began: safe to return even a reply.
+                def release():
+                    with db(write=True) as c:
+                        c.execute(
+                            "UPDATE jobs SET status='pending',attempts=CASE WHEN attempts>0 THEN attempts-1 ELSE 0 END,lease_until=NULL,lease_token=NULL WHERE id=? AND lease_token=? AND status='running'",
+                            (job["id"], job["lease_token"]),
+                        )
+
+                await asyncio.to_thread(release)
+        except Exception:
+            pass
+        raise
+
+
+async def run_once(lane=None, *, active_users=None, claim_lock=None):
+    if active_users is not None:
+        async with claim_lock:
+            job = await claim_async(lane, tuple(active_users))
+            if job:
+                active_users.add(job["user_id"])
+    else:
+        job = await claim_async(lane) if lane else claim()
     if not job:
         return False
+    started = time.monotonic()
+    wait_ms = max(0, int((time.time() - job["available_at"]) * 1000))
     try:
         result = await dispatch(job)
         with db(write=True) as c:
             c.execute(
-                "UPDATE jobs SET status='completed',result=?,lease_until=NULL WHERE id=? AND lease_token=?",
+                "UPDATE jobs SET status='completed',result=?,error=NULL,lease_until=NULL WHERE id=? AND lease_token=?",
                 (json.dumps(result), job["id"], job["lease_token"]),
             )
     except Exception as error:
@@ -305,25 +377,83 @@ async def run_once():
                 ),
             )
             notify_failure(c, job, error, terminal)
+    finally:
+        if active_users is not None:
+            active_users.discard(job["user_id"])
+        _metrics.info(
+            "job kind=%s lane=%s wait_ms=%d run_ms=%d",
+            job["kind"],
+            lane or "single",
+            wait_ms,
+            int((time.monotonic() - started) * 1000),
+        )
     return True
 
 
 async def loop(once=False):
+    from app.db_pool import close_pools
+    from app.http_client import close_http_client
+    from app.telegram_activity import typing_loop
     from app.watch import tick
 
-    last_tick = 0
-    while True:
-        if time.time() - last_tick > 30:
-            tick()
-            last_tick = time.time()
-        did_work = await run_once()
+    fast_wake = asyncio.Event()
+
+    async def consume(lane, active_users=None, claim_lock=None):
+        delay = 0.05 if lane == "fast" else 0.1
+        while True:
+            if lane == "fast":
+                fast_wake.clear()
+            try:
+                did_work = await run_once(lane, active_users=active_users, claim_lock=claim_lock)
+            except Exception as error:
+                _metrics.warning("worker lane=%s unavailable type=%s", lane, type(error).__name__)
+                await asyncio.sleep(1)
+                continue
+            if did_work:
+                delay = 0.05 if lane == "fast" else 0.1
+                if lane == "work":
+                    fast_wake.set()  # Deliver a completed model response without another poll delay.
+            else:
+                if lane == "fast":
+                    try:
+                        await asyncio.wait_for(fast_wake.wait(), delay)
+                    except TimeoutError:
+                        pass
+                else:
+                    await asyncio.sleep(delay)
+                delay = min(0.5 if lane == "fast" else 1.0, delay * 1.5)
+
+    async def watch():
+        while True:
+            try:
+                await asyncio.to_thread(tick)
+            except Exception as error:
+                _metrics.warning("watch unavailable type=%s", type(error).__name__)
+            await asyncio.sleep(5)
+
+    try:
         if once:
+            await asyncio.to_thread(tick)
+            await run_once()
             return
-        if not did_work:
-            await asyncio.sleep(1)
+        active_users, claim_lock = set(), asyncio.Lock()
+        concurrency = max(1, min(4, int(os.getenv("KNOWLY_WORKER_CONCURRENCY", "2"))))
+        _metrics.info("worker responsive=true fast_lane=1 compute_slots=%d", concurrency)
+        async with asyncio.TaskGroup() as group:
+            group.create_task(consume("fast"))
+            for _ in range(concurrency):
+                group.create_task(consume("work", active_users, claim_lock))
+            group.create_task(watch())
+            group.create_task(typing_loop())
+    finally:
+        await close_http_client()
+        await asyncio.to_thread(close_pools)
 
 
 if __name__ == "__main__":
+    _metrics.setLevel(logging.INFO)
+    _metrics.addHandler(logging.StreamHandler())
+    _metrics.propagate = False
     parser = argparse.ArgumentParser()
     parser.add_argument("--once", action="store_true")
     asyncio.run(loop(parser.parse_args().once))
