@@ -1,3 +1,4 @@
+import hashlib
 import json
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -11,6 +12,53 @@ from app.models import Action, AgentReply, Task, TaskDraft
 from app.planner import load_schedule, tasks_for
 from app.security import scrub
 from app.service import add_task, owned_task, preview, set_status
+
+
+def permitted_documents(c, user):
+    permitted = set()
+    for row in c.execute(
+        "SELECT d.id,p.ai_allowed,p.channel_id,s.channels,o.agent_channels,o.enabled FROM documents d JOIN document_policy p ON p.document_id=d.id AND p.user_id=d.user_id JOIN sources s ON s.id=p.source_id AND s.user_id=d.user_id JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id WHERE d.user_id=?",
+        (user,),
+    ).fetchall():
+        if (
+            row["ai_allowed"]
+            and row["enabled"]
+            and row["channel_id"] in json.loads(row["channels"])
+            and row["channel_id"] in json.loads(row["agent_channels"])
+        ):
+            permitted.add(row["id"])
+    return permitted
+
+
+def request_fingerprint(body, document_id):
+    return hashlib.sha256(
+        json.dumps(
+            {"text": body.text, "provider": body.provider, "document_id": document_id},
+            ensure_ascii=False,
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+
+
+def check_context_documents(c, user, related):
+    if not isinstance(related, list) or not all(isinstance(i, str) for i in related):
+        raise HTTPException(409, "Stored response provenance cannot be verified")
+    if related and set(related) - permitted_documents(c, user):
+        raise HTTPException(403, {"code": "DOCUMENT_PERMISSION_REQUIRED"})
+
+
+def cached_response(c, user, value, fingerprint):
+    result = json.loads(value)
+    if result.get("request_fingerprint", fingerprint) != fingerprint:
+        raise HTTPException(409, "Request ID already used for different input")
+    related = result.get("context_documents")
+    # Old responses without provenance cannot safely be replayed after revocation.
+    check_context_documents(c, user, related)
+    return result
+
+
+def valid_evidence(quote, text):
+    return bool(quote and quote.strip() and quote in text)
 
 
 def document_context(c, user, document_id):
@@ -33,6 +81,7 @@ def document_context(c, user, document_id):
 
 async def chat(user, body, document_id=None):
     document = None
+    fingerprint = request_fingerprint(body, document_id)
     with db() as c:
         if document_id:
             document = document_context(c, user, document_id)
@@ -41,7 +90,7 @@ async def chat(user, body, document_id=None):
             (user, body.request_id),
         ).fetchone()
         if existing:
-            return json.loads(existing["response"])
+            return cached_response(c, user, existing["response"], fingerprint)
         base = revision(c, user)
         tasks = tasks_for(c, user)
         origins = {
@@ -50,18 +99,7 @@ async def chat(user, body, document_id=None):
                 "SELECT task_id,document_id FROM task_lineage WHERE user_id=?", (user,)
             ).fetchall()
         }
-        permitted = set()
-        for row in c.execute(
-            "SELECT d.id,p.ai_allowed,p.channel_id,s.channels,o.agent_channels,o.enabled FROM documents d JOIN document_policy p ON p.document_id=d.id AND p.user_id=d.user_id JOIN sources s ON s.id=p.source_id AND s.user_id=d.user_id JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id WHERE d.user_id=?",
-            (user,),
-        ).fetchall():
-            if (
-                row["ai_allowed"]
-                and row["enabled"]
-                and row["channel_id"] in json.loads(row["channels"])
-                and row["channel_id"] in json.loads(row["agent_channels"])
-            ):
-                permitted.add(row["id"])
+        permitted = permitted_documents(c, user)
 
         def allowed(ident):
             return ident in permitted
@@ -116,15 +154,19 @@ async def chat(user, body, document_id=None):
         purpose="extraction" if document else "chat",
     )
     with db(write=True) as c:
-        if document_id:
-            document_context(c, user, document_id)
         revision(c, user)
+        if context_documents and context_documents - permitted_documents(c, user):
+            raise HTTPException(403, {"code": "DOCUMENT_PERMISSION_REQUIRED"})
+        if document_id:
+            current_document = document_context(c, user, document_id)
+            if current_document != document:
+                raise HTTPException(409, "Document changed; request extraction again")
         existing = c.execute(
             "SELECT response FROM conversations WHERE user_id=? AND request_id=?",
             (user, body.request_id),
         ).fetchone()
         if existing:
-            return json.loads(existing["response"])
+            return cached_response(c, user, existing["response"], fingerprint)
         for action in response.actions:
             if document and action.tool != "create_task":
                 raise HTTPException(422, "Document extraction may only propose new tasks")
@@ -132,7 +174,7 @@ async def chat(user, body, document_id=None):
                 owned_task(c, user, action.task_id)
             elif action.task.message_id:
                 raise HTTPException(422, "Agent cannot assign source message IDs")
-            if document and (not action.evidence or action.evidence not in document["text"]):
+            if document and not valid_evidence(action.evidence, document["text"]):
                 raise HTTPException(502, {"code": "INVALID_DOCUMENT_EVIDENCE"})
         result = {
             "reply": response.reply,
@@ -140,6 +182,7 @@ async def chat(user, body, document_id=None):
             "base_revision": base,
             "actions": [a.model_dump(mode="json") for a in response.actions],
             "context_documents": sorted(context_documents),
+            "request_fingerprint": fingerprint,
         }
         if response.actions:
             ident = str(uuid4())
@@ -153,6 +196,7 @@ async def chat(user, body, document_id=None):
                     json.dumps(
                         {
                             "document_id": document_id,
+                            "context_documents": sorted(context_documents),
                             "actions": result["actions"],
                             "corrections": {},
                         }
@@ -215,6 +259,7 @@ def apply_proposal(user, proposal_id, binding=None):
         if current != proposal["base_revision"]:
             raise HTTPException(409, "Plan changed; request a new proposal")
         envelope = proposal_envelope(proposal["actions"])
+        check_proposal_context(c, user, proposal_id, envelope)
         document_id = envelope.get("document_id")
         document = document_context(c, user, document_id) if document_id else None
         actions = envelope["actions"]
@@ -226,8 +271,12 @@ def apply_proposal(user, proposal_id, binding=None):
         created = []
         for index, raw in enumerate(actions):
             action = Action(**raw)
+            if document and action.tool != "create_task":
+                raise HTTPException(422, "Document extraction may only propose new tasks")
             if action.tool == "create_task":
-                if document and (not action.evidence or action.evidence not in document["text"]):
+                if action.task.message_id:
+                    raise HTTPException(422, "Agent cannot assign source message IDs")
+                if document and not valid_evidence(action.evidence, document["text"]):
                     raise HTTPException(422, {"code": "INVALID_DOCUMENT_EVIDENCE"})
                 ident = add_task(c, user, Task(**action.task.model_dump()))
                 created.append(ident)
@@ -282,6 +331,25 @@ def proposal_envelope(value):
     return raw if isinstance(raw, dict) else {"actions": raw, "corrections": {}}
 
 
+def check_proposal_context(c, user, ident, envelope):
+    related = envelope.get("context_documents")
+    if related is None:
+        # Recover provenance for pre-hardening drafts from their account-owned chat.
+        proposal_field = (
+            "response::jsonb->>'proposal_id'"
+            if c.postgres
+            else "json_extract(response,'$.proposal_id')"
+        )
+        conversation = c.execute(
+            "SELECT response FROM conversations WHERE user_id=? AND " + proposal_field + "=?",
+            (user, ident),
+        ).fetchone()
+        related = (
+            json.loads(conversation["response"]).get("context_documents") if conversation else []
+        )
+    check_context_documents(c, user, related)
+
+
 def action_issues(raw):
     action = Action(**raw)
     if action.tool != "create_task":
@@ -312,6 +380,7 @@ def proposal_view(c, user, ident):
         "SELECT version FROM proposal_details WHERE proposal_id=? AND user_id=?", (ident, user)
     ).fetchone()
     envelope = proposal_envelope(row["actions"])
+    check_proposal_context(c, user, ident, envelope)
     document_id = envelope.get("document_id")
     if document_id:
         document_context(c, user, document_id)

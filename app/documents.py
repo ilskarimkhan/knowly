@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import stat
 import subprocess
 import zipfile
 from pathlib import Path
@@ -49,9 +50,28 @@ def inspect_file(name, data):
                 }[ext]
                 if "[Content_Types].xml" not in z.namelist() or prefix not in z.namelist():
                     raise ValueError("Wrong OOXML type")
-                if any("vbaProject" in f.filename or f.flag_bits & 1 for f in infos):
+                names = set()
+                for item in infos:
+                    normalized = item.filename.casefold()
+                    if (
+                        normalized in names
+                        or "\\" in item.filename
+                        or item.filename.startswith("/")
+                        or ".." in item.filename.split("/")
+                        or any(ord(char) < 32 for char in item.filename)
+                        or stat.S_ISLNK(item.external_attr >> 16)
+                    ):
+                        raise ValueError("Ambiguous or unsafe archive path")
+                    names.add(normalized)
+                if any("vbaproject" in f.filename.casefold() or f.flag_bits & 1 for f in infos):
                     raise ValueError("Macros/encryption unsupported")
-        except (zipfile.BadZipFile, ValueError):
+                types = z.getinfo("[Content_Types].xml")
+                if types.file_size > 1024 * 1024:
+                    raise ValueError("Content types exceed limit")
+                content_types = z.read(types).lower()
+                if b"macroenabled" in content_types or b"vbaproject" in content_types:
+                    raise ValueError("Macro content types unsupported")
+        except (zipfile.BadZipFile, ValueError, UnicodeError, NotImplementedError):
             raise HTTPException(415, "Invalid or unsafe Office archive") from None
     return ext
 
@@ -76,7 +96,7 @@ def parse_isolated(name, data):
             )
         if len(result.stdout) > 2 * 1024 * 1024:
             raise ValueError("Text too large")
-        return json.loads(result.stdout)
+        return validate_parsed(json.loads(result.stdout))
     except (subprocess.SubprocessError, ValueError):
         raise HTTPException(422, "File could not be parsed within resource limits") from None
 
@@ -154,6 +174,62 @@ def parse_bytes(ext, data):
         "fidelity": "semantic_text",
         "supports_fullscreen": True,
     }
+
+
+def validate_parsed(value):
+    """Treat isolated parser output as untrusted, including its visible/text mapping."""
+    try:
+        if not isinstance(value, dict) or value.get("kind") not in ("document", "slides"):
+            raise ValueError()
+        if not isinstance(value.get("text"), str) or len(value["text"]) > 200000:
+            raise ValueError()
+        if type(value.get("needs_ocr")) is not bool:
+            raise ValueError()
+        pages = value.get("pages")
+        if not isinstance(pages, list) or len(pages) > 100:
+            raise ValueError()
+        texts, block_count, total_chars = [], 0, 0
+        for page in pages:
+            if not isinstance(page, dict) or not isinstance(page.get("title"), str):
+                raise ValueError()
+            if len(page["title"]) > 1000 or not isinstance(page.get("blocks"), list):
+                raise ValueError()
+            for block in page["blocks"]:
+                block_count += 1
+                if block_count > 10000 or not isinstance(block, dict):
+                    raise ValueError()
+                if block.get("type") == "paragraph":
+                    text = block.get("text")
+                    if not isinstance(text, str):
+                        raise ValueError()
+                elif block.get("type") == "table":
+                    rows = block.get("rows")
+                    if not isinstance(rows, list) or len(rows) > 500:
+                        raise ValueError()
+                    if any(
+                        not isinstance(row, list)
+                        or len(row) > 100
+                        or any(not isinstance(cell, str) for cell in row)
+                        for row in rows
+                    ):
+                        raise ValueError()
+                    text = "\n".join(" | ".join(row) for row in rows)
+                else:
+                    raise ValueError()
+                total_chars += len(text)
+                if total_chars > 200000:
+                    raise ValueError()
+                texts.append(text)
+        text = "\n".join(texts)
+        if text != value["text"] or value["needs_ocr"] != (not bool(text.strip())):
+            raise ValueError()
+        if value.get("fidelity") not in ("semantic_text", "ocr_text"):
+            raise ValueError()
+        if value.get("supports_fullscreen") is not True:
+            raise ValueError()
+    except (ValueError, TypeError):
+        raise HTTPException(422, "Invalid or inconsistent parser output") from None
+    return value
 
 
 def export_pack(pack, ext):
@@ -320,18 +396,18 @@ async def parse_async(name, data):
                 )
             if response.status_code != 200 or len(response.content) > 4 * 1024 * 1024:
                 raise HTTPException(422, "Isolated parser could not process the file")
-            return response.json()
+            return validate_parsed(response.json())
         except (httpx.HTTPError, ValueError):
             raise HTTPException(503, "Isolated parser unavailable; no local fallback") from None
     try:
-        parsed = json.loads(await run("parse_file.py", [ext], data, 15))
+        parsed = validate_parsed(json.loads(await run("parse_file.py", [ext], data, 15)))
     except ValueError:
         raise HTTPException(422, "Invalid parser output") from None
     if parsed["needs_ocr"] and ext in ("pdf", "png", "jpg", "jpeg"):
         from app.local_media import recognize
 
         try:
-            return await recognize(name, data)
+            return validate_parsed(await recognize(name, data))
         except HTTPException as error:
             if error.status_code != 503:
                 raise

@@ -1,0 +1,53 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Native Termux entrypoint. PRoot-Distro 5.10.2+, no package installation.
+set -euo pipefail
+
+if ! command -v proot-distro >/dev/null 2>&1; then
+    printf '%s\n' 'Запускайте knowly в обычном Termux с установленным proot-distro.' >&2
+    exit 1
+fi
+
+action=${1:-status}
+if (($#)); then shift; fi
+case "$action" in
+    start)
+        if (($# > 1)) || { (($# == 1)) && [[ $1 != --take-over ]]; }; then
+            printf '%s\n' 'Использование: knowly start [--take-over]' >&2
+            exit 2
+        fi
+        ;;
+    restart|update|status|check|stop)
+        if (($#)); then
+            printf '%s\n' 'У этой команды нет дополнительных аргументов.' >&2
+            exit 2
+        fi
+        ;;
+    *)
+        printf '%s\n' 'Команды: knowly start [--take-over], update, restart, status, check, stop' >&2
+        exit 2
+        ;;
+esac
+
+case "$action" in
+    status|check|stop)
+        exec proot-distro login ubuntu --work-dir /root/knowly -- \
+            /root/knowly/.venv/bin/python -m tools.phone_service --root /root/knowly "$action"
+        ;;
+esac
+
+login_help=$(proot-distro login --help)
+if [[ $login_help != *--detach* || $login_help != *--no-kill-on-exit* ]]; then
+    printf '%s\n' 'Нужен PRoot-Distro с login --detach и --no-kill-on-exit (например 5.10.2). Ничего не запущено.' >&2
+    exit 1
+fi
+
+# Static shell program; action/flags are separate argv values, never interpolated as code.
+runner='umask 077
+mkdir -p /root/knowly/work/phone-service
+chmod 700 /root/knowly/work/phone-service
+exec /root/knowly/.venv/bin/python -m tools.phone_service --root /root/knowly "$@" >>/root/knowly/work/phone-service/launcher.log 2>&1'
+proot-distro login ubuntu --detach --no-kill-on-exit --work-dir /root/knowly -- \
+    /bin/sh -c "$runner" knowly "$action" "$@"
+printf '%s\n' 'Команда передана отдельной сессии PRoot; завершение ещё не подтверждено.'
+printf '%s\n' 'Supervisor сам проверит запуск. Результат: knowly check; журнал: work/phone-service/launcher.log в Ubuntu.'
+printf '%s\n' 'Сессию Ubuntu можно закрыть; сам Android всё ещё может завершить Termux.'

@@ -2,7 +2,11 @@
 
 Knowly превращает разрешённые учебные сообщения и документы в задачи, расписание и учебные материалы. Этот репозиторий содержит API и отдельный worker. Фронтенд разрабатывается отдельно.
 
-**Состояние: v0.3, локальный и гибридный backend.** Supabase — основная серверная БД: проект и схема уже [настроены через MCP](supabase/README.md), подключение запущенного API требует серверных секретов. Устройство работает на SQLite или опциональном SQLCipher. Есть локальные Ollama/llama.cpp, OCR, адаптер whisper.cpp, нативный launcher, автономный viewer и явная синхронизация с конфликтами. Аккаунты внешних сервисов, реальные модели и GPU не настроены: их живая работа ещё требует проверки. Основной frontend разрабатывается отдельно. [Локальный запуск, CPU/GPU, desktop и sync](docs/LOCAL.md).
+**Состояние: v0.3, backend закрытого пилота.** Supabase — основная серверная БД; схема [настроена через MCP](supabase/README.md), телефонный пилот подключён к Auth/PostgreSQL/Storage, Groq и Telegram. На устройстве доступны SQLite/SQLCipher, локальные Ollama/llama.cpp adapters, OCR, автономный viewer и явная синхронизация с конфликтами. WhatsApp, Teams, Gemini, реальные локальные модели и GPU требуют отдельной настройки и живой приёмки. Основной frontend разрабатывается отдельно. [Локальный запуск, CPU/GPU, desktop и sync](docs/LOCAL.md).
+
+Закрытый телефонный пилот уже использует Supabase, Groq и Telegram. Запуск,
+обновление и управление API/worker одной командой — [PHONE.md](docs/PHONE.md).
+Проверки ядра и точные границы готовности — [CORE_STATUS.md](docs/CORE_STATUS.md).
 
 ## Возможности
 
@@ -62,14 +66,19 @@ python -m dotenv run -- python -m app.worker
 ## Проверки
 
 ```sh
-python -m unittest discover -s tests -v
 pip install -r requirements-dev.txt
-ruff check app tests
-ruff format --check app tests
+python -m tools.check_backend
 ```
+
+Та же команда выполняется в CI при каждом push/PR: контракт OpenAPI, lint,
+форматирование, тесты и desktop smoke. После изменения API обновляйте контракт
+через `python -m tools.check_backend --refresh-contract`.
 
 Опциональная проверка PostgreSQL/pgvector: отдельная **одноразовая** БД, переменные `KNOWLY_TEST_POSTGRES=<dsn>` и `KNOWLY_TEST_DISPOSABLE=1`, затем `python -m unittest discover -s tests -p test_postgres.py -v`. Тест эмулирует схемы Supabase Auth/Storage. Никогда не запускайте его на рабочем Supabase-проекте.
 
-Перед публичным запуском нужны нагрузочная проверка, пул соединений/async DB, ingress rate limiting, мониторинг, политика удаления/retention, резервное копирование и живые тесты всех внешних интеграций. См. конкретные ограничения в матрице функций.
+Для публичного запуска остаются нагрузочная проверка, наблюдение за реальным
+сервером, проверка восстановления рабочих резервных копий и приёмка внешних
+интеграций. Пул соединений, ingress-лимиты, квоты и удаление аккаунта уже в коде;
+границы этих механизмов перечислены в матрице функций.
 
 Развёртывание закрытого пилота на VPS $5–10/месяц: [deploy/README.md](deploy/README.md). Комплект Docker/HTTPS подготовлен; VPS и публичный домен ещё не подключены.

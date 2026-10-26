@@ -219,8 +219,10 @@ async def generate(task_id: str, body: Generate, user=Depends(owner)):
 
 @router.get("/api/study-station/{task_id}")
 async def station(task_id: str, user=Depends(owner)):
+    from app.tasks import view
+
     with db() as c:
-        owned_task(c, user, task_id)
+        task = view(c, user, task_id)
         row = c.execute(
             "SELECT id,content FROM resources WHERE task_id=? AND user_id=?", (task_id, user)
         ).fetchone()
@@ -230,7 +232,12 @@ async def station(task_id: str, user=Depends(owner)):
     for d in content["drills"]:
         d.pop("answer_index", None)
         d.pop("explanation", None)
-    return {"status": "ready", "resource_id": row["id"], "content": content}
+    return {
+        "status": "ready",
+        "resource_id": row["id"],
+        "content": content,
+        "stale": task["study_materials_may_be_outdated"],
+    }
 
 
 class DrillAnswer(Model):

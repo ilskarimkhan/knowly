@@ -19,6 +19,16 @@ from app.service import (
 router = APIRouter()
 
 
+async def object_payload(request):
+    try:
+        payload = await request.json()
+    except (ValueError, UnicodeError):
+        raise HTTPException(400, "Invalid webhook JSON") from None
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Webhook body must be an object")
+    return payload
+
+
 def _hook_source(source_id, platform):
     with db(read_only=True) as c:
         row = c.execute(
@@ -56,7 +66,7 @@ async def telegram_hook(source_id: str, request: Request):
         request.headers.get("x-telegram-bot-api-secret-token", ""), creds["webhook_secret"]
     ):
         raise HTTPException(401, "Invalid webhook secret")
-    payload = await request.json()
+    payload = await object_payload(request)
     if "callback_query" in payload:
         from app.telegram_metrics import record
         from app.telegram_ui import parse_action, receive_callback
@@ -77,16 +87,24 @@ async def telegram_hook(source_id: str, request: Request):
             raw.get("chat", {}).get("type") == "private"
             and str(raw.get("from", {}).get("id")) == message.channel_id
         )
-        if private and connectors.bind_private(source, message):
-            with db(write=True) as c:
-                enqueue(
-                    c,
-                    source["user_id"],
-                    "telegram_ui",
-                    {"source_id": source_id, "channel_id": message.channel_id, "action": "menu"},
-                    "telegram-welcome:" + source_id + ":" + str(payload["update_id"]),
-                )
-            results.append({"status": "linked"})
+        if connectors.link_attempt(message.text):
+            linked = private and await asyncio.to_thread(connectors.bind_private, source, message)
+            if linked:
+                with db(write=True) as c:
+                    enqueue(
+                        c,
+                        source["user_id"],
+                        "telegram_ui",
+                        {
+                            "source_id": source_id,
+                            "channel_id": message.channel_id,
+                            "action": "menu",
+                        },
+                        "telegram-welcome:" + source_id + ":" + str(payload["update_id"]),
+                    )
+            # Authentication codes must never become stored messages/AI context,
+            # including expired codes, redeliveries, and accidental group posts.
+            results.append({"status": "linked" if linked else "link_invalid"})
             continue
         with db() as c:
             opts = c.execute(
@@ -115,9 +133,11 @@ async def whatsapp_hook(source_id: str, request: Request):
     raw = await request.body()
     connectors.verify_whatsapp(raw, request.headers.get("x-hub-signature-256"), creds)
     results = []
-    for message in connectors.whatsapp_messages(json.loads(raw), creds):
-        if connectors.bind_private(source, message):
-            results.append({"status": "linked"})
+    payload = await object_payload(request)
+    for message in connectors.whatsapp_messages(payload, creds):
+        if connectors.link_attempt(message.text):
+            linked = await asyncio.to_thread(connectors.bind_private, source, message)
+            results.append({"status": "linked" if linked else "link_invalid"})
             continue
         results.append(ingest_message(source_id, message, source["user_id"]))
     return {"ok": True, "results": results}
@@ -129,7 +149,7 @@ async def teams_hook(source_id: str, request: Request):
     if request.query_params.get("validationToken"):
         return Response(request.query_params["validationToken"], media_type="text/plain")
     jobs = []
-    for notification in (await request.json()).get("value", []):
+    for notification in (await object_payload(request)).get("value", []):
         if not hmac.compare_digest(notification.get("clientState", ""), creds["client_state"]):
             raise HTTPException(401, "Invalid client state")
         team, channel, message = connectors.graph_resource(notification.get("resource", ""))
@@ -156,7 +176,7 @@ async def teams_hook(source_id: str, request: Request):
 @router.post("/hooks/teams-bot/{source_id}")
 async def teams_bot_hook(source_id: str, request: Request):
     source, creds = await hook_source(source_id, "ms_teams")
-    activity = await request.json()
+    activity = await object_payload(request)
     await connectors.verify_bot_activity(request.headers.get("authorization", ""), activity, creds)
     if (
         activity.get("type") != "message"
@@ -170,7 +190,11 @@ async def teams_bot_hook(source_id: str, request: Request):
         text=activity.get("text", ""),
         occurred_at=activity["timestamp"],
     )
-    linked = connectors.bind_private(source, message)
+    linked = False
+    if connectors.link_attempt(message.text):
+        linked = await asyncio.to_thread(connectors.bind_private, source, message)
+        if not linked:
+            return {"status": "link_invalid"}
     with db(write=True) as c:
         opts = c.execute(
             "SELECT agent_channels,enabled FROM source_options WHERE source_id=? AND user_id=?",

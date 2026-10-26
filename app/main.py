@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -86,9 +87,11 @@ for module in (api_core, api_plans, api_learning, api_hooks, api_runtime, api_sy
 
 @app.get("/health")
 async def health():
+    build = os.getenv("KNOWLY_BUILD_REVISION", "")
     return {
         "status": "ok",
         "version": "0.3.0",
+        "build_revision": build if re.fullmatch(r"[0-9a-f]{40}", build) else None,
         "features": {
             "agent_documents": True,
             "telegram_ui": True,

@@ -1,0 +1,347 @@
+import hashlib
+import hmac
+import json
+import os
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+import httpx
+from cryptography.fernet import Fernet
+
+from app.connectors import bind_private, download_attachment, fetch_teams_message
+from app.db import db
+from app.main import app
+from app.models import Message
+
+
+class ConnectorRegressions(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.user = str(uuid4())
+        self.env = patch.dict(
+            os.environ,
+            {
+                "KNOWLY_DB": self.tmp.name + "/db",
+                "DATABASE_URL": "",
+                "KNOWLY_AUTH_MODE": "local",
+                "KNOWLY_MODE": "cloud",
+                "KNOWLY_NODE_ROLE": "device",
+                "KNOWLY_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+                "META_GRAPH_VERSION": "v23.0",
+            },
+            clear=True,
+        )
+        self.env.start()
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO users VALUES(?,?)",
+                (self.user, hashlib.sha256(self.user.encode()).hexdigest()),
+            )
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+            headers={"Authorization": "Bearer " + self.user},
+        )
+
+    async def asyncTearDown(self):
+        await self.client.aclose()
+        self.env.stop()
+        self.tmp.cleanup()
+
+    async def source(self, platform, channels=()):
+        response = await self.client.post(
+            "/api/sources",
+            json={
+                "platform": platform,
+                "allowed_channels": list(channels),
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        source = response.json()["id"]
+        if channels:
+            # Fixture represents an already completed private link handshake.
+            with db(write=True) as c:
+                c.execute(
+                    "UPDATE source_options SET agent_channels=? WHERE source_id=?",
+                    (json.dumps(list(channels)), source),
+                )
+        credentials = {
+            "telegram": {"bot_token": "123:test", "webhook_secret": "s" * 32},
+            "whatsapp": {
+                "access_token": "private-meta-token",
+                "phone_number_id": "business-123",
+                "app_secret": "meta-app-secret",
+                "verify_token": "v" * 32,
+            },
+            "ms_teams": {
+                "tenant_id": "tenant",
+                "client_id": "app",
+                "client_secret": "secret",
+                "client_state": "c" * 32,
+            },
+        }[platform]
+        response = await self.client.put(f"/api/sources/{source}/credentials", json=credentials)
+        self.assertEqual(response.status_code, 200, response.text)
+        return source, credentials
+
+    async def telegram(self, source, command, update, private=True):
+        return await self.client.post(
+            f"/hooks/telegram/{source}",
+            headers={"x-telegram-bot-api-secret-token": "s" * 32},
+            json={
+                "update_id": update,
+                "message": {
+                    "message_id": update,
+                    "date": int(time.time()),
+                    "chat": {"id": 77, "type": "private" if private else "group"},
+                    "from": {"id": 77},
+                    "text": command,
+                },
+            },
+        )
+
+    def assert_no_link_secret_stored(self, secret):
+        with db() as c:
+            self.assertEqual(
+                c.execute(
+                    "SELECT count(*) AS n FROM messages WHERE user_id=?", (self.user,)
+                ).fetchone()["n"],
+                0,
+            )
+            payloads = c.execute(
+                "SELECT payload FROM jobs WHERE user_id=?", (self.user,)
+            ).fetchall()
+            self.assertNotIn(secret, json.dumps([row["payload"] for row in payloads]))
+
+    async def test_telegram_expired_replayed_and_group_link_codes_never_reach_messages(self):
+        source, _ = await self.source("telegram")
+        command = (await self.client.post(f"/api/sources/{source}/link-code")).json()["command"]
+        self.assertEqual(
+            (await self.telegram(source, command, 1)).json()["results"][0]["status"], "linked"
+        )
+        for update, text in (
+            (2, command),
+            (3, "/start expired-secret"),
+            (4, "/link malformed secret"),
+        ):
+            response = await self.telegram(source, text, update)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["results"][0]["status"], "link_invalid")
+        response = await self.telegram(source, command, 5, private=False)
+        self.assertEqual(response.json()["results"][0]["status"], "link_invalid")
+        self.assert_no_link_secret_stored(command.split()[1])
+
+    async def test_whatsapp_invalid_link_is_not_stored_or_queued_for_ai(self):
+        source, credentials = await self.source("whatsapp", ["77"])
+        body = {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "metadata": {"phone_number_id": credentials["phone_number_id"]},
+                                "messages": [
+                                    {
+                                        "type": "text",
+                                        "id": "message-1",
+                                        "from": "77",
+                                        "timestamp": str(int(time.time())),
+                                        "text": {"body": "/link expired-secret"},
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                }
+            ]
+        }
+        raw = json.dumps(body).encode()
+        signature = (
+            "sha256="
+            + hmac.new(credentials["app_secret"].encode(), raw, hashlib.sha256).hexdigest()
+        )
+        response = await self.client.post(
+            f"/hooks/whatsapp/{source}", content=raw, headers={"x-hub-signature-256": signature}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["results"][0]["status"], "link_invalid")
+        self.assert_no_link_secret_stored("expired-secret")
+
+    async def test_teams_invalid_link_does_not_persist_route_or_secret(self):
+        source, _ = await self.source("ms_teams", ["personal-chat"])
+        with patch("app.connectors.verify_bot_activity", AsyncMock()):
+            response = await self.client.post(
+                f"/hooks/teams-bot/{source}",
+                json={
+                    "id": "a1",
+                    "type": "message",
+                    "conversation": {"id": "personal-chat", "conversationType": "personal"},
+                    "text": "/link expired-secret",
+                    "timestamp": "2030-01-01T00:00:00Z",
+                    "serviceUrl": "https://smba.trafficmanager.net/emea/",
+                },
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["status"], "link_invalid")
+        self.assert_no_link_secret_stored("expired-secret")
+        with db() as c:
+            self.assertIsNone(c.execute("SELECT source_id FROM bot_routes").fetchone())
+
+    async def test_authenticated_non_object_and_invalid_webhook_json_return_400(self):
+        source, _ = await self.source("telegram")
+        for content in (b"[]", b"null", b"{broken"):
+            response = await self.client.post(
+                f"/hooks/telegram/{source}",
+                content=content,
+                headers={"x-telegram-bot-api-secret-token": "s" * 32},
+            )
+            self.assertEqual(response.status_code, 400, response.text)
+
+    async def test_meta_media_lookup_scopes_to_configured_business_phone(self):
+        source = {"platform": "whatsapp", "user_id": self.user}
+        credentials = {"phone_number_id": "business-123", "access_token": "private-token"}
+        metadata = AsyncMock(return_value={"url": "http://127.0.0.1/private"})
+        with patch("app.connectors.request_json", metadata):
+            from fastapi import HTTPException
+
+            with self.assertRaises(HTTPException):
+                await download_attachment(source, credentials, {"file_id": "media-123"})
+        self.assertEqual(metadata.call_args.kwargs["params"], {"phone_number_id": "business-123"})
+
+    async def test_graph_events_with_same_provider_ids_in_different_channels_do_not_collide(self):
+        source_id, _ = await self.source("ms_teams", ["team/channel-a", "team/channel-b"])
+        remote = AsyncMock(
+            return_value={
+                "id": "same-id",
+                "body": {"content": "Study task"},
+                "lastModifiedDateTime": "2030-01-01T00:00:00Z",
+            }
+        )
+        for channel in ("channel-a", "channel-b"):
+            with (
+                patch("app.connectors.graph_token", AsyncMock(return_value="graph-token")),
+                patch("app.connectors.request_json", remote),
+            ):
+                await fetch_teams_message(
+                    self.user,
+                    {
+                        "source_id": source_id,
+                        "resource": f"teams/team/channels/{channel}/messages/same-id",
+                    },
+                )
+        with db() as c:
+            self.assertEqual(
+                c.execute(
+                    "SELECT count(*) AS n FROM messages WHERE user_id=?", (self.user,)
+                ).fetchone()["n"],
+                2,
+            )
+
+
+@unittest.skipUnless(
+    os.getenv("KNOWLY_TEST_POSTGRES") and os.getenv("KNOWLY_TEST_DISPOSABLE") == "1",
+    "Disposable PostgreSQL not configured",
+)
+class PostgreSQLLinkRedemption(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from tests.test_postgres import PostgreSQL
+
+        cls.database_fixture = PostgreSQL
+        cls.database_fixture.setUpClass()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.database_fixture.tearDownClass()
+
+    def test_concurrent_code_redemption_is_one_time(self):
+        from app.db import Connection
+
+        user, source = str(uuid4()), str(uuid4())
+        code = "one-time-concurrent-secret"
+        with db(write=True) as c:
+            c.execute("INSERT INTO users VALUES(?,?)", (user, user))
+            c.execute("INSERT INTO sources VALUES(?,?,?,?)", (source, user, "telegram", "[]"))
+            c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (source, user, "[]"))
+            c.execute(
+                "INSERT INTO link_codes VALUES(?,?,?,?)",
+                (hashlib.sha256(code.encode()).hexdigest(), user, source, time.time() + 60),
+            )
+        original = Connection.execute
+
+        class DelayedCode:
+            def __init__(self, cursor):
+                self.cursor = cursor
+
+            def fetchone(self):
+                row = self.cursor.fetchone()
+                if row:
+                    time.sleep(0.1)  # Force a redemption race without the account lock.
+                return row
+
+        def execute(connection, sql, args=()):
+            cursor = original(connection, sql, args)
+            return DelayedCode(cursor) if "FROM link_codes" in sql else cursor
+
+        source_row = {"id": source, "user_id": user}
+
+        def redeem(channel):
+            return bind_private(
+                source_row, Message(event_id=channel, channel_id=channel, text="/start " + code)
+            )
+
+        with (
+            patch.object(Connection, "execute", execute),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            results = list(pool.map(redeem, ["77", "88"]))
+        self.assertEqual(sum(results), 1)
+        with db() as c:
+            row = c.execute("SELECT channels FROM sources WHERE id=?", (source,)).fetchone()
+            self.assertEqual(len(json.loads(row["channels"])), 1)
+
+    def test_concurrent_different_links_preserve_both_channels(self):
+        from app.connectors import source_owned
+
+        user, source = str(uuid4()), str(uuid4())
+        codes = {"77": "code-first", "88": "code-second"}
+        with db(write=True) as c:
+            c.execute("INSERT INTO users VALUES(?,?)", (user, user))
+            c.execute("INSERT INTO sources VALUES(?,?,?,?)", (source, user, "telegram", "[]"))
+            c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (source, user, "[]"))
+            for code in codes.values():
+                c.execute(
+                    "INSERT INTO link_codes VALUES(?,?,?,?)",
+                    (
+                        hashlib.sha256((user + code).encode()).hexdigest(),
+                        user,
+                        source,
+                        time.time() + 60,
+                    ),
+                )
+
+        def delayed_snapshot(*args):
+            row = source_owned(*args)
+            time.sleep(0.1)  # Make concurrent stale channel-set updates reproducible.
+            return row
+
+        def redeem(channel):
+            return bind_private(
+                {"id": source, "user_id": user},
+                Message(
+                    event_id=channel, channel_id=channel, text="/link " + user + codes[channel]
+                ),
+            )
+
+        with (
+            patch("app.connectors.source_owned", side_effect=delayed_snapshot),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            self.assertTrue(all(pool.map(redeem, ["77", "88"])))
+        with db() as c:
+            row = c.execute("SELECT channels FROM sources WHERE id=?", (source,)).fetchone()
+            self.assertEqual(set(json.loads(row["channels"])), {"77", "88"})

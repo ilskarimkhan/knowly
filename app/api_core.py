@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import os
@@ -11,10 +12,11 @@ from pydantic import Field
 
 from app import connectors
 from app.agent import apply_proposal, chat, edit_proposal, proposal_view
-from app.db import changed, db
+from app.db import changed, db, revision
 from app.models import Chat, Message, Model, Source, Task
 from app.security import encrypt, owner
 from app.service import add_task, ingest_message, set_status, source_owned
+from app.tasks import TaskCorrection
 
 router = APIRouter()
 
@@ -89,6 +91,7 @@ async def create_source(body: Source, user=Depends(owner)):
         raise HTTPException(422, "Bind private agent chats with a one-time link code")
     ident = str(uuid4())
     with db(write=True) as c:
+        revision(c, user)
         c.execute(
             "INSERT INTO sources VALUES(?,?,?,?)",
             (ident, user, body.platform, json.dumps(sorted(set(body.allowed_channels)))),
@@ -122,6 +125,7 @@ class SourceUpdate(Model):
 @router.put("/api/sources/{source_id}")
 async def update_source(source_id: str, body: SourceUpdate, user=Depends(owner)):
     with db(write=True) as c:
+        revision(c, user)
         source_owned(c, user, source_id)
         options = c.execute(
             "SELECT agent_channels FROM source_options WHERE source_id=? AND user_id=?",
@@ -164,6 +168,7 @@ class Credentials(Model):
 @router.put("/api/sources/{source_id}/credentials")
 async def credentials(source_id: str, body: Credentials, user=Depends(owner)):
     with db(write=True) as c:
+        revision(c, user)
         source = source_owned(c, user, source_id)
         required = {
             "telegram": ["bot_token", "webhook_secret"],
@@ -212,6 +217,7 @@ async def renew(source_id: str, subscription_id: str, user=Depends(owner)):
 @router.post("/api/sources/{source_id}/link-code")
 async def link_code(source_id: str, user=Depends(owner)):
     with db(write=True) as c:
+        revision(c, user)
         source = source_owned(c, user, source_id)
         code = secrets.token_urlsafe(24)
         c.execute("DELETE FROM link_codes WHERE user_id=? AND platform=?", (user, source_id))
@@ -259,6 +265,28 @@ async def delete_task(task_id: str, user=Depends(owner)):
         changed(c, user, "resources.deleted", task_id)
         changed(c, user, "task.deleted", task_id)
     return {"status": "deleted"}
+
+
+@router.get("/api/tasks/{task_id}")
+async def task_detail(task_id: str, user=Depends(owner)):
+    from app.tasks import view
+
+    def read():
+        with db() as c:
+            return view(c, user, task_id)
+
+    return await asyncio.to_thread(read)
+
+
+@router.patch("/api/tasks/{task_id}")
+async def correct_task(task_id: str, body: TaskCorrection, user=Depends(owner)):
+    from app.tasks import correct
+
+    def write():
+        with db(write=True) as c:
+            return correct(c, user, task_id, body)
+
+    return await asyncio.to_thread(write)
 
 
 class Status(Model):

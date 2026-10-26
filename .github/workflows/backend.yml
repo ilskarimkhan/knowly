@@ -1,5 +1,10 @@
 name: Backend checks
 on: [push, pull_request]
+permissions:
+  contents: read
+concurrency:
+  group: backend-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   python:
     runs-on: ubuntu-latest
@@ -10,10 +15,7 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt -r requirements-dev.txt -r requirements-local-encryption.txt
-      - run: ruff check app tests tools desktop deploy
-      - run: ruff format --check app tests tools desktop deploy
-      - run: python -m unittest discover -s tests -v
-      - run: python tools/desktop_smoke.py
+      - run: python -m tools.check_backend
   postgres:
     runs-on: ubuntu-latest
     services:
@@ -38,4 +40,4 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
-      - run: python -m unittest discover -s tests -p test_postgres.py -v
+      - run: python -m unittest tests.test_postgres tests.test_connector_regressions.PostgreSQLLinkRedemption tests.test_worker_reliability.WorkerPostgres tests.test_task_corrections.TaskPostgreSQL -v

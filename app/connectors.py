@@ -14,7 +14,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import HTTPException
 
-from app.db import changed, db
+from app.db import changed, db, revision
 from app.http_client import http_client
 from app.models import Message
 from app.security import decrypt
@@ -42,6 +42,8 @@ async def request_json(method, url, **kwargs):
         if r.status_code >= 400:
             raise HTTPException(502, "Messenger request failed")
         result = r.json()
+        if not isinstance(result, dict):
+            raise HTTPException(502, "Messenger returned an invalid response")
         if result.get("ok") is False:
             raise HTTPException(502, "Messenger rejected request")
         return result
@@ -340,12 +342,21 @@ def verify_whatsapp(raw, signature, credentials):
         raise HTTPException(401, "Invalid webhook signature")
 
 
+def link_attempt(text):
+    words = text.split()
+    command = words[0].partition("@")[0] if words else ""
+    return command == "/link" or (command == "/start" and len(words) > 1)
+
+
 def bind_private(source, message):
     words = message.text.split()
-    if len(words) != 2 or words[0] not in ("/start", "/link"):
+    if len(words) != 2 or words[0].partition("@")[0] not in ("/start", "/link"):
         return False
     digest = hashlib.sha256(words[1].encode()).hexdigest()
     with db(write=True) as c:
+        # Serialize redemption and channel-set updates across API processes.
+        # SQLite uses BEGIN IMMEDIATE; PostgreSQL takes the account revision lock.
+        revision(c, source["user_id"])
         row = c.execute(
             "SELECT * FROM link_codes WHERE code_hash=? AND user_id=? AND platform=? AND expires>?",
             (digest, source["user_id"], source["id"], time.time()),
@@ -420,7 +431,7 @@ async def fetch_teams_message(user, payload):
     if not text.strip():
         return {"status": "empty"}
     timestamp = m.get("lastModifiedDateTime") or m["createdDateTime"]
-    event_id = hashlib.sha256((message_id + timestamp).encode()).hexdigest()
+    event_id = hashlib.sha256(json.dumps([channel, message_id, timestamp]).encode()).hexdigest()
     return ingest_message(
         source["id"],
         Message(
@@ -555,6 +566,8 @@ async def download_attachment(source, credentials, attachment):
             "GET",
             f"https://graph.facebook.com/{version}/" + quote(attachment["file_id"], safe=""),
             headers=headers,
+            # Meta rejects media that does not belong to this business number.
+            params={"phone_number_id": credentials["phone_number_id"]},
         )
         url = info["url"]
         parsed = urlparse(url)

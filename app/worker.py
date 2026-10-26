@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import signal
 import time
 from uuid import uuid4
 
@@ -13,20 +14,31 @@ from fastapi import HTTPException
 from app.db import db
 
 FAST_JOBS = ("reply", "telegram_ui", "telegram_edit", "telegram_typing")
+LEASE_SECONDS = 420
+HEARTBEAT_SECONDS = 30
 _metrics = logging.getLogger("knowly.performance")
 
 
 def reply_context(user, payload):
+    from app.runtime import require_network
     from app.security import decrypt
 
-    with db() as c:
+    try:
+        require_network(user)
+    except HTTPException as error:
+        if error.status_code == 403:
+            return None
+        raise
+    with db(read_only=True) as c:
         row = c.execute(
-            "SELECT s.*,o.enabled,o.agent_channels,k.ciphertext FROM sources s JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id LEFT JOIN source_secrets k ON k.source_id=s.id AND k.user_id=s.user_id WHERE s.id=? AND s.user_id=?",
+            "SELECT s.*,o.enabled,o.agent_channels,k.ciphertext,r.mode AS user_mode,e.user_id AS erasing FROM sources s JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id LEFT JOIN source_secrets k ON k.source_id=s.id AND k.user_id=s.user_id LEFT JOIN runtime_preferences r ON r.user_id=s.user_id LEFT JOIN account_erasure e ON e.user_id=s.user_id WHERE s.id=? AND s.user_id=?",
             (payload["source_id"], user),
         ).fetchone()
     if (
         not row
         or not row["enabled"]
+        or row["erasing"]
+        or row["user_mode"] == "local"
         or payload["channel_id"] not in json.loads(row["channels"])
         or payload["channel_id"] not in json.loads(row["agent_channels"])
     ):
@@ -38,6 +50,24 @@ def reply_context(user, payload):
     )
 
 
+def renewal_context(user, payload):
+    from app.runtime import require_network
+    from app.security import decrypt
+
+    try:
+        require_network(user)
+    except HTTPException as error:
+        if error.status_code == 403:
+            return None
+        raise
+    with db(read_only=True) as c:
+        row = c.execute(
+            "SELECT k.ciphertext FROM subscriptions t JOIN sources s ON s.id=t.source_id AND s.user_id=t.user_id JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id JOIN source_secrets k ON k.source_id=s.id AND k.user_id=s.user_id LEFT JOIN runtime_preferences r ON r.user_id=s.user_id LEFT JOIN account_erasure e ON e.user_id=s.user_id WHERE t.id=? AND t.source_id=? AND t.user_id=? AND s.platform='ms_teams' AND o.enabled=1 AND e.user_id IS NULL AND (r.mode IS NULL OR r.mode<>'local')",
+            (payload["subscription_id"], payload["source_id"], user),
+        ).fetchone()
+    return json.loads(decrypt(row["ciphertext"])) if row else None
+
+
 def claim(lane=None, exclude_users=()):
     now = time.time()
     with db(write=True) as c:
@@ -47,7 +77,10 @@ def claim(lane=None, exclude_users=()):
             "j.attempts<5 AND ((j.status='pending' AND j.available_at<=?) OR (j.status='running' AND j.lease_until<? AND j.kind<>'reply'))"
             + lane_filter
         )
-        arguments = (now, now)
+        # A live lease serializes compute for an account across worker processes.
+        # Fast controls/delivery remain independent of the model's compute lease.
+        eligible += f" AND (j.kind IN ({fast}) OR NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.user_id=j.user_id AND busy.id<>j.id AND busy.kind NOT IN ({fast}) AND busy.status='running' AND busy.lease_until>?))"
+        arguments = (now, now, now)
         if exclude_users:
             eligible += " AND j.user_id NOT IN (" + ",".join("?" for _ in exclude_users) + ")"
             arguments += tuple(exclude_users)
@@ -55,17 +88,44 @@ def claim(lane=None, exclude_users=()):
         token = str(uuid4())
         if c.postgres:
             row = c.execute(
-                "WITH expired AS (UPDATE jobs SET status=CASE WHEN kind='reply' THEN 'delivery_unknown' ELSE 'failed' END,error='LeaseExpired' WHERE status='running' AND lease_until<? AND (attempts>=5 OR kind='reply')), picked AS (SELECT j.id FROM jobs j WHERE "
+                "WITH expired AS (UPDATE jobs SET status=CASE WHEN kind='reply' THEN 'delivery_unknown' ELSE 'failed' END,error='LeaseExpired' WHERE status='running' AND lease_until<? AND (attempts>=5 OR kind='reply') RETURNING user_id,kind), erasures AS (UPDATE account_erasure SET status='failed' WHERE status<>'completed' AND user_id IN (SELECT user_id FROM expired WHERE kind='erase_account')), picked AS (SELECT j.id FROM jobs j WHERE "
                 + eligible
                 + " ORDER BY "
                 + priority
                 + " LIMIT 1 FOR UPDATE SKIP LOCKED) UPDATE jobs SET status='running',attempts=jobs.attempts+1,lease_until=?,lease_token=? FROM picked WHERE jobs.id=picked.id RETURNING jobs.*",
-                (now, *arguments, now + 420, token),
+                (now, *arguments, now + LEASE_SECONDS, token),
             ).fetchone()
-            return dict(row) if row else None
+            if not row:
+                return None
+            job = dict(row)
+            if job["kind"] not in FAST_JOBS:
+                # Two transactions can select different pending jobs before either
+                # sees the other's new lease. This short transaction lock closes
+                # that race without holding a DB connection during compute.
+                locked = c.execute(
+                    "SELECT pg_try_advisory_xact_lock(hashtextextended(?,0)) AS acquired",
+                    ("knowly.compute:" + job["user_id"],),
+                ).fetchone()["acquired"]
+                busy = (
+                    locked
+                    and c.execute(
+                        f"SELECT 1 FROM jobs WHERE user_id=? AND id<>? AND kind NOT IN ({fast}) AND status='running' AND lease_until>? LIMIT 1",
+                        (job["user_id"], job["id"], now),
+                    ).fetchone()
+                )
+                if not locked or busy:
+                    c.execute(
+                        "UPDATE jobs SET status='pending',attempts=attempts-1,lease_until=NULL,lease_token=NULL WHERE id=? AND lease_token=?",
+                        (job["id"], token),
+                    )
+                    return None
+            return job
         c.execute(
             "UPDATE jobs SET status=CASE WHEN kind='reply' THEN 'delivery_unknown' ELSE 'failed' END,error='LeaseExpired' WHERE status='running' AND lease_until<? AND (attempts>=5 OR kind='reply')",
             (now,),
+        )
+        c.execute(
+            "UPDATE account_erasure SET status='failed' WHERE status<>'completed' AND EXISTS(SELECT 1 FROM jobs j WHERE j.user_id=account_erasure.user_id AND j.kind='erase_account' AND j.status='failed' AND j.error='LeaseExpired')"
         )
         row = c.execute(
             "SELECT j.* FROM jobs j WHERE " + eligible + " ORDER BY " + priority + " LIMIT 1",
@@ -75,17 +135,82 @@ def claim(lane=None, exclude_users=()):
             return None
         c.execute(
             "UPDATE jobs SET status='running',attempts=attempts+1,lease_until=?,lease_token=? WHERE id=?",
-            (now + 420, token, row["id"]),
+            (now + LEASE_SECONDS, token, row["id"]),
         )
         result = dict(row)
         result["lease_token"] = token
         result["attempts"] += 1
+        result["lease_until"] = now + LEASE_SECONDS
         return result
+
+
+class LeaseLost(RuntimeError):
+    """The job was cancelled, reclaimed, or could not safely renew its lease."""
+
+
+def renew_lease(job):
+    now = time.time()
+    with db(write=True) as c:
+        return (
+            c.execute(
+                "UPDATE jobs SET lease_until=? WHERE id=? AND user_id=? AND lease_token=? AND status='running' AND lease_until>?",
+                (now + LEASE_SECONDS, job["id"], job["user_id"], job["lease_token"], now),
+            ).rowcount
+            == 1
+        )
+
+
+async def dispatch_with_lease(job):
+    async def heartbeat():
+        while True:
+            await asyncio.sleep(HEARTBEAT_SECONDS)
+            if not await asyncio.to_thread(renew_lease, job):
+                raise LeaseLost("Job lease no longer owned")
+
+    work = asyncio.create_task(dispatch(job))
+    guard = asyncio.create_task(heartbeat())
+    try:
+        done, _ = await asyncio.wait((work, guard), return_when=asyncio.FIRST_COMPLETED)
+        if guard in done:
+            try:
+                await guard
+            except Exception as error:
+                raise LeaseLost("Job lease renewal failed") from error
+        return await work
+    finally:
+        work.cancel()
+        guard.cancel()
+        await asyncio.gather(work, guard, return_exceptions=True)
+
+
+def rebuild_plan(user, payload):
+    from datetime import date
+
+    from app.db import revision
+    from app.service import preview
+
+    with db(write=True) as c:
+        current = revision(c, user)
+        old = c.execute(
+            "SELECT * FROM plans WHERE id=? AND user_id=?", (payload["plan_id"], user)
+        ).fetchone()
+        if not old or (
+            old["base_revision"] == current
+            and json.loads(old["content"]).get("engine_version") == 2
+        ):
+            return {"status": "unchanged"}
+        result = preview(c, user, date.fromisoformat(old["plan_date"]))
+        result.update(persisted=True, version=old["version"] + 1, id=old["id"])
+        c.execute(
+            "UPDATE plans SET content=?,version=?,base_revision=? WHERE id=? AND user_id=?",
+            (json.dumps(result), old["version"] + 1, current, old["id"], user),
+        )
+    return {"status": "rebuilt", "version": result["version"]}
 
 
 async def dispatch(job):
     from app.agent import apply_proposal, chat
-    from app.connectors import fetch_teams_message, send_reply, source_credentials
+    from app.connectors import fetch_teams_message, send_reply
     from app.models import Chat
     from app.service import enqueue, extract_message, study_pack
 
@@ -105,13 +230,13 @@ async def dispatch(job):
         return await asyncio.to_thread(process, user, payload, job["id"])
     if job["kind"] == "telegram_edit":
         from app.connectors import clear_telegram_buttons
-        from app.telegram_ui import bound
 
-        with db() as c:
-            if not bound(c, user, payload["source_id"], payload["channel_id"]):
-                return {"status": "discarded"}
+        context = await asyncio.to_thread(reply_context, user, payload)
+        if not context:
+            return {"status": "discarded"}
+        _, credentials = context
         return await clear_telegram_buttons(
-            source_credentials(user, payload["source_id"]),
+            credentials,
             payload["channel_id"],
             payload["message_id"],
         )
@@ -121,51 +246,34 @@ async def dispatch(job):
         await delete_original(user, payload["document_id"], payload["kind"])
         return {"status": "deleted"}
     if job["kind"] == "replan":
-        from datetime import date
-
-        from app.db import revision
-        from app.service import preview
-
-        with db(write=True) as c:
-            current = revision(c, user)
-            old = c.execute(
-                "SELECT * FROM plans WHERE id=? AND user_id=?", (payload["plan_id"], user)
-            ).fetchone()
-            if not old or (
-                old["base_revision"] == current
-                and json.loads(old["content"]).get("engine_version") == 2
-            ):
-                return {"status": "unchanged"}
-            result = preview(c, user, date.fromisoformat(old["plan_date"]))
-            result.update(persisted=True, version=old["version"] + 1, id=old["id"])
-            c.execute(
-                "UPDATE plans SET content=?,version=?,base_revision=? WHERE id=? AND user_id=?",
-                (json.dumps(result), old["version"] + 1, current, old["id"], user),
-            )
-        return {"status": "rebuilt", "version": result["version"]}
+        return await asyncio.to_thread(rebuild_plan, user, payload)
     if job["kind"] == "renew":
-        from app.runtime import require_network
-
-        require_network(user)
         from datetime import datetime
 
         from app.connectors import renew_teams
 
-        result = await renew_teams(
-            source_credentials(user, payload["source_id"]), payload["subscription_id"]
-        )
-        with db(write=True) as c:
-            c.execute(
-                "UPDATE subscriptions SET expires_at=? WHERE id=? AND user_id=?",
-                (
-                    datetime.fromisoformat(
-                        result["expirationDateTime"].replace("Z", "+00:00")
-                    ).timestamp(),
-                    payload["subscription_id"],
-                    user,
-                ),
-            )
-        return {"status": "renewed"}
+        credentials = await asyncio.to_thread(renewal_context, user, payload)
+        if not credentials:
+            return {"status": "discarded"}
+        result = await renew_teams(credentials, payload["subscription_id"])
+
+        def save_renewal():
+            with db(write=True) as c:
+                return (
+                    c.execute(
+                        "UPDATE subscriptions SET expires_at=? WHERE id=? AND user_id=? AND EXISTS(SELECT 1 FROM source_options o WHERE o.source_id=subscriptions.source_id AND o.user_id=subscriptions.user_id AND o.enabled=1) AND NOT EXISTS(SELECT 1 FROM account_erasure e WHERE e.user_id=subscriptions.user_id)",
+                        (
+                            datetime.fromisoformat(
+                                result["expirationDateTime"].replace("Z", "+00:00")
+                            ).timestamp(),
+                            payload["subscription_id"],
+                            user,
+                        ),
+                    ).rowcount
+                    == 1
+                )
+
+        return {"status": "renewed" if await asyncio.to_thread(save_renewal) else "discarded"}
     if job["kind"] == "embed":
         from app.knowledge import index
 
@@ -220,7 +328,7 @@ async def dispatch(job):
                 )
         markup = None
         if m["text"].startswith("/apply ") and not payload.get("document_id"):
-            r = apply_proposal(user, m["text"][7:].strip())
+            r = await asyncio.to_thread(apply_proposal, user, m["text"][7:].strip())
             reply = "Изменения применены."
         else:
             r = await chat(
@@ -232,7 +340,7 @@ async def dispatch(job):
             if payload.get("document_id") and r["actions"]:
                 from app.telegram_ui import local_time, user_zone
 
-                zone = user_zone(user)
+                zone = await asyncio.to_thread(user_zone, user)
                 reply += "\n\nПроверьте задачи перед подтверждением:"
                 for i, action in enumerate(r["actions"], 1):
                     task = action["task"]
@@ -360,6 +468,60 @@ async def claim_async(lane, exclude_users=()):
         raise
 
 
+def complete(job, result):
+    with db(write=True) as c:
+        c.execute(
+            "UPDATE jobs SET status='completed',result=?,error=NULL,lease_until=NULL WHERE id=? AND lease_token=? AND status='running'",
+            (json.dumps(result), job["id"], job["lease_token"]),
+        )
+
+
+def interrupted(job):
+    # Keep effect receipts and let old in-flight threads finish during shutdown.
+    # An outbound send may already have reached the provider and is never replayed.
+    status = "delivery_unknown" if job["kind"] == "reply" else "pending"
+    with db(write=True) as c:
+        c.execute(
+            "UPDATE jobs SET status=?,error='WorkerInterrupted',available_at=?,lease_until=NULL,lease_token=NULL,attempts=CASE WHEN kind<>'reply' AND attempts>0 THEN attempts-1 ELSE attempts END WHERE id=? AND lease_token=? AND status='running'",
+            (status, time.time() + 30, job["id"], job["lease_token"]),
+        )
+
+
+def fail(job, error):
+    permanent = isinstance(error, HTTPException) and error.status_code in (
+        400,
+        401,
+        403,
+        404,
+        409,
+        413,
+        415,
+        422,
+        429,
+    )
+    terminal = permanent or job["attempts"] >= 5
+    # Never resend after an ambiguous outbound result, even after lease loss.
+    status = "delivery_unknown" if job["kind"] == "reply" else ("failed" if terminal else "pending")
+    with db(write=True) as c:
+        updated = c.execute(
+            "UPDATE jobs SET status=?,error=?,available_at=?,lease_until=NULL WHERE id=? AND lease_token=? AND status='running'",
+            (
+                status,
+                type(error).__name__,
+                time.time() + min(300, 2 ** job["attempts"] * 5),
+                job["id"],
+                job["lease_token"],
+            ),
+        )
+        if updated.rowcount:
+            if job["kind"] == "erase_account" and terminal:
+                c.execute(
+                    "UPDATE account_erasure SET status='failed' WHERE user_id=? AND status<>'completed'",
+                    (job["user_id"],),
+                )
+            notify_failure(c, job, error, terminal)
+
+
 async def run_once(lane=None, *, active_users=None, claim_lock=None):
     if active_users is not None:
         async with claim_lock:
@@ -373,47 +535,13 @@ async def run_once(lane=None, *, active_users=None, claim_lock=None):
     started = time.monotonic()
     wait_ms = max(0, int((time.time() - job["available_at"]) * 1000))
     try:
-        result = await dispatch(job)
-        with db(write=True) as c:
-            c.execute(
-                "UPDATE jobs SET status='completed',result=?,error=NULL,lease_until=NULL WHERE id=? AND lease_token=? AND status='running'",
-                (json.dumps(result), job["id"], job["lease_token"]),
-            )
+        result = await dispatch_with_lease(job)
+        await asyncio.to_thread(complete, job, result)
+    except asyncio.CancelledError:
+        await asyncio.shield(asyncio.to_thread(interrupted, job))
+        raise
     except Exception as error:
-        permanent = isinstance(error, HTTPException) and error.status_code in (
-            400,
-            401,
-            403,
-            404,
-            409,
-            413,
-            415,
-            422,
-            429,
-        )
-        terminal = permanent or job["attempts"] >= 5
-        # Avoid duplicate outbound messages after an ambiguous network failure.
-        status = (
-            "delivery_unknown" if job["kind"] == "reply" else ("failed" if terminal else "pending")
-        )
-        with db(write=True) as c:
-            updated = c.execute(
-                "UPDATE jobs SET status=?,error=?,available_at=?,lease_until=NULL WHERE id=? AND lease_token=? AND status='running'",
-                (
-                    status,
-                    type(error).__name__,
-                    time.time() + min(300, 2 ** job["attempts"] * 5),
-                    job["id"],
-                    job["lease_token"],
-                ),
-            )
-            if updated.rowcount:
-                if job["kind"] == "erase_account" and terminal:
-                    c.execute(
-                        "UPDATE account_erasure SET status='failed' WHERE user_id=? AND status<>'completed'",
-                        (job["user_id"],),
-                    )
-                notify_failure(c, job, error, terminal)
+        await asyncio.to_thread(fail, job, error)
     finally:
         if active_users is not None:
             active_users.discard(job["user_id"])
@@ -489,10 +617,38 @@ async def loop(once=False):
         await asyncio.to_thread(close_pools)
 
 
+async def serve(once=False):
+    current = asyncio.current_task()
+    running_loop = asyncio.get_running_loop()
+    installed = []
+    stopping = False
+
+    def shutdown():
+        nonlocal stopping
+        stopping = True
+        current.cancel()
+
+    if not once:
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            try:
+                running_loop.add_signal_handler(signum, shutdown)
+                installed.append(signum)
+            except (NotImplementedError, RuntimeError):
+                pass  # asyncio.run retains Ctrl+C behavior where unsupported.
+    try:
+        await loop(once)
+    except asyncio.CancelledError:
+        if not stopping:
+            raise
+    finally:
+        for signum in installed:
+            running_loop.remove_signal_handler(signum)
+
+
 if __name__ == "__main__":
     _metrics.setLevel(logging.INFO)
     _metrics.addHandler(logging.StreamHandler())
     _metrics.propagate = False
     parser = argparse.ArgumentParser()
     parser.add_argument("--once", action="store_true")
-    asyncio.run(loop(parser.parse_args().once))
+    asyncio.run(serve(parser.parse_args().once))

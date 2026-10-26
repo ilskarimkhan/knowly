@@ -12,6 +12,21 @@ from app.service import enqueue
 def schedule(c, user, kind, payload, key):
     c.execute("SAVEPOINT watch_job")
     try:
+        # A failed/discarded reconciliation must not suppress the same source or
+        # plan forever. Keep terminal receipts, charge a fresh enqueue, and retry
+        # at most once per five minutes after the latest attempt's backoff.
+        escaped = key.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        latest = c.execute(
+            "SELECT status,available_at FROM jobs WHERE user_id=? AND kind=? AND (dedupe_key=? OR dedupe_key LIKE ? ESCAPE '!') ORDER BY available_at DESC LIMIT 1",
+            (user, kind, key, escaped + ":retry:%"),
+        ).fetchone()
+        if latest:
+            if (
+                latest["status"] in ("pending", "running")
+                or time.time() - latest["available_at"] < 300
+            ):
+                return
+            key += ":retry:" + str(int(time.time()) // 300)
         enqueue(c, user, kind, payload, key)
     except HTTPException as error:
         c.execute("ROLLBACK TO SAVEPOINT watch_job")

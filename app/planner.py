@@ -59,7 +59,9 @@ def tasks_for(c, user):
     return [dict(r) for r in rows if r["status"] not in ("completed", "cancelled", "needs_review")]
 
 
-def make_plan(schedule, tasks, day, now=None, max_steps=None, exclude=None, reserved=None):
+def make_plan(
+    schedule, tasks, day, now=None, max_steps=None, exclude=None, reserved=None, occupied=None
+):
     now = now or datetime.now(timezone.utc)
     zone = ZoneInfo(schedule.timezone)
     windows = [
@@ -78,12 +80,13 @@ def make_plan(schedule, tasks, day, now=None, max_steps=None, exclude=None, rese
         for s in schedule.exceptions
         if s.date == day
     ]
-    windows = sorted(subtract(windows, busy))
+    windows = sorted(subtract(windows, busy + list(occupied or ())))
     steps, unscheduled = [], []
 
     def priority(t):
-        hours = max((datetime.fromisoformat(t["deadline"]) - now).total_seconds() / 3600, 0.25)
-        return (-min(4, 24 / hours) - 2 * (t.get("exam_weight") or 0), t["deadline"], t["id"])
+        # A soft exam preference must not consume capacity needed by an earlier
+        # hard deadline. Compare instants, not strings with different UTC offsets.
+        return (datetime.fromisoformat(t["deadline"]), -(t.get("exam_weight") or 0), t["id"])
 
     for task in sorted(tasks, key=priority):
         if task["id"] in (exclude or set()):
@@ -114,7 +117,7 @@ def make_plan(schedule, tasks, day, now=None, max_steps=None, exclude=None, rese
                             "step_order": len(steps) + 1,
                             "status": "scheduled",
                             "duration_minutes": minutes,
-                            "reason": "deadline_and_exam_priority",
+                            "reason": "deadline_then_exam_priority",
                         }
                     )
                     # Retain the prefix for other tasks with an earlier not_before.
@@ -177,6 +180,7 @@ def plan_period(c, user, day, count=1, now=None, rebuild=None):
     now = now or datetime.now(timezone.utc)
     today = now.astimezone(ZoneInfo(schedule.timezone)).date()
     saved = {}
+    expired_days = set()
     reserved = {}
     for row in c.execute(
         "SELECT * FROM plans WHERE user_id=? AND base_revision=? AND plan_date>=? ORDER BY plan_date",
@@ -187,20 +191,42 @@ def plan_period(c, user, day, count=1, now=None, rebuild=None):
         content = json.loads(row["content"])
         if content.get("engine_version") != 2:
             continue
-        content.update(id=row["id"], version=row["version"], persisted=True, revision=current)
-        saved[row["plan_date"]] = content
         upcoming = [s for s in content["steps"] if datetime.fromisoformat(s["end"]) > now]
+        if len(upcoming) != len(content["steps"]):
+            expired_days.add(row["plan_date"])
+        # Stored plans are history; active previews must not present ended
+        # sessions as future work. Passing time alone does not complete a task.
+        content.update(
+            id=row["id"], version=row["version"], persisted=True, revision=current, steps=upcoming
+        )
+        saved[row["plan_date"]] = content
         for ident, minutes in step_minutes(upcoming).items():
             reserved[ident] = reserved.get(ident, 0) + minutes
     days = []
     for offset in range(count):
         target = day + timedelta(days=offset)
-        if target.isoformat() in saved:
-            days.append(saved[target.isoformat()])
-            continue
-        result = make_plan(schedule, tasks, target, now=now, reserved=reserved)
+        existing = saved.get(target.isoformat())
+        occupied = (
+            [
+                (datetime.fromisoformat(step["start"]), datetime.fromisoformat(step["end"]))
+                for step in existing["steps"]
+            ]
+            if existing
+            else []
+        )
+        result = make_plan(schedule, tasks, target, now=now, reserved=reserved, occupied=occupied)
         result["revision"] = current
-        days.append(result)
         for ident, minutes in step_minutes(result["steps"]).items():
             reserved[ident] = reserved.get(ident, 0) + minutes
+        if existing:
+            if not result["steps"] and target.isoformat() not in expired_days:
+                days.append(existing)
+                continue
+            # Keep the user's remaining saved sessions in place, and refill only
+            # free capacity. This projection does not overwrite persisted history.
+            result["steps"] = sorted(existing["steps"] + result["steps"], key=lambda s: s["start"])
+            for index, step in enumerate(result["steps"], 1):
+                step["step_order"] = index
+            result.update(id=existing["id"], version=existing["version"], active_projection=True)
+        days.append(result)
     return days
