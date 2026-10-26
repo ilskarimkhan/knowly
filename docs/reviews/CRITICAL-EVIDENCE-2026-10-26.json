@@ -1,0 +1,149 @@
+{
+  "audit_date": "2026-10-26",
+  "baseline_commit": "1b19a74e0096e79c1603b4d25a724b97dab07d88",
+  "scope": "read-only application review; temporary synthetic DBs and mocked providers; no live model requests",
+  "baseline_check": {
+    "discovered": 192,
+    "passed_here": 180,
+    "postgres_skipped_here": 12,
+    "postgres_previous_same_commit_passed": 12,
+    "lint": "passed",
+    "format": "passed",
+    "openapi": "passed",
+    "desktop_smoke": "passed"
+  },
+  "learning_probe": {
+    "gemini_embedding": {
+      "error": "TypeError",
+      "detail": "reserve_call() missing 4 required positional arguments: 'provider', 'model', 'purpose', and 'token_bound'",
+      "http_client_calls": 0
+    },
+    "docx_reading_order": "Start\nLATEST_CORRECTION_AFTER_TABLE\nTABLE_BEFORE_CORRECTION",
+    "pptx_missing_table": {
+      "text": "Lecture overview",
+      "needs_ocr": false,
+      "sentinel_present": false
+    },
+    "xlsx_silent_limits": {
+      "row_501_present": false,
+      "column_31_present": false,
+      "needs_ocr": false,
+      "output_fields": [
+        "fidelity",
+        "kind",
+        "needs_ocr",
+        "pages",
+        "supports_fullscreen",
+        "text"
+      ]
+    },
+    "scorer_semantic_mismatch": {
+      "true_positive": 1,
+      "false_positive": 0,
+      "false_negative": 0,
+      "fields_correct": 2,
+      "fields_total": 2,
+      "evidence_valid": 1,
+      "proposals": 1
+    },
+    "source_missing_duration": {
+      "error": "ValidationError",
+      "fields": [
+        "tasks.0.duration_minutes"
+      ]
+    },
+    "equal_timestamp_edit_rollback": [
+      {
+        "title": "Edited",
+        "status": "cancelled"
+      },
+      {
+        "title": "Original",
+        "status": "scheduled"
+      }
+    ],
+    "study_loses_source_message": {
+      "payload_keys": [
+        "task",
+        "sources"
+      ],
+      "sources": [],
+      "original_message_present": false
+    },
+    "source_quote_unavailable": {
+      "error": "HTTPException",
+      "status": 404
+    }
+  },
+  "parent_runtime_probe": {
+    "event_loop": {
+      "scheduled_callback_seconds": 0.05,
+      "actual_callback_seconds": 0.463,
+      "write_elapsed_seconds": 0.464
+    },
+    "concurrent_sync": {
+      "newer_run": {
+        "pushed": 0,
+        "pulled": 1,
+        "has_more": false
+      },
+      "final_document": {
+        "name": "v1.txt",
+        "text": "version 1"
+      },
+      "final_known_state": {
+        "version": 1,
+        "seq": 1
+      },
+      "cursor": 2,
+      "original": "original version 1"
+    },
+    "delayed_cleanup": {
+      "replacement_row_survives": true,
+      "replacement_original_status": 404,
+      "cleanup_kind": "delete_original"
+    }
+  },
+  "parent_history_probe": {
+    "past_date": "2026-10-25",
+    "queued_history_replans": 1,
+    "result": {
+      "status": "rebuilt",
+      "version": 2
+    },
+    "before_steps": 1,
+    "after_steps": 0
+  },
+  "queue_fanout_probe": {
+    "user_pending_limit": 2,
+    "global_pending_limit": 3,
+    "actual_pending_jobs": 5
+  },
+  "security_agent_reproductions": {
+    "followup_applied_task_lineage_rows": 0,
+    "revoked_derived_title_reached_mock_ai": true,
+    "non_agent_attachment_revoke_reached_mock_ai": true,
+    "sync_disabled_source_payload_retained_permission": true,
+    "queued_reply_missing_content_origins": true,
+    "menu_quota_cap": 1,
+    "menu_pending_jobs": 5,
+    "unknown_jwt_kids": 3,
+    "mock_jwks_network_attempts": 6,
+    "parent_replayed": false
+  },
+  "supabase_read_only": {
+    "region": "ap-northeast-2",
+    "status": "ACTIVE_HEALTHY",
+    "all_inspected_public_tables_rls": true,
+    "security_warning": "auth_leaked_password_protection",
+    "unindexed_foreign_keys": 6,
+    "unused_indexes": 12,
+    "actual_phone_runtime_role": "not_verified"
+  },
+  "dependency_audit": {
+    "core_python_packages": 33,
+    "pypi_advisory_records": 0,
+    "lookup_errors": 0,
+    "complete_sca": false
+  }
+}
