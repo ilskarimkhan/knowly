@@ -183,13 +183,58 @@ async def clear_telegram_buttons(credentials, channel, message_id):
     return {"status": "cleared"}
 
 
-async def send_reply(source, credentials, channel, text, reply_markup=None):
+async def edit_telegram_message(source, credentials, channel, message_id, text, reply_markup):
+    """Edit in place. Only a definitively uneditable message permits a new reply."""
+    from app.runtime import require_network
+
+    require_network(source["user_id"])
+    try:
+        async with http_client() as client:
+            response = await client.post(
+                f"https://api.telegram.org/bot{credentials['bot_token']}/editMessageText",
+                json={
+                    "chat_id": channel,
+                    "message_id": message_id,
+                    "text": text[:3900],
+                    "reply_markup": reply_markup,
+                },
+                timeout=5,
+            )
+        result = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(502, "Telegram screen update unavailable") from None
+    if response.status_code == 400:
+        description = str(result.get("description", "")).lower()
+        if "message is not modified" in description:
+            return {"status": "unchanged"}
+        if any(
+            value in description
+            for value in ("message to edit not found", "message can't be edited")
+        ):
+            return await send_reply(source, credentials, channel, text, reply_markup=reply_markup)
+    if response.status_code >= 400 or result.get("ok") is False:
+        raise HTTPException(502, "Telegram screen update failed")
+    return {"status": "updated"}
+
+
+async def send_reply(source, credentials, channel, text, reply_markup=None, reset_keyboard=False):
     from app.runtime import require_network
 
     require_network(source["user_id"])
     if source["platform"] == "telegram":
         from app.telegram_ui import MENU
 
+        if reset_keyboard:
+            # Telegram cannot remove a reply keyboard and attach inline controls in one call.
+            await request_json(
+                "POST",
+                f"https://api.telegram.org/bot{credentials['bot_token']}/sendMessage",
+                json={
+                    "chat_id": channel,
+                    "text": "Навигация теперь кнопками под сообщениями 👇",
+                    "reply_markup": {"remove_keyboard": True},
+                },
+            )
         await request_json(
             "POST",
             f"https://api.telegram.org/bot{credentials['bot_token']}/sendMessage",

@@ -1,16 +1,20 @@
+import asyncio
 import hashlib
 import json
 import os
 import tempfile
+import threading
 import time
 import unittest
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
 from cryptography.fernet import Fernet
+from fastapi import HTTPException
 
-from app.connectors import send_reply
+from app.connectors import edit_telegram_message, send_reply
 from app.db import db, revision
 from app.main import app
 from app.telegram_ui import MENU, parse_action, proposal_buttons
@@ -62,6 +66,13 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
         self.sent = AsyncMock(return_value={"status": "sent"})
         self.send_patch = patch("app.connectors.send_reply", self.sent)
         self.send_patch.start()
+
+        async def edit(source, credentials, channel, message_id, text, reply_markup):
+            return await self.sent(source, credentials, channel, text, reply_markup=reply_markup)
+
+        self.edited = AsyncMock(side_effect=edit)
+        self.edit_patch = patch("app.connectors.edit_telegram_message", self.edited)
+        self.edit_patch.start()
         self.ack = AsyncMock(return_value={"ok": True})
         self.ack_patch = patch("app.connectors.request_json", self.ack)
         self.ack_patch.start()
@@ -75,6 +86,7 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
         self.sent.reset_mock()
 
     async def asyncTearDown(self):
+        self.edit_patch.stop()
         self.clear_patch.stop()
         self.ack_patch.stop()
         self.send_patch.stop()
@@ -182,7 +194,126 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent.call_args_list[0].kwargs["reply_markup"], MENU)
         self.assertTrue(all("reply_markup" in call.kwargs for call in self.sent.call_args_list))
 
-    async def test_callback_apply_is_idempotent_and_clears_old_buttons(self):
+    async def test_navigation_opens_without_worker_jobs_or_ai(self):
+        with db() as c:
+            before = c.execute("SELECT count(*) AS n FROM jobs").fetchone()["n"]
+        self.assertNotIn("keyboard", MENU)
+        with patch("app.agent.ai.generate", side_effect=AssertionError("No AI for navigation")):
+            for row in MENU["inline_keyboard"]:
+                for item in row:
+                    action = parse_action(item["callback_data"])
+                    result = await self.callback(action)
+                    self.assertEqual(result["status"], "sent")  # Mocked in-place delivery.
+        with db() as c:
+            self.assertEqual(c.execute("SELECT count(*) AS n FROM jobs").fetchone()["n"], before)
+        self.assertEqual(self.edited.await_count, 6)
+        self.assertTrue(all(call.args[3] == 200 for call in self.edited.call_args_list))
+
+    async def test_slow_ack_does_not_delay_screen_delivery(self):
+        delivered, release = asyncio.Event(), asyncio.Event()
+
+        async def ack(*args, **kwargs):
+            await release.wait()
+            return {"ok": True}
+
+        async def edit(*args):
+            delivered.set()
+            return {"status": "updated"}
+
+        with (
+            patch("app.connectors.request_json", side_effect=ack),
+            patch("app.connectors.edit_telegram_message", side_effect=edit),
+        ):
+            pending = asyncio.create_task(self.callback("tasks"))
+            try:
+                await asyncio.wait_for(delivered.wait(), 2)
+                self.assertFalse(pending.done())
+            finally:
+                release.set()
+                await pending
+
+    async def test_slow_old_screen_cannot_overwrite_new_navigation(self):
+        from app.telegram_navigation import _screens, screen
+
+        started, release = threading.Event(), threading.Event()
+
+        def delayed(*args):
+            if args[-1] == "tasks":
+                started.set()
+                if not release.wait(5):
+                    raise RuntimeError("Test did not release rendering")
+            return screen(*args)
+
+        with patch("app.telegram_navigation.screen", side_effect=delayed):
+            first = asyncio.create_task(self.callback("tasks"))
+            try:
+                self.assertTrue(await asyncio.to_thread(started.wait, 2))
+                await self.callback("settings")
+            finally:
+                release.set()
+            self.assertEqual((await first)["status"], "superseded")
+        self.assertEqual(self.edited.await_count, 1)
+        self.assertIn("Настройки ИИ", self.edited.call_args.args[4])
+        self.assertFalse(_screens)
+
+    async def test_revocation_during_render_prevents_delivery(self):
+        from app.telegram_navigation import screen
+
+        def revoke(*args):
+            view = screen(*args)
+            with db(write=True) as c:
+                c.execute("UPDATE source_options SET enabled=0 WHERE source_id=?", (self.source,))
+            return view
+
+        with patch("app.telegram_navigation.screen", side_effect=revoke):
+            self.assertEqual((await self.callback("tasks"))["status"], "discarded")
+        self.edited.assert_not_called()
+
+    async def test_disabled_erasing_or_foreign_chat_cannot_open_screens(self):
+        for kwargs in ({"actor": 88}, {"channel": 88, "actor": 88}, {"chat_type": "group"}):
+            self.assertEqual((await self.callback("tasks", **kwargs))["status"], "discarded")
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO account_erasure VALUES(?,?,?,NULL)", (self.user, "pending", "now")
+            )
+        self.assertEqual((await self.callback("tasks"))["status"], "discarded")
+        self.edited.assert_not_called()
+
+    async def test_foreign_task_card_does_not_expose_content(self):
+        response = await self.client.post(
+            "/api/tasks",
+            headers={"Authorization": "Bearer " + self.other},
+            json={
+                "title": "private foreign title",
+                "duration_minutes": 20,
+                "deadline": "2030-01-10T18:00:00+05:00",
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        await self.callback("t:" + response.json()["id"])
+        self.assertNotIn("private foreign title", self.edited.call_args.args[4])
+
+    async def test_incomplete_apply_keeps_correction_buttons(self):
+        ident = self.proposal()
+        with db(write=True) as c:
+            actions = [{"tool": "create_task", "task": {"title": "Incomplete"}}]
+            c.execute("UPDATE proposals SET actions=? WHERE id=?", (json.dumps(actions), ident))
+        accepted = await self.callback("a:" + ident)
+        self.assertEqual(accepted["status"], "accepted")
+        self.edited.assert_not_called()
+        await self.drain()
+        self.assertIn("уточните", self.edited.call_args.args[4])
+        markup = self.edited.call_args.args[5]
+        self.assertTrue(
+            any(
+                item["callback_data"] == f"k:e:0:{ident}"
+                for row in markup["inline_keyboard"]
+                for item in row
+            )
+        )
+        self.assertEqual((await self.client.get("/api/tasks")).json(), [])
+
+    async def test_callback_apply_is_idempotent_and_updates_message(self):
         proposal = self.proposal()
         query = str(uuid4())
         await self.callback("a:" + proposal, query)
@@ -199,7 +330,8 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
                 ).fetchone()["n"],
                 1,
             )
-        self.assertTrue(self.clear.called)
+        self.assertTrue(self.edited.called)
+        self.clear.assert_not_called()
         self.assertTrue(self.ack.called)
 
     async def test_cancel_blocks_later_apply(self):
@@ -354,3 +486,70 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(parse_action(button["callback_data"]))
         for invalid in (None, "k:grant:extra", "k:a:not-uuid", "k:tasks:-1", "x" * 100):
             self.assertIsNone(parse_action(invalid))
+
+    async def test_legacy_keyboard_removal_and_inline_menu_wire_format(self):
+        with patch("app.connectors.request_json", AsyncMock(return_value={"ok": True})) as remote:
+            await send_reply(
+                {"platform": "telegram", "user_id": self.user},
+                {"bot_token": "123:test"},
+                "77",
+                "Knowly",
+                reply_markup=MENU,
+                reset_keyboard=True,
+            )
+        self.assertEqual(
+            remote.call_args_list[0].kwargs["json"]["reply_markup"], {"remove_keyboard": True}
+        )
+        self.assertEqual(remote.call_args_list[1].kwargs["json"]["reply_markup"], MENU)
+
+    async def test_edit_protocol_and_safe_fallback(self):
+        response = httpx.Response(200, json={"ok": True})
+
+        def transport(request):
+            self.assertTrue(request.url.path.endswith("/editMessageText"))
+            body = json.loads(request.content)
+            self.assertEqual(body["message_id"], 200)
+            self.assertEqual(body["reply_markup"], MENU)
+            return response
+
+        @asynccontextmanager
+        async def client():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as connection:
+                yield connection
+
+        async def edit():
+            return await edit_telegram_message(
+                {"platform": "telegram", "user_id": self.user},
+                {"bot_token": "123:test"},
+                "77",
+                200,
+                "Knowly",
+                MENU,
+            )
+
+        with patch("app.connectors.http_client", client):
+            self.assertEqual((await edit())["status"], "updated")
+            response = httpx.Response(
+                400, json={"ok": False, "description": "Bad Request: message is not modified"}
+            )
+            self.assertEqual((await edit())["status"], "unchanged")
+            self.sent.assert_not_called()
+            for status in (403, 429, 502):
+                response = httpx.Response(status, json={"ok": False})
+                with self.assertRaises(HTTPException):
+                    await edit()
+                self.sent.assert_not_called()
+            response = httpx.Response(
+                400, json={"ok": False, "description": "Bad Request: message to edit not found"}
+            )
+            self.assertEqual((await edit())["status"], "sent")
+            self.sent.assert_awaited_once()
+            self.sent.reset_mock()
+
+            def timeout(request):
+                raise httpx.ReadTimeout("ambiguous delivery", request=request)
+
+            with patch("httpx.MockTransport", return_value=httpx.MockTransport(timeout)):
+                with self.assertRaises(HTTPException):
+                    await edit()
+            self.sent.assert_not_called()

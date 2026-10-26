@@ -92,6 +92,7 @@ async def health():
         "features": {
             "agent_documents": True,
             "telegram_ui": True,
+            "telegram_inline_navigation": True,
             "responsive_worker": True,
             "telegram_typing": True,
             "task_sessions": True,

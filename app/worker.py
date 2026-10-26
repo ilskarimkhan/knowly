@@ -275,12 +275,24 @@ async def dispatch(job):
         if not context:
             return {"status": "discarded"}
         source, credentials = context
+        if source["platform"] == "telegram" and payload.get("message_id"):
+            from app.connectors import edit_telegram_message
+
+            return await edit_telegram_message(
+                source,
+                credentials,
+                payload["channel_id"],
+                payload["message_id"],
+                payload["text"],
+                payload.get("reply_markup", {"inline_keyboard": []}),
+            )
         return await send_reply(
             source,
             credentials,
             payload["channel_id"],
             payload["text"],
             **({"reply_markup": payload["reply_markup"]} if "reply_markup" in payload else {}),
+            **({"reset_keyboard": True} if payload.get("reset_keyboard") else {}),
         )
     raise HTTPException(422, "Unknown job kind")
 
