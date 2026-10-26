@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import time
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
@@ -19,7 +20,7 @@ router = APIRouter()
 
 
 def _hook_source(source_id, platform):
-    with db() as c:
+    with db(read_only=True) as c:
         row = c.execute(
             "SELECT s.*,r.mode AS user_mode,k.ciphertext FROM sources s LEFT JOIN runtime_preferences r ON r.user_id=s.user_id LEFT JOIN source_secrets k ON k.source_id=s.id AND k.user_id=s.user_id WHERE s.id=? AND s.platform=?",
             (source_id, platform),
@@ -48,18 +49,26 @@ async def hook_source(source_id, platform):
 
 @router.post("/hooks/telegram/{source_id}")
 async def telegram_hook(source_id: str, request: Request):
+    started = time.perf_counter()
     source, creds = await hook_source(source_id, "telegram")
+    timings = {"source_ms": (time.perf_counter() - started) * 1000}
     if not hmac.compare_digest(
         request.headers.get("x-telegram-bot-api-secret-token", ""), creds["webhook_secret"]
     ):
         raise HTTPException(401, "Invalid webhook secret")
     payload = await request.json()
     if "callback_query" in payload:
-        from app.telegram_ui import receive_callback
+        from app.telegram_metrics import record
+        from app.telegram_ui import parse_action, receive_callback
 
+        result = await receive_callback(source, creds, payload["callback_query"], timings=timings)
+        if result["status"] in ("updated", "unchanged", "sent"):
+            action = parse_action(payload["callback_query"].get("data"))
+            timings["total_ms"] = (time.perf_counter() - started) * 1000
+            record(source["user_id"], action.partition(":")[0], timings)
         return {
             "ok": True,
-            "results": [await receive_callback(source, creds, payload["callback_query"])],
+            "results": [result],
         }
     results = []
     for message in connectors.telegram_messages(payload):

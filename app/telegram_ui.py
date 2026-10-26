@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
+from app import telegram_reads as reads
 from app.db import changed, db, revision
 from app.planner import load_schedule, plan_period
 from app.service import enqueue, owned_task, set_status
@@ -131,7 +132,7 @@ def parse_action(data):
     return None
 
 
-async def receive_callback(source, credentials, query):
+async def receive_callback(source, credentials, query, timings=None):
     from app.connectors import request_json
 
     if not isinstance(query, dict):
@@ -164,6 +165,7 @@ async def receive_callback(source, credentials, query):
         )
 
     async def acknowledge():
+        started = time.perf_counter()
         if not isinstance(query.get("id"), str) or not 0 < len(query["id"]) <= 256:
             return
         try:
@@ -184,13 +186,19 @@ async def receive_callback(source, credentials, query):
             )
         except HTTPException:
             pass  # The durable action remains queued if acknowledging Telegram fails.
+        finally:
+            if timings is not None:
+                timings["ack_ms"] = (time.perf_counter() - started) * 1000
 
     if target and target["status"] == "direct":
         from app.telegram_navigation import open_screen
 
         # Rendering and delivery do not wait for Telegram's callback acknowledgement.
         _, result = await asyncio.gather(
-            acknowledge(), open_screen(source, credentials, channel, message["message_id"], action)
+            acknowledge(),
+            open_screen(
+                source, credentials, channel, message["message_id"], action, timings=timings
+            ),
         )
         return result
     await acknowledge()
@@ -225,10 +233,8 @@ def command_action(text):
 
 def user_zone(user, connection=None):
     with nullcontext(connection) if connection is not None else db() as c:
-        try:
-            return ZoneInfo(load_schedule(c, user).timezone)
-        except HTTPException:
-            return ZoneInfo("Asia/Qyzylorda")
+        row = c.execute(reads.ZONE, (user,)).fetchone()
+        return ZoneInfo(row["timezone"] if row else "Asia/Qyzylorda")
 
 
 def local_time(value, user, zone=None):
@@ -261,7 +267,7 @@ def render(user, action, connection=None):
         page = int(action.partition(":")[2] or "0")
         with store() as c:
             rows = c.execute(
-                "SELECT t.id,t.title,t.minutes,t.deadline,d.status FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=? AND d.status NOT IN ('cancelled','needs_review') ORDER BY CASE WHEN d.status='completed' THEN 1 ELSE 0 END,t.deadline,t.id LIMIT 6 OFFSET ?",
+                reads.TASKS,
                 (user, page * 5),
             ).fetchall()
         text, buttons = ["📋 Ваши задачи · страница " + str(page + 1)], []
@@ -285,11 +291,9 @@ def render(user, action, connection=None):
         ident = action.partition(":")[2]
         with store() as c:
             task = owned_task(c, user, ident)
-            details = c.execute(
-                "SELECT status FROM task_details WHERE task_id=? AND user_id=?", (ident, user)
-            ).fetchone()
+            details = c.execute(reads.STATUS, (ident, user)).fetchone()
             evidence = c.execute(
-                "SELECT e.quote,e.locator,e.corrected_fields,d.name FROM task_evidence e JOIN documents d ON d.id=e.document_id AND d.user_id=e.user_id WHERE e.task_id=? AND e.user_id=?",
+                reads.EVIDENCE,
                 (ident, user),
             ).fetchone()
         complete = details and details["status"] == "completed"
@@ -353,12 +357,8 @@ def render(user, action, connection=None):
         )
     if action == "documents":
         with store() as c:
-            rows = c.execute(
-                "SELECT name,kind FROM documents WHERE user_id=? ORDER BY id LIMIT 5", (user,)
-            ).fetchall()
-            total = c.execute(
-                "SELECT count(*) AS n FROM documents WHERE user_id=?", (user,)
-            ).fetchone()["n"]
+            rows = c.execute(reads.DOCUMENTS, (user,)).fetchall()
+            total = c.execute(reads.DOCUMENT_COUNT, (user,)).fetchone()["n"]
         text = "Документы\n\nПришлите небольшой TXT, DOCX, PPTX или текстовый PDF без пароля как файл. Для извлечения задач нужно разрешение ИИ."
         text += f"\n\nВ аккаунте: {total}." + (
             "\nПримеры:\n" + "\n".join("• " + r["name"][:120] for r in rows) if rows else ""
@@ -369,12 +369,10 @@ def render(user, action, connection=None):
 
         with store() as c:
             grants = c.execute(
-                "SELECT purpose,expires_at FROM cloud_grants WHERE user_id=? AND provider='groq' AND expires_at>?",
-                (user, time.time()),
+                reads.GRANTS,
+                (user, connection.now if isinstance(connection, reads.ReadFrame) else time.time()),
             ).fetchall()
-            profile = c.execute(
-                "SELECT mode FROM runtime_preferences WHERE user_id=?", (user,)
-            ).fetchone()
+            profile = c.execute(reads.PROFILE, (user,)).fetchone()
         expiry = {r["purpose"]: r["expires_at"] for r in grants}
         text = [
             "Настройки ИИ",

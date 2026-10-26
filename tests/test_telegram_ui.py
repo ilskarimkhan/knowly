@@ -313,6 +313,63 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((await self.client.get("/api/tasks")).json(), [])
 
+    async def test_batched_screens_preserve_content_and_read_fresh_changes(self):
+        from app.telegram_navigation import screen
+        from app.telegram_ui import render
+
+        ident = self.proposal()
+        await self.callback("a:" + ident)
+        await self.drain()
+        task = (await self.client.get("/api/tasks")).json()[0]["id"]
+        with db(write=True) as c:
+            c.execute("INSERT INTO schedules VALUES(?,?,?)", (self.user, "Asia/Qyzylorda", "[]"))
+        for action in (
+            "menu",
+            "tasks",
+            "tasks:1",
+            "t:" + task,
+            "settings",
+            "documents",
+            "help",
+            "consent",
+        ):
+            self.assertEqual(
+                screen(self.user, self.source, "77", action), render(self.user, action)
+            )
+        await self.callback("done:" + task)
+        await self.drain()
+        self.assertIn("✅ Выполнено", screen(self.user, self.source, "77", "t:" + task)[0])
+
+    async def test_select_only_connections_cannot_commit_accidental_writes(self):
+        with db(read_only=True) as c:
+            self.assertIsNotNone(
+                c.execute("SELECT id FROM users WHERE id=?", (self.user,)).fetchone()
+            )
+            with self.assertRaises(ValueError):
+                c.execute("DELETE FROM users WHERE id=?", (self.user,))
+            with self.assertRaises(ValueError):
+                c.executescript("DELETE FROM users")
+        with self.assertRaises(ValueError):
+            with db(write=True, read_only=True):
+                pass
+
+    async def test_navigation_timings_are_account_scoped_and_content_free(self):
+        await self.callback("tasks")
+        mine = (await self.client.get("/api/runtime/telegram-latency")).json()
+        self.assertTrue(mine["samples"])
+        sample = mine["samples"][-1]
+        self.assertEqual(sample["view"], "tasks")
+        self.assertEqual(
+            set(sample),
+            {"view", "source_ms", "render_ms", "access_ms", "delivery_ms", "ack_ms", "total_ms"},
+        )
+        foreign = await self.client.get(
+            "/api/runtime/telegram-latency", headers={"Authorization": "Bearer " + self.other}
+        )
+        self.assertEqual(foreign.json()["samples"], [])
+        for private in (self.user, self.source, "test-token"):
+            self.assertNotIn(private, json.dumps(mine))
+
     async def test_callback_apply_is_idempotent_and_updates_message(self):
         proposal = self.proposal()
         query = str(uuid4())

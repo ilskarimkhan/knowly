@@ -14,6 +14,13 @@ from app.security import owner
 router = APIRouter(prefix="/api/runtime", tags=["local runtime"])
 
 
+@router.get("/telegram-latency")
+async def telegram_latency(user=Depends(owner)):
+    from app.telegram_metrics import TTL, recent
+
+    return {"samples": recent(user), "retention_seconds": TTL, "scope": "api_process"}
+
+
 class Preferences(Model):
     mode: Literal["local", "hybrid", "cloud"]
     age_group: Literal["unknown", "minor", "adult"] = "unknown"

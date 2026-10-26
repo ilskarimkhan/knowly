@@ -163,3 +163,63 @@ class PhoneTelegramUIRegistration(unittest.IsolatedAsyncioTestCase):
 
     async def test_old_running_api_is_detected_before_registering(self):
         await self.check_registration({})
+
+
+class PhoneTelegramLatency(unittest.IsolatedAsyncioTestCase):
+    async def check_report(self, current=True, samples=None):
+        calls = []
+
+        def respond(request):
+            calls.append(request.url.path)
+            self.assertEqual(request.method, "GET")
+            if request.url.path == "/health":
+                self.assertNotIn("authorization", request.headers)
+                return httpx.Response(200, json={"features": {"telegram_batched_reads": current}})
+            self.assertEqual(request.url.path, "/api/runtime/telegram-latency")
+            self.assertEqual(request.headers["authorization"], "Bearer private-session")
+            return httpx.Response(200, json={"samples": samples or []})
+
+        real_client = httpx.AsyncClient
+
+        def client(**kwargs):
+            return real_client(transport=httpx.MockTransport(respond), **kwargs)
+
+        output = io.StringIO()
+        with (
+            patch("tools.phone_connect.httpx.AsyncClient", side_effect=client),
+            patch.object(
+                phone_connect, "login", AsyncMock(return_value="private-session")
+            ) as login,
+            redirect_stdout(output),
+        ):
+            if current:
+                await phone_connect.telegram_speed()
+                self.assertEqual(len(calls), 2)
+            else:
+                with self.assertRaises(SystemExit):
+                    await phone_connect.telegram_speed()
+                login.assert_not_called()
+        self.assertNotIn("private-session", output.getvalue())
+        return output.getvalue()
+
+    async def test_reports_real_samples_without_messages_or_ai(self):
+        output = await self.check_report(
+            samples=[
+                {
+                    "view": "tasks",
+                    "source_ms": 300,
+                    "render_ms": 400,
+                    "access_ms": 200,
+                    "delivery_ms": 500,
+                    "ack_ms": 100,
+                    "total_ms": 1400,
+                }
+            ]
+        )
+        self.assertIn("всего в API=1400 мс", output)
+
+    async def test_empty_report_explains_how_to_collect_samples(self):
+        self.assertIn("Замеров пока нет", await self.check_report())
+
+    async def test_old_api_stops_before_login(self):
+        await self.check_report(current=False)

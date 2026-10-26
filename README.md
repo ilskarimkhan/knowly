@@ -9,7 +9,7 @@ Knowly превращает разрешённые учебные сообщен
 - Allowlist до записи сообщения, идемпотентность, повторная проверка разрешений перед скачиванием/AI, зашифрованные credentials.
 - Telegram: Bot API, сообщения/правки/документы, приватный чат с агентом через одноразовую привязку.
 - Telegram UI: inline-меню без отправки текста от пользователя, открытие экранов без worker, обновление списков и карточек в том же сообщении, подтверждение/отмена, завершение/возврат задач, разрешения Groq на час и отзыв в чате. После обновления API и worker отправьте `/menu` боту: старая нижняя клавиатура уберётся. Webhook повторно регистрировать не нужно.
-- Скорость: отдельная fast очередь, PostgreSQL/HTTP pooling, typing в Telegram, low reasoning для Groq GPT-OSS и замер `python -m tools.phone_connect speed`. [Обновление телефона и границы замеров](docs/PERFORMANCE.md).
+- Скорость: пакетные чтения PostgreSQL для навигации, отдельная fast очередь для изменений, PostgreSQL/HTTP pooling и typing в Telegram. Реальные этапы нажатий: `python -m tools.phone_connect telegram-speed`; скорость HTTP API: `python -m tools.phone_connect speed`. [Обновление телефона и границы замеров](docs/PERFORMANCE.md).
 - WhatsApp: Cloud API, HMAC вебхуков, документы, личный чат с бизнес-номером. QR/WhatsApp Web и чтение произвольных групп отсутствуют.
 - Teams: Graph-подписки разрешённых каналов с продлением; личный чат через Bot Connector с проверкой JWT, tenant и service URL.
 - Groq/Gemini: JSON Schema + локальная Pydantic-валидация, timeout, суточная квота попыток. Извлечённые задачи требуют проверки пользователем.

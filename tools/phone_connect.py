@@ -438,11 +438,58 @@ async def speed():
     print("Для задержек очереди/вычисления смотри wait_ms и run_ms в сессии worker.")
 
 
+async def telegram_speed():
+    print("Реальные замеры последних нажатий Telegram. Без ИИ и отправки сообщений боту.")
+    async with httpx.AsyncClient(timeout=30) as client:
+        health = await client.get("http://127.0.0.1:8000/health")
+        health.raise_for_status()
+        if not health.json().get("features", {}).get("telegram_batched_reads"):
+            raise SystemExit("На порту 8000 старый API. Обнови код и перезапусти API и worker.")
+        token = await login(client)
+        response = await client.get(
+            "http://127.0.0.1:8000/api/runtime/telegram-latency",
+            headers={"Authorization": "Bearer " + token},
+        )
+        response.raise_for_status()
+        samples = response.json()["samples"]
+    if not samples:
+        print("Замеров пока нет. Нажми в боте: Меню → Задачи → карточка → К списку → Настройки.")
+        print("Затем повтори эту команду. Данные хранятся в памяти API не более 10 минут.")
+        return
+    for view in dict.fromkeys(row["view"] for row in samples):
+        rows = [row for row in samples if row["view"] == view]
+        values = []
+        for field, label in (
+            ("source_ms", "webhook/БД"),
+            ("render_ms", "экран/БД"),
+            ("access_ms", "проверка доступа"),
+            ("delivery_ms", "доставка+проверка режима"),
+            ("ack_ms", "снятие индикатора"),
+            ("total_ms", "всего в API"),
+        ):
+            measured = [r[field] for r in rows if field in r]
+            if measured:
+                values.append(f"{label}={statistics.median(measured):.0f} мс")
+        print(f"{view} (n={len(rows)}): " + "; ".join(values))
+    print(
+        "Индикатор обрабатывается параллельно. Замеры API не включают путь Telegram → туннель → телефон до webhook и отображение в клиенте."
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "service",
-        choices=("storage", "groq", "chat", "telegram", "document-consent", "telegram-ui", "speed"),
+        choices=(
+            "storage",
+            "groq",
+            "chat",
+            "telegram",
+            "document-consent",
+            "telegram-ui",
+            "speed",
+            "telegram-speed",
+        ),
     )
     args = parser.parse_args()
     if not PROFILE.is_file():
@@ -459,6 +506,7 @@ def main():
                 "document-consent": document_consent,
                 "telegram-ui": telegram_ui,
                 "speed": speed,
+                "telegram-speed": telegram_speed,
             }[args.service]()
         )
     except httpx.HTTPStatusError as error:

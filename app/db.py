@@ -50,13 +50,17 @@ CREATE INDEX IF NOT EXISTS chunks_owner ON chunks(user_id,document_id);
 
 
 class Connection:
-    def __init__(self, raw, postgres=False):
-        self.raw, self.postgres = raw, postgres
+    def __init__(self, raw, postgres=False, read_only=False):
+        self.raw, self.postgres, self.read_only = raw, postgres, read_only
 
     def execute(self, sql, args=()):
+        if self.read_only and not sql.lstrip().upper().startswith("SELECT "):
+            raise ValueError("Read connection accepts SELECT statements only")
         return self.raw.execute(sql.replace("?", "%s") if self.postgres else sql, args)
 
     def executescript(self, script):
+        if self.read_only:
+            raise ValueError("Scripts require a transactional connection")
         if self.postgres:
             self.raw.execute(script)
         else:
@@ -64,7 +68,11 @@ class Connection:
 
 
 @contextmanager
-def db(write=False):
+def db(write=False, read_only=False):
+    # Explicit SELECT-only paths avoid a remote BEGIN/COMMIT for each small read.
+    # Existing callers keep their original transaction/rollback semantics.
+    if write and read_only:
+        raise ValueError("A write transaction cannot be read-only")
     from app.runtime import deployment_mode, node_role
 
     url = os.getenv("DATABASE_URL") if node_role() == "server" else None
@@ -79,7 +87,13 @@ def db(write=False):
 
         pool = pool_for(url)
         raw = pool.getconn()
-        c = Connection(raw, True)
+        try:
+            if read_only:
+                raw.autocommit = True
+        except BaseException:
+            pool.putconn(raw)
+            raise
+        c = Connection(raw, True, read_only)
     else:
         path = os.getenv("KNOWLY_DB", "work/knowly.db")
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -139,7 +153,7 @@ def db(write=False):
         except BaseException:
             raw.close()
             raise
-        c = Connection(raw)
+        c = Connection(raw, read_only=read_only)
     try:
         yield c
         raw.commit()

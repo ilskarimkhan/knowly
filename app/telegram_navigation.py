@@ -7,12 +7,13 @@ import time
 from fastapi import HTTPException
 
 from app.db import db
+from app.telegram_reads import ACCESS, ReadFrame
 
 _screens = {}  # In-flight screens only, bounded by the API ingress concurrency guard.
 _metrics = logging.getLogger("knowly.performance")
 
 
-def access(c, user, source, channel):
+def row_allowed(row, channel):
     import json
     import os
 
@@ -20,10 +21,6 @@ def access(c, user, source, channel):
 
     if deployment_mode() == "local" or os.getenv("KNOWLY_OFFLINE") == "1":
         return False
-    row = c.execute(
-        "SELECT s.channels,o.agent_channels,o.enabled,r.mode,e.user_id AS erasing FROM sources s JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id LEFT JOIN runtime_preferences r ON r.user_id=s.user_id LEFT JOIN account_erasure e ON e.user_id=s.user_id WHERE s.id=? AND s.user_id=? AND s.platform='telegram'",
-        (source, user),
-    ).fetchone()
     return bool(
         row
         and row["enabled"]
@@ -34,8 +31,12 @@ def access(c, user, source, channel):
     )
 
 
+def access(c, user, source, channel):
+    return row_allowed(c.execute(ACCESS, (source, user)).fetchone(), channel)
+
+
 def allowed(user, source, channel):
-    with db() as c:
+    with db(read_only=True) as c:
         return access(c, user, source, channel)
 
 
@@ -43,6 +44,12 @@ def screen(user, source, channel, action):
     from app.telegram_ui import button, draft_card, inline, render
 
     try:
+        if action not in ("today", "week") and not action.startswith("e:"):
+            with db(read_only=True) as c:
+                frame = ReadFrame(c, user, source, action)
+            if not access(frame, user, source, channel):
+                return None
+            return render(user, action, connection=frame)
         with db(write=action in ("today", "week")) as c:
             if not access(c, user, source, channel):
                 return None
@@ -59,7 +66,7 @@ def screen(user, source, channel, action):
         )
 
 
-async def open_screen(source, credentials, channel, message_id, action):
+async def open_screen(source, credentials, channel, message_id, action, timings=None):
     from app.connectors import edit_telegram_message
 
     started = time.monotonic()
@@ -69,19 +76,27 @@ async def open_screen(source, credentials, channel, message_id, action):
     state["version"] += 1
     version = state["version"]
     state["pending"] += 1
+    timings = timings if timings is not None else {}
     try:
+        mark = time.perf_counter()
         view = await asyncio.to_thread(screen, user, source["id"], channel, action)
+        timings["render_ms"] = (time.perf_counter() - mark) * 1000
         if view is None:
             return {"status": "discarded"}
         async with state["lock"]:
             if version != state["version"]:
                 return {"status": "superseded"}
             # Revocation/erasure can commit while rendering; recheck before delivery.
+            mark = time.perf_counter()
             if not await asyncio.to_thread(allowed, user, source["id"], channel):
                 return {"status": "discarded"}
-            return await edit_telegram_message(
+            timings["access_ms"] = (time.perf_counter() - mark) * 1000
+            mark = time.perf_counter()
+            result = await edit_telegram_message(
                 source, credentials, channel, message_id, view[0], view[1]
             )
+            timings["delivery_ms"] = (time.perf_counter() - mark) * 1000
+            return result
     finally:
         state["pending"] -= 1
         if not state["pending"]:

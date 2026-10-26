@@ -31,7 +31,7 @@ def node_role():
 
 
 def preferences(user):
-    with db() as c:
+    with db(read_only=True) as c:
         row = c.execute("SELECT * FROM runtime_preferences WHERE user_id=?", (user,)).fetchone()
     return (
         dict(row)

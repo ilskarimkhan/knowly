@@ -266,6 +266,61 @@ ALTER TABLE storage.buckets ADD COLUMN IF NOT EXISTS allowed_mime_types text[];
                     "public,extensions",
                 )
 
+    def test_pipelined_navigation_and_autocommit_reset(self):
+        import json
+
+        from psycopg.pq import TransactionStatus
+
+        from app.db import db
+        from app.db_pool import close_pools
+        from app.models import Task
+        from app.service import add_task
+        from app.telegram_navigation import access
+        from app.telegram_reads import ReadFrame
+        from app.telegram_ui import render
+
+        user, source = str(uuid4()), str(uuid4())
+        close_pools()
+        with patch.dict(os.environ, {"KNOWLY_DB_POOL_SIZE": "1"}):
+            with db(write=True) as c:
+                c.execute("INSERT INTO users VALUES(?,?)", (user, "nav-" + user))
+                c.execute(
+                    "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                    (user, "cloud", "adult", "KZ"),
+                )
+                c.execute(
+                    "INSERT INTO sources VALUES(?,?,?,?)", (source, user, "telegram", '["77"]')
+                )
+                c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (source, user, '["77"]'))
+                c.execute("INSERT INTO schedules VALUES(?,?,?)", (user, "Asia/Qyzylorda", "[]"))
+                task = add_task(
+                    c,
+                    user,
+                    Task(
+                        title="Pipeline test",
+                        duration_minutes=30,
+                        deadline="2030-01-10T18:00:00+05:00",
+                    ),
+                )
+            for action in ("menu", "tasks", "t:" + task, "settings", "documents"):
+                expected = render(user, action)
+                with db(read_only=True) as c:
+                    self.assertTrue(c.raw.autocommit)
+                    frame = ReadFrame(c, user, source, action)
+                    self.assertEqual(c.raw.info.transaction_status, TransactionStatus.IDLE)
+                self.assertTrue(access(frame, user, source, "77"))
+                self.assertFalse(access(frame, user, source, "88"))
+                self.assertEqual(render(user, action, connection=frame), expected)
+            with db(write=True) as c:
+                self.assertFalse(c.raw.autocommit)
+                c.execute(
+                    "UPDATE source_options SET agent_channels=? WHERE source_id=?",
+                    (json.dumps([]), source),
+                )
+            with db(read_only=True) as c:
+                frame = ReadFrame(c, user, source, "tasks")
+            self.assertFalse(access(frame, user, source, "77"))
+
     def test_lanes_and_typing_lookup_on_postgres(self):
         import json
 

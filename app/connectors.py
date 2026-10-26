@@ -1,5 +1,6 @@
 """Official Telegram Bot API, WhatsApp Cloud API and Graph channel adapters."""
 
+import asyncio
 import hashlib
 import hmac
 import html
@@ -187,7 +188,7 @@ async def edit_telegram_message(source, credentials, channel, message_id, text, 
     """Edit in place. Only a definitively uneditable message permits a new reply."""
     from app.runtime import require_network
 
-    require_network(source["user_id"])
+    await asyncio.to_thread(require_network, source["user_id"])
     try:
         async with http_client() as client:
             response = await client.post(

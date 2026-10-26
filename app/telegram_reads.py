@@ -1,0 +1,67 @@
+"""Request-local batches for independent Telegram SELECTs. No cross-click data cache."""
+
+import time
+from contextlib import nullcontext
+
+ACCESS = "SELECT s.channels,o.agent_channels,o.enabled,r.mode,e.user_id AS erasing FROM sources s JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id LEFT JOIN runtime_preferences r ON r.user_id=s.user_id LEFT JOIN account_erasure e ON e.user_id=s.user_id WHERE s.id=? AND s.user_id=? AND s.platform='telegram'"
+ZONE = "SELECT timezone FROM schedules WHERE user_id=?"
+TASKS = "SELECT t.id,t.title,t.minutes,t.deadline,d.status FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=? AND d.status NOT IN ('cancelled','needs_review') ORDER BY CASE WHEN d.status='completed' THEN 1 ELSE 0 END,t.deadline,t.id LIMIT 6 OFFSET ?"
+TASK = "SELECT * FROM tasks WHERE id=? AND user_id=?"
+STATUS = "SELECT status FROM task_details WHERE task_id=? AND user_id=?"
+EVIDENCE = "SELECT e.quote,e.locator,e.corrected_fields,d.name FROM task_evidence e JOIN documents d ON d.id=e.document_id AND d.user_id=e.user_id WHERE e.task_id=? AND e.user_id=?"
+DOCUMENTS = "SELECT name,kind FROM documents WHERE user_id=? ORDER BY id LIMIT 5"
+DOCUMENT_COUNT = "SELECT count(*) AS n FROM documents WHERE user_id=?"
+GRANTS = "SELECT purpose,expires_at FROM cloud_grants WHERE user_id=? AND provider='groq' AND expires_at>?"
+PROFILE = "SELECT mode FROM runtime_preferences WHERE user_id=?"
+
+
+def statements(user, source, action, now):
+    queries = [(ACCESS, (source, user))]
+    if action.startswith(("tasks", "t:")) or action == "settings":
+        queries.append((ZONE, (user,)))
+    if action.startswith("tasks"):
+        page = int(action.partition(":")[2] or "0")
+        queries.append((TASKS, (user, page * 5)))
+    elif action.startswith("t:"):
+        ident = action[2:]
+        queries.extend((sql, (ident, user)) for sql in (TASK, STATUS, EVIDENCE))
+    elif action == "documents":
+        queries.extend((sql, (user,)) for sql in (DOCUMENTS, DOCUMENT_COUNT))
+    elif action == "settings":
+        queries.extend([(GRANTS, (user, now)), (PROFILE, (user,))])
+    return queries
+
+
+class Rows:
+    def __init__(self, rows):
+        self.rows = iter(rows)
+
+    def fetchone(self):
+        return next(self.rows, None)
+
+    def fetchall(self):
+        return list(self.rows)
+
+
+class ReadFrame:
+    """A renderer can only read the account-scoped results fetched for this click."""
+
+    def __init__(self, connection, user, source, action):
+        self.now, self.postgres = time.time(), connection.postgres
+        queries = statements(user, source, action, self.now)
+        pipeline = nullcontext()
+        if connection.postgres:
+            from psycopg import Pipeline
+
+            if Pipeline.is_supported():
+                pipeline = connection.raw.pipeline()
+        with pipeline:
+            cursors = [connection.execute(sql, args) for sql, args in queries]
+        # Fetch after pipeline synchronization, never between queued SELECTs.
+        self.results = {
+            (sql, args): [dict(row) for row in cursor.fetchall()]
+            for (sql, args), cursor in zip(queries, cursors, strict=True)
+        }
+
+    def execute(self, sql, args=()):
+        return Rows(self.results[(sql, tuple(args))])
