@@ -36,7 +36,7 @@ Telegram: [настройка учебных окон, пояса и пресе�
 | Файлы | PDF/DOCX/PPTX/XLSX/TXT/PNG/JPEG, локальный Tesseract OCR, очищенный subprocess env, bounds, optional bwrap | Без malware scanner; OCR требует системных tools/language packs, до 30 страниц; POSIX limits не работают в native Windows |
 | Превью | JSON + автономный HTML viewer со fullscreen, оригинал, DOCX/PPTX exports | Основной UI отдельно; viewer семантический, точная Office-вёрстка/картинки/анимация требуют конвертера |
 | RAG | Частные chunks, lexical, локальные embeddings/cosine, Gemini/pgvector; document AI permission/source gate | Без ANN-индекса до фиксации модели/размерности; citations UI и оценка качества retrieval ещё нужны |
-| Study Station | Summary, slides, drills, скрытый answer key, server-side grading, attempts | Нет полноценного mastery/FSRS, mindmap, video search и версии наборов |
+| Study Station | Summary, slides, drills, скрытый answer key, server-side grading, attempts; Telegram: генерация с отдельным разрешением, страницы материалов, вопросы и объяснения; проверки источников при чтении/экспорте/доставке | Нет полноценного mastery/FSRS, mindmap, video search и управления версиями наборов; legacy без сохранённого происхождения закрыт для чтения |
 | Subjects | Subject name/weight на задаче и шаге | Иерархия предмет→тема, mastery и отдельный CRUD пока не реализованы |
 | Voice teacher | Локальные whisper.cpp STT и eSpeak NG TTS adapters | Нужны бинарники/модели; реальные STT/TTS ещё не проверены, realtime/WebSocket не реализованы |
 | Новости | Архитектура определена в плане | Crawler, лицензии источников, персонализация и feed endpoint не реализованы |

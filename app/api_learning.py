@@ -1,11 +1,11 @@
+import asyncio
 import json
-from datetime import datetime, timezone
 from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
-from pydantic import Field
+from pydantic import Field, StrictInt
 
 from app.db import changed, db, revision
 from app.documents import (
@@ -18,7 +18,7 @@ from app.documents import (
     store_original,
 )
 from app.knowledge import embedding_configured
-from app.models import Model, Provider, StudyPack
+from app.models import Model, Provider
 from app.security import owner, scrub
 from app.service import (
     enqueue,
@@ -252,98 +252,93 @@ class Generate(Model):
 
 @router.post("/api/study-station/{task_id}/generate", status_code=202)
 async def generate(task_id: str, body: Generate, user=Depends(owner)):
-    with db(write=True) as c:
-        owned_task(c, user, task_id)
-        ident = enqueue(
-            c,
-            user,
-            "study",
-            {"task_id": task_id, "provider": body.provider},
-            "study:" + task_id + ":" + str(revision(c, user)),
-        )
-    return {"job_id": ident}
+    def queue():
+        with db(write=True) as c:
+            owned_task(c, user, task_id)
+            ident = enqueue(
+                c,
+                user,
+                "study",
+                {"task_id": task_id, "provider": body.provider},
+                "study:" + task_id + ":" + str(revision(c, user)),
+            )
+        return {"job_id": ident}
+
+    return await asyncio.to_thread(queue)
 
 
 @router.get("/api/study-station/{task_id}")
 async def station(task_id: str, user=Depends(owner)):
+    from app.study_station import load
     from app.tasks import view
 
-    with db() as c:
-        task = view(c, user, task_id)
-        row = c.execute(
-            "SELECT id,content FROM resources WHERE task_id=? AND user_id=?", (task_id, user)
-        ).fetchone()
-    if not row:
-        return {"status": "pending"}
-    content = json.loads(row["content"])
-    for d in content["drills"]:
-        d.pop("answer_index", None)
-        d.pop("explanation", None)
-    return {
-        "status": "ready",
-        "resource_id": row["id"],
-        "content": content,
-        "stale": task["study_materials_may_be_outdated"],
-    }
+    def read():
+        with db(read_only=True) as c:
+            view(c, user, task_id)
+            if not c.execute(
+                "SELECT 1 FROM resources WHERE task_id=? AND user_id=?", (task_id, user)
+            ).fetchone():
+                return {"status": "pending"}
+            result = load(c, user, task_id)
+        content = result["pack"].model_dump(mode="json")
+        for question in content["drills"]:
+            question.pop("answer_index", None)
+            question.pop("explanation", None)
+        return {
+            "status": "ready",
+            "resource_id": result["resource_id"],
+            "content": content,
+            "stale": result["stale"],
+        }
+
+    return await asyncio.to_thread(read)
 
 
 class DrillAnswer(Model):
     question_id: str
-    answer_index: int = Field(ge=0)
+    answer_index: StrictInt = Field(ge=0)
     request_id: str = Field(min_length=1, max_length=200)
+    expected_resource: str | None = None
 
 
 @router.post("/api/study-station/{task_id}/submit-drill")
 async def answer(task_id: str, body: DrillAnswer, user=Depends(owner)):
-    with db(write=True) as c:
-        row = c.execute(
-            "SELECT id,content FROM resources WHERE user_id=? AND task_id=?", (user, task_id)
-        ).fetchone()
-        if not row:
-            raise HTTPException(404, "Resource not found")
-        questions = json.loads(row["content"])["drills"]
-        question = next((q for q in questions if q["id"] == body.question_id), None)
-        if not question or body.answer_index >= len(question["options"]):
-            raise HTTPException(422, "Invalid question or answer")
-        old = c.execute(
-            "SELECT * FROM attempts WHERE user_id=? AND request_id=?", (user, body.request_id)
-        ).fetchone()
-        if old and (old["resource_id"] != row["id"] or old["question_id"] != body.question_id):
-            raise HTTPException(409, "Request id already used")
-        correct = bool(old["correct"]) if old else body.answer_index == question["answer_index"]
-        if not old:
-            c.execute(
-                "INSERT INTO attempts VALUES(?,?,?,?,?,?,?)",
-                (
-                    str(uuid4()),
-                    user,
-                    row["id"],
-                    body.question_id,
-                    body.request_id,
-                    int(correct),
-                    datetime.now(timezone.utc).isoformat(),
-                ),
+    from app.study_station import submit
+
+    def write():
+        with db(write=True) as c:
+            return submit(
+                c,
+                user,
+                task_id,
+                body.question_id,
+                body.answer_index,
+                body.request_id,
+                body.expected_resource,
             )
-            changed(c, user, "drill.answered", task_id)
-    return {
-        "correct": correct,
-        "explanation": question["explanation"],
-        "review_recommended": not correct,
-    }
+
+    return await asyncio.to_thread(write)
 
 
 @router.get("/api/study-station/{task_id}/export/{format}")
 async def export(task_id: str, format: Literal["docx", "pptx"], user=Depends(owner)):
-    with db() as c:
-        row = c.execute(
-            "SELECT content FROM resources WHERE task_id=? AND user_id=?", (task_id, user)
-        ).fetchone()
-    if not row:
-        raise HTTPException(404, "Resource not found")
-    pack = StudyPack.model_validate_json(row["content"])
-    data = export_pack(pack, format)
+    from app.study_station import load
+
+    def read_and_export():
+        with db(read_only=True) as c:
+            result = load(c, user, task_id)
+        data = export_pack(result["pack"], format)
+        # Exporting an Office file can take time; policy may change meanwhile.
+        with db(read_only=True) as c:
+            load(c, user, task_id, result["resource_id"])
+        return data
+
+    data = await asyncio.to_thread(read_and_export)
     return Response(
         data,
         media_type=MIMES[format],
-        headers={"Content-Disposition": f'attachment; filename="knowly-study.{format}"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="knowly-study.{format}"',
+            "Cache-Control": "private, no-store",
+        },
     )

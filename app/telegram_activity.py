@@ -71,7 +71,7 @@ def active_chats():
             if c.postgres
             else "json_extract(j.payload,'$.message_id')"
         )
-        return [
+        chats = [
             dict(row)
             for row in c.execute(
                 "SELECT DISTINCT j.user_id,m.source_id,d.channel_id FROM jobs j JOIN messages m ON m.id="
@@ -80,6 +80,34 @@ def active_chats():
                 (time.time(), time.time()),
             ).fetchall()
         ]
+        source_id = (
+            "j.payload::jsonb->>'source_id'"
+            if c.postgres
+            else "json_extract(j.payload,'$.source_id')"
+        )
+        channel_id = (
+            "j.payload::jsonb->>'channel_id'"
+            if c.postgres
+            else "json_extract(j.payload,'$.channel_id')"
+        )
+        chats.extend(
+            dict(row)
+            for row in c.execute(
+                "SELECT DISTINCT j.user_id,"
+                + source_id
+                + " AS source_id,"
+                + channel_id
+                + " AS channel_id FROM jobs j JOIN sources s ON s.id="
+                + source_id
+                + " AND s.user_id=j.user_id WHERE s.platform='telegram' AND j.kind='study' AND ((j.status='running' AND j.lease_until>?) OR (j.status='pending' AND j.available_at<=?)) LIMIT 20",
+                (time.time(), time.time()),
+            ).fetchall()
+        )
+        return list(
+            {
+                (chat["user_id"], chat["source_id"], chat["channel_id"]): chat for chat in chats
+            }.values()
+        )[:20]
 
 
 async def refresh_typing():

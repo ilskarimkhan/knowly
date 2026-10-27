@@ -44,6 +44,11 @@ def screen(user, source, channel, action):
     from app.telegram_ui import button, draft_card, inline, render
 
     try:
+        from app.telegram_study import handle as study_handle
+        from app.telegram_study import recognizes as study_action
+
+        if study_action(action):
+            return study_handle(user, action, (source, channel))
         if action.startswith("p:"):
             from app.telegram_proposals import handle
 
@@ -74,10 +79,12 @@ def screen(user, source, channel, action):
                 return draft_card(user, ident, int(index), connection=c)
             return render(user, action, connection=c)
     except HTTPException as error:
-        if error.status_code not in (404, 409, 422):
+        if error.status_code not in (404, 409, 422) and not (
+            error.status_code == 403 and action.startswith(("st:", "sr:", "sj:", "s:"))
+        ):
             raise
         return (
-            "Запись недоступна или предложение изменилось. Откройте актуальный список.",
+            "Запись недоступна или данные изменились. Проверьте доступ к источникам и откройте актуальный список.",
             inline([button("📋 Задачи", "tasks"), button("🏠 Меню", "menu")]),
         )
 

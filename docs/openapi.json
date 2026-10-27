@@ -4053,6 +4053,17 @@
             "maxLength": 200,
             "minLength": 1,
             "title": "Request Id"
+          },
+          "expected_resource": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Resource"
           }
         },
         "additionalProperties": false,

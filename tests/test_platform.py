@@ -304,8 +304,11 @@ class Platform(unittest.IsolatedAsyncioTestCase):
         with db() as c:
             c.execute(
                 "INSERT INTO resources VALUES(?,?,?,?)",
-                (str(uuid4()), self.user, task, pack.model_dump_json()),
+                (resource := str(uuid4()), self.user, task, pack.model_dump_json()),
             )
+            from app.provenance import add_origins, origins_for
+
+            add_origins(c, self.user, "resource", resource, origins_for(c, self.user, "task", task))
         r = (await self.client.get("/api/study-station/" + task)).json()
         self.assertNotIn("answer_index", r["content"]["drills"][0])
         r = await self.client.post(

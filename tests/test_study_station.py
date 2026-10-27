@@ -1,0 +1,349 @@
+"""Saved study content remains gated by every recorded generation origin."""
+
+import os
+import unittest
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+from fastapi import HTTPException
+
+from app.db import db, revision
+from app.models import StudyPack, Task
+from app.provenance import add_origins, document_origin, origins_for
+from app.service import add_task, study_pack
+from app.study_station import load, submit
+from tests import test_stage1_privacy as fixture
+
+
+class StudyStation(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        await fixture.Stage1Privacy.asyncSetUp(self)
+        self.resource = str(uuid4())
+        self.pack = StudyPack(
+            title="Algebra",
+            summary="Summary",
+            slides=[{"title": "Practice", "bullets": ["2+2=4"]}],
+            drills=[
+                {
+                    "id": "q",
+                    "question": "2+2?",
+                    "options": ["3", "4"],
+                    "answer_index": 1,
+                    "explanation": "Four",
+                }
+            ],
+        )
+        with db(write=True) as c:
+            self.task = add_task(
+                c,
+                self.user,
+                Task(title="Algebra", duration_minutes=30, deadline="2030-01-10T18:00:00Z"),
+            )
+            c.execute(
+                "INSERT INTO resources VALUES(?,?,?,?)",
+                (self.resource, self.user, self.task, self.pack.model_dump_json()),
+            )
+            add_origins(
+                c,
+                self.user,
+                "resource",
+                self.resource,
+                origins_for(c, self.user, "task", self.task) + [document_origin(self.document)],
+            )
+
+    asyncTearDown = fixture.Stage1Privacy.asyncTearDown
+    make_document = fixture.Stage1Privacy.make_document
+
+    def answer(self, index=1, request="answer", resource=None, user=None):
+        with db(write=True) as c:
+            return submit(
+                c,
+                user or self.user,
+                self.task,
+                "q",
+                index,
+                request,
+                self.resource if resource is None else resource,
+            )
+
+    async def test_read_and_submit_require_all_recorded_origins(self):
+        with db() as c:
+            station = load(c, self.user, self.task, self.resource)
+        self.assertEqual(station["pack"], self.pack)
+        fixture.Stage1Privacy.revoke(self)
+        for operation in (lambda: load_in_db(self.user, self.task), self.answer):
+            with self.assertRaises(HTTPException) as caught:
+                operation()
+            self.assertEqual(caught.exception.status_code, 403)
+
+    async def test_legacy_resource_is_not_treated_as_manual_task_only(self):
+        with db(write=True) as c:
+            c.execute(
+                "DELETE FROM artifact_origins WHERE user_id=? AND artifact_kind='resource'",
+                (self.user,),
+            )
+        with self.assertRaises(HTTPException) as caught:
+            load_in_db(self.user, self.task)
+        self.assertEqual(caught.exception.detail["code"], "STUDY_PROVENANCE_REQUIRED")
+
+    async def test_resource_version_and_owner_are_checked(self):
+        for arguments, status in (({"resource": str(uuid4())}, 409), ({"user": self.other}, 404)):
+            with self.assertRaises(HTTPException) as caught:
+                self.answer(**arguments)
+            self.assertEqual(caught.exception.status_code, status)
+
+    async def test_answer_repeat_is_exact_and_changes_only_once(self):
+        first = self.answer()
+        with db() as c:
+            after = revision(c, self.user)
+        self.assertEqual(self.answer(), first)
+        with db() as c:
+            self.assertEqual(revision(c, self.user), after)
+            self.assertEqual(
+                c.execute(
+                    "SELECT count(*) AS n FROM attempts WHERE user_id=?", (self.user,)
+                ).fetchone()["n"],
+                1,
+            )
+        with self.assertRaises(HTTPException) as caught:
+            self.answer(index=0)
+        self.assertEqual(caught.exception.status_code, 409)
+
+    async def test_invalid_answer_types_do_not_create_attempts(self):
+        for value in (-1, 2, True, "1", 1.0):
+            with self.assertRaises(HTTPException) as caught:
+                self.answer(index=value)
+            self.assertEqual(caught.exception.status_code, 422)
+        with db() as c:
+            self.assertIsNone(
+                c.execute("SELECT 1 FROM attempts WHERE user_id=?", (self.user,)).fetchone()
+            )
+
+    async def test_revoke_after_answer_blocks_retry_explanation(self):
+        self.answer()
+        fixture.Stage1Privacy.revoke(self)
+        with self.assertRaises(HTTPException) as caught:
+            self.answer()
+        self.assertEqual(caught.exception.status_code, 403)
+
+    async def test_resource_snapshot_carries_origins_and_legacy_overwrite_is_denied(self):
+        from app.sync import apply_data, snapshot
+
+        with db(write=True) as c:
+            payload = snapshot(c, self.user, "resource", self.task)
+            self.assertEqual(payload["id"], self.resource)
+            self.assertIn(
+                {**document_origin(self.document), "allowed": True},
+                payload["provenance"]["origins"],
+            )
+            payload.pop("provenance")
+            apply_data(c, self.user, "resource", self.task, payload, False)
+        with self.assertRaises(HTTPException) as caught:
+            load_in_db(self.user, self.task)
+        self.assertEqual(caught.exception.status_code, 403)
+
+    async def test_synced_content_change_requires_new_resource_version(self):
+        from app.sync import apply_data, snapshot
+
+        with db(write=True) as c:
+            payload = snapshot(c, self.user, "resource", self.task)
+            payload["content"]["drills"][0]["options"] = ["4", "3"]
+            with self.assertRaises(HTTPException) as caught:
+                apply_data(c, self.user, "resource", self.task, payload, False)
+            self.assertEqual(caught.exception.status_code, 409)
+        self.assertEqual(load_in_db(self.user, self.task)["pack"], self.pack)
+
+    async def test_deleted_resource_uuid_cannot_be_imported_again(self):
+        from app.sync import apply_data, snapshot
+
+        with db(write=True) as c:
+            payload = snapshot(c, self.user, "resource", self.task)
+            apply_data(c, self.user, "resource", self.task, {}, True)
+            for changed_content in (False, True):
+                if changed_content:
+                    payload["content"]["summary"] = "A different summary"
+                with self.assertRaises(HTTPException) as caught:
+                    apply_data(c, self.user, "resource", self.task, payload, False)
+                self.assertEqual(caught.exception.status_code, 409)
+
+    async def test_replacing_resource_retires_uuid_even_if_old_content_is_imported(self):
+        from copy import deepcopy
+
+        from app.sync import apply_data, snapshot
+
+        with db(write=True) as c:
+            old = snapshot(c, self.user, "resource", self.task)
+            replacement = deepcopy(old)
+            replacement["id"] = str(uuid4())
+            replacement["content"]["summary"] = "New materials"
+            apply_data(c, self.user, "resource", self.task, replacement, False)
+            for changed_content in (False, True):
+                if changed_content:
+                    old["content"]["summary"] = "Altered old materials"
+                with self.assertRaises(HTTPException) as caught:
+                    apply_data(c, self.user, "resource", self.task, old, False)
+                self.assertEqual(caught.exception.status_code, 409)
+            self.assertEqual(load(c, self.user, self.task)["resource_id"], replacement["id"])
+
+    async def test_task_delete_retires_resource_uuid_before_parent_recreation(self):
+        from app.sync import apply_data, snapshot
+
+        with db(write=True) as c:
+            task = snapshot(c, self.user, "task", self.task)
+            resource = snapshot(c, self.user, "resource", self.task)
+            apply_data(c, self.user, "task", self.task, {}, True)
+            apply_data(c, self.user, "task", self.task, task, False)
+            with self.assertRaises(HTTPException) as caught:
+                apply_data(c, self.user, "resource", self.task, resource, False)
+            self.assertEqual(caught.exception.status_code, 409)
+
+    async def test_retired_current_resource_never_returns_content(self):
+        from app.provenance import retire_origin
+
+        with db(write=True) as c:
+            retire_origin(c, self.user, "resource", self.resource)
+        with self.assertRaises(HTTPException) as caught:
+            load_in_db(self.user, self.task)
+        self.assertEqual(caught.exception.status_code, 409)
+
+    async def test_hosted_resource_sync_cannot_turn_asserted_permission_into_grant(self):
+        from app.sync import apply_data, snapshot
+
+        with db() as c:
+            payload = snapshot(c, self.user, "resource", self.task)
+        fixture.Stage1Privacy.revoke(self)
+        with patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}):
+            with db(write=True) as c:
+                apply_data(c, self.user, "resource", self.task, payload, False)
+            with self.assertRaises(HTTPException) as caught:
+                load_in_db(self.user, self.task)
+        self.assertEqual(caught.exception.status_code, 403)
+
+    async def test_device_resource_policy_deny_wins_over_older_allow(self):
+        from app.sync import apply_remote_policy, snapshot
+
+        # Open the selected test engine before emulating a device's policy
+        # semantics: node_role=device normally selects its separate SQLite DB.
+        with db(write=True) as c:
+            payload = snapshot(c, self.user, "resource", self.task)
+            with patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "device"}):
+                remote = {
+                    "entity_type": "resource",
+                    "entity_id": self.task,
+                    "deleted": False,
+                    "seq": 20,
+                    "payload": payload,
+                }
+                payload["provenance"]["policy_revision"] = 20
+                for origin in payload["provenance"]["origins"]:
+                    if origin["kind"] == "document":
+                        origin["allowed"] = False
+                apply_remote_policy(c, self.user, remote)
+                payload["provenance"]["policy_revision"] = 19
+                for origin in payload["provenance"]["origins"]:
+                    origin["allowed"] = True
+                apply_remote_policy(c, self.user, remote)
+                with self.assertRaises(HTTPException) as caught:
+                    load(c, self.user, self.task)
+                self.assertEqual(caught.exception.status_code, 403)
+
+    async def test_generation_records_task_and_independent_retrieved_document_origins(self):
+        with db(write=True) as c:
+            c.execute("DELETE FROM resources WHERE id=? AND user_id=?", (self.resource, self.user))
+            c.execute(
+                "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                (self.user, "cloud", "adult", "KZ"),
+            )
+            c.execute(
+                "INSERT INTO cloud_grants VALUES(?,?,?,?)", (self.user, "groq", "study", 9999999999)
+            )
+            chunk = {
+                "id": str(uuid4()),
+                "document_id": self.document,
+                "ordinal": 0,
+                "text": self.quote,
+            }
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                (chunk["id"], self.user, self.document, 0, self.quote),
+            )
+        with (
+            patch("app.knowledge.retrieve", AsyncMock(return_value={"items": [chunk]})),
+            patch("app.service.ai.generate", AsyncMock(return_value=self.pack)),
+        ):
+            await study_pack(self.user, self.task, "groq")
+        station = load_in_db(self.user, self.task)
+        self.assertIn(document_origin(self.document), station["origins"])
+        fixture.Stage1Privacy.revoke(self)
+        with self.assertRaises(HTTPException):
+            load_in_db(self.user, self.task)
+
+    async def test_manual_task_cannot_generate_after_chat_binding_is_revoked(self):
+        with db(write=True) as c:
+            c.execute("DELETE FROM resources WHERE id=? AND user_id=?", (self.resource, self.user))
+            c.execute(
+                "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                (self.user, "cloud", "adult", "KZ"),
+            )
+            c.execute(
+                "INSERT INTO cloud_grants VALUES(?,?,?,?)",
+                (self.user, "groq", "study", 9999999999),
+            )
+            source = c.execute(
+                "SELECT source_id FROM document_policy WHERE document_id=? AND user_id=?",
+                (self.document, self.user),
+            ).fetchone()["source_id"]
+
+        def revoke():
+            with db(write=True) as c:
+                c.execute("UPDATE source_options SET enabled=0 WHERE source_id=?", (source,))
+
+        for phase in ("retrieval", "inference"):
+            with db(write=True) as c:
+                c.execute("UPDATE source_options SET enabled=1 WHERE source_id=?", (source,))
+
+            async def retrieve(*args, phase=phase):
+                if phase == "retrieval":
+                    revoke()
+                return {"items": []}
+
+            async def generate(*args, **kwargs):
+                revoke()
+                return self.pack
+
+            with (
+                patch("app.knowledge.retrieve", side_effect=retrieve),
+                patch("app.service.ai.generate", side_effect=generate) as model,
+                self.assertRaises(HTTPException) as caught,
+            ):
+                await study_pack(self.user, self.task, "groq", binding=(source, "77"))
+            self.assertEqual(caught.exception.status_code, 403)
+            self.assertEqual(model.await_count, 0 if phase == "retrieval" else 1)
+            with db() as c:
+                self.assertIsNone(
+                    c.execute("SELECT 1 FROM resources WHERE user_id=?", (self.user,)).fetchone()
+                )
+
+
+def load_in_db(user, task):
+    with db() as c:
+        return load(c, user, task)
+
+
+@unittest.skipUnless(
+    os.getenv("KNOWLY_TEST_POSTGRES") and os.getenv("KNOWLY_TEST_DISPOSABLE") == "1",
+    "Disposable PostgreSQL not configured",
+)
+class StudyStationPostgreSQL(StudyStation):
+    @classmethod
+    def setUpClass(cls):
+        from tests import test_postgres
+
+        cls.postgres_url = os.environ["KNOWLY_TEST_POSTGRES"]
+        test_postgres.PostgreSQL.setUpClass()
+
+    @classmethod
+    def tearDownClass(cls):
+        from tests import test_postgres
+
+        test_postgres.PostgreSQL.tearDownClass()

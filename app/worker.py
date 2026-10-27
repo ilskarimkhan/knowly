@@ -31,13 +31,17 @@ def reply_context(user, payload):
         raise
     with db(read_only=True) as c:
         from app.provenance import allowed
-        from app.telegram_ui import legacy_draft_reply
+        from app.telegram_ui import legacy_draft_reply, study_resource_current
 
         if legacy_draft_reply(payload):
             return None
         if payload.get("ai_response") and "context_origins" not in payload:
             return None
         if not allowed(c, user, payload.get("context_origins", [])):
+            return None
+        if "study_resource" in payload and not study_resource_current(
+            c, user, payload["study_resource"]
+        ):
             return None
         row = c.execute(
             "SELECT s.*,o.enabled,o.agent_channels,k.ciphertext,r.mode AS user_mode,e.user_id AS erasing FROM sources s JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id LEFT JOIN source_secrets k ON k.source_id=s.id AND k.user_id=s.user_id LEFT JOIN runtime_preferences r ON r.user_id=s.user_id LEFT JOIN account_erasure e ON e.user_id=s.user_id WHERE s.id=? AND s.user_id=?",
@@ -342,6 +346,10 @@ async def dispatch(job):
     if job["kind"] == "extract":
         return await extract_message(user, payload["message_id"])
     if job["kind"] == "study":
+        if payload.get("source_id"):
+            from app.telegram_study import run
+
+            return await run(user, payload, job["id"])
         return await study_pack(user, payload["task_id"], payload["provider"])
     if job["kind"] == "teams_fetch":
         return await fetch_teams_message(user, payload)
@@ -482,7 +490,7 @@ async def dispatch(job):
 
 def notify_failure(c, job, error, terminal):
     """Queue safe diagnostics only for a still-bound private chat; no raw exception text."""
-    if job["kind"] not in ("attachment", "chat", "document_next") or (
+    if job["kind"] not in ("attachment", "chat", "document_next", "study") or (
         not terminal and job["attempts"] != 1
     ):
         return
@@ -493,7 +501,7 @@ def notify_failure(c, job, error, terminal):
         "SELECT m.source_id,d.channel_id FROM messages m JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id JOIN sources s ON s.id=m.source_id AND s.user_id=m.user_id JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id WHERE m.id=? AND m.user_id=? AND d.mode='agent' AND o.enabled=1",
         (payload.get("message_id"), job["user_id"]),
     ).fetchone()
-    if job["kind"] == "document_next":
+    if job["kind"] in ("document_next", "study") and payload.get("source_id"):
         from app.telegram_ui import bound
 
         message = (
@@ -528,6 +536,17 @@ def notify_failure(c, job, error, terminal):
     else:
         text = "Обработку завершить не удалось. Проверьте подключение сервисов и повторите запрос. Задачи автоматически не добавлены."
     retry_markup = {}
+    if job["kind"] == "study":
+        from app.telegram_ui import button, inline
+
+        text = (
+            "Генерация учебных материалов не завершена. Проверьте разрешение на учебные материалы и доступ к источникам, затем повторите запрос с учебного экрана."
+            if terminal
+            else "Возникла временная ошибка генерации материалов. Попробую повторно; можно пользоваться другими разделами."
+        )
+        retry_markup = {
+            "reply_markup": inline([button("Учебный экран", "st:" + payload["task_id"])])
+        }
     if terminal and job["kind"] == "document_next":
         from app.telegram_documents import context, continuation_button
 

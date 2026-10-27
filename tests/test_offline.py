@@ -395,7 +395,17 @@ class Offline(unittest.IsolatedAsyncioTestCase):
                     "entity_id": task,
                     "version": 1,
                     "seq": 1,
-                    "payload": {"id": resource, "content": pack},
+                    "payload": {
+                        "id": resource,
+                        "content": pack,
+                        "provenance": {
+                            "version": 1,
+                            "policy_revision": 1,
+                            "origins": [
+                                {"kind": "user", "id": task, "scope": "source", "allowed": True}
+                            ],
+                        },
+                    },
                     "deleted": False,
                 }
             else:

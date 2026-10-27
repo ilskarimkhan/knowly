@@ -442,11 +442,11 @@ async def extract_message(user, message_id, provider=None):
     return {"task_id": ident, "status": "needs_review", "confidence": candidate.confidence}
 
 
-async def study_pack(user, task_id, provider):
+async def study_pack(user, task_id, provider, binding=None):
     from app.agent import document_context
     from app.knowledge import eligible_documents, retrieve
     from app.privacy import active
-    from app.provenance import origins_for
+    from app.provenance import add_origins, document_origin, normalize, origins_for
     from app.provenance import require as require_origins
     from app.runtime import CLOUD_PROVIDERS, choose_provider, preferences, require_cloud_grant
     from app.tasks import view
@@ -476,8 +476,16 @@ async def study_pack(user, task_id, provider):
             return None
         return {"id": row["document_id"], **document_context(c, user, row["document_id"])}
 
+    def validate_binding(c):
+        if binding is not None:
+            from app.telegram_navigation import access
+
+            if not access(c, user, *binding):
+                raise HTTPException(403, "Private chat no longer bound")
+
     with db() as c:
         active(c, user)
+        validate_binding(c)
         task = view(c, user, task_id)
         if c.execute(
             "SELECT 1 FROM resources WHERE user_id=? AND task_id=?", (user, task_id)
@@ -492,6 +500,8 @@ async def study_pack(user, task_id, provider):
     chunks = [dict(chunk) for chunk in context["items"]]
 
     def validate_inputs(c):
+        active(c, user)
+        validate_binding(c)
         require_origins(c, user, task_origins)
         if origins_for(c, user, "task", task_id) != task_origins:
             raise HTTPException(409, "Task source changed; request study materials again")
@@ -561,6 +571,15 @@ async def study_pack(user, task_id, provider):
             (ident, user, task_id, result.model_dump_json()),
         )
         if inserted.rowcount == 1:
+            add_origins(
+                c,
+                user,
+                "resource",
+                ident,
+                normalize(
+                    task_origins + [document_origin(chunk["document_id"]) for chunk in chunks]
+                ),
+            )
             changed(c, user, "resources.ready", task_id)
         else:
             return ready(view(c, user, task_id))

@@ -36,11 +36,12 @@ MENU = inline(
 class DraftScreen(tuple):
     """Keep draft provenance with its rendered text through queue/await boundaries."""
 
-    def __new__(cls, text, markup, origins):
+    def __new__(cls, text, markup, origins, study_resource=None):
         from app.provenance import normalize
 
         screen = super().__new__(cls, (text, markup))
         screen.context_origins = normalize(origins)
+        screen.study_resource = study_resource
         return screen
 
 
@@ -50,7 +51,30 @@ def delivery_allowed(user, screen, connection=None):
     from app.provenance import allowed
 
     with nullcontext(connection) if connection is not None else db(read_only=True) as c:
+        if screen.study_resource and not study_resource_current(c, user, screen.study_resource):
+            return False
         return allowed(c, user, screen.context_origins)
+
+
+def study_resource_current(c, user, reference):
+    from app.provenance import allowed, normalize, origins_for
+
+    exists = bool(
+        isinstance(reference, dict)
+        and set(reference) == {"task_id", "resource_id"}
+        and isinstance(reference["task_id"], str)
+        and isinstance(reference["resource_id"], str)
+        and c.execute(
+            "SELECT 1 FROM resources WHERE user_id=? AND task_id=? AND id=? AND NOT EXISTS(SELECT 1 FROM origin_tombstones WHERE user_id=? AND origin_kind='resource' AND origin_id=?)",
+            (user, reference["task_id"], reference["resource_id"], user, reference["resource_id"]),
+        ).fetchone()
+    )
+    if not exists:
+        return False
+    current = origins_for(c, user, "resource", reference["resource_id"])
+    return bool(current) and allowed(
+        c, user, normalize(current + origins_for(c, user, "task", reference["task_id"]))
+    )
 
 
 def legacy_draft_reply(payload):
@@ -81,6 +105,10 @@ def proposal_origins(c, user, ident):
 
 
 def navigation_action(action):
+    from app.telegram_study import navigation
+
+    if navigation(action):
+        return True
     if action and action.startswith(("p:", "mv:")) or action == "last":
         return True
     if action == "schedule" or (
@@ -204,6 +232,10 @@ def parse_action(data):
     except UnicodeError:
         return None
     action = data[2:]
+    from app.telegram_study import recognizes as study_action
+
+    if study_action(action):
+        return action
     from app.telegram_task_actions import recognizes as task_action
 
     if task_action(action):
@@ -447,6 +479,7 @@ def render(user, action, connection=None):
                     )
                 ],
                 *([[button("Перенести занятие", "mv:" + ident)]] if not complete else []),
+                [button("📚 Учебные материалы", "st:" + ident)],
                 [button("📋 К списку", "tasks")],
             ),
         )
@@ -519,7 +552,11 @@ def render(user, action, connection=None):
             "Провайдер: Groq",
             "Часовой пояс: " + user_zone(user, connection).key,
         ]
-        for purpose, label in (("chat", "Чат"), ("extraction", "Извлечение задач из документов")):
+        for purpose, label in (
+            ("chat", "Чат"),
+            ("extraction", "Извлечение задач из документов"),
+            ("study", "Учебные материалы"),
+        ):
             remaining = max(0, int((expiry.get(purpose, 0) - time.time()) / 60))
             text.append(
                 label
@@ -607,6 +644,11 @@ def draft_card(user, ident, index, connection=None):
 
 
 def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
+    from app.telegram_study import handle as study_handle
+    from app.telegram_study import recognizes as study_action
+
+    if study_action(action):
+        return study_handle(user, action, binding, job_id, requested_at)
     from app.telegram_task_actions import handle as task_handle
     from app.telegram_task_actions import recognizes as task_action
 
@@ -796,6 +838,8 @@ def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
 
 
 def process(user, payload, key):
+    from app.telegram_study import recognizes as study_action
+
     channel, source = payload["channel_id"], payload["source_id"]
     action = parse_action("k:" + payload["action"])
     if payload["action"] == "edit_input":
@@ -851,6 +895,17 @@ def process(user, payload, key):
             ),
             inline([button("🏠 Меню", "menu")]),
         )
+        if study_action(action):
+            text = {
+                403: "Учебные материалы недоступны. Проверьте доступ к источникам и отдельное разрешение на генерацию.",
+                404: "Учебные материалы не найдены. Откройте актуальную карточку задачи.",
+                409: "Данные изменились или запрос устарел. Откройте учебный экран заново.",
+                422: "Вопрос или вариант ответа недоступен. Откройте учебный экран заново.",
+            }.get(
+                error.status_code,
+                "Не удалось выполнить учебное действие. Откройте карточку задачи и попробуйте снова.",
+            )
+            markup = inline([button("📋 Задачи", "tasks"), button("⚙️ Настройки", "settings")])
         screen = (text, markup)
         if error.status_code == 422 and action.startswith("a:"):
             # Keep correction controls when an incomplete proposal is confirmed.
@@ -876,6 +931,11 @@ def process(user, payload, key):
                 **(
                     {"ai_response": True, "context_origins": screen.context_origins}
                     if isinstance(screen, DraftScreen)
+                    else {}
+                ),
+                **(
+                    {"study_resource": screen.study_resource}
+                    if isinstance(screen, DraftScreen) and screen.study_resource
                     else {}
                 ),
                 **({"message_id": payload["message_id"]} if payload.get("message_id") else {}),

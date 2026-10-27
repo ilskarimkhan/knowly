@@ -69,6 +69,7 @@ class DocumentData(Model):
 class ResourceData(Model):
     id: UUID
     content: StudyPack
+    provenance: dict | None = None
 
 
 def dumps(value):
@@ -120,7 +121,11 @@ def snapshot(c, user, kind, ident):
             "SELECT * FROM resources WHERE user_id=? AND task_id=?", (user, ident)
         ).fetchone()
         if row:
-            return {"id": row["id"], "content": json.loads(row["content"])}
+            return {
+                "id": row["id"],
+                "content": json.loads(row["content"]),
+                "provenance": snapshot_origins(c, user, "resource", row["id"]),
+            }
     return None
 
 
@@ -258,7 +263,7 @@ def state(c, user, kind, ident):
 
 
 def apply_data(c, user, kind, ident, payload, deleted):
-    from app.provenance import apply_origins
+    from app.provenance import apply_origins, retire_origin
 
     """Only validated allowlisted domain data; no credentials, jobs or auth records."""
     if kind == "timetable":
@@ -301,6 +306,7 @@ def apply_data(c, user, kind, ident, payload, deleted):
                 "SELECT id FROM resources WHERE user_id=? AND task_id=?", (user, ident)
             ).fetchone()
             if resource:
+                retire_origin(c, user, "resource", resource["id"])
                 c.execute(
                     "DELETE FROM attempts WHERE user_id=? AND resource_id=?", (user, resource["id"])
                 )
@@ -308,8 +314,6 @@ def apply_data(c, user, kind, ident, payload, deleted):
         if kind == "task":
             c.execute("DELETE FROM task_details WHERE user_id=? AND task_id=?", (user, ident))
         if kind == "document":
-            from app.provenance import retire_origin
-
             retire_origin(c, user, "document", ident)
             c.execute(
                 "DELETE FROM document_policy WHERE user_id=? AND document_id=?", (user, ident)
@@ -391,19 +395,41 @@ def apply_data(c, user, kind, ident, payload, deleted):
         if not c.execute("SELECT 1 FROM tasks WHERE user_id=? AND id=?", (user, ident)).fetchone():
             raise HTTPException(409, "Sync the parent task first")
         rid = str(body.id)
-        other = c.execute("SELECT user_id,task_id FROM resources WHERE id=?", (rid,)).fetchone()
+        if c.execute(
+            "SELECT 1 FROM origin_tombstones WHERE user_id=? AND origin_kind='resource' AND origin_id=?",
+            (user, rid),
+        ).fetchone():
+            raise HTTPException(409, "Retired study materials require a new resource identifier")
+        other = c.execute(
+            "SELECT user_id,task_id,content FROM resources WHERE id=?", (rid,)
+        ).fetchone()
         if other and (other["user_id"] != user or other["task_id"] != ident):
             raise HTTPException(409, "Resource identifier unavailable")
+        if other and StudyPack.model_validate_json(other["content"]) != body.content:
+            raise HTTPException(409, "Changed study materials require a new resource identifier")
         old = c.execute(
             "SELECT id FROM resources WHERE user_id=? AND task_id=?", (user, ident)
         ).fetchone()
         if old and old["id"] != rid:
+            retire_origin(c, user, "resource", old["id"])
             c.execute("DELETE FROM attempts WHERE user_id=? AND resource_id=?", (user, old["id"]))
             c.execute("DELETE FROM resources WHERE user_id=? AND task_id=?", (user, ident))
         c.execute(
             "INSERT INTO resources VALUES(?,?,?,?) ON CONFLICT(user_id,task_id) DO UPDATE SET content=excluded.content",
             (rid, user, ident, body.content.model_dump_json()),
         )
+        if body.provenance is not None:
+            apply_origins(
+                c, user, "resource", rid, body.provenance, authoritative=node_role() == "device"
+            )
+        else:
+            # An old client can import content, but cannot establish its inputs.
+            # Do not accidentally reuse trusted origins from older same-ID text.
+            from app.provenance import add_origins
+
+            add_origins(
+                c, user, "resource", rid, [{"kind": "unverified", "id": rid, "scope": "source"}]
+            )
 
 
 async def receive(user, op):
@@ -508,8 +534,14 @@ def apply_remote_policy(c, user, remote):
     from app.provenance import apply_origins, retire_origin
 
     kind, ident = remote["entity_type"], remote["entity_id"]
-    if kind not in ("task", "document"):
+    if kind not in ("task", "document", "resource"):
         return
+    if kind == "resource":
+        if remote["deleted"] or remote["payload"].get("provenance") is None:
+            return
+        # Resource synchronization uses its task as the entity key, while
+        # generation provenance belongs to the immutable resource UUID.
+        ident = str(UUID(remote["payload"]["id"]))
     if remote["deleted"]:
         if kind != "document":
             return
