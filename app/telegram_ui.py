@@ -31,6 +31,53 @@ MENU = inline(
 )
 
 
+class DraftScreen(tuple):
+    """Keep draft provenance with its rendered text through queue/await boundaries."""
+
+    def __new__(cls, text, markup, origins):
+        from app.provenance import normalize
+
+        screen = super().__new__(cls, (text, markup))
+        screen.context_origins = normalize(origins)
+        return screen
+
+
+def delivery_allowed(user, screen, connection=None):
+    if not isinstance(screen, DraftScreen):
+        return True
+    from app.provenance import allowed
+
+    with nullcontext(connection) if connection is not None else db(read_only=True) as c:
+        return allowed(c, user, screen.context_origins)
+
+
+def legacy_draft_reply(payload):
+    """Old draft screens are recognizable by their proposal/edit controls."""
+    if "context_origins" in payload:
+        return False
+    markup = payload.get("reply_markup")
+    rows = markup.get("inline_keyboard", []) if isinstance(markup, dict) else []
+    for row in rows:
+        if not isinstance(row, list):
+            continue
+        for item in row:
+            action = parse_action(item.get("callback_data")) if isinstance(item, dict) else None
+            if action and action.startswith(("a:", "c:", "e:", "d:", "m:")):
+                return True
+    return False
+
+
+def proposal_origins(c, user, ident):
+    from app.agent import check_proposal_context, proposal_envelope
+
+    row = c.execute(
+        "SELECT actions FROM proposals WHERE id=? AND user_id=?", (ident, user)
+    ).fetchone()
+    if not row:
+        raise HTTPException(404, "Proposal not found")
+    return check_proposal_context(c, user, ident, proposal_envelope(row["actions"]))
+
+
 def navigation_action(action):
     return action in ("menu", "today", "week", "settings", "help", "documents", "consent") or (
         action is not None and action.startswith(("tasks", "t:", "e:"))
@@ -421,6 +468,7 @@ def draft_card(user, ident, index, connection=None):
 
     with nullcontext(connection) if connection is not None else db() as c:
         view = proposal_view(c, user, ident)
+        origins = proposal_origins(c, user, ident)
     if view["status"] != "pending" or not 0 <= index < len(view["actions"]):
         raise HTTPException(409, "Proposal no longer pending")
     raw = view["actions"][index]
@@ -437,12 +485,16 @@ def draft_card(user, ident, index, connection=None):
         text += "\n\nИсточник: «" + raw["evidence"][:700] + "»"
     if view["issues"][index]:
         text += "\n\nПеред подтверждением уточните срок или длительность отмеченных заданий."
-    return text, inline(
-        [
-            button("📅 Исправить срок", f"d:{index}:{ident}"),
-            button("⏱ Минуты", f"m:{index}:{ident}"),
-        ],
-        *proposal_buttons(ident, view["actions"])["inline_keyboard"],
+    return DraftScreen(
+        text,
+        inline(
+            [
+                button("📅 Исправить срок", f"d:{index}:{ident}"),
+                button("⏱ Минуты", f"m:{index}:{ident}"),
+            ],
+            *proposal_buttons(ident, view["actions"])["inline_keyboard"],
+        ),
+        origins,
     )
 
 
@@ -641,9 +693,9 @@ def process(user, payload, key):
                 if action.startswith(("done:", "restore:"))
                 else "menu"
             )
-            text, markup = render(user, view)
+            screen = render(user, view)
         else:
-            text, markup = act(
+            screen = act(
                 user,
                 action,
                 binding=(source, channel),
@@ -651,6 +703,7 @@ def process(user, payload, key):
                 requested_at=payload.get("requested_at"),
                 text=payload.get("text"),
             )
+        text, markup = screen
     except HTTPException as error:
         messages = {
             403: "Действие недоступно. Проверьте разрешения и настройки аккаунта.",
@@ -665,15 +718,18 @@ def process(user, payload, key):
             ),
             inline([button("🏠 Меню", "menu")]),
         )
+        screen = (text, markup)
         if error.status_code == 422 and action.startswith("a:"):
             # Keep correction controls when an incomplete proposal is confirmed.
             from app.agent import proposal_view
 
             with db() as c:
                 view = proposal_view(c, user, action[2:])
+                origins = proposal_origins(c, user, action[2:])
             markup = proposal_buttons(action[2:], view["actions"])
+            screen = DraftScreen(text, markup, origins)
     with db(write=True) as c:
-        if not bound(c, user, source, channel):
+        if not bound(c, user, source, channel) or not delivery_allowed(user, screen, c):
             return {"status": "discarded"}
         enqueue(
             c,
@@ -684,6 +740,11 @@ def process(user, payload, key):
                 "channel_id": channel,
                 "text": text[:3900],
                 "reply_markup": markup,
+                **(
+                    {"ai_response": True, "context_origins": screen.context_origins}
+                    if isinstance(screen, DraftScreen)
+                    else {}
+                ),
                 **({"message_id": payload["message_id"]} if payload.get("message_id") else {}),
                 **(
                     {"reset_keyboard": True}

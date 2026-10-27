@@ -10,24 +10,30 @@ from app.ai import UNTRUSTED, ai
 from app.db import changed, db, revision
 from app.models import Action, AgentReply, Task, TaskDraft
 from app.planner import load_schedule, tasks_for
+from app.provenance import (
+    Reader,
+    add_origins,
+    document_origin,
+    normalize,
+    origins_for,
+    response_origins,
+)
+from app.provenance import (
+    allowed as origins_allowed,
+)
+from app.provenance import (
+    require as require_origins,
+)
 from app.security import scrub
 from app.service import add_task, owned_task, preview, set_status
 
 
 def permitted_documents(c, user):
-    permitted = set()
-    for row in c.execute(
-        "SELECT d.id,p.ai_allowed,p.channel_id,s.channels,o.agent_channels,o.enabled FROM documents d JOIN document_policy p ON p.document_id=d.id AND p.user_id=d.user_id JOIN sources s ON s.id=p.source_id AND s.user_id=d.user_id JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id WHERE d.user_id=?",
-        (user,),
-    ).fetchall():
-        if (
-            row["ai_allowed"]
-            and row["enabled"]
-            and row["channel_id"] in json.loads(row["channels"])
-            and row["channel_id"] in json.loads(row["agent_channels"])
-        ):
-            permitted.add(row["id"])
-    return permitted
+    return {
+        row["id"]
+        for row in c.execute("SELECT id FROM documents WHERE user_id=?", (user,)).fetchall()
+        if origins_allowed(c, user, [document_origin(row["id"])])
+    }
 
 
 def request_fingerprint(body, document_id):
@@ -43,8 +49,7 @@ def request_fingerprint(body, document_id):
 def check_context_documents(c, user, related):
     if not isinstance(related, list) or not all(isinstance(i, str) for i in related):
         raise HTTPException(409, "Stored response provenance cannot be verified")
-    if related and set(related) - permitted_documents(c, user):
-        raise HTTPException(403, {"code": "DOCUMENT_PERMISSION_REQUIRED"})
+    require_origins(c, user, [document_origin(ident, "source") for ident in related])
 
 
 def cached_response(c, user, value, fingerprint):
@@ -54,6 +59,7 @@ def cached_response(c, user, value, fingerprint):
     related = result.get("context_documents")
     # Old responses without provenance cannot safely be replayed after revocation.
     check_context_documents(c, user, related)
+    require_origins(c, user, response_origins(result))
     return result
 
 
@@ -63,23 +69,18 @@ def valid_evidence(quote, text):
 
 def document_context(c, user, document_id):
     row = c.execute(
-        "SELECT d.name,d.text,p.ai_allowed,p.channel_id,s.channels,o.agent_channels,o.enabled FROM documents d JOIN document_policy p ON p.document_id=d.id AND p.user_id=d.user_id JOIN sources s ON s.id=p.source_id AND s.user_id=d.user_id JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id WHERE d.id=? AND d.user_id=?",
+        "SELECT name,text FROM documents WHERE id=? AND user_id=?",
         (document_id, user),
     ).fetchone()
-    if not row or not row["ai_allowed"]:
+    if not row:
         raise HTTPException(403, {"code": "DOCUMENT_PERMISSION_REQUIRED"})
-    if (
-        not row["enabled"]
-        or row["channel_id"] not in json.loads(row["channels"])
-        or row["channel_id"] not in json.loads(row["agent_channels"])
-    ):
-        raise HTTPException(403, {"code": "DOCUMENT_PERMISSION_REQUIRED"})
+    require_origins(c, user, [document_origin(document_id)])
     if len(row["text"]) > 20000:
         raise HTTPException(413, "Document too long for agent extraction")
     return {"name": row["name"], "text": row["text"]}
 
 
-async def chat(user, body, document_id=None):
+async def chat(user, body, document_id=None, message_id=None):
     document = None
     fingerprint = request_fingerprint(body, document_id)
     with db() as c:
@@ -92,23 +93,19 @@ async def chat(user, body, document_id=None):
         if existing:
             return cached_response(c, user, existing["response"], fingerprint)
         base = revision(c, user)
+        policies = Reader(c, user)
         tasks = tasks_for(c, user)
-        origins = {
-            r["task_id"]: r["document_id"]
-            for r in c.execute(
-                "SELECT task_id,document_id FROM task_lineage WHERE user_id=?", (user,)
-            ).fetchall()
-        }
-        permitted = permitted_documents(c, user)
-
-        def allowed(ident):
-            return ident in permitted
-
-        tasks = [t for t in tasks if t["id"] not in origins or allowed(origins[t["id"]])]
+        origins = {t["id"]: policies.for_task(t["id"]) for t in tasks}
+        tasks = [t for t in tasks if policies.allowed(origins[t["id"]])]
+        tasks_omitted = max(0, len(tasks) - 60)
+        tasks = sorted(tasks, key=lambda task: task["deadline"])[:60]
         visible = {t["id"] for t in tasks}
-        context_documents = {origins[t["id"]] for t in tasks if t["id"] in origins}
+        context_origins = [o for t in tasks for o in origins[t["id"]]]
         if document_id:
-            context_documents.add(document_id)
+            context_origins.append(document_origin(document_id))
+        if message_id:
+            context_origins.extend(origins_for(c, user, "message", message_id))
+            policies.require(context_origins)
         try:
             schedule = load_schedule(c, user)
             day = datetime.now(timezone.utc).astimezone(ZoneInfo(schedule.timezone)).date()
@@ -124,11 +121,17 @@ async def chat(user, body, document_id=None):
         ).fetchall()
         filtered_history = []
         for row in history:
-            related = json.loads(row["response"]).get("context_documents", [])
-            if all(allowed(ident) for ident in related):
+            related = response_origins(json.loads(row["response"]))
+            if policies.allowed(related):
+                try:
+                    normalize(context_origins + related)
+                except HTTPException:
+                    continue
                 filtered_history.append(row)
-                context_documents.update(related)
+                context_origins.extend(related)
         history = filtered_history
+        context_origins = normalize(context_origins)
+        context_documents = {o["id"] for o in context_origins if o["kind"] == "document"}
     response = await ai.generate(
         user,
         body.provider,
@@ -138,7 +141,7 @@ async def chat(user, body, document_id=None):
         {
             "user_request": scrub(body.text),
             "tasks": sorted(tasks, key=lambda task: task["deadline"])[:60],
-            "tasks_omitted": max(0, len(tasks) - 60),
+            "tasks_omitted": tasks_omitted,
             "plan": plan,
             "history": [
                 {
@@ -155,8 +158,7 @@ async def chat(user, body, document_id=None):
     )
     with db(write=True) as c:
         revision(c, user)
-        if context_documents and context_documents - permitted_documents(c, user):
-            raise HTTPException(403, {"code": "DOCUMENT_PERMISSION_REQUIRED"})
+        Reader(c, user).require(context_origins)
         if document_id:
             current_document = document_context(c, user, document_id)
             if current_document != document:
@@ -182,6 +184,7 @@ async def chat(user, body, document_id=None):
             "base_revision": base,
             "actions": [a.model_dump(mode="json") for a in response.actions],
             "context_documents": sorted(context_documents),
+            "context_origins": context_origins,
             "request_fingerprint": fingerprint,
         }
         if response.actions:
@@ -197,6 +200,7 @@ async def chat(user, body, document_id=None):
                         {
                             "document_id": document_id,
                             "context_documents": sorted(context_documents),
+                            "context_origins": context_origins,
                             "actions": result["actions"],
                             "corrections": {},
                         }
@@ -259,7 +263,7 @@ def apply_proposal(user, proposal_id, binding=None):
         if current != proposal["base_revision"]:
             raise HTTPException(409, "Plan changed; request a new proposal")
         envelope = proposal_envelope(proposal["actions"])
-        check_proposal_context(c, user, proposal_id, envelope)
+        inherited_origins = check_proposal_context(c, user, proposal_id, envelope)
         document_id = envelope.get("document_id")
         document = document_context(c, user, document_id) if document_id else None
         actions = envelope["actions"]
@@ -280,6 +284,8 @@ def apply_proposal(user, proposal_id, binding=None):
                     raise HTTPException(422, {"code": "INVALID_DOCUMENT_EVIDENCE"})
                 ident = add_task(c, user, Task(**action.task.model_dump()))
                 created.append(ident)
+                add_origins(c, user, "task", ident, inherited_origins)
+                changed(c, user, "task.updated", ident)
                 if document:
                     c.execute("INSERT INTO task_lineage VALUES(?,?,?)", (ident, user, document_id))
                     c.execute(
@@ -296,6 +302,7 @@ def apply_proposal(user, proposal_id, binding=None):
                     )
             else:
                 task = owned_task(c, user, action.task_id)
+                add_origins(c, user, "task", action.task_id, inherited_origins)
                 if action.tool == "resize_task":
                     c.execute(
                         "UPDATE tasks SET minutes=? WHERE id=? AND user_id=?",
@@ -332,6 +339,7 @@ def proposal_envelope(value):
 
 
 def check_proposal_context(c, user, ident, envelope):
+    resolved = response_origins(envelope)
     related = envelope.get("context_documents")
     if related is None:
         # Recover provenance for pre-hardening drafts from their account-owned chat.
@@ -344,10 +352,15 @@ def check_proposal_context(c, user, ident, envelope):
             "SELECT response FROM conversations WHERE user_id=? AND " + proposal_field + "=?",
             (user, ident),
         ).fetchone()
-        related = (
-            json.loads(conversation["response"]).get("context_documents") if conversation else []
-        )
+        if conversation:
+            saved = json.loads(conversation["response"])
+            related = saved.get("context_documents")
+            resolved = response_origins(saved)
+        else:
+            related = []
     check_context_documents(c, user, related)
+    require_origins(c, user, resolved)
+    return resolved
 
 
 def action_issues(raw):

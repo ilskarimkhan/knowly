@@ -103,7 +103,7 @@ class Offline(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(
             transport=self.remote,
             base_url="http://127.0.0.1:9999",
-            headers={"Authorization": "Bearer " + self.remote_token},
+            headers={"Authorization": "Bearer " + self.remote_token, "X-Knowly-Sync-Protocol": "2"},
         ) as client:
             return await client.request(method, path, **kwargs)
 
@@ -387,7 +387,7 @@ class Offline(unittest.IsolatedAsyncioTestCase):
         def respond(request):
             nonlocal page
             if request.url.path == "/api/sync/identity":
-                return httpx.Response(200, json={"user_id": self.remote_user})
+                return httpx.Response(200, json={"user_id": self.remote_user, "protocol": 2})
             page += 1
             if page == 1:
                 item = {
@@ -412,6 +412,13 @@ class Offline(unittest.IsolatedAsyncioTestCase):
                         },
                         "status": "scheduled",
                         "not_before": None,
+                        "provenance": {
+                            "version": 1,
+                            "policy_revision": 2,
+                            "origins": [
+                                {"kind": "user", "id": task, "scope": "source", "allowed": True}
+                            ],
+                        },
                     },
                     "deleted": False,
                 }

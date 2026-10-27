@@ -68,6 +68,7 @@ def screen(user, source, channel, action):
 
 async def open_screen(source, credentials, channel, message_id, action, timings=None):
     from app.connectors import edit_telegram_message
+    from app.telegram_ui import DraftScreen, delivery_allowed
 
     started = time.monotonic()
     user = source["user_id"]
@@ -89,6 +90,10 @@ async def open_screen(source, credentials, channel, message_id, action, timings=
             # Revocation/erasure can commit while rendering; recheck before delivery.
             mark = time.perf_counter()
             if not await asyncio.to_thread(allowed, user, source["id"], channel):
+                return {"status": "discarded"}
+            if isinstance(view, DraftScreen) and not await asyncio.to_thread(
+                delivery_allowed, user, view
+            ):
                 return {"status": "discarded"}
             timings["access_ms"] = (time.perf_counter() - mark) * 1000
             mark = time.perf_counter()

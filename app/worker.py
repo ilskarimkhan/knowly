@@ -30,6 +30,15 @@ def reply_context(user, payload):
             return None
         raise
     with db(read_only=True) as c:
+        from app.provenance import allowed
+        from app.telegram_ui import legacy_draft_reply
+
+        if legacy_draft_reply(payload):
+            return None
+        if payload.get("ai_response") and "context_origins" not in payload:
+            return None
+        if not allowed(c, user, payload.get("context_origins", [])):
+            return None
         row = c.execute(
             "SELECT s.*,o.enabled,o.agent_channels,k.ciphertext,r.mode AS user_mode,e.user_id AS erasing FROM sources s JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id LEFT JOIN source_secrets k ON k.source_id=s.id AND k.user_id=s.user_id LEFT JOIN runtime_preferences r ON r.user_id=s.user_id LEFT JOIN account_erasure e ON e.user_id=s.user_id WHERE s.id=? AND s.user_id=?",
             (payload["source_id"], user),
@@ -188,12 +197,15 @@ def rebuild_plan(user, payload):
 
     from app.db import revision
     from app.service import preview
+    from app.watch import historical_plan
 
     with db(write=True) as c:
         current = revision(c, user)
         old = c.execute(
             "SELECT * FROM plans WHERE id=? AND user_id=?", (payload["plan_id"], user)
         ).fetchone()
+        if old and historical_plan(c, user, old):
+            return {"status": "historical"}
         if not old or (
             old["base_revision"] == current
             and json.loads(old["content"]).get("engine_version") == 2
@@ -243,7 +255,9 @@ async def dispatch(job):
     if job["kind"] == "delete_original":
         from app.documents import delete_original
 
-        await delete_original(user, payload["document_id"], payload["kind"])
+        await delete_original(
+            user, payload["document_id"], payload["kind"], generation=payload.get("generation")
+        )
         return {"status": "deleted"}
     if job["kind"] == "replan":
         return await asyncio.to_thread(rebuild_plan, user, payload)
@@ -335,6 +349,7 @@ async def dispatch(job):
                 user,
                 Chat(text=m["text"][:8000], request_id="message:" + m["id"]),
                 document_id=payload.get("document_id"),
+                message_id=m["id"],
             )
             reply = r["reply"][:1500]
             if payload.get("document_id") and r["actions"]:
@@ -373,12 +388,16 @@ async def dispatch(job):
                     "source_id": source["id"],
                     "channel_id": m["channel_id"],
                     "text": reply,
+                    "ai_response": "context_origins" in r,
+                    "context_origins": r.get("context_origins", []),
                     **({"reply_markup": markup} if markup else {}),
                 },
                 "reply:" + m["id"],
             )
         return {"status": "reply_queued"}
     if job["kind"] == "reply":
+        if job.get("dedupe_key", "").startswith("reply:") and "context_origins" not in payload:
+            return {"status": "discarded"}
         context = await asyncio.to_thread(reply_context, user, payload)
         if not context:
             return {"status": "discarded"}

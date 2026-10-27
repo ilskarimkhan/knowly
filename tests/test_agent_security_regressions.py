@@ -209,6 +209,7 @@ class AgentSecurity(unittest.IsolatedAsyncioTestCase):
                     json.dumps(
                         {
                             "document_id": self.document,
+                            "context_documents": [self.document],
                             "actions": [{"tool": "complete_task", "task_id": task}],
                         }
                     ),

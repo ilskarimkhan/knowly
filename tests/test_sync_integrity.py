@@ -1,0 +1,525 @@
+"""Revocation and replay/race guards for the versioned sync boundary."""
+
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+import httpx
+from fastapi import HTTPException
+
+from app.db import changed, db
+from app.documents import original, store_original
+from app.main import app
+from app.models import Task
+from app.provenance import add_origins, allowed, origins_for
+from app.service import add_task
+from app.sync import Operation, receive, run, snapshot
+
+
+class SyncIntegrity(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.user, self.remote_user = str(uuid4()), str(uuid4())
+        self.env = patch.dict(
+            os.environ,
+            {
+                "KNOWLY_DB": self.tmp.name + "/device.db",
+                "KNOWLY_FILE_ROOT": self.tmp.name + "/device-files",
+                "KNOWLY_NODE_ROLE": "device",
+                "KNOWLY_MODE": "hybrid",
+                "KNOWLY_STORAGE": "local",
+                "KNOWLY_AUTH_MODE": "local",
+                "KNOWLY_SYNC_URL": "https://sync.example",
+            },
+            clear=True,
+        )
+        self.env.start()
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO users VALUES(?,?)", (self.user, hashlib.sha256(b"token").hexdigest())
+            )
+            c.execute("INSERT INTO sync_settings VALUES(?,?,?,0)", (self.user, 1, self.remote_user))
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def document_payload(self, ident, text, version=1, allow=True):
+        return {
+            "name": "source.txt",
+            "kind": "txt",
+            "text": text,
+            "preview": {},
+            "ai_allowed": allow,
+            "provenance": {
+                "version": 1,
+                "policy_revision": version,
+                "origins": [{"kind": "document", "id": ident, "scope": "source", "allowed": allow}],
+                "policies": [{"kind": "document", "id": ident, "scope": "agent", "allowed": allow}],
+            },
+        }
+
+    def cached_document(self, document):
+        from app.sync import apply_data, remember
+
+        payload = self.document_payload(document, "previously permitted", 1)
+        with db(write=True) as c:
+            apply_data(c, self.user, "document", document, payload, False)
+            remember(
+                c,
+                self.user,
+                {
+                    "entity_type": "document",
+                    "entity_id": document,
+                    "version": 1,
+                    "seq": 1,
+                    "payload": payload,
+                    "deleted": False,
+                },
+            )
+
+    async def test_stale_pull_cannot_overwrite_newer_metadata_or_original(self):
+        document = str(uuid4())
+        waiting, release = asyncio.Event(), asyncio.Event()
+        owner = self
+
+        class Remote(httpx.AsyncBaseTransport):
+            def __init__(self, version):
+                self.version = version
+
+            async def handle_async_request(self, request):
+                if request.url.path == "/api/sync/identity":
+                    return httpx.Response(200, json={"user_id": owner.remote_user, "protocol": 2})
+                if request.url.path == "/api/sync/pull":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "items": [
+                                {
+                                    "entity_type": "document",
+                                    "entity_id": document,
+                                    "version": self.version,
+                                    "seq": self.version,
+                                    "payload": owner.document_payload(
+                                        document, f"version {self.version}", self.version
+                                    ),
+                                    "deleted": False,
+                                }
+                            ],
+                            "next_cursor": self.version,
+                            "has_more": False,
+                        },
+                    )
+                if request.url.path.endswith("/download"):
+                    if self.version == 1:
+                        waiting.set()
+                        await release.wait()
+                    return httpx.Response(200, content=f"original {self.version}".encode())
+                raise AssertionError(str(request.url))
+
+        first = asyncio.create_task(run(self.user, "token", Remote(1)))
+        await asyncio.wait_for(waiting.wait(), 2)
+        try:
+            await run(self.user, "token", Remote(2))
+        finally:
+            release.set()
+        await first
+        with db() as c:
+            self.assertEqual(
+                c.execute("SELECT text FROM documents WHERE id=?", (document,)).fetchone()["text"],
+                "version 2",
+            )
+            known = c.execute(
+                "SELECT version,seq FROM sync_entities WHERE entity_id=?", (document,)
+            ).fetchone()
+            self.assertEqual((known["version"], known["seq"]), (2, 2))
+            self.assertEqual(
+                c.execute(
+                    "SELECT cursor FROM sync_settings WHERE user_id=?", (self.user,)
+                ).fetchone()["cursor"],
+                2,
+            )
+        self.assertEqual(await original(self.user, document, "txt"), b"original 2")
+        self.assertEqual(len(list(Path(self.tmp.name + "/device-files").rglob("original-*"))), 1)
+
+    async def test_stale_staged_blob_cannot_activate_after_newer_pull(self):
+        document = str(uuid4())
+        waiting, release = asyncio.Event(), asyncio.Event()
+        owner = self
+
+        class Remote(httpx.AsyncBaseTransport):
+            def __init__(self, version):
+                self.version = version
+
+            async def handle_async_request(self, request):
+                if request.url.path == "/api/sync/identity":
+                    return httpx.Response(200, json={"user_id": owner.remote_user, "protocol": 2})
+                if request.url.path == "/api/sync/pull":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "items": [
+                                {
+                                    "entity_type": "document",
+                                    "entity_id": document,
+                                    "version": self.version,
+                                    "seq": self.version,
+                                    "payload": owner.document_payload(
+                                        document, f"v{self.version}", self.version
+                                    ),
+                                    "deleted": False,
+                                }
+                            ],
+                            "next_cursor": self.version,
+                            "has_more": False,
+                        },
+                    )
+                return httpx.Response(200, content=f"original {self.version}".encode())
+
+        async def staged(user, ident, kind, data, generation=None):
+            await store_original(user, ident, kind, data, generation=generation)
+            if data == b"original 1":
+                waiting.set()
+                await release.wait()
+
+        with patch("app.documents.store_original", side_effect=staged):
+            first = asyncio.create_task(run(self.user, "token", Remote(1)))
+            await asyncio.wait_for(waiting.wait(), 2)
+            try:
+                await run(self.user, "token", Remote(2))
+            finally:
+                release.set()
+            await first
+        self.assertEqual(await original(self.user, document, "txt"), b"original 2")
+        with db() as c:
+            self.assertEqual(
+                c.execute("SELECT text FROM documents WHERE id=?", (document,)).fetchone()["text"],
+                "v2",
+            )
+        self.assertEqual(len(list(Path(self.tmp.name + "/device-files").rglob("original-*"))), 1)
+
+    async def test_server_cas_loser_cleans_only_its_own_staged_generation(self):
+        document = str(uuid4())
+        waiting, release = asyncio.Event(), asyncio.Event()
+
+        async def staged(user, ident, kind, data, generation=None):
+            await store_original(user, ident, kind, data, generation=generation)
+            if data == b"first":
+                waiting.set()
+                await release.wait()
+
+        def operation(text):
+            return Operation(
+                id=uuid4(),
+                entity_type="document",
+                entity_id=document,
+                base_version=0,
+                payload=self.document_payload(document, text),
+                original_b64=base64.b64encode(text.encode()).decode(),
+            )
+
+        with (
+            patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}),
+            patch("app.documents.store_original", side_effect=staged),
+        ):
+            first = asyncio.create_task(receive(self.user, operation("first")))
+            await asyncio.wait_for(waiting.wait(), 2)
+            try:
+                second = await receive(self.user, operation("second"))
+            finally:
+                release.set()
+            loser = await first
+            self.assertEqual(second["status"], "accepted")
+            self.assertEqual(loser["status"], "conflict")
+            self.assertEqual(await original(self.user, document, "txt"), b"second")
+        self.assertEqual(len(list(Path(self.tmp.name + "/device-files").rglob("original-*"))), 1)
+
+    async def test_delayed_and_legacy_cleanup_leave_recreated_original_intact(self):
+        from app.documents import delete_original
+        from app.worker import dispatch
+
+        document = str(uuid4())
+        with patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}):
+
+            def operation(version, deleted=False):
+                return Operation(
+                    id=uuid4(),
+                    entity_type="document",
+                    entity_id=document,
+                    base_version=version,
+                    payload={} if deleted else self.document_payload(document, f"v{version}"),
+                    deleted=deleted,
+                    original_b64=None
+                    if deleted
+                    else base64.b64encode(f"original {version}".encode()).decode(),
+                )
+
+            await receive(self.user, operation(0))
+            await receive(self.user, operation(1, deleted=True))
+            with db() as c:
+                job = dict(c.execute("SELECT * FROM jobs WHERE kind='delete_original'").fetchone())
+                old_generation = json.loads(job["payload"])["generation"]
+            await receive(self.user, operation(2))
+            await dispatch(job)
+            await dispatch(job)  # at-least-once cleanup is safe
+            await delete_original(self.user, document, "txt")  # pre-upgrade queued job
+            self.assertEqual(await original(self.user, document, "txt"), b"original 2")
+            with db() as c:
+                current = c.execute(
+                    "SELECT generation FROM document_originals WHERE document_id=?", (document,)
+                ).fetchone()["generation"]
+            self.assertNotEqual(current, old_generation)
+
+    async def test_revocation_is_imported_even_when_content_has_local_conflict(self):
+        document, task = str(uuid4()), str(uuid4())
+        self.cached_document(document)
+        with db(write=True) as c:
+            task = add_task(
+                c,
+                self.user,
+                Task(title="local task", duration_minutes=30, deadline="2030-01-10T12:00:00Z"),
+            )
+            add_origins(
+                c, self.user, "task", task, [{"kind": "document", "id": document, "scope": "agent"}]
+            )
+            self.assertTrue(allowed(c, self.user, origins_for(c, self.user, "task", task)))
+            changed(c, self.user, "task.updated", task)
+        remote = {
+            "entity_type": "task",
+            "entity_id": task,
+            "version": 2,
+            "seq": 7,
+            "payload": {
+                "task": {
+                    "title": "server task",
+                    "duration_minutes": 30,
+                    "deadline": "2030-01-10T12:00:00Z",
+                },
+                "status": "scheduled",
+                "not_before": None,
+                "provenance": {
+                    "version": 1,
+                    "policy_revision": 7,
+                    "origins": [
+                        {"kind": "document", "id": document, "scope": "agent", "allowed": False},
+                    ],
+                },
+            },
+            "deleted": False,
+        }
+
+        def respond(request):
+            if request.url.path == "/api/sync/identity":
+                return httpx.Response(200, json={"user_id": self.remote_user, "protocol": 2})
+            if request.url.path == "/api/sync/push":
+                return httpx.Response(200, json={"status": "conflict", "current": remote})
+            return httpx.Response(
+                200, json={"items": [remote], "next_cursor": 7, "has_more": False}
+            )
+
+        await run(self.user, "token", httpx.MockTransport(respond))
+        with db() as c:
+            self.assertEqual(
+                c.execute("SELECT title FROM tasks WHERE id=?", (task,)).fetchone()["title"],
+                "local task",
+            )
+            self.assertFalse(allowed(c, self.user, origins_for(c, self.user, "task", task)))
+            self.assertIsNotNone(
+                c.execute("SELECT 1 FROM sync_conflicts WHERE entity_id=?", (task,)).fetchone()
+            )
+
+    async def test_source_disable_publishes_policy_to_device_without_source_credentials(self):
+        source, document, task = str(uuid4()), str(uuid4()), str(uuid4())
+        server_env = {
+            "KNOWLY_DB": self.tmp.name + "/server.db",
+            "KNOWLY_FILE_ROOT": self.tmp.name + "/server-files",
+            "KNOWLY_NODE_ROLE": "server",
+        }
+        with patch.dict(os.environ, server_env):
+            with db(write=True) as c:
+                c.execute(
+                    "INSERT INTO users VALUES(?,?)",
+                    (self.remote_user, hashlib.sha256(b"remote-token").hexdigest()),
+                )
+                c.execute(
+                    "INSERT INTO sources VALUES(?,?,?,?)",
+                    (source, self.remote_user, "telegram", '["class"]'),
+                )
+                c.execute(
+                    "INSERT INTO source_options VALUES(?,?,?,1)",
+                    (source, self.remote_user, '["class"]'),
+                )
+                c.execute(
+                    "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                    (document, self.remote_user, "source.txt", "txt", "{}", "Newton"),
+                )
+                c.execute(
+                    "INSERT INTO document_policy(user_id,document_id,source_id,channel_id,ai_allowed) VALUES(?,?,?,?,1)",
+                    (self.remote_user, document, source, "class"),
+                )
+                task = add_task(
+                    c,
+                    self.remote_user,
+                    Task(title="Newton", duration_minutes=30, deadline="2030-01-10T12:00:00Z"),
+                )
+                add_origins(
+                    c,
+                    self.remote_user,
+                    "task",
+                    task,
+                    [{"kind": "document", "id": document, "scope": "agent"}],
+                )
+                changed(c, self.remote_user, "task.updated", task)
+            await store_original(self.remote_user, document, "txt", b"Newton")
+        inner = httpx.ASGITransport(app=app)
+
+        class Server(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request):
+                with patch.dict(os.environ, server_env):
+                    return await inner.handle_async_request(request)
+
+        await run(self.user, "remote-token", Server())
+        with db() as c:
+            self.assertTrue(allowed(c, self.user, origins_for(c, self.user, "task", task)))
+            self.assertEqual(c.execute("SELECT count(*) AS n FROM sources").fetchone()["n"], 0)
+        with patch.dict(os.environ, server_env), db(write=True) as c:
+            c.execute("UPDATE source_options SET enabled=0 WHERE source_id=?", (source,))
+            changed(c, self.remote_user, "source.updated", source)
+        await run(self.user, "remote-token", Server())
+        with db() as c:
+            self.assertFalse(allowed(c, self.user, origins_for(c, self.user, "task", task)))
+            self.assertTrue(snapshot(c, self.user, "document", document)["ai_allowed"])
+            self.assertFalse(
+                all(
+                    origin["allowed"]
+                    for origin in snapshot(c, self.user, "document", document)["provenance"][
+                        "origins"
+                    ]
+                )
+            )
+            self.assertEqual(c.execute("SELECT count(*) AS n FROM sources").fetchone()["n"], 0)
+        with patch.dict(os.environ, server_env), db(write=True) as c:
+            c.execute("UPDATE source_options SET enabled=1 WHERE source_id=?", (source,))
+            changed(c, self.remote_user, "source.updated", source)
+        await run(self.user, "remote-token", Server())
+        with db() as c:
+            self.assertTrue(allowed(c, self.user, origins_for(c, self.user, "task", task)))
+
+    async def test_revocation_survives_failed_original_download(self):
+        document = str(uuid4())
+        self.cached_document(document)
+        with db(write=True) as c:
+            self.assertTrue(
+                allowed(c, self.user, [{"kind": "document", "id": document, "scope": "agent"}])
+            )
+
+        def respond(request):
+            if request.url.path == "/api/sync/identity":
+                return httpx.Response(200, json={"user_id": self.remote_user, "protocol": 2})
+            if request.url.path == "/api/sync/pull":
+                return httpx.Response(
+                    200,
+                    json={
+                        "items": [
+                            {
+                                "entity_type": "document",
+                                "entity_id": document,
+                                "version": 2,
+                                "seq": 2,
+                                "payload": self.document_payload(
+                                    document, "private", 2, allow=False
+                                ),
+                                "deleted": False,
+                            }
+                        ],
+                        "next_cursor": 2,
+                        "has_more": False,
+                    },
+                )
+            return httpx.Response(503)
+
+        with self.assertRaises(HTTPException):
+            await run(self.user, "token", httpx.MockTransport(respond))
+        with db() as c:
+            self.assertFalse(
+                allowed(c, self.user, [{"kind": "document", "id": document, "scope": "agent"}])
+            )
+            self.assertEqual(
+                c.execute(
+                    "SELECT cursor FROM sync_settings WHERE user_id=?", (self.user,)
+                ).fetchone()["cursor"],
+                0,
+            )
+
+    async def test_rebased_stale_content_cannot_restore_canonical_grant(self):
+        from app.api_learning import DocumentPermission, document_permission
+        from app.sync import state
+
+        document = str(uuid4())
+        stale = self.document_payload(document, "initial")
+        with patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}):
+            await receive(
+                self.user,
+                Operation(
+                    id=uuid4(),
+                    entity_type="document",
+                    entity_id=document,
+                    base_version=0,
+                    payload=stale,
+                    original_b64=base64.b64encode(b"initial").decode(),
+                ),
+            )
+            await document_permission(document, DocumentPermission(ai_allowed=False), self.user)
+            with db() as c:
+                version = state(c, self.user, "document", document)["version"]
+            stale["text"] = "edited content from an old local copy"
+            result = await receive(
+                self.user,
+                Operation(
+                    id=uuid4(),
+                    entity_type="document",
+                    entity_id=document,
+                    base_version=version,
+                    payload=stale,
+                ),
+            )
+            self.assertEqual(result["status"], "accepted")
+            with db() as c:
+                self.assertFalse(
+                    c.execute(
+                        "SELECT ai_allowed FROM document_policy WHERE document_id=?", (document,)
+                    ).fetchone()["ai_allowed"]
+                )
+                self.assertFalse(snapshot(c, self.user, "document", document)["ai_allowed"])
+
+    async def test_old_protocol_is_rejected_before_domain_data_transfer(self):
+        calls = []
+
+        def respond(request):
+            calls.append(request.url.path)
+            return httpx.Response(200, json={"user_id": self.remote_user, "protocol": 1})
+
+        with self.assertRaises(HTTPException) as error:
+            await run(self.user, "token", httpx.MockTransport(respond))
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual(calls, ["/api/sync/identity"])
+        with patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://test",
+                headers={"Authorization": "Bearer token"},
+            ) as client:
+                self.assertEqual((await client.get("/api/sync/pull")).status_code, 409)
+                self.assertEqual(
+                    (
+                        await client.get("/api/sync/pull", headers={"X-Knowly-Sync-Protocol": "2"})
+                    ).status_code,
+                    200,
+                )

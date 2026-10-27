@@ -40,4 +40,4 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
-      - run: python -m unittest tests.test_postgres tests.test_connector_regressions.PostgreSQLLinkRedemption tests.test_worker_reliability.WorkerPostgres tests.test_task_corrections.TaskPostgreSQL -v
+      - run: python -m unittest tests.test_postgres tests.test_connector_regressions.PostgreSQLLinkRedemption tests.test_worker_reliability.WorkerPostgres tests.test_task_corrections.TaskPostgreSQL tests.test_stage1_history.Stage1HistoryPostgreSQL tests.test_stage1_privacy.Stage1PrivacyPostgreSQL -v

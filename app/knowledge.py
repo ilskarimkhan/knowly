@@ -99,12 +99,16 @@ async def index(user, document_id):
 
 
 def eligible_documents(c, user):
+    from app.provenance import allowed, document_origin
+
     rows = c.execute(
         "SELECT d.id,p.ai_allowed,p.source_id,p.channel_id FROM documents d LEFT JOIN document_policy p ON p.document_id=d.id AND p.user_id=d.user_id WHERE d.user_id=?",
         (user,),
     ).fetchall()
     result = set()
     for row in rows:
+        if not allowed(c, user, [document_origin(row["id"], "source")]):
+            continue
         if row["ai_allowed"] == 0:
             continue
         if row["source_id"]:

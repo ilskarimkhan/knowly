@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from app.offline_schema import SCHEMA
+from app.provenance_schema import SCHEMA as PROVENANCE_SCHEMA
 from app.review_schema import SCHEMA as REVIEW_SCHEMA
 
 _sqlite_ready = set()
@@ -143,7 +144,7 @@ def db(write=False, read_only=False):
                 )
                 if not ready:
                     raw.execute("PRAGMA journal_mode=WAL")
-                    raw.executescript(BASE + SCHEMA + REVIEW_SCHEMA)
+                    raw.executescript(BASE + SCHEMA + REVIEW_SCHEMA + PROVENANCE_SCHEMA)
                     if identity:
                         if len(_sqlite_ready) >= 128:
                             _sqlite_ready.clear()

@@ -115,6 +115,10 @@ ALTER TABLE storage.buckets ADD COLUMN IF NOT EXISTS allowed_mime_types text[];
                 "INSERT INTO documents VALUES(?,?,?,?,?,?)",
                 (document, user, "file.txt", "txt", "{}", "F=ma"),
             )
+            c.execute(
+                "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,1)",
+                (user, document),
+            )
             c.execute("INSERT INTO chunks VALUES(?,?,?,?,?)", (chunk, user, document, 0, "F=ma"))
             c.execute(
                 "INSERT INTO knowledge_vectors VALUES(?,?,?,?,?::vector)",
@@ -170,6 +174,11 @@ ALTER TABLE storage.buckets ADD COLUMN IF NOT EXISTS allowed_mime_types text[];
                 },
                 "status": "scheduled",
                 "not_before": None,
+                "provenance": {
+                    "version": 1,
+                    "policy_revision": 0,
+                    "origins": [{"kind": "user", "id": ident, "scope": "source", "allowed": True}],
+                },
             },
         )
         first = asyncio.run(receive(user, operation))
@@ -208,7 +217,15 @@ ALTER TABLE storage.buckets ADD COLUMN IF NOT EXISTS allowed_mime_types text[];
             c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (source, user, '["77"]'))
             c.execute(
                 "INSERT INTO proposals VALUES(?,?,?,?,?)",
-                (proposal, user, base, json.dumps(actions), "pending"),
+                (
+                    proposal,
+                    user,
+                    base,
+                    json.dumps(
+                        {"actions": actions, "context_documents": [], "context_origins": []}
+                    ),
+                    "pending",
+                ),
             )
         with ThreadPoolExecutor(max_workers=2) as executor:
             results = list(
@@ -227,7 +244,15 @@ ALTER TABLE storage.buckets ADD COLUMN IF NOT EXISTS allowed_mime_types text[];
             )
             c.execute(
                 "INSERT INTO proposals VALUES(?,?,?,?,?)",
-                (cancelled, user, revision(c, user), json.dumps(actions), "pending"),
+                (
+                    cancelled,
+                    user,
+                    revision(c, user),
+                    json.dumps(
+                        {"actions": actions, "context_documents": [], "context_origins": []}
+                    ),
+                    "pending",
+                ),
             )
         act(user, "c:" + cancelled, binding=(source, "77"))
         with self.assertRaises(HTTPException) as error:

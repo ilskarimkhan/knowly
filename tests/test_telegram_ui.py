@@ -154,7 +154,15 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
             base = revision(c, user)
             c.execute(
                 "INSERT INTO proposals VALUES(?,?,?,?,?)",
-                (ident, user, base, json.dumps([action]), "pending"),
+                (
+                    ident,
+                    user,
+                    base,
+                    json.dumps(
+                        {"actions": [action], "context_documents": [], "context_origins": []}
+                    ),
+                    "pending",
+                ),
             )
         return ident
 
@@ -297,7 +305,15 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
         ident = self.proposal()
         with db(write=True) as c:
             actions = [{"tool": "create_task", "task": {"title": "Incomplete"}}]
-            c.execute("UPDATE proposals SET actions=? WHERE id=?", (json.dumps(actions), ident))
+            c.execute(
+                "UPDATE proposals SET actions=? WHERE id=?",
+                (
+                    json.dumps(
+                        {"actions": actions, "context_documents": [], "context_origins": []}
+                    ),
+                    ident,
+                ),
+            )
         accepted = await self.callback("a:" + ident)
         self.assertEqual(accepted["status"], "accepted")
         self.edited.assert_not_called()

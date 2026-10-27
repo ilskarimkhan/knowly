@@ -19,6 +19,8 @@ from app.db import changed, db, revision
 from app.models import Model, Schedule, StudyPack, Task
 from app.runtime import node_role, require_network
 
+PROTOCOL = 2
+
 Entity = Literal["task", "timetable", "document", "resource"]
 
 
@@ -52,6 +54,7 @@ class TaskData(Model):
     task: Task
     status: Literal["scheduled", "completed", "cancelled", "needs_review"]
     not_before: str | None = None
+    provenance: dict | None = None
 
 
 class DocumentData(Model):
@@ -60,6 +63,7 @@ class DocumentData(Model):
     text: str = Field(max_length=200000)
     preview: dict
     ai_allowed: bool = True
+    provenance: dict | None = None
 
 
 class ResourceData(Model):
@@ -72,6 +76,8 @@ def dumps(value):
 
 
 def snapshot(c, user, kind, ident):
+    from app.provenance import snapshot_origins
+
     if kind == "task":
         row = c.execute(
             "SELECT t.*,d.status,d.subject,d.exam_weight,d.not_before FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=? AND t.id=?",
@@ -89,6 +95,7 @@ def snapshot(c, user, kind, ident):
                 },
                 "status": row["status"],
                 "not_before": row["not_before"],
+                "provenance": snapshot_origins(c, user, "task", ident),
             }
     elif kind == "timetable":
         from app.planner import load_schedule
@@ -106,6 +113,7 @@ def snapshot(c, user, kind, ident):
                 "text": row["text"],
                 "preview": json.loads(row["preview"]),
                 "ai_allowed": _document_permission(c, user, ident),
+                "provenance": snapshot_origins(c, user, "document", ident),
             }
     elif kind == "resource":
         row = c.execute(
@@ -117,10 +125,12 @@ def snapshot(c, user, kind, ident):
 
 
 def _document_permission(c, user, ident):
+    # Preserve the explicit document flag separately from effective source
+    # permissions. Source disable must not silently become a permanent raw deny.
     row = c.execute(
         "SELECT ai_allowed FROM document_policy WHERE user_id=? AND document_id=?", (user, ident)
     ).fetchone()
-    return bool(row["ai_allowed"]) if row else True
+    return bool(row and row["ai_allowed"])
 
 
 def record(c, user, kind, ident, seq, payload, deleted=False):
@@ -143,6 +153,11 @@ def record(c, user, kind, ident, seq, payload, deleted=False):
 
 
 def capture(c, user, event, ident, seq):
+    if event.startswith("source."):
+        # Source permissions affect derived tasks, not only the direct document.
+        # Resnapshot the account initially; narrow this only after measuring scale.
+        seed(c, user)
+        return
     kind = {
         "task": "task",
         "timetable": "timetable",
@@ -168,18 +183,52 @@ def seed(c, user):
         ).fetchall():
             ident = "default" if kind == "timetable" else row["ident"]
             args = (user, kind, ident)
+            existing = c.execute(
+                "SELECT payload,deleted FROM sync_entities WHERE user_id=? AND entity_type=? AND entity_id=?",
+                args,
+            ).fetchone()
+            local = c.execute(
+                "SELECT * FROM sync_outbox WHERE user_id=? AND entity_type=? AND entity_id=?", args
+            ).fetchone()
+            payload = snapshot(c, user, kind, ident)
             if (
-                not c.execute(
-                    "SELECT 1 FROM sync_entities WHERE user_id=? AND entity_type=? AND entity_id=?",
-                    args,
-                ).fetchone()
-                and not c.execute(
-                    "SELECT 1 FROM sync_outbox WHERE user_id=? AND entity_type=? AND entity_id=?",
-                    args,
-                ).fetchone()
+                local
+                and node_role() == "device"
+                and kind in ("task", "document")
+                and not local["deleted"]
             ):
+                old_payload = json.loads(local["payload"])
+                if (
+                    not isinstance(old_payload.get("provenance"), dict)
+                    or old_payload["provenance"].get("version") != 1
+                ):
+                    # New operation identity avoids reusing a pre-upgrade receipt
+                    # fingerprint. Unknown legacy origins remain fail-closed.
+                    c.execute(
+                        "UPDATE sync_outbox SET id=?,payload=? WHERE user_id=? AND entity_type=? AND entity_id=?",
+                        (str(uuid4()), dumps(payload), *args),
+                    )
+            # Upgrade legacy snapshots and publish effective revocations, including
+            # source changes. Ignore the envelope's observation revision when the
+            # content/policy itself is unchanged, avoiding a self-induced loop.
+            refresh = (
+                existing
+                and node_role() == "server"
+                and (
+                    existing["deleted"]
+                    or policy_content(json.loads(existing["payload"])) != policy_content(payload)
+                )
+            )
+            if (not existing and not local) or refresh:
                 seq = changed(c, user, "sync.seed", ident)
-                record(c, user, kind, ident, seq, snapshot(c, user, kind, ident))
+                record(c, user, kind, ident, seq, payload)
+
+
+def policy_content(payload):
+    value = json.loads(dumps(payload))
+    if isinstance(value, dict) and isinstance(value.get("provenance"), dict):
+        value["provenance"].pop("policy_revision", None)
+    return value
 
 
 def state(c, user, kind, ident):
@@ -209,6 +258,8 @@ def state(c, user, kind, ident):
 
 
 def apply_data(c, user, kind, ident, payload, deleted):
+    from app.provenance import apply_origins
+
     """Only validated allowlisted domain data; no credentials, jobs or auth records."""
     if kind == "timetable":
         if ident != "default":
@@ -257,6 +308,9 @@ def apply_data(c, user, kind, ident, payload, deleted):
         if kind == "task":
             c.execute("DELETE FROM task_details WHERE user_id=? AND task_id=?", (user, ident))
         if kind == "document":
+            from app.provenance import retire_origin
+
+            retire_origin(c, user, "document", ident)
             c.execute(
                 "DELETE FROM document_policy WHERE user_id=? AND document_id=?", (user, ident)
             )
@@ -285,12 +339,15 @@ def apply_data(c, user, kind, ident, payload, deleted):
             "INSERT INTO task_details VALUES(?,?,?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET status=excluded.status,subject=excluded.subject,exam_weight=excluded.exam_weight,not_before=excluded.not_before",
             (ident, user, body.status, task.subject, task.exam_weight, 1, body.not_before),
         )
+        apply_origins(
+            c, user, "task", ident, body.provenance, authoritative=node_role() == "device"
+        )
     elif kind == "document":
         body = DocumentData.model_validate(payload)
         if len(dumps(body.preview)) > 2 * 1024 * 1024:
             raise HTTPException(413, "Preview too large")
         c.execute(
-            "INSERT INTO documents VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,preview=excluded.preview,text=excluded.text",
+            "INSERT INTO documents VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,kind=excluded.kind,preview=excluded.preview,text=excluded.text",
             (ident, user, body.name, body.kind, dumps(body.preview), body.text),
         )
         from app.limits import register_document
@@ -298,9 +355,21 @@ def apply_data(c, user, kind, ident, payload, deleted):
         register_document(
             c, user, ident, len(body.text.encode()) + len(dumps(body.preview).encode())
         )
+        ai_allowed = int(body.ai_allowed)
+        if node_role() == "server" and collision:
+            # A device may propagate a deny, but content conflict resolution
+            # cannot restore a stale grant. Regrant uses the canonical endpoint.
+            canonical = c.execute(
+                "SELECT ai_allowed FROM document_policy WHERE user_id=? AND document_id=?",
+                (user, ident),
+            ).fetchone()
+            ai_allowed = int(bool(canonical and canonical["ai_allowed"] and body.ai_allowed))
         c.execute(
             "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,?) ON CONFLICT(document_id) DO UPDATE SET ai_allowed=excluded.ai_allowed",
-            (user, ident, int(body.ai_allowed)),
+            (user, ident, ai_allowed),
+        )
+        apply_origins(
+            c, user, "document", ident, body.provenance, authoritative=node_role() == "device"
         )
         c.execute(
             "DELETE FROM local_vectors WHERE user_id=? AND chunk_id IN (SELECT id FROM chunks WHERE user_id=? AND document_id=?)",
@@ -338,44 +407,70 @@ def apply_data(c, user, kind, ident, payload, deleted):
 
 
 async def receive(user, op):
-    from app.documents import delete_original, inspect_file, store_original
+    from app.documents import (
+        activate_original,
+        delete_original,
+        inspect_file,
+        original_generation,
+        store_original,
+    )
 
     encoded = op.model_dump(mode="json")
     fingerprint = hashlib.sha256(dumps(encoded).encode()).hexdigest()
-    stored = False
+    generation = None
+    activated = False
+
+    def current_or_receipt(c):
+        revision(c, user)
+        seed(c, user)
+        receipt = c.execute(
+            "SELECT * FROM sync_receipts WHERE user_id=? AND operation_id=?", (user, str(op.id))
+        ).fetchone()
+        if receipt:
+            if receipt["fingerprint"] != fingerprint:
+                raise HTTPException(409, "Operation id reused with different data")
+            return None, json.loads(receipt["response"])
+        current = state(c, user, op.entity_type, op.entity_id)
+        if current["version"] != op.base_version:
+            return None, {"status": "conflict", "current": current}
+        return current, None
+
+    with db(write=True) as c:
+        current, receipt = current_or_receipt(c)
+        if receipt:
+            return receipt
+        if op.entity_type == "document" and not op.deleted:
+            body = DocumentData.model_validate(op.payload)
+            if (
+                current["version"]
+                and not current["deleted"]
+                and current["payload"]["kind"] != body.kind
+            ):
+                raise HTTPException(409, "Document type is immutable")
+            if not current["version"] or current["deleted"]:
+                if not op.original_b64:
+                    raise HTTPException(422, "New document requires its original")
+                try:
+                    data = base64.b64decode(op.original_b64, validate=True)
+                except ValueError:
+                    raise HTTPException(422, "Invalid original encoding") from None
+                inspect_file("original." + body.kind, data)
+                generation = str(uuid4())
     try:
+        if generation:
+            # No transaction or user lock spans storage I/O. A losing CAS can
+            # erase only its own staged immutable key, never another revision.
+            await store_original(user, op.entity_id, body.kind, data, generation=generation)
         with db(write=True) as c:
-            revision(c, user)
-            seed(c, user)
-            receipt = c.execute(
-                "SELECT * FROM sync_receipts WHERE user_id=? AND operation_id=?", (user, str(op.id))
-            ).fetchone()
+            current, receipt = current_or_receipt(c)
             if receipt:
-                if receipt["fingerprint"] != fingerprint:
-                    raise HTTPException(409, "Operation id reused with different data")
-                return json.loads(receipt["response"])
-            current = state(c, user, op.entity_type, op.entity_id)
-            if current["version"] != op.base_version:
-                return {"status": "conflict", "current": current}
-            if op.entity_type == "document" and not op.deleted:
-                body = DocumentData.model_validate(op.payload)
-                if (
-                    current["version"]
-                    and not current["deleted"]
-                    and current["payload"]["kind"] != body.kind
-                ):
-                    raise HTTPException(409, "Document type is immutable")
-                if not current["version"] or current["deleted"]:
-                    if not op.original_b64:
-                        raise HTTPException(422, "New document requires its original")
-                    try:
-                        data = base64.b64decode(op.original_b64, validate=True)
-                    except ValueError:
-                        raise HTTPException(422, "Invalid original encoding") from None
-                    inspect_file("original." + body.kind, data)
-                    await store_original(user, op.entity_id, body.kind, data)
-                    stored = True
+                return receipt
+            old_generation = (
+                original_generation(c, user, op.entity_id) if op.entity_type == "document" else None
+            )
             apply_data(c, user, op.entity_type, op.entity_id, op.payload, op.deleted)
+            if generation:
+                activate_original(c, user, op.entity_id, body.kind, generation)
             if op.entity_type == "task" and op.deleted:
                 cascade = changed(c, user, "sync.cascade", op.entity_id)
                 record(c, user, "resource", op.entity_id, cascade, {}, True)
@@ -386,26 +481,56 @@ async def receive(user, op):
                     c,
                     user,
                     "delete_original",
-                    {"document_id": op.entity_id, "kind": current["payload"]["kind"]},
+                    {
+                        "document_id": op.entity_id,
+                        "kind": current["payload"]["kind"],
+                        "generation": old_generation,
+                    },
                     "sync-delete:" + str(op.id),
                 )
             seq = changed(c, user, "sync.received", op.entity_id)
-            record(c, user, op.entity_type, op.entity_id, seq, op.payload, op.deleted)
+            payload = snapshot(c, user, op.entity_type, op.entity_id)
+            record(c, user, op.entity_type, op.entity_id, seq, payload, op.deleted)
             result = {"status": "accepted", "current": state(c, user, op.entity_type, op.entity_id)}
             c.execute(
                 "INSERT INTO sync_receipts VALUES(?,?,?,?)",
                 (user, str(op.id), fingerprint, dumps(result)),
             )
+        activated = bool(generation)
         return result
-    except BaseException:
-        if stored:
-            await delete_original(user, op.entity_id, op.payload["kind"])
-        raise
+    finally:
+        if generation and not activated:
+            await delete_original(user, op.entity_id, body.kind, generation=generation)
+
+
+def apply_remote_policy(c, user, remote):
+    """Policy authority is independent of content conflicts and download success."""
+    from app.provenance import apply_origins, retire_origin
+
+    kind, ident = remote["entity_type"], remote["entity_id"]
+    if kind not in ("task", "document"):
+        return
+    if remote["deleted"]:
+        if kind != "document":
+            return
+        retire_origin(c, user, "document", ident)
+        envelope = {
+            "version": 1,
+            "policy_revision": remote["seq"],
+            "origins": [],
+            "policies": [
+                {"kind": "document", "id": ident, "scope": scope, "allowed": False}
+                for scope in ("source", "agent")
+            ],
+        }
+    else:
+        envelope = remote["payload"].get("provenance")
+    apply_origins(c, user, kind, ident, envelope, authoritative=True)
 
 
 def remember(c, user, remote):
     c.execute(
-        "INSERT INTO sync_entities VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,entity_type,entity_id) DO UPDATE SET version=excluded.version,seq=excluded.seq,payload=excluded.payload,deleted=excluded.deleted",
+        "INSERT INTO sync_entities VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,entity_type,entity_id) DO UPDATE SET version=excluded.version,seq=excluded.seq,payload=excluded.payload,deleted=excluded.deleted WHERE sync_entities.version<excluded.version",
         (
             user,
             remote["entity_type"],
@@ -419,6 +544,13 @@ def remember(c, user, remote):
 
 
 def conflict(c, user, remote):
+    revision(c, user)
+    row = c.execute(
+        "SELECT remote FROM sync_conflicts WHERE user_id=? AND entity_type=? AND entity_id=?",
+        (user, remote["entity_type"], remote["entity_id"]),
+    ).fetchone()
+    if row and json.loads(row["remote"])["version"] > remote["version"]:
+        return
     c.execute(
         "INSERT INTO sync_conflicts VALUES(?,?,?,?) ON CONFLICT(user_id,entity_type,entity_id) DO UPDATE SET remote=excluded.remote",
         (user, remote["entity_type"], remote["entity_id"], dumps(remote)),
@@ -451,7 +583,13 @@ def remote_url():
 
 async def run(user, access_token, transport=None):
     """One explicit bounded pass. Credentials are in memory only, never jobs/outbox."""
-    from app.documents import delete_original, original, store_original
+    from app.documents import (
+        activate_original,
+        delete_original,
+        original,
+        original_generation,
+        store_original,
+    )
 
     require_network(user)
     if node_role() != "device":
@@ -490,7 +628,10 @@ async def run(user, access_token, transport=None):
                 response = await client.request(
                     method,
                     base + path,
-                    headers={"Authorization": "Bearer " + access_token},
+                    headers={
+                        "Authorization": "Bearer " + access_token,
+                        "X-Knowly-Sync-Protocol": str(PROTOCOL),
+                    },
                     **kwargs,
                 )
                 if response.status_code != 200:
@@ -505,6 +646,8 @@ async def run(user, access_token, transport=None):
             identity = (await request("GET", "/api/sync/identity")).json()
             if identity.get("user_id") != settings["remote_user_id"]:
                 raise HTTPException(403, "Remote account differs from the confirmed account")
+            if identity.get("protocol") != PROTOCOL:
+                raise HTTPException(409, {"code": "SYNC_PROTOCOL_UPGRADE_REQUIRED"})
             for row in pending:
                 payload = json.loads(row["payload"])
                 body = {k: row[k] for k in ("id", "entity_type", "entity_id", "base_version")}
@@ -517,6 +660,7 @@ async def run(user, access_token, transport=None):
                 remote = result["current"]
                 with db(write=True) as c:
                     revision(c, user)
+                    apply_remote_policy(c, user, remote)
                     if result["status"] == "conflict" and not (
                         row["deleted"] and remote["deleted"]
                     ):
@@ -526,8 +670,14 @@ async def run(user, access_token, transport=None):
                     c.execute("DELETE FROM sync_outbox WHERE user_id=? AND id=?", (user, row["id"]))
                     # An edit made during upload stays pending, now based on the accepted revision.
                     c.execute(
-                        "UPDATE sync_outbox SET base_version=? WHERE user_id=? AND entity_type=? AND entity_id=?",
-                        (remote["version"], user, row["entity_type"], row["entity_id"]),
+                        "UPDATE sync_outbox SET base_version=CASE WHEN base_version>? THEN base_version ELSE ? END WHERE user_id=? AND entity_type=? AND entity_id=?",
+                        (
+                            remote["version"],
+                            remote["version"],
+                            user,
+                            row["entity_type"],
+                            row["entity_id"],
+                        ),
                     )
                     pushed += 1
             page = (await request("GET", f"/api/sync/pull?after={settings['cursor']}")).json()
@@ -547,7 +697,9 @@ async def run(user, access_token, transport=None):
                 incoming.values(), key=lambda r: (r["entity_type"] == "resource", r["seq"])
             ):
                 kind, ident = remote["entity_type"], remote["entity_id"]
-                with db() as c:
+                with db(write=True) as c:
+                    revision(c, user)
+                    apply_remote_policy(c, user, remote)
                     pending_row = c.execute(
                         "SELECT 1 FROM sync_outbox WHERE user_id=? AND entity_type=? AND entity_id=?",
                         (user, kind, ident),
@@ -564,6 +716,13 @@ async def run(user, access_token, transport=None):
                     continue
                 if missing_parent:
                     with db(write=True) as c:
+                        revision(c, user)
+                        saved = c.execute(
+                            "SELECT remote FROM sync_inbox WHERE user_id=? AND entity_type=? AND entity_id=?",
+                            (user, kind, ident),
+                        ).fetchone()
+                        if saved and json.loads(saved["remote"])["version"] >= remote["version"]:
+                            continue
                         c.execute(
                             "INSERT INTO sync_inbox VALUES(?,?,?,?) ON CONFLICT(user_id,entity_type,entity_id) DO UPDATE SET remote=excluded.remote",
                             (user, kind, ident, dumps(remote)),
@@ -573,31 +732,65 @@ async def run(user, access_token, transport=None):
                     with db(write=True) as c:
                         conflict(c, user, remote)
                     continue
-                if kind == "document" and not remote["deleted"]:
-                    response = await request("GET", f"/api/documents/{ident}/download")
-                with db(write=True) as c:
-                    revision(c, user)
-                    # Re-check after the network boundary; never overwrite a concurrent local edit.
-                    if c.execute(
-                        "SELECT 1 FROM sync_outbox WHERE user_id=? AND entity_type=? AND entity_id=?",
-                        (user, kind, ident),
-                    ).fetchone():
-                        conflict(c, user, remote)
-                        continue
+                generation = None
+                activated = False
+                old_generation = None
+                old_kind = None
+                try:
                     if kind == "document" and not remote["deleted"]:
+                        response = await request("GET", f"/api/documents/{ident}/download")
+                        generation = str(uuid4())
                         await store_original(
-                            user, ident, remote["payload"]["kind"], response.content
+                            user,
+                            ident,
+                            remote["payload"]["kind"],
+                            response.content,
+                            generation=generation,
                         )
-                    apply_data(c, user, kind, ident, remote["payload"], remote["deleted"])
-                    remember(c, user, remote)
-                    changed(c, user, "sync.pulled", ident)
-                    c.execute(
-                        "DELETE FROM sync_inbox WHERE user_id=? AND entity_type=? AND entity_id=?",
-                        (user, kind, ident),
-                    )
-                    pulled += 1
-                if kind == "document" and remote["deleted"] and known["payload"]:
-                    await delete_original(user, ident, known["payload"]["kind"])
+                    with db(write=True) as c:
+                        revision(c, user)
+                        active = c.execute(
+                            "SELECT * FROM sync_settings WHERE user_id=?", (user,)
+                        ).fetchone()
+                        if (
+                            not active
+                            or not active["enabled"]
+                            or active["remote_user_id"] != settings["remote_user_id"]
+                        ):
+                            raise HTTPException(403, "Synchronization permission changed")
+                        # Both entity version and local edits may have changed at
+                        # either network boundary. Never roll back a newer pull.
+                        known = state(c, user, kind, ident)
+                        if remote["version"] <= known["version"]:
+                            continue
+                        if c.execute(
+                            "SELECT 1 FROM sync_outbox WHERE user_id=? AND entity_type=? AND entity_id=?",
+                            (user, kind, ident),
+                        ).fetchone():
+                            conflict(c, user, remote)
+                            continue
+                        if kind == "document":
+                            old_generation = original_generation(c, user, ident)
+                            old_kind = known["payload"].get("kind")
+                        apply_data(c, user, kind, ident, remote["payload"], remote["deleted"])
+                        if generation:
+                            activate_original(c, user, ident, remote["payload"]["kind"], generation)
+                        remember(c, user, remote)
+                        changed(c, user, "sync.pulled", ident)
+                        c.execute(
+                            "DELETE FROM sync_inbox WHERE user_id=? AND entity_type=? AND entity_id=?",
+                            (user, kind, ident),
+                        )
+                        pulled += 1
+                    activated = bool(generation)
+                finally:
+                    if generation and not activated:
+                        await delete_original(
+                            user, ident, remote["payload"]["kind"], generation=generation
+                        )
+                if kind == "document" and old_kind and (remote["deleted"] or generation):
+                    await delete_original(user, ident, old_kind, generation=old_generation)
+
             with db(write=True) as c:
                 c.execute(
                     "UPDATE sync_settings SET cursor=CASE WHEN cursor>? THEN cursor ELSE ? END WHERE user_id=? AND remote_user_id=?",

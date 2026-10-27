@@ -62,6 +62,7 @@ def source_owned(c, user, source_id):
 
 def ingest_message(source_id, body, user):
     with db(write=True) as c:
+        revision(c, user)
         source = source_owned(c, user, source_id)
         options = c.execute(
             "SELECT * FROM source_options WHERE source_id=? AND user_id=?", (source_id, user)
@@ -201,6 +202,17 @@ def add_task(c, user, task, status="scheduled", confidence=1):
         "INSERT INTO task_details VALUES(?,?,?,?,?,?,?)",
         (ident, user, status, task.subject, task.exam_weight, confidence, None),
     )
+    from app.provenance import add_origins, origins_for
+
+    add_origins(
+        c,
+        user,
+        "task",
+        ident,
+        origins_for(c, user, "message", task.message_id)
+        if task.message_id
+        else [{"kind": "user", "id": ident, "scope": "source"}],
+    )
     changed(c, user, "task.created", ident)
     return ident
 
@@ -238,26 +250,13 @@ def set_status(c, user, task_id, status):
     task = owned_task(c, user, task_id)
     if status == "scheduled" and task["message_id"]:
         # A teacher edit replaces old pending work only after explicit confirmation.
-        detail = c.execute(
-            "SELECT * FROM message_details WHERE message_id=? AND user_id=?",
-            (task["message_id"], user),
-        ).fetchone()
+        from app.source_revisions import require_current_message
+
+        detail = require_current_message(c, user, task["message_id"])
         if detail:
-            newer = c.execute(
-                "SELECT 1 FROM messages m JOIN message_details d ON d.message_id=m.id WHERE m.user_id=? AND m.source_id=(SELECT source_id FROM messages WHERE id=?) AND d.external_id=? AND d.channel_id=? AND d.occurred_at>?",
-                (
-                    user,
-                    task["message_id"],
-                    detail["external_id"],
-                    detail["channel_id"],
-                    detail["occurred_at"],
-                ),
-            ).fetchone()
-            if newer:
-                raise HTTPException(409, "Source message has a newer revision; review it first")
             prior = c.execute(
-                "SELECT t.id FROM tasks t JOIN messages m ON m.id=t.message_id JOIN message_details d ON d.message_id=m.id WHERE t.user_id=? AND m.source_id=(SELECT source_id FROM messages WHERE id=?) AND d.external_id=? AND d.channel_id=? AND t.id<>?",
-                (user, task["message_id"], detail["external_id"], detail["channel_id"], task_id),
+                "SELECT t.id FROM tasks t JOIN messages m ON m.id=t.message_id AND m.user_id=t.user_id JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id WHERE t.user_id=? AND m.source_id=? AND d.external_id=? AND d.channel_id=? AND t.id<>?",
+                (user, detail["source_id"], detail["external_id"], detail["channel_id"], task_id),
             ).fetchall()
             for old in prior:
                 c.execute(
@@ -276,6 +275,8 @@ def preview(c, user, day):
 
 
 async def extract_message(user, message_id, provider=None):
+    from app.provenance import allowed, origins_for
+
     with db() as c:
         message = c.execute(
             "SELECT m.*,d.occurred_at,d.channel_id FROM messages m JOIN message_details d ON d.message_id=m.id WHERE m.id=? AND m.user_id=?",
@@ -283,6 +284,9 @@ async def extract_message(user, message_id, provider=None):
         ).fetchone()
         if not message:
             raise HTTPException(404, "Message not found")
+        origins = origins_for(c, user, "message", message_id)
+        if not allowed(c, user, origins):
+            return {"status": "discarded"}
         source = source_owned(c, user, message["source_id"])
         options = c.execute(
             "SELECT enabled FROM source_options WHERE source_id=?", (source["id"],)
@@ -307,6 +311,8 @@ async def extract_message(user, message_id, provider=None):
     with db(write=True) as c:
         revision(c, user)
         source = source_owned(c, user, message["source_id"])
+        if not allowed(c, user, origins) or origins_for(c, user, "message", message_id) != origins:
+            return {"status": "discarded"}
         options = c.execute(
             "SELECT enabled FROM source_options WHERE source_id=?", (source["id"],)
         ).fetchone()
@@ -338,6 +344,8 @@ async def study_pack(user, task_id, provider):
     from app.agent import document_context
     from app.knowledge import eligible_documents, retrieve
     from app.privacy import active
+    from app.provenance import origins_for
+    from app.provenance import require as require_origins
     from app.runtime import CLOUD_PROVIDERS, choose_provider, preferences, require_cloud_grant
     from app.tasks import view
 
@@ -374,12 +382,17 @@ async def study_pack(user, task_id, provider):
         ).fetchone():
             return ready(task)
         task_snapshot = snapshot(task)
+        task_origins = origins_for(c, user, "task", task_id)
+        require_origins(c, user, task_origins)
         origin = origin_for(c)
     resolved_provider = choose_provider(user, provider, purpose="study")
     context = await retrieve(user, task["title"])
     chunks = [dict(chunk) for chunk in context["items"]]
 
     def validate_inputs(c):
+        require_origins(c, user, task_origins)
+        if origins_for(c, user, "task", task_id) != task_origins:
+            raise HTTPException(409, "Task source changed; request study materials again")
         current = view(c, user, task_id)
         if snapshot(current) != task_snapshot:
             raise HTTPException(409, "Task changed; request study materials again")
@@ -495,6 +508,7 @@ async def process_attachment(user, payload):
     await store_original(user, ident, ext, data)
     try:
         with db(write=True) as c:
+            revision(c, user)
             # Check permissions again after network and parsing.
             source = source_owned(c, user, source["id"])
             opts = c.execute(
@@ -528,6 +542,15 @@ async def process_attachment(user, payload):
             c.execute(
                 "INSERT INTO document_policy VALUES(?,?,1,?,?) ON CONFLICT(document_id) DO NOTHING",
                 (user, ident, source["id"], m["channel_id"]),
+            )
+            from app.provenance import add_origins, document_origin
+
+            add_origins(
+                c,
+                user,
+                "message",
+                payload["message_id"],
+                [document_origin(ident, "agent" if agent else "source")],
             )
             for i in range(0, len(parsed["text"]), 1500):
                 chunk_id = str(uuid5(NAMESPACE_URL, ident + ":" + str(i)))

@@ -2992,6 +2992,22 @@
         "operationId": "push_api_sync_push_post",
         "parameters": [
           {
+            "name": "x-knowly-sync-protocol",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Knowly-Sync-Protocol"
+            }
+          },
+          {
             "name": "authorization",
             "in": "header",
             "required": false,
@@ -3051,6 +3067,22 @@
               "minimum": 0,
               "default": 0,
               "title": "After"
+            }
+          },
+          {
+            "name": "x-knowly-sync-protocol",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Knowly-Sync-Protocol"
             }
           },
           {

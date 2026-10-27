@@ -2,39 +2,47 @@ import json
 from typing import Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import Field
 
 from app.db import changed, db, revision
 from app.models import Model
 from app.runtime import node_role, require_network
 from app.security import owner
-from app.sync import Operation, apply_data, dumps, receive, remember, run, seed
+from app.sync import PROTOCOL, Operation, apply_data, dumps, receive, remember, run, seed, state
 
 router = APIRouter(prefix="/api/sync", tags=["sync"])
 
 
-def server(user):
+def server(user, protocol=None, negotiate=False):
     if node_role() != "server":
         raise HTTPException(409, "This endpoint belongs to the canonical server")
     require_network(user)
+    if not negotiate and protocol != str(PROTOCOL):
+        raise HTTPException(409, {"code": "SYNC_PROTOCOL_UPGRADE_REQUIRED", "protocol": PROTOCOL})
 
 
 @router.get("/identity")
 async def identity(user=Depends(owner)):
-    server(user)
-    return {"user_id": user, "protocol": 1}
+    server(user, negotiate=True)
+    return {"user_id": user, "protocol": PROTOCOL}
 
 
 @router.post("/push")
-async def push(body: Operation, user=Depends(owner)):
-    server(user)
+async def push(
+    body: Operation, user=Depends(owner), x_knowly_sync_protocol: str | None = Header(default=None)
+):
+    server(user, x_knowly_sync_protocol)
     return await receive(user, body)
 
 
 @router.get("/pull")
-async def pull(after: int = Query(default=0, ge=0), user=Depends(owner)):
-    server(user)
+async def pull(
+    after: int = Query(default=0, ge=0),
+    user=Depends(owner),
+    x_knowly_sync_protocol: str | None = Header(default=None),
+):
+    server(user, x_knowly_sync_protocol)
     with db(write=True) as c:
         revision(c, user)
         seed(c, user)
@@ -126,6 +134,8 @@ async def resolve(body: Resolution, user=Depends(owner)):
         if not row:
             raise HTTPException(404, "Conflict not found")
         remote = json.loads(row["remote"])
+        if state(c, user, body.entity_type, body.entity_id)["version"] > remote["version"]:
+            raise HTTPException(409, "Conflict superseded; synchronize again")
         if body.keep == "remote" and body.entity_type == "document" and not remote["deleted"]:
             # Download in a normal sync pass before making a remote document authoritative.
             c.execute(

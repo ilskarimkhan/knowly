@@ -2,11 +2,33 @@
 
 import json
 import time
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
 
 from app.db import db
 from app.service import enqueue
+
+
+def historical_plan(c, user, row, now=None):
+    """Saved past days are immutable, including jobs queued before midnight."""
+    try:
+        content = json.loads(row["content"])
+        if not isinstance(content, dict):
+            return True
+        zone = content.get("timezone")
+        if not zone:
+            timetable = c.execute(
+                "SELECT timezone FROM schedules WHERE user_id=?", (user,)
+            ).fetchone()
+            zone = timetable["timezone"] if timetable else None
+        if not zone:
+            return True  # An unverifiable legacy snapshot must not be overwritten.
+        today = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(zone)).date()
+        return date.fromisoformat(row["plan_date"]) < today
+    except (ValueError, TypeError, KeyError, ZoneInfoNotFoundError):
+        return True
 
 
 def schedule(c, user, kind, payload, key):
@@ -40,16 +62,23 @@ def invalidate_legacy_plans():
     # Run once at new-worker startup. An old worker may have recomputed a plan
     # between the additive DB migration and deployment of the new application.
     with db(write=True) as c:
-        for row in c.execute("SELECT id,content FROM plans WHERE base_revision<>-1").fetchall():
-            if json.loads(row["content"]).get("engine_version") != 2:
+        for row in c.execute(
+            "SELECT id,user_id,plan_date,content FROM plans WHERE base_revision<>-1"
+        ).fetchall():
+            if (
+                not historical_plan(c, row["user_id"], row)
+                and json.loads(row["content"]).get("engine_version") != 2
+            ):
                 c.execute("UPDATE plans SET base_revision=-1 WHERE id=?", (row["id"],))
 
 
 def tick():
     with db(write=True) as c:
         for row in c.execute(
-            "SELECT p.id,p.user_id,s.revision FROM plans p JOIN user_state s ON s.user_id=p.user_id WHERE p.base_revision<>s.revision AND NOT EXISTS(SELECT 1 FROM account_erasure e WHERE e.user_id=p.user_id) ORDER BY p.user_id,p.plan_date"
+            "SELECT p.id,p.user_id,p.plan_date,p.content,s.revision FROM plans p JOIN user_state s ON s.user_id=p.user_id WHERE p.base_revision<>s.revision AND NOT EXISTS(SELECT 1 FROM account_erasure e WHERE e.user_id=p.user_id) ORDER BY p.user_id,p.plan_date"
         ).fetchall():
+            if historical_plan(c, row["user_id"], row):
+                continue
             schedule(
                 c,
                 row["user_id"],

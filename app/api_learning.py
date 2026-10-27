@@ -57,6 +57,10 @@ async def upload_document(file: UploadFile = File(...), user=Depends(owner)):
             from app.limits import register_document
 
             register_document(c, user, ident, len(data))
+            c.execute(
+                "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,1)",
+                (user, ident),
+            )
             for i in range(0, len(parsed["text"]), 1500):
                 c.execute(
                     "INSERT INTO chunks VALUES(?,?,?,?,?)",
@@ -135,7 +139,24 @@ class DocumentPermission(Model):
 
 @router.put("/api/documents/{document_id}/permissions")
 async def document_permission(document_id: str, body: DocumentPermission, user=Depends(owner)):
+    from app.db import revision
+
     with db(write=True) as c:
+        revision(c, user)
+        if (
+            body.ai_allowed
+            and c.execute(
+                "SELECT 1 FROM origin_tombstones WHERE user_id=? AND origin_kind='document' AND origin_id=?",
+                (user, document_id),
+            ).fetchone()
+        ):
+            raise HTTPException(
+                409,
+                {
+                    "code": "DOCUMENT_ID_RETIRED",
+                    "message": "Upload restored material as a new document before allowing AI",
+                },
+            )
         if not c.execute(
             "SELECT 1 FROM documents WHERE user_id=? AND id=?", (user, document_id)
         ).fetchone():
@@ -150,14 +171,18 @@ async def document_permission(document_id: str, body: DocumentPermission, user=D
 
 @router.delete("/api/documents/{document_id}")
 async def delete_document(document_id: str, user=Depends(owner)):
+    from app.db import revision
+    from app.documents import original_generation
     from app.sync import apply_data
 
     with db(write=True) as c:
+        revision(c, user)
         row = c.execute(
             "SELECT kind FROM documents WHERE user_id=? AND id=?", (user, document_id)
         ).fetchone()
         if not row:
             raise HTTPException(404, "Document not found")
+        generation = original_generation(c, user, document_id)
         apply_data(c, user, "document", document_id, {}, True)
         c.execute(
             "DELETE FROM document_policy WHERE user_id=? AND document_id=?", (user, document_id)
@@ -167,8 +192,8 @@ async def delete_document(document_id: str, user=Depends(owner)):
             c,
             user,
             "delete_original",
-            {"document_id": document_id, "kind": row["kind"]},
-            "delete-original:" + document_id,
+            {"document_id": document_id, "kind": row["kind"], "generation": generation},
+            "delete-original:" + document_id + ":" + str(generation),
         )
     return {"status": "deleted", "original_cleanup": "queued"}
 

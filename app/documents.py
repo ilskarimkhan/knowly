@@ -262,11 +262,12 @@ def export_pack(pack, ext):
     return target.getvalue()
 
 
-def object_path(user, document, ext):
+def object_path(user, document, ext, generation=None):
     if ext not in MIMES:
         raise HTTPException(422, "Invalid document extension")
     # No user-supplied filename in a storage path.
-    return f"{UUID(user)}/{UUID(document)}/original.{ext}"
+    name = "original" if generation is None else "original-" + str(UUID(generation))
+    return f"{UUID(user)}/{UUID(document)}/{name}.{ext}"
 
 
 def storage_headers():
@@ -280,8 +281,26 @@ def storage_headers():
     return headers
 
 
-async def store_original(user, document, ext, data):
-    path = object_path(user, document, ext)
+def original_generation(c, user, document):
+    row = c.execute(
+        "SELECT generation FROM document_originals WHERE user_id=? AND document_id=?",
+        (user, document),
+    ).fetchone()
+    return row["generation"] if row else None
+
+
+def activate_original(c, user, document, ext, generation):
+    # Only the transaction that accepts an entity revision makes a staged blob live.
+    UUID(generation)
+    c.execute(
+        "INSERT INTO document_originals(user_id,document_id,generation,kind) VALUES(?,?,?,?) "
+        "ON CONFLICT(user_id,document_id) DO UPDATE SET generation=excluded.generation,kind=excluded.kind",
+        (user, document, generation, ext),
+    )
+
+
+async def store_original(user, document, ext, data, generation=None):
+    path = object_path(user, document, ext, generation)
     url = os.getenv("SUPABASE_URL", "").rstrip("/")
     if storage_mode() == "supabase":
         headers = storage_headers()
@@ -306,12 +325,23 @@ async def store_original(user, document, ext, data):
             from cryptography.fernet import Fernet
 
             data = b"KNOWLY1:" + Fernet(os.environ["KNOWLY_ENCRYPTION_KEY"].encode()).encrypt(data)
-        target.write_bytes(data)
+        if generation is None:
+            target.write_bytes(data)
+        else:
+            # A generation is immutable even if an internal caller accidentally
+            # retries with the same key and different bytes.
+            with target.open("xb") as stream:
+                stream.write(data)
         target.chmod(0o600)
 
 
 async def original(user, document, ext):
-    path = object_path(user, document, ext)
+    from app.db import db
+
+    # Old documents retain original.ext until a generation is explicitly activated.
+    with db() as c:
+        generation = original_generation(c, user, document)
+    path = object_path(user, document, ext, generation)
     if storage_mode() == "supabase":
         url = os.getenv("SUPABASE_URL", "").rstrip("/")
         headers = storage_headers()
@@ -353,8 +383,21 @@ def storage_mode():
     return value
 
 
-async def delete_original(user, document, ext):
-    path = object_path(user, document, ext)
+async def delete_original(user, document, ext, generation=None):
+    from app.db import db
+
+    # Never resolve an absent generation to the live pointer: legacy queued jobs
+    # may predate a delete/recreate cycle. They can only erase their legacy key.
+    if generation is not None:
+        with db() as c:
+            if (
+                original_generation(c, user, document) == generation
+                and c.execute(
+                    "SELECT 1 FROM documents WHERE user_id=? AND id=?", (user, document)
+                ).fetchone()
+            ):
+                return False
+    path = object_path(user, document, ext, generation)
     if storage_mode() == "supabase":
         headers = storage_headers()
         async with httpx.AsyncClient(timeout=30) as client:
@@ -368,6 +411,13 @@ async def delete_original(user, document, ext):
             raise HTTPException(502, "Original deletion failed")
     else:
         (Path(os.getenv("KNOWLY_FILE_ROOT", "work/files")) / path).unlink(missing_ok=True)
+    if generation is not None:
+        with db(write=True) as c:
+            c.execute(
+                "DELETE FROM document_originals WHERE user_id=? AND document_id=? AND generation=?",
+                (user, document, generation),
+            )
+    return True
 
 
 async def parse_async(name, data):
