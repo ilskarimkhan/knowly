@@ -392,7 +392,9 @@ receipts/conflicts/tombstones и device progress. Реальная схема ш
 Основные API-группы: `/api/tasks`, `/api/timetable`, `/api/plan`, `/api/documents`,
 `/api/knowledge/search`, `/api/agent`, `/api/study-station`, `/api/sources`,
 `/api/runtime`, `/api/sync`, `/api/privacy`, `/api/jobs`, `/api/usage`.
-Точные запросы и ответы: [OpenAPI](openapi.json).
+Маршруты и описанные схемы запросов: [OpenAPI](openapi.json). Часть ответов ещё
+не оформлена отдельными response models; для интеграции их структуру нужно
+сверять с реализацией и регрессионными примерами, а затем закреплять в контракте.
 
 Ключевые модули: `app/agent.py`, `planner.py`, `worker.py`, `connectors.py`,
 `documents.py`, `knowledge.py`, `provenance.py`, `study_station.py`,
