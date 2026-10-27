@@ -220,13 +220,29 @@ class StudyStation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.status_code, 403)
 
     async def test_device_resource_policy_deny_wins_over_older_allow(self):
+        from app.study_progress_sync import apply_progress
         from app.sync import apply_remote_policy, snapshot
 
         # Open the selected test engine before emulating a device's policy
         # semantics: node_role=device normally selects its separate SQLite DB.
         with db(write=True) as c:
             payload = snapshot(c, self.user, "resource", self.task)
+            task_payload = snapshot(c, self.user, "task", self.task)
             with patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "device"}):
+                # This simulated protocol-3 device has already received the
+                # task's canonical progress; test resource policy independently
+                # of the separate unknown-progress upgrade guard.
+                apply_progress(
+                    c,
+                    self.user,
+                    {
+                        "entity_type": "task",
+                        "entity_id": self.task,
+                        "seq": 20,
+                        "deleted": False,
+                        "payload": task_payload,
+                    },
+                )
                 remote = {
                     "entity_type": "resource",
                     "entity_id": self.task,

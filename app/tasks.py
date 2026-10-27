@@ -8,6 +8,7 @@ from pydantic import Field, field_validator, model_validator
 
 from app.db import changed, revision
 from app.models import Model, Task
+from app.study_progress import SELECT_FIELDS as PROGRESS_FIELDS
 
 
 class TaskCorrection(Model):
@@ -37,10 +38,15 @@ class TaskCorrection(Model):
 
 
 def view(c, user, ident):
+    from app.study_progress_sync import require_known_progress
+
+    require_known_progress(c, user, ident)
     # One statement gives fields and CAS revision the same PostgreSQL snapshot.
     # Separate SELECTs under READ COMMITTED could pair old fields with a new revision.
     row = c.execute(
-        "SELECT t.*,COALESCE(d.status,CASE WHEN t.message_id IS NULL THEN 'scheduled' ELSE 'needs_review' END) AS status,COALESCE(d.subject,'General') AS subject,COALESCE(d.exam_weight,0) AS exam_weight,COALESCE(d.confidence,1) AS confidence,d.not_before,COALESCE(s.revision,0) AS revision,EXISTS(SELECT 1 FROM resources r WHERE r.task_id=t.id AND r.user_id=t.user_id) AND COALESCE((SELECT max(ch.revision) FROM changes ch WHERE ch.user_id=t.user_id AND ch.entity_id=t.id AND ch.kind='task.content_updated'),0)>COALESCE((SELECT max(ch.revision) FROM changes ch WHERE ch.user_id=t.user_id AND ch.entity_id=t.id AND ch.kind='resources.ready'),0) AS study_materials_may_be_outdated FROM tasks t LEFT JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id LEFT JOIN user_state s ON s.user_id=t.user_id WHERE t.id=? AND t.user_id=?",
+        "SELECT t.*,"
+        + PROGRESS_FIELDS
+        + ",COALESCE(d.status,CASE WHEN t.message_id IS NULL THEN 'scheduled' ELSE 'needs_review' END) AS status,COALESCE(d.subject,'General') AS subject,COALESCE(d.exam_weight,0) AS exam_weight,COALESCE(d.confidence,1) AS confidence,d.not_before,COALESCE(s.revision,0) AS revision,EXISTS(SELECT 1 FROM resources r WHERE r.task_id=t.id AND r.user_id=t.user_id) AND COALESCE((SELECT max(ch.revision) FROM changes ch WHERE ch.user_id=t.user_id AND ch.entity_id=t.id AND ch.kind='task.content_updated'),0)>COALESCE((SELECT max(ch.revision) FROM changes ch WHERE ch.user_id=t.user_id AND ch.entity_id=t.id AND ch.kind='resources.ready'),0) AS study_materials_may_be_outdated FROM tasks t LEFT JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id LEFT JOIN user_state s ON s.user_id=t.user_id WHERE t.id=? AND t.user_id=?",
         (ident, user),
     ).fetchone()
     if not row:

@@ -44,6 +44,11 @@ def screen(user, source, channel, action):
     from app.telegram_ui import button, draft_card, inline, render
 
     try:
+        from app.telegram_sessions import handle as session_handle
+        from app.telegram_sessions import recognizes as session_action
+
+        if session_action(action):
+            return session_handle(user, action, (source, channel))
         from app.telegram_study import handle as study_handle
         from app.telegram_study import recognizes as study_action
 

@@ -75,9 +75,14 @@ async def settings(body: Settings, user=Depends(owner)):
     if node_role() != "device":
         raise HTTPException(409, "Settings belong to a device")
     with db(write=True) as c:
+        revision(c, user)
         old = c.execute("SELECT * FROM sync_settings WHERE user_id=?", (user,)).fetchone()
         if old and old["remote_user_id"] != str(body.remote_user_id):
             raise HTTPException(409, "Use a separate local profile for a different cloud account")
+        if body.enabled or old is None:
+            from app.study_progress_sync import guard_enable
+
+            guard_enable(c, user)
         c.execute(
             "INSERT INTO sync_settings(user_id,enabled,remote_user_id) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET enabled=excluded.enabled",
             (user, int(body.enabled), str(body.remote_user_id)),
@@ -149,6 +154,9 @@ async def resolve(body: Resolution, user=Depends(owner)):
             apply_data(
                 c, user, body.entity_type, body.entity_id, remote["payload"], remote["deleted"]
             )
+            from app.study_progress_sync import apply_progress
+
+            apply_progress(c, user, remote)
             remember(c, user, remote)
             c.execute(
                 "DELETE FROM sync_outbox WHERE user_id=? AND entity_type=? AND entity_id=?", args

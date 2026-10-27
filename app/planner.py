@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 
 from app.models import Schedule
+from app.study_progress import SELECT_FIELDS as PROGRESS_FIELDS
 
 
 def wall(day, value, zone):
@@ -52,8 +53,13 @@ def load_schedule(c, user):
 
 
 def tasks_for(c, user):
+    from app.study_progress_sync import require_known_progress
+
+    require_known_progress(c, user)
     rows = c.execute(
-        "SELECT t.*,d.status,d.subject,d.exam_weight,d.not_before FROM tasks t LEFT JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=? AND (d.status IS NULL OR d.status NOT IN ('completed','cancelled','needs_review'))",
+        "SELECT t.*,"
+        + PROGRESS_FIELDS
+        + ",d.status,d.subject,d.exam_weight,d.not_before FROM tasks t LEFT JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=? AND (d.status IS NULL OR d.status NOT IN ('completed','cancelled','needs_review'))",
         (user,),
     ).fetchall()
     return [dict(r) for r in rows if r["status"] not in ("completed", "cancelled", "needs_review")]
@@ -91,7 +97,10 @@ def make_plan(
     for task in sorted(tasks, key=priority):
         if task["id"] in (exclude or set()):
             continue
-        remaining = max(0, task["minutes"] - (reserved or {}).get(task["id"], 0))
+        remaining = max(
+            0,
+            task.get("remaining_minutes", task["minutes"]) - (reserved or {}).get(task["id"], 0),
+        )
         if not remaining:
             continue
         deadline = datetime.fromisoformat(task["deadline"])

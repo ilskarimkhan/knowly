@@ -1,5 +1,7 @@
 # Ядро Knowly: проверенная контрольная точка 26.10.2026
 
+Новое: [учебные сессии, частичный прогресс и sync protocol 3](reviews/STUDY-SESSIONS-2026-10-27.md).
+
 Новое: [Study Station в Telegram и защита сохранённых материалов](reviews/TELEGRAM-STUDY-2026-10-27.md).
 
 Новое: [частичное принятие, перенос и отмена](reviews/PARTIAL-REVIEW-UNDO-2026-10-27.md).

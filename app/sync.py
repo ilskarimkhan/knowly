@@ -19,7 +19,7 @@ from app.db import changed, db, revision
 from app.models import Model, Schedule, StudyPack, Task
 from app.runtime import node_role, require_network
 
-PROTOCOL = 2
+PROTOCOL = 3
 
 Entity = Literal["task", "timetable", "document", "resource"]
 
@@ -55,6 +55,7 @@ class TaskData(Model):
     status: Literal["scheduled", "completed", "cancelled", "needs_review"]
     not_before: str | None = None
     provenance: dict | None = None
+    progress: dict | None = None
 
 
 class DocumentData(Model):
@@ -80,6 +81,8 @@ def snapshot(c, user, kind, ident):
     from app.provenance import snapshot_origins
 
     if kind == "task":
+        from app.study_progress_sync import progress_snapshot
+
         row = c.execute(
             "SELECT t.*,d.status,d.subject,d.exam_weight,d.not_before FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=? AND t.id=?",
             (user, ident),
@@ -97,6 +100,7 @@ def snapshot(c, user, kind, ident):
                 "status": row["status"],
                 "not_before": row["not_before"],
                 "provenance": snapshot_origins(c, user, "task", ident),
+                "progress": progress_snapshot(c, user, ident),
             }
     elif kind == "timetable":
         from app.planner import load_schedule
@@ -532,6 +536,9 @@ async def receive(user, op):
 def apply_remote_policy(c, user, remote):
     """Policy authority is independent of content conflicts and download success."""
     from app.provenance import apply_origins, retire_origin
+    from app.study_progress_sync import apply_progress
+
+    apply_progress(c, user, remote)
 
     kind, ident = remote["entity_type"], remote["entity_id"]
     if kind not in ("task", "document", "resource"):
@@ -805,6 +812,9 @@ async def run(user, access_token, transport=None):
                             old_generation = original_generation(c, user, ident)
                             old_kind = known["payload"].get("kind")
                         apply_data(c, user, kind, ident, remote["payload"], remote["deleted"])
+                        from app.study_progress_sync import apply_progress
+
+                        apply_progress(c, user, remote)
                         if generation:
                             activate_original(c, user, ident, remote["payload"]["kind"], generation)
                         remember(c, user, remote)

@@ -17,7 +17,7 @@ from app.ai import AI
 from app.db import db
 from app.main import app
 from app.models import AgentReply
-from app.sync import run
+from app.sync import PROTOCOL, run
 
 
 class RemoteTransport(httpx.AsyncBaseTransport):
@@ -103,7 +103,10 @@ class Offline(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(
             transport=self.remote,
             base_url="http://127.0.0.1:9999",
-            headers={"Authorization": "Bearer " + self.remote_token, "X-Knowly-Sync-Protocol": "2"},
+            headers={
+                "Authorization": "Bearer " + self.remote_token,
+                "X-Knowly-Sync-Protocol": str(PROTOCOL),
+            },
         ) as client:
             return await client.request(method, path, **kwargs)
 
@@ -387,7 +390,7 @@ class Offline(unittest.IsolatedAsyncioTestCase):
         def respond(request):
             nonlocal page
             if request.url.path == "/api/sync/identity":
-                return httpx.Response(200, json={"user_id": self.remote_user, "protocol": 2})
+                return httpx.Response(200, json={"user_id": self.remote_user, "protocol": PROTOCOL})
             page += 1
             if page == 1:
                 item = {
@@ -415,6 +418,7 @@ class Offline(unittest.IsolatedAsyncioTestCase):
                     "version": 1,
                     "seq": 2,
                     "payload": {
+                        "progress": {"version": 1, "studied_minutes": 0, "credited_minutes": 0},
                         "task": {
                             "title": "Physics",
                             "duration_minutes": 30,

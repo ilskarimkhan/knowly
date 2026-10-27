@@ -49,7 +49,9 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
                 (self.user, "cloud", "adult", "KZ"),
             )
         self.client = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
+            # Each scenario has its own peer. The shared application middleware
+            # retains per-process ingress counters across isolated test cases.
+            transport=httpx.ASGITransport(app=app, client=("test-" + self.user, 12345)),
             base_url="http://test",
             headers={"Authorization": "Bearer " + self.user},
         )

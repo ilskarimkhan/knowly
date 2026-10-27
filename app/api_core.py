@@ -7,7 +7,7 @@ import time
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field
 
 from app import connectors
@@ -55,13 +55,14 @@ async def usage(user=Depends(owner)):
 @router.get("/api/capabilities")
 async def capabilities(user=Depends(owner)):
     from app.runtime import mode, node_role
+    from app.sync import PROTOCOL
 
     return {
         "mode": mode(user),
         "node_role": node_role(),
         "local_inference": ["ollama", "llamacpp"],
         "offline": ["documents", "planner", "preview", "search", "agent_with_installed_model"],
-        "sync_protocol": 1,
+        "sync_protocol": PROTOCOL,
         "database": "postgresql"
         if node_role() == "server" and os.getenv("DATABASE_URL")
         else "sqlite",
@@ -246,12 +247,21 @@ async def create_task(body: Task, user=Depends(owner)):
 
 @router.get("/api/tasks")
 async def list_tasks(user=Depends(owner)):
-    with db() as c:
-        rows = c.execute(
-            "SELECT t.*,d.status,d.subject,d.confidence FROM tasks t LEFT JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=? ORDER BY deadline LIMIT 500",
-            (user,),
-        ).fetchall()
-    return [dict(r) for r in rows]
+    from app.study_progress import SELECT_FIELDS
+    from app.study_progress_sync import require_known_progress
+
+    def read():
+        with db(read_only=True) as c:
+            require_known_progress(c, user)
+            rows = c.execute(
+                "SELECT t.*,d.status,d.subject,d.confidence,"
+                + SELECT_FIELDS
+                + " FROM tasks t LEFT JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=? ORDER BY deadline LIMIT 500",
+                (user,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    return await asyncio.to_thread(read)
 
 
 @router.delete("/api/tasks/{task_id}")
@@ -354,6 +364,51 @@ class TaskActionRequest(Model):
 
 class UndoTaskRequest(Model):
     expected_revision: int = Field(ge=0)
+
+
+class StudySessionRequest(Model):
+    minutes: Annotated[int, Field(strict=True, ge=1, le=480)]
+    expected_revision: Annotated[int, Field(strict=True, ge=0)]
+    request_id: str = Field(min_length=1, max_length=200)
+
+
+class VoidStudySessionRequest(Model):
+    expected_revision: Annotated[int, Field(strict=True, ge=0)]
+
+
+@router.post("/api/tasks/{task_id}/study-sessions", status_code=201)
+async def record_study_session(task_id: str, body: StudySessionRequest, user=Depends(owner)):
+    from app.study_sessions import record
+
+    def write():
+        with db(write=True) as c:
+            return record(c, user, task_id, body.minutes, body.expected_revision, body.request_id)
+
+    return await asyncio.to_thread(write)
+
+
+@router.get("/api/tasks/{task_id}/study-sessions")
+async def study_session_history(
+    task_id: str, page: int = Query(default=0, ge=0, le=100000), user=Depends(owner)
+):
+    from app.study_sessions import list_sessions
+
+    def read():
+        with db(read_only=True) as c:
+            return list_sessions(c, user, task_id, page)
+
+    return await asyncio.to_thread(read)
+
+
+@router.post("/api/study-sessions/{session_id}/void")
+async def void_study_session(session_id: str, body: VoidStudySessionRequest, user=Depends(owner)):
+    from app.study_sessions import void
+
+    def write():
+        with db(write=True) as c:
+            return void(c, user, session_id, body.expected_revision)
+
+    return await asyncio.to_thread(write)
 
 
 @router.post("/api/tasks/{task_id}/actions")

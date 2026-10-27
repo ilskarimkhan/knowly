@@ -20,7 +20,7 @@ from app.main import app
 from app.models import Task
 from app.provenance import add_origins, allowed, origins_for
 from app.service import add_task
-from app.sync import Operation, receive, run, snapshot
+from app.sync import PROTOCOL, Operation, receive, run, snapshot
 
 
 class SyncIntegrity(unittest.IsolatedAsyncioTestCase):
@@ -96,7 +96,9 @@ class SyncIntegrity(unittest.IsolatedAsyncioTestCase):
 
             async def handle_async_request(self, request):
                 if request.url.path == "/api/sync/identity":
-                    return httpx.Response(200, json={"user_id": owner.remote_user, "protocol": 2})
+                    return httpx.Response(
+                        200, json={"user_id": owner.remote_user, "protocol": PROTOCOL}
+                    )
                 if request.url.path == "/api/sync/pull":
                     return httpx.Response(
                         200,
@@ -160,7 +162,9 @@ class SyncIntegrity(unittest.IsolatedAsyncioTestCase):
 
             async def handle_async_request(self, request):
                 if request.url.path == "/api/sync/identity":
-                    return httpx.Response(200, json={"user_id": owner.remote_user, "protocol": 2})
+                    return httpx.Response(
+                        200, json={"user_id": owner.remote_user, "protocol": PROTOCOL}
+                    )
                 if request.url.path == "/api/sync/pull":
                     return httpx.Response(
                         200,
@@ -297,6 +301,7 @@ class SyncIntegrity(unittest.IsolatedAsyncioTestCase):
             "version": 2,
             "seq": 7,
             "payload": {
+                "progress": {"version": 1, "studied_minutes": 0, "credited_minutes": 0},
                 "task": {
                     "title": "server task",
                     "duration_minutes": 30,
@@ -317,7 +322,7 @@ class SyncIntegrity(unittest.IsolatedAsyncioTestCase):
 
         def respond(request):
             if request.url.path == "/api/sync/identity":
-                return httpx.Response(200, json={"user_id": self.remote_user, "protocol": 2})
+                return httpx.Response(200, json={"user_id": self.remote_user, "protocol": PROTOCOL})
             if request.url.path == "/api/sync/push":
                 return httpx.Response(200, json={"status": "conflict", "current": remote})
             return httpx.Response(
@@ -422,7 +427,7 @@ class SyncIntegrity(unittest.IsolatedAsyncioTestCase):
 
         def respond(request):
             if request.url.path == "/api/sync/identity":
-                return httpx.Response(200, json={"user_id": self.remote_user, "protocol": 2})
+                return httpx.Response(200, json={"user_id": self.remote_user, "protocol": PROTOCOL})
             if request.url.path == "/api/sync/pull":
                 return httpx.Response(
                     200,
@@ -519,7 +524,9 @@ class SyncIntegrity(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.get("/api/sync/pull")).status_code, 409)
                 self.assertEqual(
                     (
-                        await client.get("/api/sync/pull", headers={"X-Knowly-Sync-Protocol": "2"})
+                        await client.get(
+                            "/api/sync/pull", headers={"X-Knowly-Sync-Protocol": str(PROTOCOL)}
+                        )
                     ).status_code,
                     200,
                 )

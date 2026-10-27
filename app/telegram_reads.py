@@ -3,11 +3,21 @@
 import time
 from contextlib import nullcontext
 
+from app.study_progress import SELECT_FIELDS as PROGRESS_FIELDS
+
 ACCESS = "SELECT s.channels,o.agent_channels,o.enabled,r.mode,e.user_id AS erasing FROM sources s JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id LEFT JOIN runtime_preferences r ON r.user_id=s.user_id LEFT JOIN account_erasure e ON e.user_id=s.user_id WHERE s.id=? AND s.user_id=? AND s.platform='telegram'"
 ZONE = "SELECT timezone FROM schedules WHERE user_id=?"
-TASKS = "SELECT t.id,t.title,t.minutes,t.deadline,d.status FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=? AND d.status NOT IN ('cancelled','needs_review') ORDER BY CASE WHEN d.status='completed' THEN 1 ELSE 0 END,t.deadline,t.id LIMIT 6 OFFSET ?"
+TASKS = (
+    "SELECT t.id,t.title,t.minutes,t.deadline,d.status,"
+    + PROGRESS_FIELDS
+    + " FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=? AND d.status NOT IN ('cancelled','needs_review') ORDER BY CASE WHEN d.status='completed' THEN 1 ELSE 0 END,t.deadline,t.id LIMIT 6 OFFSET ?"
+)
 TASK = "SELECT * FROM tasks WHERE id=? AND user_id=?"
-TASK_SNAPSHOT = "SELECT t.*,COALESCE(s.revision,0) AS revision FROM tasks t LEFT JOIN user_state s ON s.user_id=t.user_id WHERE t.id=? AND t.user_id=?"
+TASK_SNAPSHOT = (
+    "SELECT t.*,"
+    + PROGRESS_FIELDS
+    + ",COALESCE(s.revision,0) AS revision FROM tasks t LEFT JOIN user_state s ON s.user_id=t.user_id WHERE t.id=? AND t.user_id=?"
+)
 STATUS = "SELECT status FROM task_details WHERE task_id=? AND user_id=?"
 EVIDENCE = "SELECT e.quote,e.locator,e.corrected_fields,d.name FROM task_evidence e JOIN documents d ON d.id=e.document_id AND d.user_id=e.user_id WHERE e.task_id=? AND e.user_id=?"
 DOCUMENTS = "SELECT name,kind FROM documents WHERE user_id=? ORDER BY id LIMIT 5"
@@ -48,6 +58,12 @@ class ReadFrame:
     """A renderer can only read the account-scoped results fetched for this click."""
 
     def __init__(self, connection, user, source, action):
+        if action.startswith(("tasks", "t:")):
+            from app.study_progress_sync import require_known_progress
+
+            require_known_progress(
+                connection, user, action[2:] if action.startswith("t:") else None
+            )
         self.now, self.postgres = time.time(), connection.postgres
         queries = statements(user, source, action, self.now)
         pipeline = nullcontext()

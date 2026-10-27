@@ -32,7 +32,14 @@ def _guard(task):
     content = {
         key: value
         for key, value in task.items()
-        if key not in ("revision", "study_materials_may_be_outdated")
+        if key
+        not in (
+            "revision",
+            "study_materials_may_be_outdated",
+            "studied_minutes",
+            "credited_minutes",
+            "remaining_minutes",
+        )
     }
     return hashlib.sha256(
         json.dumps(content, sort_keys=True, separators=(",", ":")).encode()
@@ -151,7 +158,9 @@ def perform(c, user, task_id, kind, expected_revision, request_id, not_before=No
         if (
             task["status"] != "scheduled"
             or start <= datetime.now(timezone.utc)
-            or start + timedelta(minutes=task["minutes"]) > datetime.fromisoformat(task["deadline"])
+            or start >= datetime.fromisoformat(task["deadline"])
+            or start + timedelta(minutes=task["remaining_minutes"])
+            > datetime.fromisoformat(task["deadline"])
         ):
             raise HTTPException(422, "Remaining task duration must fit before the hard deadline")
         target["not_before"] = start.isoformat()

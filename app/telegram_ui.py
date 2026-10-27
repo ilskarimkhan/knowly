@@ -105,6 +105,10 @@ def proposal_origins(c, user, ident):
 
 
 def navigation_action(action):
+    from app.telegram_sessions import navigation as session_navigation
+
+    if session_navigation(action):
+        return True
     from app.telegram_study import navigation
 
     if navigation(action):
@@ -232,6 +236,10 @@ def parse_action(data):
     except UnicodeError:
         return None
     action = data[2:]
+    from app.telegram_sessions import recognizes as session_action
+
+    if session_action(action):
+        return action
     from app.telegram_study import recognizes as study_action
 
     if study_action(action):
@@ -430,6 +438,10 @@ def render(user, action, connection=None):
         zone = user_zone(user, connection)
         page = int(action.partition(":")[2] or "0")
         with store() as c:
+            if not isinstance(c, reads.ReadFrame):
+                from app.study_progress_sync import require_known_progress
+
+                require_known_progress(c, user)
             rows = c.execute(
                 reads.TASKS,
                 (user, page * 5),
@@ -437,8 +449,13 @@ def render(user, action, connection=None):
         text, buttons = ["📋 Ваши задачи · страница " + str(page + 1)], []
         for row in rows[:5]:
             mark = "✅" if row["status"] == "completed" else "▫️"
+            duration = (
+                "Выполнено"
+                if row["status"] == "completed"
+                else f"Осталось по оценке: {row['remaining_minutes']} мин"
+            )
             text.append(
-                f"\n{mark} {row['title'][:160]}\n{row['minutes']} мин · сдать до {local_time(row['deadline'], user, zone)}"
+                f"\n{mark} {row['title'][:160]}\n{duration} · сдать до {local_time(row['deadline'], user, zone)}"
             )
             buttons.append([button(mark + " " + row["title"][:45], "t:" + row["id"])])
         if not rows:
@@ -454,6 +471,10 @@ def render(user, action, connection=None):
         zone = user_zone(user, connection)
         ident = action.partition(":")[2]
         with store() as c:
+            if not isinstance(c, reads.ReadFrame):
+                from app.study_progress_sync import require_known_progress
+
+                require_known_progress(c, user, ident)
             task = c.execute(reads.TASK_SNAPSHOT, (ident, user)).fetchone()
             if not task:
                 raise HTTPException(404, "Task not found")
@@ -463,13 +484,22 @@ def render(user, action, connection=None):
                 (ident, user),
             ).fetchone()
         complete = details and details["status"] == "completed"
+        progress_text = (
+            f"Исходная оценка: {task['minutes']} мин\nЗаписано занятий: {task['studied_minutes']} мин\n"
+            + (f"Осталось по оценке: {task['remaining_minutes']} мин\n" if not complete else "")
+        )
         source_text = ""
         if evidence:
             source_text = f"\n\nИсточник: {evidence['name'][:120]}\n{evidence['locator']}\n«{evidence['quote'][:500]}»"
             if json.loads(evidence["corrected_fields"]):
                 source_text += "\nПоля уточнены пользователем."
         return (
-            f"{'✅ Выполнено' if complete else '📌 Задача'}\n{task['title']}\n\nДлительность: {task['minutes']} мин\nДедлайн: {local_time(task['deadline'], user, zone)}\nЧасовой пояс: {zone.key}"
+            f"{'✅ Выполнено' if complete else '📌 Задача'}\n{task['title']}\n\n{progress_text}Дедлайн: {local_time(task['deadline'], user, zone)}\nЧасовой пояс: {zone.key}"
+            + (
+                "\n\nОценочный объём исчерпан. Подтвердите выполнение отдельно, если задача готова."
+                if not complete and not task["remaining_minutes"]
+                else ""
+            )
             + source_text,
             inline(
                 [
@@ -479,6 +509,8 @@ def render(user, action, connection=None):
                     )
                 ],
                 *([[button("Перенести занятие", "mv:" + ident)]] if not complete else []),
+                *([[button("⏱ Записать занятие", "lp:" + ident)]] if not complete else []),
+                [button("История занятий", "lh:0:" + ident)],
                 [button("📚 Учебные материалы", "st:" + ident)],
                 [button("📋 К списку", "tasks")],
             ),
@@ -644,6 +676,11 @@ def draft_card(user, ident, index, connection=None):
 
 
 def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
+    from app.telegram_sessions import handle as session_handle
+    from app.telegram_sessions import recognizes as session_action
+
+    if session_action(action):
+        return session_handle(user, action, binding, job_id)
     from app.telegram_study import handle as study_handle
     from app.telegram_study import recognizes as study_action
 
@@ -838,6 +875,7 @@ def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
 
 
 def process(user, payload, key):
+    from app.telegram_sessions import recognizes as session_action
     from app.telegram_study import recognizes as study_action
 
     channel, source = payload["channel_id"], payload["source_id"]
@@ -906,6 +944,17 @@ def process(user, payload, key):
                 "Не удалось выполнить учебное действие. Откройте карточку задачи и попробуйте снова.",
             )
             markup = inline([button("📋 Задачи", "tasks"), button("⚙️ Настройки", "settings")])
+        if session_action(action):
+            text = {
+                403: "Запись занятия недоступна. Проверьте подключение бота и аккаунт.",
+                404: "Задача или запись занятия недоступна. Откройте актуальный список.",
+                409: "Данные изменились. Откройте карточку задачи заново; прежняя запись не изменена.",
+                422: "Не удалось записать занятие. Укажите целое число минут от 1 до 480.",
+            }.get(
+                error.status_code,
+                "Не удалось сохранить занятие. Откройте карточку задачи и повторите запрос.",
+            )
+            markup = inline([button("📋 Задачи", "tasks")])
         screen = (text, markup)
         if error.status_code == 422 and action.startswith("a:"):
             # Keep correction controls when an incomplete proposal is confirmed.
