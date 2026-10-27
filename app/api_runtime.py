@@ -51,6 +51,7 @@ async def diagnostics(user=Depends(owner)):
             for row in rows
         ]
 
+    from app import db_metrics
     from app.queueing import DEFAULTS, limit
 
     jobs = await run(queue)
@@ -58,6 +59,7 @@ async def diagnostics(user=Depends(owner)):
         "jobs": jobs,
         "job_scope": "authenticated_account",
         "blocking": snapshot(),
+        "database": db_metrics.snapshot(),
         "worker_heartbeat": "not_measured",
         "queue_limits": {
             name: {"account": limit(name), "global": limit(name, True)} for name in DEFAULTS

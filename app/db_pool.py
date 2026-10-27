@@ -36,8 +36,11 @@ def pool_for(url):
     from psycopg.rows import dict_row
     from psycopg_pool import ConnectionPool
 
+    from app.db_policy import postgres
+
+    policy = postgres()
     maximum = max(1, min(8, int(os.getenv("KNOWLY_DB_POOL_SIZE", "3"))))
-    key = os.getpid(), url, maximum
+    key = os.getpid(), url, maximum, policy
     with _lock:
         if key not in _pools:
             _pools[key] = ConnectionPool(
@@ -45,13 +48,13 @@ def pool_for(url):
                 min_size=0,
                 max_size=maximum,
                 num_workers=1,
-                timeout=10,
+                timeout=policy.pool_seconds,
                 max_idle=60,
                 max_lifetime=300,
                 kwargs={
                     "row_factory": dict_row,
-                    "connect_timeout": 10,
-                    "options": "-c search_path=public,extensions",
+                    "connect_timeout": policy.connect_seconds,
+                    "options": policy.options,
                     "prepare_threshold": None,
                 },
                 reset=reset,

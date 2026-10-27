@@ -1,5 +1,7 @@
 # Ядро Knowly: проверенная контрольная точка 26.10.2026
 
+Новое: [DB deadlines и измерение задержек](reviews/DB-DEADLINES-2026-10-27.md).
+
 Новое: [ограничение очередей и резерв service worker](reviews/QUEUES-2026-10-27.md).
 
 Новое: [производительность, блок 1](reviews/PERFORMANCE-2026-10-27.md): bounded offload,

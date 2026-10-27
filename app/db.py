@@ -8,10 +8,13 @@ import hashlib
 import os
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from app import db_metrics
 from app.continuation_schema import SCHEMA as CONTINUATION_SCHEMA
+from app.db_errors import unavailable
 from app.offline_schema import SCHEMA
 from app.provenance_schema import SCHEMA as PROVENANCE_SCHEMA
 from app.review_schema import SCHEMA as REVIEW_SCHEMA
@@ -61,15 +64,26 @@ class Connection:
     def execute(self, sql, args=()):
         if self.read_only and not sql.lstrip().upper().startswith("SELECT "):
             raise ValueError("Read connection accepts SELECT statements only")
-        return self.raw.execute(sql.replace("?", "%s") if self.postgres else sql, args)
+        started, failed = time.monotonic(), True
+        try:
+            result = self.raw.execute(sql.replace("?", "%s") if self.postgres else sql, args)
+            failed = False
+            return result
+        finally:
+            db_metrics.record("sql_execute", started, failed)
 
     def executescript(self, script):
         if self.read_only:
             raise ValueError("Scripts require a transactional connection")
-        if self.postgres:
-            self.raw.execute(script)
-        else:
-            self.raw.executescript(script)
+        started, failed = time.monotonic(), True
+        try:
+            if self.postgres:
+                self.raw.execute(script)
+            else:
+                self.raw.executescript(script)
+            failed = False
+        finally:
+            db_metrics.record("sql_script", started, failed)
 
 
 @contextmanager
@@ -91,7 +105,17 @@ def db(write=False, read_only=False):
         from app.db_pool import pool_for
 
         pool = pool_for(url)
-        raw = pool.getconn()
+        started, failed = time.monotonic(), True
+        try:
+            raw = pool.getconn()
+            failed = False
+        except Exception as error:
+            converted = unavailable(error)
+            if converted is not None:
+                raise converted from None
+            raise
+        finally:
+            db_metrics.record("pool_wait", started, failed)
         try:
             if read_only:
                 raw.autocommit = True
@@ -113,7 +137,9 @@ def db(write=False, read_only=False):
                 raise RuntimeError("Install a supported SQLCipher Python driver first") from None
             if not os.getenv("KNOWLY_ENCRYPTION_KEY"):
                 raise RuntimeError("SQLCipher requires the profile encryption key")
-        raw = driver.connect(path, timeout=10)
+        from app.db_policy import sqlite_busy_seconds
+
+        raw = driver.connect(path, timeout=sqlite_busy_seconds())
         try:
             if cipher == "sqlcipher":
                 key = hashlib.sha256(
@@ -163,18 +189,32 @@ def db(write=False, read_only=False):
                             _sqlite_ready.clear()
                         _sqlite_ready.add(identity)
             if write:
-                raw.execute("BEGIN IMMEDIATE")
-        except BaseException:
+                started, failed = time.monotonic(), True
+                try:
+                    raw.execute("BEGIN IMMEDIATE")
+                    failed = False
+                finally:
+                    db_metrics.record("sqlite_write_wait", started, failed)
+        except BaseException as error:
             raw.close()
+            converted = unavailable(error)
+            if converted is not None:
+                raise converted from None
             raise
         c = Connection(raw, read_only=read_only)
+    started, failed = time.monotonic(), True
     try:
         yield c
         raw.commit()
-    except BaseException:
+        failed = False
+    except BaseException as error:
         raw.rollback()
+        converted = unavailable(error)
+        if converted is not None:
+            raise converted from None
         raise
     finally:
+        db_metrics.record("db_transaction", started, failed)
         if url:
             pool.putconn(raw)
         else:

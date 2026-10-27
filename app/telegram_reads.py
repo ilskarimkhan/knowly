@@ -72,13 +72,20 @@ class ReadFrame:
 
             if Pipeline.is_supported():
                 pipeline = connection.raw.pipeline()
-        with pipeline:
-            cursors = [connection.execute(sql, args) for sql, args in queries]
-        # Fetch after pipeline synchronization, never between queued SELECTs.
-        self.results = {
-            (sql, args): [dict(row) for row in cursor.fetchall()]
-            for (sql, args), cursor in zip(queries, cursors, strict=True)
-        }
+        from app.db_metrics import record
+
+        started, failed = time.monotonic(), True
+        try:
+            with pipeline:
+                cursors = [connection.execute(sql, args) for sql, args in queries]
+            # Fetch after pipeline synchronization, never between queued SELECTs.
+            self.results = {
+                (sql, args): [dict(row) for row in cursor.fetchall()]
+                for (sql, args), cursor in zip(queries, cursors, strict=True)
+            }
+            failed = False
+        finally:
+            record("telegram_read_batch", started, failed)
 
     def execute(self, sql, args=()):
         return Rows(self.results[(sql, tuple(args))])
