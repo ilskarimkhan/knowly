@@ -44,6 +44,14 @@ def screen(user, source, channel, action):
     from app.telegram_ui import button, draft_card, inline, render
 
     try:
+        if action.startswith("p:"):
+            from app.telegram_proposals import handle
+
+            return handle(user, action, (source, channel))
+        if action.startswith("mv:") or action == "last":
+            from app.telegram_task_actions import handle
+
+            return handle(user, action, (source, channel))
         if action == "schedule" or action.startswith("sc:"):
             from app.telegram_schedule import handle
 

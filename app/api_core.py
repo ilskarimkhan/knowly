@@ -4,7 +4,7 @@ import json
 import os
 import secrets
 import time
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -313,6 +313,88 @@ async def write_changes(body: Chat, user=Depends(owner)):
 @router.post("/api/agent/proposals/{proposal_id}/apply")
 async def apply(proposal_id: str, user=Depends(owner)):
     return apply_proposal(user, proposal_id)
+
+
+class ProposalVersion(Model):
+    expected_version: int = Field(ge=0)
+
+
+class ProposalSelection(ProposalVersion):
+    indices: list[Annotated[int, Field(strict=True, ge=0, le=7)]] = Field(
+        min_length=1, max_length=8
+    )
+
+
+@router.post("/api/agent/proposals/{proposal_id}/apply-selected")
+async def apply_selected(proposal_id: str, body: ProposalSelection, user=Depends(owner)):
+    return await asyncio.to_thread(
+        apply_proposal,
+        user,
+        proposal_id,
+        indices=body.indices,
+        expected_version=body.expected_version,
+    )
+
+
+@router.post("/api/agent/proposals/{proposal_id}/actions/{index}/reject")
+async def reject_action(proposal_id: str, index: int, body: ProposalVersion, user=Depends(owner)):
+    from app.agent import discard_proposal_action
+
+    return await asyncio.to_thread(
+        discard_proposal_action, user, proposal_id, index, body.expected_version
+    )
+
+
+class TaskActionRequest(Model):
+    kind: Literal["postpone", "complete", "restore"]
+    expected_revision: int = Field(ge=0)
+    request_id: str = Field(min_length=1, max_length=200)
+    not_before: str | None = Field(default=None, max_length=100)
+
+
+class UndoTaskRequest(Model):
+    expected_revision: int = Field(ge=0)
+
+
+@router.post("/api/tasks/{task_id}/actions")
+async def perform_task_action(task_id: str, body: TaskActionRequest, user=Depends(owner)):
+    from app.task_actions import perform
+
+    def write():
+        with db(write=True) as c:
+            return perform(
+                c,
+                user,
+                task_id,
+                body.kind,
+                body.expected_revision,
+                body.request_id,
+                body.not_before,
+            )
+
+    return await asyncio.to_thread(write)
+
+
+@router.post("/api/task-actions/{action_id}/undo")
+async def undo_task_action(action_id: str, body: UndoTaskRequest, user=Depends(owner)):
+    from app.task_actions import undo
+
+    def write():
+        with db(write=True) as c:
+            return undo(c, user, action_id, body.expected_revision)
+
+    return await asyncio.to_thread(write)
+
+
+@router.get("/api/task-actions/latest")
+async def latest_task_action(user=Depends(owner)):
+    from app.task_actions import latest
+
+    def read():
+        with db() as c:
+            return latest(c, user)
+
+    return await asyncio.to_thread(read)
 
 
 @router.post("/api/agent/proposals/{proposal_id}/cancel")

@@ -28,6 +28,7 @@ MENU = inline(
     [button("📋 Задачи", "tasks"), button("📅 Сегодня", "today")],
     [button("📆 Неделя", "week"), button("📎 Документы", "documents")],
     [button("🕒 Учебные окна", "schedule")],
+    [button("↩️ Последнее действие", "last")],
     [button("⚙️ Настройки", "settings"), button("❓ Помощь", "help")],
 )
 
@@ -80,6 +81,8 @@ def proposal_origins(c, user, ident):
 
 
 def navigation_action(action):
+    if action and action.startswith(("p:", "mv:")) or action == "last":
+        return True
     if action == "schedule" or (
         action and (action.startswith(("sc:t:", "sc:d:", "sc:s:", "sc:e:", "sc:r:", "h:")))
     ):
@@ -159,14 +162,23 @@ def callback_target(source, query, action, channel):
     return {"status": "accepted", "job_id": job}
 
 
-def proposal_buttons(ident, actions=None):
+def proposal_buttons(ident, actions=None, states=None):
     ident = str(UUID(ident))
-    rows = [[button("✅ Подтвердить", "a:" + ident), button("✖️ Отменить", "c:" + ident)]]
+    pending = [
+        index for index in range(len(actions or [])) if not states or states[index] == "pending"
+    ]
+    rows = (
+        [[button("✅ Подтвердить", "a:" + ident), button("✖️ Отменить", "c:" + ident)]]
+        if states is None or pending
+        else []
+    )
     for index, action in enumerate(actions or []):
-        if action["tool"] == "create_task":
+        if action["tool"] == "create_task" and (states is None or states[index] == "pending"):
             rows.append(
                 [button(f"✏️ Задание {index + 1}: проверить / исправить", f"e:{index}:{ident}")]
             )
+    rows.append([button("Обзор заданий", "p:" + ident)])
+    rows.append([button("Оставить на потом · меню", "menu")])
     return inline(*rows)
 
 
@@ -192,6 +204,14 @@ def parse_action(data):
     except UnicodeError:
         return None
     action = data[2:]
+    from app.telegram_task_actions import recognizes as task_action
+
+    if task_action(action):
+        return action
+    from app.telegram_proposals import recognizes as proposal_action
+
+    if proposal_action(action):
+        return action
     from app.telegram_presets import recognizes as preset_action
     from app.telegram_schedule import recognizes as schedule_action
 
@@ -402,7 +422,9 @@ def render(user, action, connection=None):
         zone = user_zone(user, connection)
         ident = action.partition(":")[2]
         with store() as c:
-            task = owned_task(c, user, ident)
+            task = c.execute(reads.TASK_SNAPSHOT, (ident, user)).fetchone()
+            if not task:
+                raise HTTPException(404, "Task not found")
             details = c.execute(reads.STATUS, (ident, user)).fetchone()
             evidence = c.execute(
                 reads.EVIDENCE,
@@ -421,9 +443,10 @@ def render(user, action, connection=None):
                 [
                     button(
                         "↩️ Вернуть в работу" if complete else "✅ Завершить задачу",
-                        ("restore:" if complete else "done:") + ident,
+                        f"ts:{'r' if complete else 'c'}:{task['revision']}:{ident}",
                     )
                 ],
+                *([[button("Перенести занятие", "mv:" + ident)]] if not complete else []),
                 [button("📋 К списку", "tasks")],
             ),
         )
@@ -541,6 +564,8 @@ def draft_card(user, ident, index, connection=None):
         origins = proposal_origins(c, user, ident)
     if view["status"] != "pending" or not 0 <= index < len(view["actions"]):
         raise HTTPException(409, "Proposal no longer pending")
+    if view["action_states"][index] != "pending":
+        raise HTTPException(409, "This candidate was already resolved")
     raw = view["actions"][index]
     task = raw.get("task")
     if not task:
@@ -566,16 +591,32 @@ def draft_card(user, ident, index, connection=None):
         text,
         inline(
             [
+                button("✅ Добавить только это", f"pa:{index}:{view['version']}:{ident}"),
+                button("Не добавлять", f"pr:{index}:{view['version']}:{ident}"),
+            ],
+            [
                 button("📅 Выбрать срок", f"h:d:{index}:{view['version']}:{ident}"),
                 button("⏱ Выбрать минуты", f"h:m:{index}:{view['version']}:{ident}"),
             ],
-            *proposal_buttons(ident, view["actions"])["inline_keyboard"],
+            *proposal_buttons(ident, view["actions"], states=view["action_states"])[
+                "inline_keyboard"
+            ],
         ),
         origins,
     )
 
 
 def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
+    from app.telegram_task_actions import handle as task_handle
+    from app.telegram_task_actions import recognizes as task_action
+
+    if task_action(action):
+        return task_handle(user, action, binding, job_id)
+    from app.telegram_proposals import handle as proposal_handle
+    from app.telegram_proposals import recognizes as proposal_action
+
+    if proposal_action(action):
+        return proposal_handle(user, action, binding, job_id)
     from app.telegram_presets import handle as preset_handle
     from app.telegram_presets import recognizes as preset_action
     from app.telegram_schedule import handle as schedule_handle
@@ -692,7 +733,7 @@ def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
                 "UPDATE proposals SET status='cancelled' WHERE id=? AND user_id=?", (ident, user)
             )
             remember_effect(c, user, job_id)
-        return "Предложение отменено. Задачи из него не добавлены.", inline(
+        return "Предложение отменено. Уже добавленные задачи сохраняются.", inline(
             [button("🏠 Меню", "menu")]
         )
     if action.startswith(("done:", "restore:")):
@@ -818,7 +859,7 @@ def process(user, payload, key):
             with db() as c:
                 view = proposal_view(c, user, action[2:])
                 origins = proposal_origins(c, user, action[2:])
-            markup = proposal_buttons(action[2:], view["actions"])
+            markup = proposal_buttons(action[2:], view["actions"], states=view["action_states"])
             screen = DraftScreen(text, markup, origins)
     with db(write=True) as c:
         if not bound(c, user, source, channel) or not delivery_allowed(user, screen, c):

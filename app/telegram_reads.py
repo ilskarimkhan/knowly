@@ -7,6 +7,7 @@ ACCESS = "SELECT s.channels,o.agent_channels,o.enabled,r.mode,e.user_id AS erasi
 ZONE = "SELECT timezone FROM schedules WHERE user_id=?"
 TASKS = "SELECT t.id,t.title,t.minutes,t.deadline,d.status FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=? AND d.status NOT IN ('cancelled','needs_review') ORDER BY CASE WHEN d.status='completed' THEN 1 ELSE 0 END,t.deadline,t.id LIMIT 6 OFFSET ?"
 TASK = "SELECT * FROM tasks WHERE id=? AND user_id=?"
+TASK_SNAPSHOT = "SELECT t.*,COALESCE(s.revision,0) AS revision FROM tasks t LEFT JOIN user_state s ON s.user_id=t.user_id WHERE t.id=? AND t.user_id=?"
 STATUS = "SELECT status FROM task_details WHERE task_id=? AND user_id=?"
 EVIDENCE = "SELECT e.quote,e.locator,e.corrected_fields,d.name FROM task_evidence e JOIN documents d ON d.id=e.document_id AND d.user_id=e.user_id WHERE e.task_id=? AND e.user_id=?"
 DOCUMENTS = "SELECT name,kind FROM documents WHERE user_id=? ORDER BY id LIMIT 5"
@@ -24,7 +25,7 @@ def statements(user, source, action, now):
         queries.append((TASKS, (user, page * 5)))
     elif action.startswith("t:"):
         ident = action[2:]
-        queries.extend((sql, (ident, user)) for sql in (TASK, STATUS, EVIDENCE))
+        queries.extend((sql, (ident, user)) for sql in (TASK_SNAPSHOT, STATUS, EVIDENCE))
     elif action == "documents":
         queries.extend((sql, (user,)) for sql in (DOCUMENTS, DOCUMENT_COUNT))
     elif action == "settings":

@@ -138,6 +138,8 @@ async def run(user, source_id, channel, document_id, request_id):
         if view and view["status"] == "pending":
             lines = ["Проверьте задачи из текущей части документа:"]
             for index, action in enumerate(view["actions"], 1):
+                if view["action_states"][index - 1] != "pending":
+                    continue
                 task = action["task"]
                 duration = (
                     f"{task['duration_minutes']} мин"
@@ -152,7 +154,7 @@ async def run(user, source_id, channel, document_id, request_id):
             lines.append("Часовой пояс: " + zone)
             lines.append("Подтвердить: /apply " + proposal_id)
             lines.append("Сначала подтвердите или отмените этот набор, затем продолжите чтение.")
-            markup = proposal_buttons(proposal_id, view["actions"])
+            markup = proposal_buttons(proposal_id, view["actions"], states=view["action_states"])
         else:
             status = result["status"]
             lines = [

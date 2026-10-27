@@ -124,6 +124,7 @@ async def erase_account(user):
             ).fetchone()
         # Children before parents on both engines. Minimal erasure receipt survives.
         tables = [
+            "task_action_receipts",
             "source_task_evidence",
             "extraction_receipts",
             "extraction_spans",

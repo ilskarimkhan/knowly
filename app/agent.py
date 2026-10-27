@@ -243,7 +243,49 @@ async def chat(user, body, document_id=None, message_id=None):
         return result
 
 
-def apply_proposal(user, proposal_id, binding=None):
+def proposal_action_states(envelope, status="pending"):
+    """Stable original indices are retained for citations and continuation offsets."""
+    decisions = envelope.get("action_decisions", {})
+    if not isinstance(decisions, dict):
+        raise HTTPException(409, "Stored proposal decisions cannot be verified")
+    count = len(envelope["actions"])
+    for key, value in decisions.items():
+        if (
+            key not in {str(i) for i in range(count)}
+            or not isinstance(value, dict)
+            or value.get("status") not in ("applied", "rejected")
+        ):
+            raise HTTPException(409, "Stored proposal decisions cannot be verified")
+    return [
+        decisions.get(str(i), {}).get(
+            "status",
+            "applied"
+            if status == "applied"
+            else "rejected"
+            if status == "cancelled"
+            else "pending",
+        )
+        for i in range(count)
+    ]
+
+
+def proposal_result(c, user, proposal_id, proposal, envelope):
+    details = c.execute(
+        "SELECT version,applied_task_ids FROM proposal_details WHERE proposal_id=? AND user_id=?",
+        (proposal_id, user),
+    ).fetchone()
+    states = proposal_action_states(envelope, proposal["status"])
+    return {
+        "status": proposal["status"],
+        "revision": revision(c, user),
+        "version": details["version"] if details else 0,
+        "task_ids": json.loads(details["applied_task_ids"]) if details else [],
+        "action_states": states,
+        "pending_indices": [i for i, value in enumerate(states) if value == "pending"],
+    }
+
+
+def apply_proposal(user, proposal_id, binding=None, *, indices=None, expected_version=None):
     with db(write=True) as c:
         current = revision(c, user)
         if binding:
@@ -256,33 +298,62 @@ def apply_proposal(user, proposal_id, binding=None):
         ).fetchone()
         if not proposal:
             raise HTTPException(404, "Proposal not found")
+        envelope = proposal_envelope(proposal["actions"])
+        states = proposal_action_states(envelope, proposal["status"])
+        details = c.execute(
+            "SELECT version,applied_task_ids FROM proposal_details WHERE proposal_id=? AND user_id=?",
+            (proposal_id, user),
+        ).fetchone()
+        version = details["version"] if details else 0
+        explicit = indices is not None
+        if explicit:
+            if (
+                not isinstance(indices, list)
+                or not indices
+                or len(indices) > 8
+                or any(type(i) is not int or not 0 <= i < len(states) for i in indices)
+                or len(set(indices)) != len(indices)
+                or type(expected_version) is not int
+                or expected_version < 0
+            ):
+                raise HTTPException(422, "Selected action indices and proposal version required")
+            if any(states[i] == "rejected" for i in indices):
+                raise HTTPException(409, "Selected action was rejected")
+            # A stale repeat of an already applied subset is a receipt, not a
+            # second mutation. It does not rebase the remaining proposal.
+            if all(states[i] == "applied" for i in indices):
+                return proposal_result(c, user, proposal_id, proposal, envelope)
         if proposal["status"] == "applied":
-            details = c.execute(
-                "SELECT applied_task_ids FROM proposal_details WHERE proposal_id=? AND user_id=?",
-                (proposal_id, user),
-            ).fetchone()
-            return {
-                "status": "applied",
-                "revision": current,
-                "task_ids": json.loads(details["applied_task_ids"]) if details else [],
-            }
+            return proposal_result(c, user, proposal_id, proposal, envelope)
         if proposal["status"] != "pending":
             raise HTTPException(409, "Proposal cancelled")
+        if expected_version is not None and (
+            type(expected_version) is not int or expected_version != version
+        ):
+            raise HTTPException(409, "Proposal changed; refresh it")
         if current != proposal["base_revision"]:
             raise HTTPException(409, "Plan changed; request a new proposal")
-        envelope = proposal_envelope(proposal["actions"])
         inherited_origins = check_proposal_context(c, user, proposal_id, envelope)
         document_id = envelope.get("document_id")
         document = proposal_document(c, user, envelope) if document_id else None
         source = source_proposal_context(c, user, envelope)
         actions = envelope["actions"]
-        if any(action_issues(raw) for raw in actions):
+        selected = [
+            i for i in (indices if explicit else range(len(actions))) if states[i] == "pending"
+        ]
+        if any(action_issues(actions[i]) for i in selected):
             raise HTTPException(
                 422,
-                {"code": "PROPOSAL_NEEDS_REVIEW", "issues": [action_issues(a) for a in actions]},
+                {
+                    "code": "PROPOSAL_NEEDS_REVIEW",
+                    "issues": [action_issues(actions[i]) for i in selected],
+                    "indices": selected,
+                },
             )
-        created = []
-        for index, raw in enumerate(actions):
+        created = json.loads(details["applied_task_ids"]) if details else []
+        decisions = envelope.setdefault("action_decisions", {})
+        for index in selected:
+            raw = actions[index]
             action = Action(**raw)
             if (document or source) and action.tool != "create_task":
                 raise HTTPException(422, "Document extraction may only propose new tasks")
@@ -325,6 +396,7 @@ def apply_proposal(user, proposal_id, binding=None):
                     envelope.get("confidence", 1),
                 )
                 created.append(ident)
+                decisions[str(index)] = {"status": "applied", "task_id": ident}
                 add_origins(c, user, "task", ident, inherited_origins)
                 if source:
                     from app.source_evidence import save
@@ -377,14 +449,74 @@ def apply_proposal(user, proposal_id, binding=None):
                     set_status(c, user, action.task_id, "completed")
                 else:
                     changed(c, user, "task.updated", action.task_id)
-        c.execute(
-            "UPDATE proposals SET status='applied' WHERE id=? AND user_id=?", (proposal_id, user)
+                decisions[str(index)] = {"status": "applied", "task_id": action.task_id}
+        status = (
+            "pending"
+            if any(value == "pending" for value in proposal_action_states(envelope))
+            else "applied"
         )
         c.execute(
-            "INSERT INTO proposal_details VALUES(?,?,0,?) ON CONFLICT(proposal_id) DO UPDATE SET applied_task_ids=excluded.applied_task_ids",
-            (proposal_id, user, json.dumps(created)),
+            "UPDATE proposals SET status=?,actions=?,base_revision=? WHERE id=? AND user_id=?",
+            (status, json.dumps(envelope), revision(c, user), proposal_id, user),
         )
-        return {"status": "applied", "revision": revision(c, user), "task_ids": created}
+        c.execute(
+            "INSERT INTO proposal_details VALUES(?,?,?,?) ON CONFLICT(proposal_id) DO UPDATE SET version=excluded.version,applied_task_ids=excluded.applied_task_ids",
+            (proposal_id, user, version + 1, json.dumps(created)),
+        )
+        return proposal_result(c, user, proposal_id, {"status": status}, envelope)
+
+
+def discard_proposal_action(user, proposal_id, index, expected_version, binding=None):
+    """Decline a candidate without applying it, including after source revocation."""
+    with db(write=True) as c:
+        revision(c, user)
+        if binding:
+            from app.telegram_ui import bound
+
+            if not bound(c, user, *binding):
+                raise HTTPException(403, "Private chat no longer bound")
+        row = c.execute(
+            "SELECT * FROM proposals WHERE id=? AND user_id=?", (proposal_id, user)
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Proposal not found")
+        envelope = proposal_envelope(row["actions"])
+        states = proposal_action_states(envelope, row["status"])
+        if (
+            type(index) is not int
+            or not 0 <= index < len(states)
+            or type(expected_version) is not int
+            or expected_version < 0
+        ):
+            raise HTTPException(422, "Action index and version required")
+        if states[index] == "rejected":
+            return proposal_result(c, user, proposal_id, row, envelope)
+        if row["status"] != "pending" or states[index] != "pending":
+            raise HTTPException(409, "Action is no longer pending")
+        details = c.execute(
+            "SELECT version FROM proposal_details WHERE proposal_id=? AND user_id=?",
+            (proposal_id, user),
+        ).fetchone()
+        if expected_version != (details["version"] if details else 0):
+            raise HTTPException(409, "Proposal changed; refresh it")
+        envelope.setdefault("action_decisions", {})[str(index)] = {"status": "rejected"}
+        remaining = proposal_action_states(envelope)
+        status = (
+            "pending"
+            if "pending" in remaining
+            else "applied"
+            if "applied" in remaining
+            else "cancelled"
+        )
+        c.execute(
+            "UPDATE proposals SET actions=?,status=? WHERE id=? AND user_id=?",
+            (json.dumps(envelope), status, proposal_id, user),
+        )
+        c.execute(
+            "INSERT INTO proposal_details(proposal_id,user_id,version) VALUES(?,?,?) ON CONFLICT(proposal_id) DO UPDATE SET version=excluded.version",
+            (proposal_id, user, expected_version + 1),
+        )
+        return proposal_result(c, user, proposal_id, {"status": status}, envelope)
 
 
 def proposal_envelope(value):
@@ -487,7 +619,8 @@ def proposal_view(c, user, ident):
     if not row:
         raise HTTPException(404, "Proposal not found")
     details = c.execute(
-        "SELECT version FROM proposal_details WHERE proposal_id=? AND user_id=?", (ident, user)
+        "SELECT version,applied_task_ids FROM proposal_details WHERE proposal_id=? AND user_id=?",
+        (ident, user),
     ).fetchone()
     envelope = proposal_envelope(row["actions"])
     check_proposal_context(c, user, ident, envelope)
@@ -495,13 +628,30 @@ def proposal_view(c, user, ident):
     document_id = envelope.get("document_id")
     if document_id:
         proposal_document(c, user, envelope)
+    states = proposal_action_states(envelope, row["status"])
+    issues = [
+        action_issues(action) if states[index] == "pending" else []
+        for index, action in enumerate(envelope["actions"])
+    ]
     return {
         "proposal_id": ident,
         "status": row["status"],
         "version": details["version"] if details else 0,
         "actions": envelope["actions"],
-        "issues": [action_issues(a) for a in envelope["actions"]],
-        "duplicate_suggestions": suggestions(c, user, envelope["actions"]),
+        "issues": issues,
+        "remaining_issues": [
+            {"index": index, "issues": issues[index]}
+            for index, state in enumerate(states)
+            if state == "pending" and issues[index]
+        ],
+        "action_states": states,
+        "pending_indices": [index for index, state in enumerate(states) if state == "pending"],
+        "applied_task_ids": json.loads(details["applied_task_ids"]) if details else [],
+        "duplicate_suggestions": [
+            item
+            for item in suggestions(c, user, envelope["actions"])
+            if states[item["action_index"]] == "pending"
+        ],
         "document_id": document_id,
         "corrected_fields": envelope.get("corrections", {}),
         "original_values": envelope.get("original_values", {}),
@@ -525,6 +675,8 @@ def edit_proposal(c, user, ident, index, expected_version, fields):
         raise HTTPException(409, "Proposal changed; refresh it")
     if not 0 <= index < len(view["actions"]):
         raise HTTPException(404, "Action not found")
+    if view["action_states"][index] != "pending":
+        raise HTTPException(409, "Action is no longer pending")
     action = Action(**view["actions"][index])
     if (
         action.tool != "create_task"
