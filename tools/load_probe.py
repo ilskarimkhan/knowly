@@ -192,6 +192,7 @@ async def scenario(config):
     queue_wait = {name: [] for name in ("compute", "service", "delivery")}
     receipt = {name: [] for name in queue_wait}
     execution = {name: [] for name in queue_wait}
+    regular_delivery = {name: [] for name in ("wait_until_first_dispatch", "until_saved_receipt")}
     dispatch_started = {}
     first_seen, completed, compute_order = set(), set(), []
     overlap = {
@@ -219,6 +220,10 @@ async def scenario(config):
             if job["id"] not in first_seen:
                 first_seen.add(job["id"])
                 queue_wait[group].append((time.perf_counter() - started) * 1000)
+                if group == "delivery" and job["user_id"] != accounts[0]["user"]:
+                    regular_delivery["wait_until_first_dispatch"].append(
+                        (time.perf_counter() - started) * 1000
+                    )
                 if group == "compute":
                     compute_order.append(job["user_id"])
         if group in ("compute", "service"):
@@ -239,6 +244,10 @@ async def scenario(config):
             with lock:
                 completed.add(job["id"])
                 receipt[jobs[job["id"]]].append((time.perf_counter() - started) * 1000)
+                if jobs[job["id"]] == "delivery" and job["user_id"] != accounts[0]["user"]:
+                    regular_delivery["until_saved_receipt"].append(
+                        (time.perf_counter() - started) * 1000
+                    )
                 execution[jobs[job["id"]]].append(
                     (time.perf_counter() - dispatch_started[job["id"]]) * 1000
                 )
@@ -453,6 +462,9 @@ async def scenario(config):
                 key: distribution(values) for key, values in execution.items()
             },
             "first_compute_grant_positions_sorted": sorted(first_grants),
+            "delivery_other_accounts": {
+                key: distribution(values) for key, values in regular_delivery.items()
+            },
         },
         "provider_calls": wire,
         "blocking_capacity_at_end": capacity,
@@ -487,6 +499,7 @@ def arguments():
     parser.add_argument("--disposable-postgres", action="store_true")
     parser.add_argument("--accounts", type=bounded(2, 16), default=6)
     parser.add_argument("--rounds", type=bounded(1, 8), default=4)
+    parser.add_argument("--delivery-concurrency", type=bounded(1, 4), default=2)
     parser.add_argument("--provider-ms", type=bounded(0, 500), default=20)
     parser.add_argument("--slow-provider-ms", type=bounded(0, 2000), default=400)
     parser.add_argument("--compute-ms", type=bounded(0, 500), default=100)
@@ -552,6 +565,7 @@ def main():
         KNOWLY_REQUIRE_WORKER="1",
         KNOWLY_TELEGRAM_TYPING="0",
         KNOWLY_DEPLOYMENT_ID="load-probe",
+        KNOWLY_DELIVERY_CONCURRENCY=str(args.delivery_concurrency),
     )
     try:
         with tempfile.TemporaryDirectory(prefix="knowly-load-") as folder:

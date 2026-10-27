@@ -24,8 +24,8 @@ from app.service import enqueue
 from app.worker_health import ACTIVITY_TTL, Monitor, activity, clock, publish, status
 
 
-def live_monitor():
-    monitor = Monitor(1)
+def live_monitor(delivery_concurrency=1):
+    monitor = Monitor(1, delivery_concurrency)
     for name in monitor.lanes:
         with monitor.lane(name):
             activity("idle" if name != "watch" else "poll")
@@ -121,6 +121,19 @@ class OperationalReadiness(unittest.IsolatedAsyncioTestCase):
         publish(monitor)
         with db(write=True) as c:
             c.execute(f"UPDATE worker_heartbeats SET seen_at={clock(c)}-31")
+        self.assertEqual(check()["status"], "not_ready")
+
+    async def test_each_delivery_slot_is_required_and_gapped_heartbeat_is_rejected(self):
+        monitor = live_monitor(4)
+        publish(monitor)
+        self.assertEqual(check()["status"], "ready")
+        with monitor.lock:
+            monitor.lanes["fast:3"]["seen"] -= ACTIVITY_TTL + 1
+        publish(monitor)
+        self.assertEqual(check()["status"], "not_ready")
+        monitor = live_monitor(3)
+        del monitor.lanes["fast:1"]
+        publish(monitor)
         self.assertEqual(check()["status"], "not_ready")
 
     async def test_stop_fence_and_deployment_build_isolation(self):
@@ -275,11 +288,12 @@ class HealthPostgreSQL(unittest.TestCase):
         self.config.stop()
 
     def test_shared_signal_and_stop_fence_use_database_clock(self):
-        monitor = live_monitor()
+        monitor = live_monitor(2)
         publish(monitor)
         self.assertEqual(check()["status"], "ready")
         with db(read_only=True) as c:
             self.assertEqual(status(c)["instances"]["ready"], 1)
+            self.assertIn("fast:1", status(c)["latest"]["lanes"])
         publish(monitor, stopped=True)
         publish(monitor)
         self.assertEqual(check()["status"], "not_ready")

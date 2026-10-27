@@ -21,6 +21,16 @@ HEARTBEAT_SECONDS = 30
 _metrics = logging.getLogger("knowly.performance")
 
 
+def delivery_concurrency():
+    try:
+        value = int(os.getenv("KNOWLY_DELIVERY_CONCURRENCY", "2"))
+    except ValueError:
+        value = 0
+    if not 1 <= value <= 4:
+        raise ValueError("KNOWLY_DELIVERY_CONCURRENCY must be an integer in 1..4")
+    return value
+
+
 def reply_context(user, payload):
     from app.runtime import require_network
     from app.security import decrypt
@@ -795,18 +805,18 @@ async def loop(once=False):
 
     await asyncio.to_thread(invalidate_legacy_plans)
 
-    fast_wake = asyncio.Event()
+    fast_wakes = []
     monitor = None
 
-    async def consume(name, lane, active_users=None, claim_lock=None):
+    async def consume(name, lane, active_users=None, claim_lock=None, wake=None):
         with monitor.lane(name):
-            await consume_lane(lane, active_users, claim_lock)
+            await consume_lane(lane, active_users, claim_lock, wake)
 
-    async def consume_lane(lane, active_users=None, claim_lock=None):
+    async def consume_lane(lane, active_users=None, claim_lock=None, wake=None):
         delay = 0.05 if lane == "fast" else 0.1
         while True:
-            if lane == "fast":
-                fast_wake.clear()
+            if wake is not None:
+                wake.clear()
             try:
                 did_work = await run_once(lane, active_users=active_users, claim_lock=claim_lock)
             except Exception as error:
@@ -815,12 +825,14 @@ async def loop(once=False):
                 continue
             if did_work:
                 delay = 0.05 if lane == "fast" else 0.1
-                if lane in ("work", "compute", "service"):
-                    fast_wake.set()  # Deliver a completed model response without another poll delay.
+                # Each consumer owns its event; clearing one cannot swallow a
+                # sibling's wake. Fast completion also releases an account lease.
+                for wake_signal in fast_wakes:
+                    wake_signal.set()
             else:
-                if lane == "fast":
+                if wake is not None:
                     try:
-                        await asyncio.wait_for(fast_wake.wait(), delay)
+                        await asyncio.wait_for(wake.wait(), delay)
                     except TimeoutError:
                         pass
                 else:
@@ -843,14 +855,28 @@ async def loop(once=False):
             await run_once()
             return
         active_users, claim_lock = set(), asyncio.Lock()
+        delivery_users, delivery_lock = set(), asyncio.Lock()
+        delivery = delivery_concurrency()
+        fast_wakes = [asyncio.Event() for _ in range(delivery)]
         concurrency = max(1, min(4, int(os.getenv("KNOWLY_WORKER_CONCURRENCY", "2"))))
         _metrics.info(
-            "worker responsive=true fast_lane=1 service_slots=1 compute_slots=%d", concurrency
+            "worker responsive=true delivery_slots=%d service_slots=1 compute_slots=%d",
+            delivery,
+            concurrency,
         )
-        monitor = Monitor(concurrency)
+        monitor = Monitor(concurrency, delivery)
         async with asyncio.TaskGroup() as group:
             group.create_task(report(monitor))
-            group.create_task(consume("fast", "fast"))
+            for index, wake in enumerate(fast_wakes):
+                group.create_task(
+                    consume(
+                        "fast" if index == 0 else f"fast:{index}",
+                        "fast",
+                        delivery_users,
+                        delivery_lock,
+                        wake,
+                    )
+                )
             group.create_task(consume("service", "service"))
             for index in range(concurrency):
                 group.create_task(consume(f"compute:{index}", "compute", active_users, claim_lock))

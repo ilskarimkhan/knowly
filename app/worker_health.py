@@ -40,13 +40,21 @@ def clock(c):
 
 
 class Monitor:
-    def __init__(self, concurrency):
+    def __init__(self, concurrency, delivery_concurrency=1):
+        if type(delivery_concurrency) is not int or not 1 <= delivery_concurrency <= 4:
+            raise ValueError("Delivery slot count must be 1..4")
         self.instance = str(uuid4())
         self.deployment, self.build = deployment(), build()
         self.lock = threading.Lock()
         self.lanes = {
             name: {"seen": None, "state": "starting", "completed": 0, "failed": 0}
-            for name in ("fast", "service", "watch", *(f"compute:{i}" for i in range(concurrency)))
+            for name in (
+                "fast",
+                *(f"fast:{i}" for i in range(1, delivery_concurrency)),
+                "service",
+                "watch",
+                *(f"compute:{i}" for i in range(concurrency)),
+            )
         }
 
     @contextmanager
@@ -139,10 +147,12 @@ def status(c):
                 source = json.loads(row["progress"])["lanes"]
                 expected = {"fast", "service", "watch"}
                 computes = [name for name in source if re.fullmatch(r"compute:[0-3]", name)]
+                deliveries = [name for name in source if re.fullmatch(r"fast:[1-3]", name)]
                 if (
                     not 1 <= len(computes) <= 4
-                    or set(source) != expected | set(computes)
+                    or set(source) != expected | set(computes) | set(deliveries)
                     or set(computes) != {f"compute:{i}" for i in range(len(computes))}
+                    or set(deliveries) != {f"fast:{i}" for i in range(1, len(deliveries) + 1)}
                 ):
                     raise ValueError()
                 for name, value in source.items():
