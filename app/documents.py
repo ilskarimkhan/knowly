@@ -102,46 +102,195 @@ def parse_isolated(name, data):
 
 
 def parse_bytes(ext, data):
-    """Called only in the bounded subprocess (also useful in isolated parser tests)."""
+    """Parse bounded documents and explicitly describe unprocessed content."""
     stream = io.BytesIO(data)
-    pages = []
+    pages, warnings, omitted_ranges = [], [], []
+
+    def issue(code, location, detail):
+        item = {"code": code, "location": location, "detail": detail}
+        if item not in warnings:
+            warnings.append(item)
+            omitted_ranges.append(item.copy())
+
     if ext == "txt":
         pages = [{"title": "Text", "blocks": [{"type": "paragraph", "text": data.decode("utf-8")}]}]
     elif ext == "docx":
         from docx import Document
+        from docx.table import Table
+        from docx.text.paragraph import Paragraph
 
         document = Document(stream)
-        blocks = [{"type": "paragraph", "text": p.text} for p in document.paragraphs if p.text]
-        blocks += [
-            {"type": "table", "rows": [[cell.text for cell in row.cells] for row in table.rows]}
-            for table in document.tables
-        ]
+        blocks = []
+        if any(
+            not child.tag.endswith(("}p", "}tbl", "}sectPr"))
+            for child in document.element.body.iterchildren()
+        ):
+            issue(
+                "docx_unsupported_blocks",
+                "Document",
+                "Document contains unsupported embedded blocks.",
+            )
+        for item in document.iter_inner_content():
+            if isinstance(item, Paragraph):
+                if item.text:
+                    blocks.append({"type": "paragraph", "text": item.text})
+                if item._p.xpath(".//w:drawing | .//w:object | .//w:pict | .//w:ins | .//w:sdt"):
+                    issue(
+                        "docx_embedded_content",
+                        "Document",
+                        "Embedded images or objects were not read.",
+                    )
+            elif isinstance(item, Table):
+                blocks.append(
+                    {
+                        "type": "table",
+                        "rows": [[cell.text for cell in row.cells] for row in item.rows],
+                    }
+                )
+                if item._tbl.xpath(
+                    ".//w:tc/w:tbl | .//w:drawing | .//w:object | .//w:pict | .//w:ins | .//w:sdt"
+                ):
+                    issue(
+                        "docx_embedded_content",
+                        "Document",
+                        "Nested tables, images or objects were not read.",
+                    )
+        for section in document.sections:
+            for part in (section.header, section.footer):
+                if (
+                    any(p.text.strip() for p in part.paragraphs)
+                    or part.tables
+                    or part._element.xpath(".//w:drawing | .//w:object | .//w:pict")
+                ):
+                    issue(
+                        "docx_header_footer", "Document", "Header or footer content was not read."
+                    )
+                    break
+        # Footnotes and endnotes are separate OOXML parts, not part of the body.
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            if any(
+                name in archive.namelist() for name in ("word/footnotes.xml", "word/endnotes.xml")
+            ):
+                issue("docx_notes", "Document", "Footnotes or endnotes were not read.")
         pages = [{"title": "Document", "blocks": blocks}]
     elif ext == "pptx":
         from pptx import Presentation
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
 
         presentation = Presentation(stream)
         for i, slide in enumerate(presentation.slides):
-            blocks = [
-                {"type": "paragraph", "text": shape.text}
-                for shape in slide.shapes
-                if shape.has_text_frame
-            ]
-            pages.append({"title": f"Slide {i + 1}", "blocks": blocks})
-    elif ext == "xlsx":
-        from openpyxl import load_workbook
+            title = f"Slide {i + 1}"
+            blocks = []
 
-        workbook = load_workbook(stream, read_only=True, data_only=True)
-        for sheet in workbook.worksheets[:20]:
-            rows = [
-                [str(v) if v is not None else "" for v in row]
-                for row in sheet.iter_rows(
-                    max_row=min(sheet.max_row or 0, 500),
-                    max_col=min(sheet.max_column or 0, 30),
-                    values_only=True,
+            def read_shapes(shapes, blocks=blocks, title=title):
+                for shape in shapes:
+                    if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+                        read_shapes(shape.shapes)
+                    elif shape.has_table:
+                        blocks.append(
+                            {
+                                "type": "table",
+                                "rows": [
+                                    [cell.text for cell in row.cells] for row in shape.table.rows
+                                ],
+                            }
+                        )
+                    elif shape.has_text_frame:
+                        if shape.text:
+                            blocks.append({"type": "paragraph", "text": shape.text})
+                    elif shape.has_chart or shape.shape_type in (
+                        MSO_SHAPE_TYPE.PICTURE,
+                        MSO_SHAPE_TYPE.LINKED_PICTURE,
+                        MSO_SHAPE_TYPE.DIAGRAM,
+                        MSO_SHAPE_TYPE.IGX_GRAPHIC,
+                        MSO_SHAPE_TYPE.EMBEDDED_OLE_OBJECT,
+                        MSO_SHAPE_TYPE.LINKED_OLE_OBJECT,
+                        MSO_SHAPE_TYPE.MEDIA,
+                        MSO_SHAPE_TYPE.WEB_VIDEO,
+                    ):
+                        issue(
+                            "pptx_embedded_content",
+                            title,
+                            "An image, chart or embedded object was not read.",
+                        )
+
+            read_shapes(slide.shapes)
+            if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
+                if slide.notes_slide.notes_text_frame.text.strip():
+                    issue("pptx_notes", title, "Slide notes were not read.")
+            pages.append({"title": title, "blocks": blocks})
+    elif ext == "xlsx":
+        from xml.etree.ElementTree import iterparse
+
+        from openpyxl import load_workbook
+        from openpyxl.utils.cell import column_index_from_string, coordinate_from_string
+
+        # Read formulas as expressions; data_only=True can silently discard formulas
+        # with no cached result. XML scan does not trust stale dimension metadata.
+        workbook = load_workbook(stream, read_only=True, data_only=False)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            if len(workbook.sheetnames) != len(workbook.worksheets):
+                issue("xlsx_chartsheets", "Workbook", "Chart sheets were not read.")
+            if len(workbook.worksheets) > 20:
+                issue(
+                    "xlsx_sheets_omitted",
+                    "Workbook",
+                    f"Sheets 21–{len(workbook.worksheets)} were not read (limit: 20).",
                 )
-            ]
-            pages.append({"title": sheet.title, "blocks": [{"type": "table", "rows": rows}]})
+            for sheet in workbook.worksheets[:20]:
+                max_row, max_col = 0, 0
+                with archive.open(sheet._worksheet_path) as xml:
+                    for _, element in iterparse(xml, events=("end",)):
+                        if element.tag.endswith("}c"):
+                            coordinate = element.attrib.get("r")
+                            has_content = any(
+                                child.tag.endswith(("}v", "}f", "}is")) for child in element
+                            )
+                            if coordinate and has_content:
+                                col, row = coordinate_from_string(coordinate)
+                                max_row, max_col = (
+                                    max(max_row, row),
+                                    max(max_col, column_index_from_string(col)),
+                                )
+                            element.clear()
+                        elif element.tag.endswith("}row"):
+                            element.clear()
+                        elif element.tag.endswith(
+                            ("}drawing", "}legacyDrawing", "}oleObjects", "}controls")
+                        ):
+                            issue(
+                                "xlsx_embedded_content",
+                                sheet.title,
+                                "Images, charts, comments or embedded objects were not read.",
+                            )
+                if max_row > 500:
+                    issue(
+                        "xlsx_rows_omitted",
+                        sheet.title,
+                        f"Rows 501–{max_row} were not read (limit: 500).",
+                    )
+                if max_col > 30:
+                    issue(
+                        "xlsx_columns_omitted",
+                        sheet.title,
+                        f"Columns after 30 through {max_col} were not read (limit: 30).",
+                    )
+                sheet.reset_dimensions()
+                rows = []
+                if max_row and max_col:
+                    for row in sheet.iter_rows(max_row=min(max_row, 500), max_col=min(max_col, 30)):
+                        if any(cell.data_type == "f" for cell in row):
+                            issue(
+                                "xlsx_formula_value",
+                                sheet.title,
+                                "Formulas are shown as expressions; calculated values were not read.",
+                            )
+                        values = [str(cell.value) if cell.value is not None else "" for cell in row]
+                        while values and not values[-1]:
+                            values.pop()
+                        rows.append(values)
+                pages.append({"title": sheet.title, "blocks": [{"type": "table", "rows": rows}]})
+        workbook.close()
     elif ext == "pdf":
         from pypdf import PdfReader
 
@@ -150,13 +299,12 @@ def parse_bytes(ext, data):
             raise ValueError("Encrypted PDF")
         if len(reader.pages) > 100:
             raise ValueError("Too many PDF pages")
-        pages = [
-            {
-                "title": f"Page {i + 1}",
-                "blocks": [{"type": "paragraph", "text": page.extract_text() or ""}],
-            }
-            for i, page in enumerate(reader.pages)
-        ]
+        for i, page in enumerate(reader.pages):
+            title = f"Page {i + 1}"
+            text = page.extract_text() or ""
+            if len(page.images):
+                issue("pdf_image_content", title, "Image content was not read; OCR may be needed.")
+            pages.append({"title": title, "blocks": [{"type": "paragraph", "text": text}]})
     text = "\n".join(
         b.get("text", "")
         if b["type"] == "paragraph"
@@ -166,13 +314,30 @@ def parse_bytes(ext, data):
     )
     if len(text) > 200000:
         raise ValueError("Extracted text exceeds limit")
+    meaningful = any(
+        b.get("text", "").strip()
+        if b["type"] == "paragraph"
+        else any(cell.strip() for row in b["rows"] for cell in row)
+        for page in pages
+        for b in page["blocks"]
+    )
+    for page in pages:
+        page["coverage"] = {
+            "status": "partial"
+            if any(w["location"] == page["title"] for w in warnings)
+            else "complete",
+            "warnings": [w["code"] for w in warnings if w["location"] == page["title"]],
+        }
     return {
         "kind": "slides" if ext == "pptx" else "document",
         "pages": pages,
         "text": text,
-        "needs_ocr": not bool(text.strip()),
+        "needs_ocr": not bool(meaningful),
         "fidelity": "semantic_text",
         "supports_fullscreen": True,
+        "partial": bool(omitted_ranges),
+        "warnings": warnings,
+        "omitted_ranges": omitted_ranges,
     }
 
 
@@ -188,7 +353,7 @@ def validate_parsed(value):
         pages = value.get("pages")
         if not isinstance(pages, list) or len(pages) > 100:
             raise ValueError()
-        texts, block_count, total_chars = [], 0, 0
+        texts, block_count, total_chars, meaningful = [], 0, 0, False
         for page in pages:
             if not isinstance(page, dict) or not isinstance(page.get("title"), str):
                 raise ValueError()
@@ -202,6 +367,7 @@ def validate_parsed(value):
                     text = block.get("text")
                     if not isinstance(text, str):
                         raise ValueError()
+                    meaningful = meaningful or bool(text.strip())
                 elif block.get("type") == "table":
                     rows = block.get("rows")
                     if not isinstance(rows, list) or len(rows) > 500:
@@ -214,6 +380,7 @@ def validate_parsed(value):
                     ):
                         raise ValueError()
                     text = "\n".join(" | ".join(row) for row in rows)
+                    meaningful = meaningful or any(cell.strip() for row in rows for cell in row)
                 else:
                     raise ValueError()
                 total_chars += len(text)
@@ -221,12 +388,47 @@ def validate_parsed(value):
                     raise ValueError()
                 texts.append(text)
         text = "\n".join(texts)
-        if text != value["text"] or value["needs_ocr"] != (not bool(text.strip())):
+        if text != value["text"] or value["needs_ocr"] != (not bool(meaningful)):
             raise ValueError()
         if value.get("fidelity") not in ("semantic_text", "ocr_text"):
             raise ValueError()
         if value.get("supports_fullscreen") is not True:
             raise ValueError()
+        fields = {"partial", "warnings", "omitted_ranges"}
+        if fields.intersection(value):
+            if not fields.issubset(value) or type(value["partial"]) is not bool:
+                raise ValueError()
+            warnings, omitted = value["warnings"], value["omitted_ranges"]
+            if (
+                not isinstance(warnings, list)
+                or not isinstance(omitted, list)
+                or len(warnings) > 300
+                or len(omitted) > 300
+                or value["partial"] != bool(omitted)
+            ):
+                raise ValueError()
+            for item in warnings + omitted:
+                if not isinstance(item, dict) or set(item) != {"code", "location", "detail"}:
+                    raise ValueError()
+                if any(
+                    not isinstance(item[key], str) or not 0 < len(item[key]) <= 1000 for key in item
+                ):
+                    raise ValueError()
+                if len(item["code"]) > 80 or not all(
+                    c.isascii() and (c.islower() or c.isdigit() or c == "_") for c in item["code"]
+                ):
+                    raise ValueError()
+            if any(item not in warnings for item in omitted):
+                raise ValueError()
+            for page in pages:
+                coverage = page.get("coverage")
+                if not isinstance(coverage, dict) or set(coverage) != {"status", "warnings"}:
+                    raise ValueError()
+                codes = [item["code"] for item in warnings if item["location"] == page["title"]]
+                if coverage["warnings"] != codes or coverage["status"] != (
+                    "partial" if codes else "complete"
+                ):
+                    raise ValueError()
     except (ValueError, TypeError):
         raise HTTPException(422, "Invalid or inconsistent parser output") from None
     return value

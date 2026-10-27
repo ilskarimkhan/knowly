@@ -120,6 +120,16 @@ def correct(c, user, ident, body):
             "UPDATE task_evidence SET corrected_fields=? WHERE task_id=? AND user_id=?",
             (json.dumps(corrected), ident, user),
         )
+    evidence = c.execute(
+        "SELECT corrected_fields FROM source_task_evidence WHERE task_id=? AND user_id=?",
+        (ident, user),
+    ).fetchone()
+    if evidence:
+        corrected = sorted(set(json.loads(evidence["corrected_fields"])) | modified)
+        c.execute(
+            "UPDATE source_task_evidence SET corrected_fields=? WHERE task_id=? AND user_id=?",
+            (json.dumps(corrected), ident, user),
+        )
     changed(
         c,
         user,

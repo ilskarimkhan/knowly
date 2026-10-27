@@ -190,6 +190,41 @@ ALTER TABLE storage.buckets ADD COLUMN IF NOT EXISTS allowed_mime_types text[];
             c.execute("SET LOCAL ROLE authenticated")
             c.execute("SELECT * FROM sync_entities")
 
+    def test_extraction_ledger_and_source_evidence_are_private(self):
+        import psycopg
+
+        from app.continuation import finalize, reserve
+        from app.db import db
+
+        user, document = str(uuid4()), str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (document, user, "f.txt", "txt", "{}", "Example text"),
+            )
+            c.execute(
+                "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,1)",
+                (user, document),
+            )
+            lease = reserve(c, user, document, "Example text", "request")
+            self.assertEqual(
+                finalize(c, user, document, "Example text", "request", lease, 0)["status"],
+                "completed",
+            )
+        for table in (
+            "extraction_sessions",
+            "extraction_spans",
+            "extraction_receipts",
+            "source_task_evidence",
+        ):
+            with (
+                self.subTest(table=table),
+                self.assertRaises(psycopg.errors.InsufficientPrivilege),
+                db() as c,
+            ):
+                c.execute("SET LOCAL ROLE authenticated")
+                c.execute("SELECT * FROM " + table)
+
     def test_concurrent_telegram_confirmation_and_cancellation(self):
         import json
         from concurrent.futures import ThreadPoolExecutor

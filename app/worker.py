@@ -449,7 +449,12 @@ def notify_failure(c, job, error, terminal):
     elif isinstance(error, HTTPException) and error.status_code == 413:
         text = "Документ слишком большой для этой обработки. Отправьте меньший файл или разделите его на части."
     elif isinstance(error, HTTPException) and error.status_code in (415, 422):
-        text = "Не удалось обработать документ или результат ИИ. Попробуйте небольшой TXT, DOCX, PPTX или текстовый PDF без пароля. Задачи автоматически не добавлены."
+        detail = error.detail if isinstance(error.detail, dict) else {}
+        text = (
+            "Не удалось прочитать документ полностью: часть страниц, таблиц или изображений недоступна. Разделите файл или отправьте читаемый текст. Задачи не добавлены."
+            if detail.get("code") == "DOCUMENT_PARTIAL"
+            else "Не удалось обработать документ или результат ИИ. Попробуйте небольшой TXT, DOCX, PPTX или текстовый PDF без пароля. Задачи автоматически не добавлены."
+        )
     elif isinstance(error, HTTPException) and error.status_code == 409:
         text = "План изменился после подготовки предложения. Попросите подготовить его заново."
     elif isinstance(error, HTTPException) and error.status_code == 429:

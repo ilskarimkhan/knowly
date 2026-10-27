@@ -1,5 +1,5 @@
 from datetime import date, datetime, time, timezone
-from typing import Literal
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -67,9 +67,22 @@ class Task(TaskDraft):
     deadline: datetime
 
 
-class ExtractedTask(Task):
+class ExtractedTask(TaskDraft):
     confidence: float = Field(ge=0, le=1)
     evidence: str = Field(min_length=1, max_length=1000)
+    deadline_spans: list[Annotated[str, Field(min_length=1, max_length=200)]] = Field(
+        default_factory=list, max_length=8
+    )
+    uncertain_fields: list[Literal["deadline", "duration_minutes", "title", "subject"]] = Field(
+        default_factory=list, max_length=4
+    )
+
+    @field_validator("deadline_spans")
+    @classmethod
+    def nonblank_spans(cls, spans):
+        if any(not span.strip() for span in spans):
+            raise ValueError("Date spans cannot be blank")
+        return spans
 
 
 class Extraction(Model):

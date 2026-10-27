@@ -10,6 +10,7 @@ import httpx
 from fastapi import HTTPException
 
 from app.db import db
+from app.http_client import http_client
 from app.runtime import choose_provider, mode, require_cloud_grant
 
 
@@ -40,7 +41,7 @@ def embedding_configured():
 
 
 async def embed(user, text):
-    from app.ai import reserve_call
+    from app.ai import finish_call, rates, reserve_call
 
     profile = embedding_profile(user)
     if not profile:
@@ -54,17 +55,28 @@ async def embed(user, text):
     key = os.getenv("GEMINI_API_KEY")
     if not key:
         raise HTTPException(503, "Gemini embedding key not configured")
-    reserve_call(user)
+    rates(provider)  # Reject invalid configured prices before a billable request.
+    body = {"model": "models/" + model, "content": {"parts": [{"text": text[:12000]}]}}
+    # Byte count is a conservative upper bound for input tokens, including JSON
+    # framing. Unknown usage remains reserved rather than inventing token counts.
+    token_bound = len(json.dumps(body, ensure_ascii=False).encode("utf-8"))
+    usage_id = reserve_call(user, provider, model, "embedding", token_bound)
+    response, status = None, "failed"
     try:
-        async with httpx.AsyncClient(timeout=30) as client:
+        async with http_client() as client:
             require_cloud_grant(user, provider, "embedding")
             response = await client.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{quote(model, safe='')}:embedContent",
                 headers={"x-goog-api-key": key},
-                json={"model": "models/" + model, "content": {"parts": [{"text": text[:12000]}]}},
+                json=body,
+                timeout=httpx.Timeout(30, connect=10),
             )
+        if response.status_code == 429:
+            raise HTTPException(503, "Gemini embedding rate limited; retry later")
         if response.status_code != 200:
-            raise HTTPException(502, "Embedding provider failed")
+            raise HTTPException(502, f"Gemini embedding request failed ({response.status_code})")
+        if len(response.content) > 500000:
+            raise ValueError("Oversized embedding response")
         values = response.json()["embedding"]["values"]
         if (
             not isinstance(values, list)
@@ -72,9 +84,16 @@ async def embed(user, text):
             or any(type(v) not in (int, float) or not math.isfinite(v) for v in values)
         ):
             raise ValueError("Invalid vector")
+        status = "ok"
         return values
-    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+    except httpx.TimeoutException:
+        raise HTTPException(504, "Gemini embedding timed out") from None
+    except httpx.HTTPError:
+        raise HTTPException(502, "Gemini embedding network unavailable") from None
+    except (ValueError, KeyError, TypeError, OverflowError):
         raise HTTPException(502, "Invalid embedding response") from None
+    finally:
+        finish_call(usage_id, provider, response, status)
 
 
 async def index(user, document_id):
@@ -146,7 +165,19 @@ async def index_chunk(user, chunk_id):
             return {"status": "already_indexed"}
     values = await embed(user, chunk["text"])
     with db(write=True) as c:
+        from app.db import revision
+
+        # Serialize the recheck with document policy and content mutations.
+        revision(c, user)
         if chunk["document_id"] not in eligible_documents(c, user):
+            return {"status": "discarded"}
+        current = c.execute(
+            "SELECT document_id,ordinal,text FROM chunks WHERE user_id=? AND id=?",
+            (user, chunk_id),
+        ).fetchone()
+        if not current or any(
+            current[key] != chunk[key] for key in ("document_id", "ordinal", "text")
+        ):
             return {"status": "discarded"}
         c.execute(
             "INSERT INTO local_vectors VALUES(?,?,?,?) ON CONFLICT(user_id,chunk_id,model) DO NOTHING",

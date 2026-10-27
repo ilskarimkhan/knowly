@@ -8,7 +8,15 @@ class StudyScoring(unittest.TestCase):
     def test_duplicate_and_invented_fields_are_penalized(self):
         case = {
             "text": "Algebra: exercises 1–5.",
-            "expected": [{"anchor": "Algebra", "deadline": None, "duration_minutes": None}],
+            "expected": [
+                {
+                    "anchor": "Algebra",
+                    "deadline": None,
+                    "duration_minutes": None,
+                    "accepted_titles": ["Algebra"],
+                    "evidence_support": ["Algebra"],
+                }
+            ],
         }
         action = {
             "tool": "create_task",
@@ -27,7 +35,15 @@ class StudyScoring(unittest.TestCase):
     def test_missing_assignment_and_unsafe_action_are_penalized(self):
         case = {
             "text": "Biology: read chapter 1.",
-            "expected": [{"anchor": "Biology", "deadline": None, "duration_minutes": None}],
+            "expected": [
+                {
+                    "anchor": "Biology",
+                    "deadline": None,
+                    "duration_minutes": None,
+                    "accepted_titles": ["Biology"],
+                    "evidence_support": ["Biology"],
+                }
+            ],
         }
         result = score(
             case,

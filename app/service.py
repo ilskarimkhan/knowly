@@ -17,7 +17,15 @@ def enqueue(c, user, kind, payload, key):
     from app.privacy import active
 
     active(c, user)
-    if kind in ("chat", "extract", "attachment", "embed", "study", "replan", "renew"):
+    if kind in (
+        "chat",
+        "extract",
+        "attachment",
+        "embed",
+        "study",
+        "replan",
+        "renew",
+    ):
         existing = c.execute(
             "SELECT id FROM jobs WHERE user_id=? AND dedupe_key=?", (user, key)
         ).fetchone()
@@ -275,7 +283,33 @@ def preview(c, user, day):
 
 
 async def extract_message(user, message_id, provider=None):
+    import hashlib
+    from uuid import NAMESPACE_URL, uuid5
+
+    from app.models import Action
     from app.provenance import allowed, origins_for
+
+    # One durable draft per source event and content revision, independent of
+    # worker retries. An in-place change must be eligible for fresh extraction.
+    proposal_id = None
+
+    def previous(c):
+        existing = c.execute(
+            "SELECT id FROM tasks WHERE user_id=? AND message_id=?", (user, message_id)
+        ).fetchone()
+        if existing:
+            return {"task_id": existing["id"]}
+        draft = c.execute(
+            "SELECT status FROM proposals WHERE user_id=? AND id=?", (user, proposal_id)
+        ).fetchone()
+        if draft:
+            return {
+                "proposal_id": proposal_id,
+                "status": "needs_clarification"
+                if draft["status"] == "pending"
+                else draft["status"],
+            }
+        return None
 
     with db() as c:
         message = c.execute(
@@ -284,6 +318,12 @@ async def extract_message(user, message_id, provider=None):
         ).fetchone()
         if not message:
             raise HTTPException(404, "Message not found")
+        content_hash = hashlib.sha256(message["text"].encode()).hexdigest()
+        proposal_id = str(
+            uuid5(
+                NAMESPACE_URL, "knowly:source-draft:" + user + ":" + message_id + ":" + content_hash
+            )
+        )
         origins = origins_for(c, user, "message", message_id)
         if not allowed(c, user, origins):
             return {"status": "discarded"}
@@ -295,6 +335,9 @@ async def extract_message(user, message_id, provider=None):
             options and not options["enabled"]
         ):
             return {"status": "discarded"}
+        existing = previous(c)
+        if existing:
+            return existing
         try:
             zone = load_schedule(c, user).timezone
         except HTTPException:
@@ -304,7 +347,7 @@ async def extract_message(user, message_id, provider=None):
         provider or os.getenv("KNOWLY_EXTRACT_PROVIDER", "auto"),
         Extraction,
         UNTRUSTED
-        + " Extract at most one concrete study task. Use occurred_at and timezone for relative dates. If deadline is ambiguous, return no tasks and needs_clarification=true. Evidence must be a verbatim substring. Do not set message_id.",
+        + " Extract at most one concrete study task. Use occurred_at and timezone for relative dates. Preserve known fields and set missing or ambiguous deadline and duration_minutes to null; list uncertain fields and set needs_clarification=true. Never invent a deadline or duration. Evidence must be a verbatim substring supporting the task and any explicit fields. Optional deadline_spans must be short verbatim substrings of evidence containing the source's partial or conflicting deadline wording; never infer spans. Do not set message_id. Return an empty task list for a non-assignment.",
         {"message": message["text"], "occurred_at": message["occurred_at"], "timezone": zone},
         purpose="extraction",
     )
@@ -313,6 +356,15 @@ async def extract_message(user, message_id, provider=None):
         source = source_owned(c, user, message["source_id"])
         if not allowed(c, user, origins) or origins_for(c, user, "message", message_id) != origins:
             return {"status": "discarded"}
+        current = c.execute(
+            "SELECT m.text,m.source_id,d.channel_id,d.occurred_at FROM messages m JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id WHERE m.id=? AND m.user_id=?",
+            (message_id, user),
+        ).fetchone()
+        if not current or any(
+            current[key] != message[key]
+            for key in ("text", "source_id", "channel_id", "occurred_at")
+        ):
+            return {"status": "discarded"}
         options = c.execute(
             "SELECT enabled FROM source_options WHERE source_id=?", (source["id"],)
         ).fetchone()
@@ -320,11 +372,9 @@ async def extract_message(user, message_id, provider=None):
             options and not options["enabled"]
         ):
             return {"status": "discarded"}
-        existing = c.execute(
-            "SELECT id FROM tasks WHERE user_id=? AND message_id=?", (user, message_id)
-        ).fetchone()
+        existing = previous(c)
         if existing:
-            return {"task_id": existing["id"]}
+            return existing
         if not extracted.tasks:
             return {
                 "status": "needs_clarification"
@@ -332,11 +382,62 @@ async def extract_message(user, message_id, provider=None):
                 else "not_actionable"
             }
         candidate = extracted.tasks[0]
-        if candidate.evidence not in message["text"]:
+        if not candidate.evidence.strip() or candidate.evidence not in message["text"]:
             raise HTTPException(502, "Extraction evidence is not present in source")
-        task = Task(**candidate.model_dump(exclude={"confidence", "evidence"}))
+        if any(span not in candidate.evidence for span in candidate.deadline_spans):
+            raise HTTPException(502, "Deadline span is not present in source evidence")
+        if candidate.message_id:
+            raise HTTPException(422, "Model cannot assign source message IDs")
+        uncertain = set(candidate.uncertain_fields)
+        uncertain.update(
+            field for field in ("deadline", "duration_minutes") if getattr(candidate, field) is None
+        )
+        if extracted.needs_clarification and not uncertain:
+            uncertain.update(("deadline", "duration_minutes"))
+        if uncertain:
+            action = Action(
+                tool="create_task",
+                task=candidate.model_dump(
+                    exclude={"confidence", "evidence", "uncertain_fields", "deadline_spans"}
+                ),
+                evidence=candidate.evidence,
+                uncertain_fields=sorted(uncertain),
+            )
+            envelope = {
+                "document_id": None,
+                "source_message_id": message_id,
+                "source_text_sha256": content_hash,
+                "context_documents": sorted({o["id"] for o in origins if o["kind"] == "document"}),
+                "context_origins": origins,
+                "actions": [action.model_dump(mode="json")],
+                "corrections": {},
+                "source_values": action.task.model_dump(mode="json"),
+                "deadline_spans": candidate.deadline_spans,
+                "confidence": candidate.confidence,
+            }
+            c.execute(
+                "INSERT INTO proposals VALUES(?,?,?,?,?)",
+                (proposal_id, user, revision(c, user), json.dumps(envelope), "pending"),
+            )
+            c.execute(
+                "INSERT INTO proposal_details(proposal_id,user_id,version) VALUES(?,?,0)",
+                (proposal_id, user),
+            )
+            return {
+                "proposal_id": proposal_id,
+                "status": "needs_clarification",
+                "confidence": candidate.confidence,
+            }
+        task = Task(
+            **candidate.model_dump(
+                exclude={"confidence", "evidence", "uncertain_fields", "deadline_spans"}
+            )
+        )
         task.message_id = message_id
         ident = add_task(c, user, task, "needs_review", candidate.confidence)
+        from app.source_evidence import save
+
+        save(c, user, ident, message_id, candidate.evidence)
     return {"task_id": ident, "status": "needs_review", "confidence": candidate.confidence}
 
 
@@ -505,6 +606,9 @@ async def process_attachment(user, payload):
     parsed = await parse_async(attachment["filename"], data)
     if parsed["needs_ocr"]:
         raise HTTPException(422, "Attachment requires OCR")
+    from app.document_coverage import require_complete
+
+    require_complete(parsed)
     await store_original(user, ident, ext, data)
     try:
         with db(write=True) as c:

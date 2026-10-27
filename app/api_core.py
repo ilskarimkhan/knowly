@@ -315,6 +315,26 @@ async def apply(proposal_id: str, user=Depends(owner)):
     return apply_proposal(user, proposal_id)
 
 
+@router.post("/api/agent/proposals/{proposal_id}/cancel")
+async def cancel_proposal(proposal_id: str, user=Depends(owner)):
+    # Cancel remains possible after revocation; it releases pending review work.
+    with db(write=True) as c:
+        revision(c, user)
+        row = c.execute(
+            "SELECT status FROM proposals WHERE id=? AND user_id=?", (proposal_id, user)
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Proposal not found")
+        if row["status"] == "applied":
+            raise HTTPException(409, "Proposal already applied")
+        if row["status"] == "pending":
+            c.execute(
+                "UPDATE proposals SET status='cancelled' WHERE id=? AND user_id=? AND status='pending'",
+                (proposal_id, user),
+            )
+        return {"status": "cancelled"}
+
+
 @router.get("/api/agent/proposals/{proposal_id}")
 async def get_proposal(proposal_id: str, user=Depends(owner)):
     with db() as c:
@@ -324,6 +344,7 @@ async def get_proposal(proposal_id: str, user=Depends(owner)):
 class ProposalCorrection(Model):
     expected_version: int = Field(ge=0)
     title: str | None = Field(default=None, min_length=1, max_length=300)
+    subject: str | None = Field(default=None, min_length=1, max_length=100)
     duration_minutes: int | None = Field(default=None, ge=5, le=480)
     deadline: str | None = Field(default=None, max_length=100)
 
@@ -348,7 +369,12 @@ async def task_evidence(task_id: str, user=Depends(owner)):
             (task_id, user),
         ).fetchone()
         if not row:
-            raise HTTPException(404, "Source evidence is unavailable")
+            from app.source_evidence import read
+
+            result = read(c, user, task_id)
+            if not result:
+                raise HTTPException(404, "Source evidence is unavailable")
+            return result
         result = dict(row)
         result["corrected_fields"] = json.loads(result["corrected_fields"])
         return result

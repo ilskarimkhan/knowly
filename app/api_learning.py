@@ -28,6 +28,21 @@ from app.service import (
 router = APIRouter()
 
 
+class DocumentExtractionRequest(Model):
+    request_id: str = Field(min_length=1, max_length=200)
+    provider: Provider = "auto"
+
+
+@router.post("/api/documents/{document_id}/extract/next")
+async def document_extract_next(
+    document_id: str, body: DocumentExtractionRequest, user=Depends(owner)
+):
+    """Extract the next text range; scanned ranges are not a recall guarantee."""
+    from app.continuation_agent import extract_next
+
+    return await extract_next(user, document_id, body)
+
+
 @router.post("/api/documents", status_code=201)
 async def upload_document(file: UploadFile = File(...), user=Depends(owner)):
     from app.limits import parse_attempt
@@ -72,7 +87,14 @@ async def upload_document(file: UploadFile = File(...), user=Depends(owner)):
     except BaseException:
         await delete_original(user, ident, ext)
         raise
-    return {"id": ident, "preview_url": f"/api/documents/{ident}/preview", "requires_bearer": True}
+    from app.document_coverage import summary
+
+    return {
+        "id": ident,
+        "preview_url": f"/api/documents/{ident}/preview",
+        "requires_bearer": True,
+        **summary(parsed),
+    }
 
 
 @router.post("/api/documents/{document_id}/index", status_code=202)

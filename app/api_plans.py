@@ -65,6 +65,9 @@ async def parse_schedule_file(file: UploadFile = File(...), user=Depends(owner))
     parsed = await parse_async(name, data)
     if parsed["needs_ocr"]:
         raise HTTPException(422, {"code": "OCR_REQUIRED", "fields": ["file"]})
+    from app.document_coverage import require_complete
+
+    require_complete(parsed)
     result = await ai.generate(
         user,
         "auto",
