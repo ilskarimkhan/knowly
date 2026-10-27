@@ -161,15 +161,17 @@ def retry(c, user, ident):
 
     active(c, user)
     row = c.execute(
-        "SELECT kind,status FROM jobs WHERE id=? AND user_id=?"
+        "SELECT kind,status,error FROM jobs WHERE id=? AND user_id=?"
         + (" FOR UPDATE" if c.postgres else ""),
         (ident, user),
     ).fetchone()
     if (
         not row
         or row["status"] != "failed"
+        or (row["kind"] == "reply" and row["error"] != "OutboundDeferred")
         or row["kind"]
         not in (
+            "reply",
             "study",
             "extract",
             "embed",

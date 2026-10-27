@@ -52,13 +52,19 @@ async def send_typing(user, source, channel):
         if not credentials:
             return {"status": "discarded"}
         from app.connectors import request_json
+        from app.outbound import outgoing, output_guard
 
-        await request_json(
-            "POST",
-            f"https://api.telegram.org/bot{credentials['bot_token']}/sendChatAction",
-            json={"chat_id": channel, "action": "typing"},
-            timeout=2.5,
-        )
+        with output_guard(lambda: recipient(user, source, channel) == credentials):
+            async with outgoing(
+                {"user_id": user, "platform": "telegram"}, channel, category="typing"
+            ):
+                await request_json(
+                    "POST",
+                    f"https://api.telegram.org/bot{credentials['bot_token']}/sendChatAction",
+                    json={"chat_id": channel, "action": "typing"},
+                    timeout=2.5,
+                    _outbound=True,
+                )
         return {"status": "sent"}
     except Exception:
         return {"status": "unavailable"}

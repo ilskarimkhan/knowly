@@ -384,6 +384,19 @@ async def receive_callback(source, credentials, query, timings=None):
                 source, credentials, channel, message["message_id"], action, timings=timings
             ),
         )
+        if result.get("status") == "rate_limited":
+            try:
+                await request_json(
+                    "POST",
+                    f"https://api.telegram.org/bot{credentials['bot_token']}/answerCallbackQuery",
+                    json={
+                        "callback_query_id": query["id"],
+                        "text": "Слишком частые нажатия. Повторите чуть позже.",
+                    },
+                    timeout=2.5,
+                )
+            except HTTPException:
+                pass
         return result
     await acknowledge()
     return target or {"status": "busy" if overloaded else "discarded"}

@@ -8,6 +8,7 @@ from fastapi import HTTPException
 
 from app.blocking import run
 from app.db import db
+from app.outbound import OutboundDeferred, OutputDiscarded, output_guard
 from app.telegram_reads import ACCESS, ReadFrame
 
 _screens = {}  # In-flight screens only, bounded by the API ingress concurrency guard.
@@ -124,9 +125,34 @@ async def open_screen(source, credentials, channel, message_id, action, timings=
                 return {"status": "discarded"}
             timings["access_ms"] = (time.perf_counter() - mark) * 1000
             mark = time.perf_counter()
-            result = await edit_telegram_message(
-                source, credentials, channel, message_id, view[0], view[1]
-            )
+
+            def fresh():
+                import json
+
+                from app.security import decrypt
+
+                if version != state["version"]:
+                    return False
+                with db(read_only=True) as c:
+                    if not access(c, user, source["id"], channel) or (
+                        isinstance(view, DraftScreen) and not delivery_allowed(user, view, c)
+                    ):
+                        return False
+                    row = c.execute(
+                        "SELECT ciphertext FROM source_secrets WHERE source_id=? AND user_id=?",
+                        (source["id"], user),
+                    ).fetchone()
+                    return bool(row) and json.loads(decrypt(row["ciphertext"])) == credentials
+
+            try:
+                with output_guard(fresh):
+                    result = await edit_telegram_message(
+                        source, credentials, channel, message_id, view[0], view[1]
+                    )
+            except OutputDiscarded:
+                return {"status": "superseded" if version != state["version"] else "discarded"}
+            except OutboundDeferred as error:
+                return {"status": "rate_limited", "retry_after": error.retry_after}
             timings["delivery_ms"] = (time.perf_counter() - mark) * 1000
             return result
     finally:

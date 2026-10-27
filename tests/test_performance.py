@@ -118,14 +118,14 @@ class Responsiveness(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(remote.call_args.kwargs["json"], {"chat_id": "77", "action": "typing"})
             await refresh_typing()
             self.assertEqual(remote.await_count, 1)
-            _last.clear()
+            _last.clear()  # Shared DB permits survive clearing process-local throttling.
             await refresh_typing()
-            self.assertEqual(remote.await_count, 2)
+            self.assertEqual(remote.await_count, 1)
             with db(write=True) as c:
                 c.execute("UPDATE jobs SET status='completed' WHERE id=?", (accepted["job_id"],))
             _last.clear()
             await refresh_typing()
-            self.assertEqual(remote.await_count, 2)
+            self.assertEqual(remote.await_count, 1)
             with db(write=True) as c:
                 c.execute(
                     "UPDATE source_options SET agent_channels='[]' WHERE source_id=?",
@@ -133,7 +133,7 @@ class Responsiveness(unittest.IsolatedAsyncioTestCase):
                 )
             result = await send_typing(self.user, self.source, "77")
             self.assertEqual(result["status"], "discarded")
-            self.assertEqual(remote.await_count, 2)
+            self.assertEqual(remote.await_count, 1)
 
     async def test_typing_failure_does_not_fail_user_processing(self):
         with patch(

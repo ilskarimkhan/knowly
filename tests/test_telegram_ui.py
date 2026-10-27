@@ -602,7 +602,10 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
                 MENU,
             )
 
-        with patch("app.connectors.http_client", client):
+        with (
+            patch("app.connectors.http_client", client),
+            patch("app.outbound.reserve", return_value=None),
+        ):
             self.assertEqual((await edit())["status"], "updated")
             response = httpx.Response(
                 400, json={"ok": False, "description": "Bad Request: message is not modified"}

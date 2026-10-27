@@ -17,6 +17,7 @@ from fastapi import HTTPException
 from app.db import changed, db, revision
 from app.http_client import http_client
 from app.models import Message
+from app.outbound import context, limited_output, output_guard, preflight, rejected
 from app.security import decrypt
 from app.service import ingest_message, source_owned
 
@@ -36,9 +37,12 @@ async def request_json(method, url, **kwargs):
     from app.runtime import require_network
 
     require_network()
+    is_output = kwargs.pop("_outbound", False)
     try:
         async with http_client() as client:
+            await preflight()
             r = await client.request(method, url, timeout=kwargs.pop("timeout", 20), **kwargs)
+        await rejected(r)
         if r.status_code >= 400:
             raise HTTPException(502, "Messenger request failed")
         result = r.json()
@@ -46,6 +50,8 @@ async def request_json(method, url, **kwargs):
             raise HTTPException(502, "Messenger returned an invalid response")
         if result.get("ok") is False:
             raise HTTPException(502, "Messenger rejected request")
+        if is_output and context() is not None:
+            context()["sent"] += 1
         return result
     except (httpx.HTTPError, ValueError):
         raise HTTPException(502, "Messenger unavailable") from None
@@ -166,8 +172,10 @@ async def configure_telegram_menu(credentials):
     )
 
 
-async def clear_telegram_buttons(credentials, channel, message_id):
+@limited_output
+async def clear_telegram_buttons(source, credentials, channel, message_id):
     async with http_client() as client:
+        await preflight()
         response = await client.post(
             f"https://api.telegram.org/bot{credentials['bot_token']}/editMessageReplyMarkup",
             json={
@@ -177,6 +185,7 @@ async def clear_telegram_buttons(credentials, channel, message_id):
             },
             timeout=20,
         )
+    await rejected(response)
     if response.status_code in (400, 404):
         return {
             "status": "not_editable"
@@ -186,13 +195,12 @@ async def clear_telegram_buttons(credentials, channel, message_id):
     return {"status": "cleared"}
 
 
+@limited_output
 async def edit_telegram_message(source, credentials, channel, message_id, text, reply_markup):
     """Edit in place. Only a definitively uneditable message permits a new reply."""
-    from app.runtime import require_network
-
-    await asyncio.to_thread(require_network, source["user_id"])
     try:
         async with http_client() as client:
+            await preflight()
             response = await client.post(
                 f"https://api.telegram.org/bot{credentials['bot_token']}/editMessageText",
                 json={
@@ -203,6 +211,7 @@ async def edit_telegram_message(source, credentials, channel, message_id, text, 
                 },
                 timeout=5,
             )
+        await rejected(response)
         result = response.json()
     except (httpx.HTTPError, ValueError):
         raise HTTPException(502, "Telegram screen update unavailable") from None
@@ -220,10 +229,8 @@ async def edit_telegram_message(source, credentials, channel, message_id, text, 
     return {"status": "updated"}
 
 
+@limited_output
 async def send_reply(source, credentials, channel, text, reply_markup=None, reset_keyboard=False):
-    from app.runtime import require_network
-
-    require_network(source["user_id"])
     if source["platform"] == "telegram":
         from app.telegram_ui import MENU
 
@@ -232,6 +239,7 @@ async def send_reply(source, credentials, channel, text, reply_markup=None, rese
             await request_json(
                 "POST",
                 f"https://api.telegram.org/bot{credentials['bot_token']}/sendMessage",
+                _outbound=True,
                 json={
                     "chat_id": channel,
                     "text": "Навигация теперь кнопками под сообщениями 👇",
@@ -241,6 +249,7 @@ async def send_reply(source, credentials, channel, text, reply_markup=None, rese
         await request_json(
             "POST",
             f"https://api.telegram.org/bot{credentials['bot_token']}/sendMessage",
+            _outbound=True,
             json={
                 "chat_id": channel,
                 "text": text[:4000],
@@ -255,6 +264,7 @@ async def send_reply(source, credentials, channel, text, reply_markup=None, rese
             "POST",
             f"https://graph.facebook.com/{version}/{quote(credentials['phone_number_id'], safe='')}/messages",
             headers={"Authorization": "Bearer " + credentials["access_token"]},
+            _outbound=True,
             json={
                 "messaging_product": "whatsapp",
                 "to": channel,
@@ -503,36 +513,41 @@ async def verify_bot_activity(authorization, activity, credentials):
         raise HTTPException(401, "Invalid Bot Connector token") from None
 
 
+@limited_output
 async def send_teams_bot(source, credentials, channel, text):
-    from app.runtime import require_network
 
-    require_network(source["user_id"])
-    with db() as c:
-        route = c.execute(
-            "SELECT service_url FROM bot_routes WHERE source_id=? AND user_id=? AND channel_id=?",
-            (source["id"], source["user_id"], channel),
-        ).fetchone()
+    def load_route():
+        with db(read_only=True) as c:
+            row = c.execute(
+                "SELECT service_url FROM bot_routes WHERE source_id=? AND user_id=? AND channel_id=?",
+                (source["id"], source["user_id"], channel),
+            ).fetchone()
+            return dict(row) if row else None
+
+    route = await asyncio.to_thread(load_route)
     if not route:
         raise HTTPException(404, "Verified Teams route not found")
-    token = await request_json(
-        "POST",
-        f"https://login.microsoftonline.com/{quote(credentials['tenant_id'], safe='')}/oauth2/v2.0/token",
-        data={
-            "client_id": credentials["client_id"],
-            "client_secret": credentials["client_secret"],
-            "grant_type": "client_credentials",
-            "scope": "https://api.botframework.com/.default",
-        },
-    )
-    await request_json(
-        "POST",
-        route["service_url"].rstrip("/")
-        + "/v3/conversations/"
-        + quote(channel, safe="")
-        + "/activities",
-        headers={"Authorization": "Bearer " + token["access_token"]},
-        json={"type": "message", "text": text[:4000]},
-    )
+    with output_guard(lambda: load_route() == route):
+        token = await request_json(
+            "POST",
+            f"https://login.microsoftonline.com/{quote(credentials['tenant_id'], safe='')}/oauth2/v2.0/token",
+            data={
+                "client_id": credentials["client_id"],
+                "client_secret": credentials["client_secret"],
+                "grant_type": "client_credentials",
+                "scope": "https://api.botframework.com/.default",
+            },
+        )
+        await request_json(
+            "POST",
+            route["service_url"].rstrip("/")
+            + "/v3/conversations/"
+            + quote(channel, safe="")
+            + "/activities",
+            headers={"Authorization": "Bearer " + token["access_token"]},
+            _outbound=True,
+            json={"type": "message", "text": text[:4000]},
+        )
     return {"status": "sent"}
 
 

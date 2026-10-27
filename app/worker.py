@@ -12,6 +12,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from app.db import db
+from app.outbound import OutboundDeferred, OutputDiscarded, output_guard
 from app.queueing import FAST_JOBS, SERVICE_JOBS, is_capacity_error, sql_kinds
 from app.worker_health import Monitor, activity, publish, report
 
@@ -117,7 +118,17 @@ def claim(lane=None, exclude_users=()):
         if exclude_users:
             eligible += " AND j.user_id NOT IN (" + ",".join("?" for _ in exclude_users) + ")"
             arguments += tuple(exclude_users)
-        priority = f"CASE WHEN j.kind IN ({fast}) THEN 0 WHEN j.kind IN ('erase_account','delete_original') THEN 1 WHEN j.kind IN ('replan','renew') THEN 2 WHEN j.kind IN ('chat','attachment','document_next','extract') THEN 3 WHEN j.kind='study' THEN 4 ELSE 5 END,j.available_at,j.id"
+        turn_lane = f"CASE WHEN j.kind IN ({fast}) THEN 'delivery' WHEN j.kind IN ({service}) THEN 'service' ELSE 'compute' END"
+        priority = (
+            cohort("j")
+            + ",COALESCE((SELECT last_served FROM queue_turns q WHERE q.user_id=j.user_id AND q.lane="
+            + turn_lane
+            + "),0),"
+            "CASE WHEN j.kind='reply' THEN 0 WHEN j.kind IN ('telegram_ui','telegram_edit') THEN 1 "
+            "WHEN j.kind='telegram_typing' THEN 2 WHEN j.kind='erase_account' THEN 0 "
+            "WHEN j.kind='delete_original' THEN 1 WHEN j.kind='renew' THEN 2 WHEN j.kind='replan' THEN 3 "
+            "WHEN j.kind IN ('chat','attachment','document_next','extract') THEN 0 WHEN j.kind='study' THEN 1 ELSE 2 END,j.available_at,j.id"
+        )
         token = str(uuid4())
         if c.postgres:
             row = c.execute(
@@ -165,6 +176,7 @@ def claim(lane=None, exclude_users=()):
                     (job["id"], token),
                 )
                 return None
+            record_turn(c, job)
             return job
         c.execute(
             "UPDATE jobs SET status=CASE WHEN kind='reply' THEN 'delivery_unknown' ELSE 'failed' END,error='LeaseExpired' WHERE status='running' AND lease_until<? AND (attempts>=5 OR kind='reply')",
@@ -187,7 +199,23 @@ def claim(lane=None, exclude_users=()):
         result["lease_token"] = token
         result["attempts"] += 1
         result["lease_until"] = now + LEASE_SECONDS
+        record_turn(c, result)
         return result
+
+
+def record_turn(c, job):
+    lane = (
+        "delivery"
+        if job["kind"] in FAST_JOBS
+        else "service"
+        if job["kind"] in SERVICE_JOBS
+        else "compute"
+    )
+    c.execute(
+        "INSERT INTO queue_turns(user_id,lane,last_served) SELECT ?,?,COALESCE(MAX(last_served),0)+1 "
+        "FROM queue_turns WHERE lane=? ON CONFLICT(user_id,lane) DO UPDATE SET last_served=excluded.last_served",
+        (job["user_id"], lane, lane),
+    )
 
 
 class LeaseLost(RuntimeError):
@@ -323,12 +351,11 @@ async def dispatch(job):
         context = await asyncio.to_thread(reply_context, user, payload)
         if not context:
             return {"status": "discarded"}
-        _, credentials = context
-        return await clear_telegram_buttons(
-            credentials,
-            payload["channel_id"],
-            payload["message_id"],
-        )
+        source, credentials = context
+        with output_guard(lambda: reply_context(user, payload) == context):
+            return await clear_telegram_buttons(
+                source, credentials, payload["channel_id"], payload["message_id"]
+            )
     if job["kind"] == "delete_original":
         from app.documents import delete_original
 
@@ -500,25 +527,26 @@ async def dispatch(job):
         if not context:
             return {"status": "discarded"}
         source, credentials = context
-        if source["platform"] == "telegram" and payload.get("message_id"):
-            from app.connectors import edit_telegram_message
+        with output_guard(lambda: reply_context(user, payload) == context):
+            if source["platform"] == "telegram" and payload.get("message_id"):
+                from app.connectors import edit_telegram_message
 
-            return await edit_telegram_message(
+                return await edit_telegram_message(
+                    source,
+                    credentials,
+                    payload["channel_id"],
+                    payload["message_id"],
+                    payload["text"],
+                    payload.get("reply_markup", {"inline_keyboard": []}),
+                )
+            return await send_reply(
                 source,
                 credentials,
                 payload["channel_id"],
-                payload["message_id"],
                 payload["text"],
-                payload.get("reply_markup", {"inline_keyboard": []}),
+                **({"reply_markup": payload["reply_markup"]} if "reply_markup" in payload else {}),
+                **({"reset_keyboard": True} if payload.get("reset_keyboard") else {}),
             )
-        return await send_reply(
-            source,
-            credentials,
-            payload["channel_id"],
-            payload["text"],
-            **({"reply_markup": payload["reply_markup"]} if "reply_markup" in payload else {}),
-            **({"reset_keyboard": True} if payload.get("reset_keyboard") else {}),
-        )
     raise HTTPException(422, "Unknown job kind")
 
 
@@ -657,6 +685,22 @@ def interrupted(job):
 
 
 def fail(job, error):
+    if isinstance(error, OutboundDeferred):
+        terminal = error.charge_attempt and job["attempts"] >= 5
+        with db(write=True) as c:
+            updated = c.execute(
+                "UPDATE jobs SET status=?,error='OutboundDeferred',available_at=?,lease_until=NULL,"
+                "attempts=CASE WHEN ?=0 AND attempts>0 THEN attempts-1 ELSE attempts END "
+                "WHERE id=? AND lease_token=? AND status='running'",
+                (
+                    "failed" if terminal else "pending",
+                    time.time() + error.retry_after,
+                    int(error.charge_attempt),
+                    job["id"],
+                    job["lease_token"],
+                ),
+            )
+        return updated.rowcount == 1
     permanent = isinstance(error, HTTPException) and error.status_code in (
         400,
         401,
@@ -721,12 +765,15 @@ async def run_once(lane=None, *, active_users=None, claim_lock=None):
         result = await dispatch_with_lease(job)
         saved = await asyncio.to_thread(complete, job, result)
         activity("completed" if saved else "poll")
+    except OutputDiscarded:
+        saved = await asyncio.to_thread(complete, job, {"status": "discarded"})
+        activity("completed" if saved else "poll")
     except asyncio.CancelledError:
         await asyncio.shield(asyncio.to_thread(interrupted, job))
         raise
     except Exception as error:
         saved = await asyncio.to_thread(fail, job, error)
-        activity("failed" if saved else "poll")
+        activity("failed" if saved and not isinstance(error, OutboundDeferred) else "poll")
     finally:
         if active_users is not None:
             active_users.discard(job["user_id"])

@@ -74,6 +74,14 @@ def invalidate_legacy_plans():
 
 def tick():
     with db(write=True) as c:
+        from app.worker_health import clock
+
+        c.execute(
+            "DELETE FROM outbound_limits WHERE updated_at<"
+            + clock(c)
+            + "-86400 AND blocked_until<"
+            + clock(c)
+        )
         for row in c.execute(
             "SELECT p.id,p.user_id,p.plan_date,p.content,s.revision FROM plans p JOIN user_state s ON s.user_id=p.user_id WHERE p.base_revision<>s.revision AND NOT EXISTS(SELECT 1 FROM account_erasure e WHERE e.user_id=p.user_id) ORDER BY p.user_id,p.plan_date"
         ).fetchall():

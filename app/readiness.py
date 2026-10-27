@@ -20,9 +20,9 @@ def check():
         with db(read_only=True, initialize=False) as c:
             # Resolve essential tables/columns without scanning user rows or DDL.
             c.execute(
-                "SELECT j.id,t.id,d.id,o.user_id,s.id,p.user_id,g.user_id "
+                "SELECT j.id,t.id,d.id,o.user_id,s.id,p.user_id,g.user_id,q.user_id,l.scope "
                 "FROM jobs j,tasks t,documents d,artifact_origins o,study_sessions s,"
-                "device_task_progress p,cloud_grants g WHERE 1=0"
+                "device_task_progress p,cloud_grants g,queue_turns q,outbound_limits l WHERE 1=0"
             ).fetchall()
             workers = status(c)
         worker = workers["status"] if required == "1" else "not_required"
