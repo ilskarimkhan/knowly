@@ -1,5 +1,7 @@
 # Ядро Knowly: проверенная контрольная точка 26.10.2026
 
+Новое: [готовность БД и состояние worker](reviews/WORKER-HEALTH-2026-10-27.md).
+
 Новое: [DB deadlines и измерение задержек](reviews/DB-DEADLINES-2026-10-27.md).
 
 Новое: [ограничение очередей и резерв service worker](reviews/QUEUES-2026-10-27.md).

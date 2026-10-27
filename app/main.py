@@ -106,6 +106,18 @@ async def health():
     }
 
 
+@app.get("/ready", tags=["operations"])
+async def ready():
+    from app.readiness import probe
+
+    result = await probe()
+    return JSONResponse(
+        result,
+        status_code=200 if result["status"] == "ready" else 503,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.exception_handler(RequestValidationError)
 async def validation_error(request, exc):
     return JSONResponse(

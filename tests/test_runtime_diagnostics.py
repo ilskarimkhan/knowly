@@ -48,7 +48,7 @@ class RuntimeDiagnostics(unittest.IsolatedAsyncioTestCase):
         for secret in ("never expose", "secret-error", "other-account", self.user):
             self.assertNotIn(secret, response.text)
         self.assertEqual(data["blocking"]["scope"], "process_event_loop")
-        self.assertEqual(data["worker_heartbeat"], "not_measured")
+        self.assertEqual(data["worker_heartbeat"]["status"], "unavailable")
 
     async def test_diagnostics_requires_authentication(self):
         self.client.headers.pop("Authorization")

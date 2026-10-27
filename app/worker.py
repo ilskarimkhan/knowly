@@ -13,6 +13,7 @@ from fastapi import HTTPException
 
 from app.db import db
 from app.queueing import FAST_JOBS, SERVICE_JOBS, is_capacity_error, sql_kinds
+from app.worker_health import Monitor, activity, publish, report
 
 LEASE_SECONDS = 420
 HEARTBEAT_SECONDS = 30
@@ -211,6 +212,7 @@ async def dispatch_with_lease(job):
             await asyncio.sleep(HEARTBEAT_SECONDS)
             if not await asyncio.to_thread(renew_lease, job):
                 raise LeaseLost("Job lease no longer owned")
+            activity("lease")
 
     work = asyncio.create_task(dispatch(job))
     guard = asyncio.create_task(heartbeat())
@@ -635,10 +637,12 @@ async def claim_async(lane, exclude_users=()):
 
 def complete(job, result):
     with db(write=True) as c:
-        c.execute(
+        updated = c.execute(
             "UPDATE jobs SET status='completed',result=?,error=NULL,lease_until=NULL WHERE id=? AND lease_token=? AND status='running'",
             (json.dumps(result), job["id"], job["lease_token"]),
         )
+
+        return updated.rowcount == 1
 
 
 def interrupted(job):
@@ -696,6 +700,7 @@ def fail(job, error):
                 _metrics.warning("job_notice queue_capacity_exceeded=true")
             finally:
                 c.execute("RELEASE SAVEPOINT job_notice")
+        return updated.rowcount == 1
 
 
 async def run_once(lane=None, *, active_users=None, claim_lock=None):
@@ -707,17 +712,21 @@ async def run_once(lane=None, *, active_users=None, claim_lock=None):
     else:
         job = await claim_async(lane) if lane else claim()
     if not job:
+        activity("idle")
         return False
+    activity("claimed")
     started = time.monotonic()
     wait_ms = max(0, int((time.time() - job["available_at"]) * 1000))
     try:
         result = await dispatch_with_lease(job)
-        await asyncio.to_thread(complete, job, result)
+        saved = await asyncio.to_thread(complete, job, result)
+        activity("completed" if saved else "poll")
     except asyncio.CancelledError:
         await asyncio.shield(asyncio.to_thread(interrupted, job))
         raise
     except Exception as error:
-        await asyncio.to_thread(fail, job, error)
+        saved = await asyncio.to_thread(fail, job, error)
+        activity("failed" if saved else "poll")
     finally:
         if active_users is not None:
             active_users.discard(job["user_id"])
@@ -740,8 +749,13 @@ async def loop(once=False):
     await asyncio.to_thread(invalidate_legacy_plans)
 
     fast_wake = asyncio.Event()
+    monitor = None
 
-    async def consume(lane, active_users=None, claim_lock=None):
+    async def consume(name, lane, active_users=None, claim_lock=None):
+        with monitor.lane(name):
+            await consume_lane(lane, active_users, claim_lock)
+
+    async def consume_lane(lane, active_users=None, claim_lock=None):
         delay = 0.05 if lane == "fast" else 0.1
         while True:
             if lane == "fast":
@@ -770,6 +784,8 @@ async def loop(once=False):
         while True:
             try:
                 await asyncio.to_thread(tick)
+                with monitor.lane("watch"):
+                    activity("poll")
             except Exception as error:
                 _metrics.warning("watch unavailable type=%s", type(error).__name__)
             await asyncio.sleep(5)
@@ -784,14 +800,21 @@ async def loop(once=False):
         _metrics.info(
             "worker responsive=true fast_lane=1 service_slots=1 compute_slots=%d", concurrency
         )
+        monitor = Monitor(concurrency)
         async with asyncio.TaskGroup() as group:
-            group.create_task(consume("fast"))
-            group.create_task(consume("service"))
-            for _ in range(concurrency):
-                group.create_task(consume("compute", active_users, claim_lock))
+            group.create_task(report(monitor))
+            group.create_task(consume("fast", "fast"))
+            group.create_task(consume("service", "service"))
+            for index in range(concurrency):
+                group.create_task(consume(f"compute:{index}", "compute", active_users, claim_lock))
             group.create_task(watch())
             group.create_task(typing_loop())
     finally:
+        if monitor is not None:
+            try:
+                await asyncio.to_thread(publish, monitor, True)
+            except Exception:
+                pass  # On an outage, the last persisted beat expires instead.
         await close_http_client()
         await asyncio.to_thread(close_pools)
 

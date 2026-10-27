@@ -16,6 +16,7 @@ from app import db_metrics
 from app.continuation_schema import SCHEMA as CONTINUATION_SCHEMA
 from app.db_errors import unavailable
 from app.offline_schema import SCHEMA
+from app.operations_schema import SCHEMA as OPERATIONS_SCHEMA
 from app.provenance_schema import SCHEMA as PROVENANCE_SCHEMA
 from app.review_schema import SCHEMA as REVIEW_SCHEMA
 from app.source_evidence_schema import SCHEMA as SOURCE_EVIDENCE_SCHEMA
@@ -87,9 +88,11 @@ class Connection:
 
 
 @contextmanager
-def db(write=False, read_only=False):
+def db(write=False, read_only=False, initialize=True):
     # Explicit SELECT-only paths avoid a remote BEGIN/COMMIT for each small read.
     # Existing callers keep their original transaction/rollback semantics.
+    if not initialize and (write or not read_only):
+        raise ValueError("An uninitialized database probe must be read-only")
     if write and read_only:
         raise ValueError("A write transaction cannot be read-only")
     from app.runtime import deployment_mode, node_role
@@ -125,7 +128,8 @@ def db(write=False, read_only=False):
         c = Connection(raw, True, read_only)
     else:
         path = os.getenv("KNOWLY_DB", "work/knowly.db")
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        if initialize:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
         driver = sqlite3
         cipher = os.getenv("KNOWLY_SQLITE_CIPHER", "sqlite")
         if cipher not in ("sqlite", "sqlcipher"):
@@ -139,7 +143,8 @@ def db(write=False, read_only=False):
                 raise RuntimeError("SQLCipher requires the profile encryption key")
         from app.db_policy import sqlite_busy_seconds
 
-        raw = driver.connect(path, timeout=sqlite_busy_seconds())
+        target = path if initialize else Path(path).resolve().as_uri() + "?mode=ro"
+        raw = driver.connect(target, timeout=sqlite_busy_seconds(), uri=not initialize)
         try:
             if cipher == "sqlcipher":
                 key = hashlib.sha256(
@@ -150,44 +155,48 @@ def db(write=False, read_only=False):
                     raw.close()
                     raise RuntimeError("SQLCipher support is missing; refusing plaintext fallback")
                 raw.execute("PRAGMA cipher_memory_security=ON")
-            if path != ":memory:":
+            if initialize and path != ":memory:":
                 Path(path).chmod(0o600)
             raw.row_factory = driver.Row
             raw.execute("PRAGMA foreign_keys=ON")
             # Schema setup once per file/key, not dozens of DDL checks per query.
-            with _sqlite_lock:
-                info = Path(path).stat() if path != ":memory:" else None
-                identity = (
-                    (
-                        str(Path(path).resolve()),
-                        info.st_dev,
-                        info.st_ino,
-                        cipher,
-                        hashlib.sha256(os.getenv("KNOWLY_ENCRYPTION_KEY", "").encode()).digest(),
+            if initialize:
+                with _sqlite_lock:
+                    info = Path(path).stat() if path != ":memory:" else None
+                    identity = (
+                        (
+                            str(Path(path).resolve()),
+                            info.st_dev,
+                            info.st_ino,
+                            cipher,
+                            hashlib.sha256(
+                                os.getenv("KNOWLY_ENCRYPTION_KEY", "").encode()
+                            ).digest(),
+                        )
+                        if info
+                        else None
                     )
-                    if info
-                    else None
-                )
-                ready = (
-                    identity in _sqlite_ready
-                    and raw.execute("SELECT 1 FROM sqlite_master WHERE name='jobs'").fetchone()
-                )
-                if not ready:
-                    raw.execute("PRAGMA journal_mode=WAL")
-                    raw.executescript(
-                        BASE
-                        + SCHEMA
-                        + REVIEW_SCHEMA
-                        + PROVENANCE_SCHEMA
-                        + CONTINUATION_SCHEMA
-                        + SOURCE_EVIDENCE_SCHEMA
-                        + TASK_ACTIONS_SCHEMA
-                        + STUDY_SESSIONS_SCHEMA
+                    ready = (
+                        identity in _sqlite_ready
+                        and raw.execute("SELECT 1 FROM sqlite_master WHERE name='jobs'").fetchone()
                     )
-                    if identity:
-                        if len(_sqlite_ready) >= 128:
-                            _sqlite_ready.clear()
-                        _sqlite_ready.add(identity)
+                    if not ready:
+                        raw.execute("PRAGMA journal_mode=WAL")
+                        raw.executescript(
+                            BASE
+                            + SCHEMA
+                            + REVIEW_SCHEMA
+                            + PROVENANCE_SCHEMA
+                            + CONTINUATION_SCHEMA
+                            + SOURCE_EVIDENCE_SCHEMA
+                            + TASK_ACTIONS_SCHEMA
+                            + STUDY_SESSIONS_SCHEMA
+                            + OPERATIONS_SCHEMA
+                        )
+                        if identity:
+                            if len(_sqlite_ready) >= 128:
+                                _sqlite_ready.clear()
+                            _sqlite_ready.add(identity)
             if write:
                 started, failed = time.monotonic(), True
                 try:

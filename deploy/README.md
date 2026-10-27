@@ -79,3 +79,11 @@ docker compose --env-file deploy/.env -f deploy/compose.yaml up -d
 ```sh
 python tools/pilot_container_probe.py --image knowly-backend:pilot
 ```
+
+
+Проверки эксплуатации: `/health` остаётся liveness; `/ready` отдельно проверяет
+основную схему БД и свежие сигналы обработчиков worker (server по умолчанию требует
+worker). Миграции применяются перед запуском новой сборки. Для нескольких установок
+с одной БД задавайте одинаковый `KNOWLY_DEPLOYMENT_ID` у API/worker каждой установки
+и разные значения между установками. Подробности, TTL и границы:
+[WORKER-HEALTH-2026-10-27](../docs/reviews/WORKER-HEALTH-2026-10-27.md).
