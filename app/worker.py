@@ -93,7 +93,7 @@ def claim(lane=None, exclude_users=()):
         if exclude_users:
             eligible += " AND j.user_id NOT IN (" + ",".join("?" for _ in exclude_users) + ")"
             arguments += tuple(exclude_users)
-        priority = f"CASE WHEN j.kind IN ({fast}) THEN 0 WHEN j.kind IN ('chat','attachment') THEN 1 WHEN j.kind IN ('replan','renew','delete_original','extract') THEN 2 WHEN j.kind='study' THEN 3 ELSE 4 END,j.available_at"
+        priority = f"CASE WHEN j.kind IN ({fast}) THEN 0 WHEN j.kind IN ('chat','attachment','document_next') THEN 1 WHEN j.kind IN ('replan','renew','delete_original','extract') THEN 2 WHEN j.kind='study' THEN 3 ELSE 4 END,j.available_at"
         token = str(uuid4())
         if c.postgres:
             row = c.execute(
@@ -220,6 +220,36 @@ def rebuild_plan(user, payload):
     return {"status": "rebuilt", "version": result["version"]}
 
 
+async def document_reply(user, payload, request_id, key):
+    from app.db import revision
+    from app.provenance import require
+    from app.service import enqueue
+    from app.telegram_documents import context, run
+
+    result = await run(
+        user, payload["source_id"], payload["channel_id"], payload["document_id"], request_id
+    )
+    with db(write=True) as c:
+        revision(c, user)
+        context(c, user, payload["source_id"], payload["channel_id"], payload["document_id"])
+        require(c, user, result["context_origins"])
+        enqueue(
+            c,
+            user,
+            "reply",
+            {
+                "source_id": payload["source_id"],
+                "channel_id": payload["channel_id"],
+                "text": result["text"],
+                "reply_markup": result["reply_markup"],
+                "context_origins": result["context_origins"],
+                "ai_response": True,
+            },
+            key,
+        )
+    return {"status": "reply_queued"}
+
+
 async def dispatch(job):
     from app.agent import apply_proposal, chat
     from app.connectors import fetch_teams_message, send_reply
@@ -228,6 +258,15 @@ async def dispatch(job):
 
     payload = json.loads(job["payload"])
     user = job["user_id"]
+    if job["kind"] == "document_next":
+        if (
+            not isinstance(payload.get("requested_at"), (int, float))
+            or not 0 <= time.time() - payload["requested_at"] < 600
+        ):
+            raise HTTPException(409, "Document continuation request expired")
+        return await document_reply(
+            user, payload, "document-next:" + job["id"], "reply:document:" + job["id"]
+        )
     if job["kind"] == "erase_account":
         from app.privacy import erase_account
 
@@ -341,6 +380,23 @@ async def dispatch(job):
                     job["id"],
                 )
         markup = None
+        if payload.get("document_id") and source["platform"] == "telegram":
+            with db() as c:
+                previous = c.execute(
+                    "SELECT response FROM conversations WHERE user_id=? AND request_id=?",
+                    (user, "message:" + m["id"]),
+                ).fetchone()
+            if not previous or json.loads(previous["response"]).get("continuation_request"):
+                return await document_reply(
+                    user,
+                    {
+                        "source_id": source["id"],
+                        "channel_id": m["channel_id"],
+                        "document_id": payload["document_id"],
+                    },
+                    "message:" + m["id"],
+                    "reply:" + m["id"],
+                )
         if m["text"].startswith("/apply ") and not payload.get("document_id"):
             r = await asyncio.to_thread(apply_proposal, user, m["text"][7:].strip())
             reply = "Изменения применены."
@@ -426,7 +482,9 @@ async def dispatch(job):
 
 def notify_failure(c, job, error, terminal):
     """Queue safe diagnostics only for a still-bound private chat; no raw exception text."""
-    if job["kind"] not in ("attachment", "chat") or (not terminal and job["attempts"] != 1):
+    if job["kind"] not in ("attachment", "chat", "document_next") or (
+        not terminal and job["attempts"] != 1
+    ):
         return
     from app.service import enqueue
 
@@ -435,6 +493,14 @@ def notify_failure(c, job, error, terminal):
         "SELECT m.source_id,d.channel_id FROM messages m JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id JOIN sources s ON s.id=m.source_id AND s.user_id=m.user_id JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id WHERE m.id=? AND m.user_id=? AND d.mode='agent' AND o.enabled=1",
         (payload.get("message_id"), job["user_id"]),
     ).fetchone()
+    if job["kind"] == "document_next":
+        from app.telegram_ui import bound
+
+        message = (
+            {"source_id": payload["source_id"], "channel_id": payload["channel_id"]}
+            if bound(c, job["user_id"], payload["source_id"], payload["channel_id"])
+            else None
+        )
     if not message:
         return
     if not terminal:
@@ -461,11 +527,33 @@ def notify_failure(c, job, error, terminal):
         text = "Достигнут суточный лимит обращений к ИИ. Повторите запрос после обновления лимита."
     else:
         text = "Обработку завершить не удалось. Проверьте подключение сервисов и повторите запрос. Задачи автоматически не добавлены."
+    retry_markup = {}
+    if terminal and job["kind"] == "document_next":
+        from app.telegram_documents import context, continuation_button
+
+        try:
+            context(
+                c,
+                job["user_id"],
+                payload["source_id"],
+                payload["channel_id"],
+                payload["document_id"],
+            )
+            item = continuation_button(c, job["user_id"], payload["document_id"])
+            if item:
+                retry_markup = {"reply_markup": {"inline_keyboard": [[item]]}}
+        except HTTPException:
+            pass
     enqueue(
         c,
         job["user_id"],
         "reply",
-        {"source_id": message["source_id"], "channel_id": message["channel_id"], "text": text},
+        {
+            "source_id": message["source_id"],
+            "channel_id": message["channel_id"],
+            "text": text,
+            **retry_markup,
+        },
         "job-notice:" + job["id"] + (":failed" if terminal else ":retry"),
     )
 

@@ -91,6 +91,53 @@ def callback_target(source, query, action, channel):
     with db(write=True) as c:
         if not access(c, source["user_id"], source["id"], channel):
             return None
+        if action.startswith("n:"):
+            from app.db import revision
+            from app.telegram_documents import context, token
+
+            _, document_id, expected = action.split(":")
+            revision(c, source["user_id"])
+            try:
+                context(c, source["user_id"], source["id"], channel, document_id)
+            except HTTPException as error:
+                if error.status_code in (403, 404, 409):
+                    return None
+                raise
+            if token(c, source["user_id"], document_id) != expected:
+                return None
+            field = (
+                "payload::jsonb->>'document_id'"
+                if c.postgres
+                else "json_extract(payload,'$.document_id')"
+            )
+            failures = c.execute(
+                "SELECT count(*) AS n FROM jobs WHERE user_id=? AND kind='document_next' AND status='failed' AND "
+                + field
+                + "=?",
+                (source["user_id"], document_id),
+            ).fetchone()["n"]
+            job = enqueue(
+                c,
+                source["user_id"],
+                "document_next",
+                {
+                    "source_id": source["id"],
+                    "channel_id": channel,
+                    "document_id": document_id,
+                    "requested_at": time.time(),
+                },
+                "document-next:"
+                + source["id"]
+                + ":"
+                + channel
+                + ":"
+                + document_id
+                + ":"
+                + expected
+                + ":"
+                + str(failures),
+            )
+            return {"status": "accepted", "job_id": job}
         job = enqueue(
             c,
             source["user_id"],
@@ -155,6 +202,14 @@ def parse_action(data):
         return action
     parts = action.split(":")
     try:
+        if (
+            len(parts) == 3
+            and parts[0] == "n"
+            and str(UUID(parts[1])) == parts[1]
+            and len(parts[2]) == 16
+            and all(char in "0123456789abcdef" for char in parts[2])
+        ):
+            return action
         if (
             len(parts) == 3
             and parts[0] in ("e", "d", "m")
@@ -704,6 +759,12 @@ def process(user, payload, key):
                 text=payload.get("text"),
             )
         text, markup = screen
+        if action.startswith(("a:", "c:")):
+            from app.telegram_documents import continuation_markup
+
+            with db() as c:
+                markup = continuation_markup(c, user, action[2:], markup)
+            screen = (text, markup)
     except HTTPException as error:
         messages = {
             403: "Действие недоступно. Проверьте разрешения и настройки аккаунта.",

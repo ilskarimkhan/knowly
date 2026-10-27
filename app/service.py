@@ -25,6 +25,7 @@ def enqueue(c, user, kind, payload, key):
         "study",
         "replan",
         "renew",
+        "document_next",
     ):
         existing = c.execute(
             "SELECT id FROM jobs WHERE user_id=? AND dedupe_key=?", (user, key)
