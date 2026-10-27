@@ -3158,6 +3158,48 @@
         }
       }
     },
+    "/api/runtime/diagnostics": {
+      "get": {
+        "tags": [
+          "local runtime"
+        ],
+        "summary": "Diagnostics",
+        "description": "Account queue counts and process capacity, without message data or errors.",
+        "operationId": "diagnostics_api_runtime_diagnostics_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/runtime": {
       "get": {
         "tags": [

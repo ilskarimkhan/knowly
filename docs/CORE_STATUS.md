@@ -1,5 +1,8 @@
 # Ядро Knowly: проверенная контрольная точка 26.10.2026
 
+Новое: [производительность, блок 1](reviews/PERFORMANCE-2026-10-27.md): bounded offload,
+защита при отмене и диагностика очереди аккаунта.
+
 Новое: [учебные сессии, частичный прогресс и sync protocol 3](reviews/STUDY-SESSIONS-2026-10-27.md).
 
 Новое: [Study Station в Telegram и защита сохранённых материалов](reviews/TELEGRAM-STUDY-2026-10-27.md).

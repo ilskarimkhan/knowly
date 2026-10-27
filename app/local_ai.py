@@ -9,6 +9,8 @@ import os
 import httpx
 from fastapi import HTTPException
 
+from app.ai import check_pre_wire_guards
+from app.blocking import run
 from app.runtime import loopback_url
 
 _slots = asyncio.Semaphore(1)
@@ -48,6 +50,7 @@ async def call(provider, path, body, transport=None):
                 follow_redirects=False,
             ) as client,
         ):
+            await run(check_pre_wire_guards)
             async with client.stream("POST", url + path, json=body) as response:
                 if response.status_code != 200:
                     raise HTTPException(

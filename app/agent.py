@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 
-from app.ai import ai
+from app.ai import ai, pre_wire_guard
 from app.db import changed, db, revision
 from app.extraction_prompts import AGENT_INSTRUCTION, agent_payload
 from app.models import Action, AgentReply, Task, TaskDraft
@@ -110,6 +110,12 @@ async def chat(user, body, document_id=None, message_id=None):
         if message_id:
             context_origins.extend(origins_for(c, user, "message", message_id))
             policies.require(context_origins)
+            message_snapshot = c.execute(
+                "SELECT m.text,m.source_id,d.channel_id,d.occurred_at,d.mode FROM messages m JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id WHERE m.id=? AND m.user_id=?",
+                (message_id, user),
+            ).fetchone()
+            message_snapshot = dict(message_snapshot) if message_snapshot else None
+            message_origins = origins_for(c, user, "message", message_id)
         try:
             schedule = load_schedule(c, user)
             day = datetime.now(timezone.utc).astimezone(ZoneInfo(schedule.timezone)).date()
@@ -120,7 +126,7 @@ async def chat(user, body, document_id=None, message_id=None):
             plan = None
         zone = schedule.timezone if plan is not None else "Asia/Qyzylorda"
         history = c.execute(
-            "SELECT c.response,t.request_text FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id AND c.user_id=t.user_id WHERE t.user_id=? ORDER BY t.turn_number DESC LIMIT 5",
+            "SELECT c.id,c.response,t.request_text FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id AND c.user_id=t.user_id WHERE t.user_id=? ORDER BY t.turn_number DESC LIMIT 5",
             (user,),
         ).fetchall()
         filtered_history = []
@@ -136,29 +142,68 @@ async def chat(user, body, document_id=None, message_id=None):
         history = filtered_history
         context_origins = normalize(context_origins)
         context_documents = {o["id"] for o in context_origins if o["kind"] == "document"}
-    response = await ai.generate(
-        user,
-        body.provider,
-        AgentReply,
-        AGENT_INSTRUCTION,
-        agent_payload(
-            scrub(body.text),
-            tasks,
-            tasks_omitted,
-            plan,
-            [
-                {
-                    "user": h["request_text"][:1200],
-                    "assistant": json.loads(h["response"])["reply"][:1200],
-                }
-                for h in reversed(history)
-            ],
-            datetime.now(timezone.utc).astimezone(ZoneInfo(zone)).isoformat(),
-            zone,
-            document,
-        ),
-        purpose="extraction" if document else "chat",
-    )
+
+    def check_pre_wire():
+        from app.privacy import active
+
+        with db() as c:
+            active(c, user)
+            current_policies = Reader(c, user)
+            current_policies.require(context_origins)
+            current_tasks = {task["id"]: task for task in tasks_for(c, user)}
+            if any(
+                current_tasks.get(task["id"]) != task
+                or current_policies.for_task(task["id"]) != origins[task["id"]]
+                for task in tasks
+            ):
+                raise HTTPException(409, "Task context changed; retry request")
+            if document_id and document_context(c, user, document_id) != document:
+                raise HTTPException(409, "Document changed; request extraction again")
+            if message_id:
+                current = c.execute(
+                    "SELECT m.text,m.source_id,d.channel_id,d.occurred_at,d.mode FROM messages m JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id WHERE m.id=? AND m.user_id=?",
+                    (message_id, user),
+                ).fetchone()
+                if (
+                    not current
+                    or dict(current) != message_snapshot
+                    or origins_for(c, user, "message", message_id) != message_origins
+                ):
+                    raise HTTPException(409, "Message context changed; retry request")
+            for turn in history:
+                current = c.execute(
+                    "SELECT c.response,t.request_text FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id AND c.user_id=t.user_id WHERE c.id=? AND c.user_id=?",
+                    (turn["id"], user),
+                ).fetchone()
+                if not current or any(
+                    current[key] != turn[key] for key in ("response", "request_text")
+                ):
+                    raise HTTPException(409, "Conversation context changed; retry request")
+
+    with pre_wire_guard(check_pre_wire):
+        response = await ai.generate(
+            user,
+            body.provider,
+            AgentReply,
+            AGENT_INSTRUCTION,
+            agent_payload(
+                scrub(body.text),
+                tasks,
+                tasks_omitted,
+                plan,
+                [
+                    {
+                        "user": h["request_text"][:1200],
+                        "assistant": json.loads(h["response"])["reply"][:1200],
+                    }
+                    for h in reversed(history)
+                ],
+                datetime.now(timezone.utc).astimezone(ZoneInfo(zone)).isoformat(),
+                zone,
+                document,
+            ),
+            purpose="extraction" if document else "chat",
+        )
     with db(write=True) as c:
         revision(c, user)
         Reader(c, user).require(context_origins)

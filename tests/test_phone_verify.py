@@ -92,8 +92,10 @@ class PhoneVerification(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Planner check: OK", output.getvalue())
         with db() as c:
             self.assertEqual(c.execute("SELECT count(*) AS n FROM plans").fetchone()["n"], 2)
-            row = c.execute("SELECT status FROM task_details").fetchone()
-            self.assertEqual(row["status"], "completed")
+            rows = c.execute("SELECT status,not_before FROM task_details").fetchall()
+            self.assertEqual(len(rows), 2)
+            self.assertTrue(all(row["status"] == "completed" for row in rows))
+            self.assertTrue(all(row["not_before"] for row in rows))
 
     async def test_declining_new_schedule_does_not_create_data(self):
         with patch("builtins.input", return_value="нет"), redirect_stdout(io.StringIO()):

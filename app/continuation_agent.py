@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 
 from app.agent import cached_response, document_context, proposal_view, valid_evidence
-from app.ai import ai
+from app.ai import ai, pre_wire_guard
 from app.continuation import digest, finalize, release, reserve
 from app.db import db, revision
 from app.document_coverage import summary
@@ -105,23 +105,42 @@ async def extract_next(user, document_id, body):
     try:
         provider = choose_provider(user, body.provider, "extraction")
         profile = preferences(user) if provider in CLOUD_PROVIDERS else None
-        model_reply = await ai.generate(
-            user,
-            provider,
-            AgentReply,
-            AGENT_INSTRUCTION,
-            agent_payload(
-                "Извлеки учебные задания из этого фрагмента документа.",
-                [],
-                0,
-                None,
-                [],
-                datetime.now(timezone.utc).astimezone(ZoneInfo(zone)).isoformat(),
-                zone,
-                {"name": document["name"], "text": lease["text"]},
-            ),
-            purpose="extraction",
-        )
+
+        def check_pre_wire():
+            from app.privacy import active
+
+            with db() as c:
+                active(c, user)
+                current_document, current_coverage = source(c, user, document_id)
+                current = c.execute(
+                    "SELECT revision FROM user_state WHERE user_id=?", (user,)
+                ).fetchone()
+                if (
+                    not current
+                    or current["revision"] != base
+                    or current_document != document
+                    or current_coverage != coverage
+                ):
+                    raise HTTPException(409, "Document or plan changed; retry extraction")
+
+        with pre_wire_guard(check_pre_wire):
+            model_reply = await ai.generate(
+                user,
+                provider,
+                AgentReply,
+                AGENT_INSTRUCTION,
+                agent_payload(
+                    "Извлеки учебные задания из этого фрагмента документа.",
+                    [],
+                    0,
+                    None,
+                    [],
+                    datetime.now(timezone.utc).astimezone(ZoneInfo(zone)).isoformat(),
+                    zone,
+                    {"name": document["name"], "text": lease["text"]},
+                ),
+                purpose="extraction",
+            )
         offsets = []
         if len(model_reply.actions) < 8:
             for action in model_reply.actions:

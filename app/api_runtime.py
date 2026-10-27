@@ -6,6 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import Field
 
+from app.blocking import run, snapshot
 from app.db import changed, db
 from app.models import Model
 from app.runtime import PURPOSES, deployment_mode, hardware, mode, node_role, preferences
@@ -19,6 +20,44 @@ async def telegram_latency(user=Depends(owner)):
     from app.telegram_metrics import TTL, recent
 
     return {"samples": recent(user), "retention_seconds": TTL, "scope": "api_process"}
+
+
+@router.get("/diagnostics")
+async def diagnostics(user=Depends(owner)):
+    """Account queue counts and process capacity, without message data or errors."""
+
+    def queue():
+        now = time.time()
+        with db(read_only=True) as c:
+            rows = c.execute(
+                "SELECT kind,status,COUNT(*) AS total,"
+                "SUM(CASE WHEN status='pending' AND available_at<=? THEN 1 ELSE 0 END) AS ready,"
+                "SUM(CASE WHEN status='running' AND lease_until<=? THEN 1 ELSE 0 END) AS expired_leases,"
+                "MIN(CASE WHEN status='pending' AND available_at<=? THEN available_at END) AS oldest_ready "
+                "FROM jobs WHERE user_id=? GROUP BY kind,status",
+                (now, now, now, user),
+            ).fetchall()
+        return [
+            {
+                "kind": row["kind"],
+                "status": row["status"],
+                "total": row["total"],
+                "ready": row["ready"],
+                "expired_leases": row["expired_leases"],
+                "oldest_ready_seconds": round(max(0, now - row["oldest_ready"]), 1)
+                if row["oldest_ready"] is not None
+                else None,
+            }
+            for row in rows
+        ]
+
+    jobs = await run(queue)
+    return {
+        "jobs": jobs,
+        "job_scope": "authenticated_account",
+        "blocking": snapshot(),
+        "worker_heartbeat": "not_measured",
+    }
 
 
 class Preferences(Model):

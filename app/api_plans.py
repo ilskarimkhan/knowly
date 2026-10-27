@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import Field
 
 from app.ai import UNTRUSTED, ai
+from app.blocking import run
 from app.db import db, revision
 from app.documents import MAX_BYTES, parse_async
 from app.models import Model, Provider, Schedule, TimetableExtraction
@@ -23,15 +24,21 @@ router = APIRouter()
 
 @router.get("/api/timetable")
 async def get_timetable(user=Depends(owner)):
-    with db() as c:
-        return load_schedule(c, user)
+    def work():
+        with db() as c:
+            return load_schedule(c, user)
+
+    return await run(work)
 
 
 @router.put("/api/timetable")
 async def timetable(body: Schedule, user=Depends(owner)):
-    with db(write=True) as c:
-        value = save_schedule(c, user, body)
-    return {**body.model_dump(), "revision": value}
+    def work():
+        with db(write=True) as c:
+            value = save_schedule(c, user, body)
+        return {**body.model_dump(), "revision": value}
+
+    return await run(work)
 
 
 class TextParse(Model):
@@ -59,7 +66,7 @@ async def parse_schedule(body: TextParse, user=Depends(owner)):
 async def parse_schedule_file(file: UploadFile = File(...), user=Depends(owner)):
     from app.limits import parse_attempt
 
-    parse_attempt(user)
+    await run(parse_attempt, user)
     data = await file.read(MAX_BYTES + 1)
     name = file.filename or ""
     parsed = await parse_async(name, data)
@@ -85,13 +92,19 @@ async def parse_schedule_file(file: UploadFile = File(...), user=Depends(owner))
 async def plan(
     plan_date: date | None = None, view: Literal["day", "week"] = "day", user=Depends(owner)
 ):
-    with db(write=True) as c:
-        schedule = load_schedule(c, user)
-        day = plan_date or datetime.now(timezone.utc).astimezone(ZoneInfo(schedule.timezone)).date()
-        if view == "day":
-            return preview(c, user, day)
-        days = plan_period(c, user, day, count=7)
-        return {"days": days, "revision": revision(c, user)}
+    def work():
+        with db(write=True) as c:
+            schedule = load_schedule(c, user)
+            day = (
+                plan_date
+                or datetime.now(timezone.utc).astimezone(ZoneInfo(schedule.timezone)).date()
+            )
+            if view == "day":
+                return preview(c, user, day)
+            days = plan_period(c, user, day, count=7)
+            return {"days": days, "revision": revision(c, user)}
+
+    return await run(work)
 
 
 class SavePlan(Model):
@@ -102,48 +115,57 @@ class SavePlan(Model):
 
 @router.post("/api/plan/save")
 async def save_plan(body: SavePlan, user=Depends(owner)):
-    with db(write=True) as c:
-        current = revision(c, user)
-        if current != body.expected_revision:
-            raise HTTPException(409, "Tasks or timetable changed; refresh preview")
-        old = c.execute(
-            "SELECT * FROM plans WHERE user_id=? AND plan_date=?",
-            (user, body.plan_date.isoformat()),
-        ).fetchone()
-        if (old["version"] if old else 0) != body.expected_version:
-            raise HTTPException(409, "Plan version conflict")
-        result = preview(c, user, body.plan_date)
-        ident = old["id"] if old else str(uuid4())
-        version = body.expected_version + 1
-        result.update(persisted=True, version=version, id=ident)
-        c.execute(
-            "INSERT INTO plans VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,plan_date) DO UPDATE SET version=excluded.version,base_revision=excluded.base_revision,content=excluded.content",
-            (ident, user, body.plan_date.isoformat(), version, current, json.dumps(result)),
-        )
-    return result
+    def work():
+        with db(write=True) as c:
+            current = revision(c, user)
+            if current != body.expected_revision:
+                raise HTTPException(409, "Tasks or timetable changed; refresh preview")
+            old = c.execute(
+                "SELECT * FROM plans WHERE user_id=? AND plan_date=?",
+                (user, body.plan_date.isoformat()),
+            ).fetchone()
+            if (old["version"] if old else 0) != body.expected_version:
+                raise HTTPException(409, "Plan version conflict")
+            result = preview(c, user, body.plan_date)
+            ident = old["id"] if old else str(uuid4())
+            version = body.expected_version + 1
+            result.update(persisted=True, version=version, id=ident)
+            c.execute(
+                "INSERT INTO plans VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,plan_date) DO UPDATE SET version=excluded.version,base_revision=excluded.base_revision,content=excluded.content",
+                (ident, user, body.plan_date.isoformat(), version, current, json.dumps(result)),
+            )
+        return result
+
+    return await run(work)
 
 
 @router.get("/api/plan/saved/{plan_date}")
 async def saved_plan(plan_date: date, user=Depends(owner)):
-    with db() as c:
-        row = c.execute(
-            "SELECT * FROM plans WHERE user_id=? AND plan_date=?", (user, plan_date.isoformat())
-        ).fetchone()
-        if not row:
-            raise HTTPException(404, "Saved plan not found")
-        result = json.loads(row["content"])
-        result["stale"] = (
-            row["base_revision"] != revision(c, user) or result.get("engine_version") != 2
-        )
-    return result
+    def work():
+        with db() as c:
+            row = c.execute(
+                "SELECT * FROM plans WHERE user_id=? AND plan_date=?", (user, plan_date.isoformat())
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Saved plan not found")
+            result = json.loads(row["content"])
+            result["stale"] = (
+                row["base_revision"] != revision(c, user) or result.get("engine_version") != 2
+            )
+        return result
+
+    return await run(work)
 
 
 @router.get("/api/changes")
 async def changes(after: int = Query(default=0, ge=0), user=Depends(owner)):
-    with db() as c:
-        rows = c.execute(
-            "SELECT revision,kind,created_at,entity_id FROM changes WHERE user_id=? AND revision>? ORDER BY revision LIMIT 100",
-            (user, after),
-        ).fetchall()
-    items = [dict(r) for r in rows]
-    return {"items": items, "next_cursor": items[-1]["revision"] if items else after}
+    def work():
+        with db() as c:
+            rows = c.execute(
+                "SELECT revision,kind,created_at,entity_id FROM changes WHERE user_id=? AND revision>? ORDER BY revision LIMIT 100",
+                (user, after),
+            ).fetchall()
+        items = [dict(r) for r in rows]
+        return {"items": items, "next_cursor": items[-1]["revision"] if items else after}
+
+    return await run(work)

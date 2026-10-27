@@ -6,6 +6,7 @@ import time
 
 from fastapi import HTTPException
 
+from app.blocking import run
 from app.db import db
 from app.telegram_reads import ACCESS, ReadFrame
 
@@ -108,7 +109,7 @@ async def open_screen(source, credentials, channel, message_id, action, timings=
     timings = timings if timings is not None else {}
     try:
         mark = time.perf_counter()
-        view = await asyncio.to_thread(screen, user, source["id"], channel, action)
+        view = await run(screen, user, source["id"], channel, action)
         timings["render_ms"] = (time.perf_counter() - mark) * 1000
         if view is None:
             return {"status": "discarded"}
@@ -117,11 +118,9 @@ async def open_screen(source, credentials, channel, message_id, action, timings=
                 return {"status": "superseded"}
             # Revocation/erasure can commit while rendering; recheck before delivery.
             mark = time.perf_counter()
-            if not await asyncio.to_thread(allowed, user, source["id"], channel):
+            if not await run(allowed, user, source["id"], channel):
                 return {"status": "discarded"}
-            if isinstance(view, DraftScreen) and not await asyncio.to_thread(
-                delivery_allowed, user, view
-            ):
+            if isinstance(view, DraftScreen) and not await run(delivery_allowed, user, view):
                 return {"status": "discarded"}
             timings["access_ms"] = (time.perf_counter() - mark) * 1000
             mark = time.perf_counter()

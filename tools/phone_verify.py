@@ -158,6 +158,19 @@ async def planner(client, wait_seconds=45):
             },
         )
     ).json()["id"]
+    # Concurrent watcher replans earlier saved days when this task is created.
+    # Keep the synthetic task on the selected test day rather than relying on
+    # a request sequence that happens to prevent the worker from running.
+    detail = (await request(client, "GET", f"/api/tasks/{task}")).json()
+    await request(
+        client,
+        "PATCH",
+        f"/api/tasks/{task}",
+        json={
+            "expected_revision": detail["revision"],
+            "not_before": datetime.combine(day, datetime.min.time(), tzinfo=zone).isoformat(),
+        },
+    )
     print("Тестовая задача создана: 30 минут. Это заданный пример, не извлечение ИИ из файла.")
     plan = (
         await request(client, "GET", "/api/plan/today", params={"plan_date": day.isoformat()})

@@ -1,4 +1,3 @@
-import asyncio
 import hashlib
 import json
 import os
@@ -12,6 +11,7 @@ from pydantic import Field
 
 from app import connectors
 from app.agent import apply_proposal, chat, edit_proposal, proposal_view
+from app.blocking import run
 from app.db import changed, db, revision
 from app.models import Chat, Message, Model, Source, Task
 from app.security import encrypt, owner
@@ -27,29 +27,39 @@ class ErasureConfirmation(Model):
 
 @router.post("/api/privacy/erase", status_code=202)
 async def erase_data(body: ErasureConfirmation, user=Depends(owner)):
-    from app.privacy import request_erasure
+    def work():
+        from app.privacy import request_erasure
 
-    with db(write=True) as c:
-        return request_erasure(c, user)
+        with db(write=True) as c:
+            return request_erasure(c, user)
+
+    return await run(work)
 
 
 @router.get("/api/privacy/erasure")
 async def erasure_status(user=Depends(owner)):
-    with db() as c:
-        row = c.execute(
-            "SELECT status,requested_at,completed_at FROM account_erasure WHERE user_id=?", (user,)
-        ).fetchone()
-        return dict(row) if row else {"status": "not_requested"}
+    def work():
+        with db() as c:
+            row = c.execute(
+                "SELECT status,requested_at,completed_at FROM account_erasure WHERE user_id=?",
+                (user,),
+            ).fetchone()
+            return dict(row) if row else {"status": "not_requested"}
+
+    return await run(work)
 
 
 @router.get("/api/usage")
 async def usage(user=Depends(owner)):
-    with db() as c:
-        rows = c.execute(
-            "SELECT substr(started_at,1,10) AS day,provider,model,count(*) AS requests,sum(reserved_tokens) AS reserved_tokens,sum(input_tokens) AS input_tokens,sum(output_tokens) AS output_tokens,sum(cost_usd) AS estimated_cost_usd FROM ai_usage WHERE user_id=? GROUP BY substr(started_at,1,10),provider,model ORDER BY day DESC LIMIT 60",
-            (user,),
-        ).fetchall()
-        return {"usage": [dict(r) for r in rows], "cost_is_estimate": True}
+    def work():
+        with db() as c:
+            rows = c.execute(
+                "SELECT substr(started_at,1,10) AS day,provider,model,count(*) AS requests,sum(reserved_tokens) AS reserved_tokens,sum(input_tokens) AS input_tokens,sum(output_tokens) AS output_tokens,sum(cost_usd) AS estimated_cost_usd FROM ai_usage WHERE user_id=? GROUP BY substr(started_at,1,10),provider,model ORDER BY day DESC LIMIT 60",
+                (user,),
+            ).fetchall()
+            return {"usage": [dict(r) for r in rows], "cost_is_estimate": True}
+
+    return await run(work)
 
 
 @router.get("/api/capabilities")
@@ -58,7 +68,7 @@ async def capabilities(user=Depends(owner)):
     from app.sync import PROTOCOL
 
     return {
-        "mode": mode(user),
+        "mode": await run(mode, user),
         "node_role": node_role(),
         "local_inference": ["ollama", "llamacpp"],
         "offline": ["documents", "planner", "preview", "search", "agent_with_installed_model"],
@@ -88,34 +98,40 @@ async def capabilities(user=Depends(owner)):
 
 @router.post("/api/sources", status_code=201)
 async def create_source(body: Source, user=Depends(owner)):
-    if body.agent_channels:
-        raise HTTPException(422, "Bind private agent chats with a one-time link code")
-    ident = str(uuid4())
-    with db(write=True) as c:
-        revision(c, user)
-        c.execute(
-            "INSERT INTO sources VALUES(?,?,?,?)",
-            (ident, user, body.platform, json.dumps(sorted(set(body.allowed_channels)))),
-        )
-        c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (ident, user, "[]"))
-    return {"id": ident, "status": "configured", **body.model_dump()}
+    def work():
+        if body.agent_channels:
+            raise HTTPException(422, "Bind private agent chats with a one-time link code")
+        ident = str(uuid4())
+        with db(write=True) as c:
+            revision(c, user)
+            c.execute(
+                "INSERT INTO sources VALUES(?,?,?,?)",
+                (ident, user, body.platform, json.dumps(sorted(set(body.allowed_channels)))),
+            )
+            c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (ident, user, "[]"))
+        return {"id": ident, "status": "configured", **body.model_dump()}
+
+    return await run(work)
 
 
 @router.get("/api/sources")
 async def sources(user=Depends(owner)):
-    with db() as c:
-        rows = c.execute(
-            "SELECT s.*,o.agent_channels,o.enabled FROM sources s JOIN source_options o ON o.source_id=s.id WHERE s.user_id=?",
-            (user,),
-        ).fetchall()
-    return [
-        {
-            **dict(s),
-            "channels": json.loads(s["channels"]),
-            "agent_channels": json.loads(s["agent_channels"]),
-        }
-        for s in rows
-    ]
+    def work():
+        with db() as c:
+            rows = c.execute(
+                "SELECT s.*,o.agent_channels,o.enabled FROM sources s JOIN source_options o ON o.source_id=s.id WHERE s.user_id=?",
+                (user,),
+            ).fetchall()
+        return [
+            {
+                **dict(s),
+                "channels": json.loads(s["channels"]),
+                "agent_channels": json.loads(s["agent_channels"]),
+            }
+            for s in rows
+        ]
+
+    return await run(work)
 
 
 class SourceUpdate(Model):
@@ -125,30 +141,33 @@ class SourceUpdate(Model):
 
 @router.put("/api/sources/{source_id}")
 async def update_source(source_id: str, body: SourceUpdate, user=Depends(owner)):
-    with db(write=True) as c:
-        revision(c, user)
-        source_owned(c, user, source_id)
-        options = c.execute(
-            "SELECT agent_channels FROM source_options WHERE source_id=? AND user_id=?",
-            (source_id, user),
-        ).fetchone()
-        agents = set(json.loads(options["agent_channels"])) if options else set()
-        c.execute(
-            "UPDATE sources SET channels=? WHERE id=? AND user_id=?",
-            (json.dumps(sorted(set(body.allowed_channels))), source_id, user),
-        )
-        c.execute(
-            "UPDATE source_options SET enabled=?,agent_channels=? WHERE source_id=? AND user_id=?",
-            (
-                int(body.enabled),
-                json.dumps(sorted(agents & set(body.allowed_channels))),
-                source_id,
-                user,
-            ),
-        )
-        c.execute("DELETE FROM link_codes WHERE user_id=? AND platform=?", (user, source_id))
-        changed(c, user, "source.updated", source_id)
-    return {"status": "updated"}
+    def work():
+        with db(write=True) as c:
+            revision(c, user)
+            source_owned(c, user, source_id)
+            options = c.execute(
+                "SELECT agent_channels FROM source_options WHERE source_id=? AND user_id=?",
+                (source_id, user),
+            ).fetchone()
+            agents = set(json.loads(options["agent_channels"])) if options else set()
+            c.execute(
+                "UPDATE sources SET channels=? WHERE id=? AND user_id=?",
+                (json.dumps(sorted(set(body.allowed_channels))), source_id, user),
+            )
+            c.execute(
+                "UPDATE source_options SET enabled=?,agent_channels=? WHERE source_id=? AND user_id=?",
+                (
+                    int(body.enabled),
+                    json.dumps(sorted(agents & set(body.allowed_channels))),
+                    source_id,
+                    user,
+                ),
+            )
+            c.execute("DELETE FROM link_codes WHERE user_id=? AND platform=?", (user, source_id))
+            changed(c, user, "source.updated", source_id)
+        return {"status": "updated"}
+
+    return await run(work)
 
 
 class Credentials(Model):
@@ -168,81 +187,92 @@ class Credentials(Model):
 
 @router.put("/api/sources/{source_id}/credentials")
 async def credentials(source_id: str, body: Credentials, user=Depends(owner)):
-    with db(write=True) as c:
-        revision(c, user)
-        source = source_owned(c, user, source_id)
-        required = {
-            "telegram": ["bot_token", "webhook_secret"],
-            "whatsapp": ["access_token", "phone_number_id", "app_secret", "verify_token"],
-            "ms_teams": ["tenant_id", "client_id", "client_secret", "client_state"],
-        }[source["platform"]]
-        data = body.model_dump(exclude_none=True)
-        if any(not data.get(k) for k in required):
-            raise HTTPException(422, "Required fields: " + ", ".join(required))
-        ciphertext = encrypt(json.dumps(data))
-        c.execute(
-            "INSERT INTO source_secrets VALUES(?,?,?) ON CONFLICT(source_id) DO UPDATE SET ciphertext=excluded.ciphertext",
-            (source_id, user, ciphertext),
-        )
-    return {"status": "stored"}
+    def work():
+        with db(write=True) as c:
+            revision(c, user)
+            source = source_owned(c, user, source_id)
+            required = {
+                "telegram": ["bot_token", "webhook_secret"],
+                "whatsapp": ["access_token", "phone_number_id", "app_secret", "verify_token"],
+                "ms_teams": ["tenant_id", "client_id", "client_secret", "client_state"],
+            }[source["platform"]]
+            data = body.model_dump(exclude_none=True)
+            if any(not data.get(k) for k in required):
+                raise HTTPException(422, "Required fields: " + ", ".join(required))
+            ciphertext = encrypt(json.dumps(data))
+            c.execute(
+                "INSERT INTO source_secrets VALUES(?,?,?) ON CONFLICT(source_id) DO UPDATE SET ciphertext=excluded.ciphertext",
+                (source_id, user, ciphertext),
+            )
+        return {"status": "stored"}
+
+    return await run(work)
 
 
 @router.post("/api/sources/{source_id}/register")
 async def register_source(source_id: str, user=Depends(owner)):
-    with db() as c:
-        source = source_owned(c, user, source_id)
-    return await connectors.register(
-        source,
-        connectors.source_credentials(user, source_id),
-        os.getenv("KNOWLY_PUBLIC_BASE_URL", ""),
-    )
+    def prepare():
+        with db() as c:
+            source = source_owned(c, user, source_id)
+        return source, connectors.source_credentials(user, source_id)
+
+    source, credentials = await run(prepare)
+    return await connectors.register(source, credentials, os.getenv("KNOWLY_PUBLIC_BASE_URL", ""))
 
 
 @router.post("/api/sources/{source_id}/subscriptions/{subscription_id}/renew")
 async def renew(source_id: str, subscription_id: str, user=Depends(owner)):
-    with db() as c:
-        source = source_owned(c, user, source_id)
-        if source["platform"] != "ms_teams":
-            raise HTTPException(422, "Teams source required")
-        if not c.execute(
-            "SELECT 1 FROM subscriptions WHERE id=? AND source_id=? AND user_id=?",
-            (subscription_id, source_id, user),
-        ).fetchone():
-            raise HTTPException(404, "Subscription not found")
+    def prepare():
+        with db() as c:
+            source = source_owned(c, user, source_id)
+            if source["platform"] != "ms_teams":
+                raise HTTPException(422, "Teams source required")
+            if not c.execute(
+                "SELECT 1 FROM subscriptions WHERE id=? AND source_id=? AND user_id=?",
+                (subscription_id, source_id, user),
+            ).fetchone():
+                raise HTTPException(404, "Subscription not found")
+        return connectors.source_credentials(user, source_id)
+
+    credentials = await run(prepare)
     # Caller supplies a subscription belonging to the configured Entra application.
-    return await connectors.renew_teams(
-        connectors.source_credentials(user, source_id), subscription_id
-    )
+    return await connectors.renew_teams(credentials, subscription_id)
 
 
 @router.post("/api/sources/{source_id}/link-code")
 async def link_code(source_id: str, user=Depends(owner)):
-    with db(write=True) as c:
-        revision(c, user)
-        source = source_owned(c, user, source_id)
-        code = secrets.token_urlsafe(24)
-        c.execute("DELETE FROM link_codes WHERE user_id=? AND platform=?", (user, source_id))
-        c.execute(
-            "INSERT INTO link_codes VALUES(?,?,?,?)",
-            (hashlib.sha256(code.encode()).hexdigest(), user, source_id, time.time() + 600),
-        )
-    return {
-        "code": code,
-        "expires_in_seconds": 600,
-        "command": ("/start " if source["platform"] == "telegram" else "/link ") + code,
-    }
+    def work():
+        with db(write=True) as c:
+            revision(c, user)
+            source = source_owned(c, user, source_id)
+            code = secrets.token_urlsafe(24)
+            c.execute("DELETE FROM link_codes WHERE user_id=? AND platform=?", (user, source_id))
+            c.execute(
+                "INSERT INTO link_codes VALUES(?,?,?,?)",
+                (hashlib.sha256(code.encode()).hexdigest(), user, source_id, time.time() + 600),
+            )
+        return {
+            "code": code,
+            "expires_in_seconds": 600,
+            "command": ("/start " if source["platform"] == "telegram" else "/link ") + code,
+        }
+
+    return await run(work)
 
 
 @router.post("/api/sources/{source_id}/messages")
 async def ingest(source_id: str, body: Message, user=Depends(owner)):
-    return ingest_message(source_id, body, user)
+    return await run(ingest_message, source_id, body, user)
 
 
 @router.post("/api/tasks", status_code=201)
 async def create_task(body: Task, user=Depends(owner)):
-    with db(write=True) as c:
-        ident = add_task(c, user, body)
-    return {"id": ident, **body.model_dump()}
+    def work():
+        with db(write=True) as c:
+            ident = add_task(c, user, body)
+        return {"id": ident, **body.model_dump()}
+
+    return await run(work)
 
 
 @router.get("/api/tasks")
@@ -261,20 +291,23 @@ async def list_tasks(user=Depends(owner)):
             ).fetchall()
         return [dict(r) for r in rows]
 
-    return await asyncio.to_thread(read)
+    return await run(read)
 
 
 @router.delete("/api/tasks/{task_id}")
 async def delete_task(task_id: str, user=Depends(owner)):
-    from app.service import owned_task
-    from app.sync import apply_data
+    def work():
+        from app.service import owned_task
+        from app.sync import apply_data
 
-    with db(write=True) as c:
-        owned_task(c, user, task_id)
-        apply_data(c, user, "task", task_id, {}, True)
-        changed(c, user, "resources.deleted", task_id)
-        changed(c, user, "task.deleted", task_id)
-    return {"status": "deleted"}
+        with db(write=True) as c:
+            owned_task(c, user, task_id)
+            apply_data(c, user, "task", task_id, {}, True)
+            changed(c, user, "resources.deleted", task_id)
+            changed(c, user, "task.deleted", task_id)
+        return {"status": "deleted"}
+
+    return await run(work)
 
 
 @router.get("/api/tasks/{task_id}")
@@ -285,7 +318,7 @@ async def task_detail(task_id: str, user=Depends(owner)):
         with db() as c:
             return view(c, user, task_id)
 
-    return await asyncio.to_thread(read)
+    return await run(read)
 
 
 @router.patch("/api/tasks/{task_id}")
@@ -296,7 +329,7 @@ async def correct_task(task_id: str, body: TaskCorrection, user=Depends(owner)):
         with db(write=True) as c:
             return correct(c, user, task_id, body)
 
-    return await asyncio.to_thread(write)
+    return await run(write)
 
 
 class Status(Model):
@@ -305,9 +338,12 @@ class Status(Model):
 
 @router.patch("/api/tasks/{task_id}/status")
 async def task_status(task_id: str, body: Status, user=Depends(owner)):
-    with db(write=True) as c:
-        set_status(c, user, task_id, body.status)
-    return {"status": body.status}
+    def work():
+        with db(write=True) as c:
+            set_status(c, user, task_id, body.status)
+        return {"status": body.status}
+
+    return await run(work)
 
 
 @router.post("/api/agent/chat")
@@ -322,7 +358,7 @@ async def write_changes(body: Chat, user=Depends(owner)):
 
 @router.post("/api/agent/proposals/{proposal_id}/apply")
 async def apply(proposal_id: str, user=Depends(owner)):
-    return apply_proposal(user, proposal_id)
+    return await run(apply_proposal, user, proposal_id)
 
 
 class ProposalVersion(Model):
@@ -337,7 +373,7 @@ class ProposalSelection(ProposalVersion):
 
 @router.post("/api/agent/proposals/{proposal_id}/apply-selected")
 async def apply_selected(proposal_id: str, body: ProposalSelection, user=Depends(owner)):
-    return await asyncio.to_thread(
+    return await run(
         apply_proposal,
         user,
         proposal_id,
@@ -350,9 +386,7 @@ async def apply_selected(proposal_id: str, body: ProposalSelection, user=Depends
 async def reject_action(proposal_id: str, index: int, body: ProposalVersion, user=Depends(owner)):
     from app.agent import discard_proposal_action
 
-    return await asyncio.to_thread(
-        discard_proposal_action, user, proposal_id, index, body.expected_version
-    )
+    return await run(discard_proposal_action, user, proposal_id, index, body.expected_version)
 
 
 class TaskActionRequest(Model):
@@ -384,7 +418,7 @@ async def record_study_session(task_id: str, body: StudySessionRequest, user=Dep
         with db(write=True) as c:
             return record(c, user, task_id, body.minutes, body.expected_revision, body.request_id)
 
-    return await asyncio.to_thread(write)
+    return await run(write)
 
 
 @router.get("/api/tasks/{task_id}/study-sessions")
@@ -397,7 +431,7 @@ async def study_session_history(
         with db(read_only=True) as c:
             return list_sessions(c, user, task_id, page)
 
-    return await asyncio.to_thread(read)
+    return await run(read)
 
 
 @router.post("/api/study-sessions/{session_id}/void")
@@ -408,7 +442,7 @@ async def void_study_session(session_id: str, body: VoidStudySessionRequest, use
         with db(write=True) as c:
             return void(c, user, session_id, body.expected_revision)
 
-    return await asyncio.to_thread(write)
+    return await run(write)
 
 
 @router.post("/api/tasks/{task_id}/actions")
@@ -427,7 +461,7 @@ async def perform_task_action(task_id: str, body: TaskActionRequest, user=Depend
                 body.not_before,
             )
 
-    return await asyncio.to_thread(write)
+    return await run(write)
 
 
 @router.post("/api/task-actions/{action_id}/undo")
@@ -438,7 +472,7 @@ async def undo_task_action(action_id: str, body: UndoTaskRequest, user=Depends(o
         with db(write=True) as c:
             return undo(c, user, action_id, body.expected_revision)
 
-    return await asyncio.to_thread(write)
+    return await run(write)
 
 
 @router.get("/api/task-actions/latest")
@@ -449,33 +483,39 @@ async def latest_task_action(user=Depends(owner)):
         with db() as c:
             return latest(c, user)
 
-    return await asyncio.to_thread(read)
+    return await run(read)
 
 
 @router.post("/api/agent/proposals/{proposal_id}/cancel")
 async def cancel_proposal(proposal_id: str, user=Depends(owner)):
     # Cancel remains possible after revocation; it releases pending review work.
-    with db(write=True) as c:
-        revision(c, user)
-        row = c.execute(
-            "SELECT status FROM proposals WHERE id=? AND user_id=?", (proposal_id, user)
-        ).fetchone()
-        if not row:
-            raise HTTPException(404, "Proposal not found")
-        if row["status"] == "applied":
-            raise HTTPException(409, "Proposal already applied")
-        if row["status"] == "pending":
-            c.execute(
-                "UPDATE proposals SET status='cancelled' WHERE id=? AND user_id=? AND status='pending'",
-                (proposal_id, user),
-            )
-        return {"status": "cancelled"}
+    def work():
+        with db(write=True) as c:
+            revision(c, user)
+            row = c.execute(
+                "SELECT status FROM proposals WHERE id=? AND user_id=?", (proposal_id, user)
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Proposal not found")
+            if row["status"] == "applied":
+                raise HTTPException(409, "Proposal already applied")
+            if row["status"] == "pending":
+                c.execute(
+                    "UPDATE proposals SET status='cancelled' WHERE id=? AND user_id=? AND status='pending'",
+                    (proposal_id, user),
+                )
+            return {"status": "cancelled"}
+
+    return await run(work)
 
 
 @router.get("/api/agent/proposals/{proposal_id}")
 async def get_proposal(proposal_id: str, user=Depends(owner)):
-    with db() as c:
-        return proposal_view(c, user, proposal_id)
+    def work():
+        with db() as c:
+            return proposal_view(c, user, proposal_id)
+
+    return await run(work)
 
 
 class ProposalCorrection(Model):
@@ -490,91 +530,109 @@ class ProposalCorrection(Model):
 async def correct_proposal(
     proposal_id: str, index: int, body: ProposalCorrection, user=Depends(owner)
 ):
-    fields = body.model_dump(exclude_unset=True, exclude={"expected_version"})
-    with db(write=True) as c:
-        return edit_proposal(c, user, proposal_id, index, body.expected_version, fields)
+    def work():
+        fields = body.model_dump(exclude_unset=True, exclude={"expected_version"})
+        with db(write=True) as c:
+            return edit_proposal(c, user, proposal_id, index, body.expected_version, fields)
+
+    return await run(work)
 
 
 @router.get("/api/tasks/{task_id}/evidence")
 async def task_evidence(task_id: str, user=Depends(owner)):
-    from app.service import owned_task
+    def work():
+        from app.service import owned_task
 
-    with db() as c:
-        owned_task(c, user, task_id)
-        row = c.execute(
-            "SELECT e.*,d.name FROM task_evidence e JOIN documents d ON d.id=e.document_id AND d.user_id=e.user_id WHERE e.task_id=? AND e.user_id=?",
-            (task_id, user),
-        ).fetchone()
-        if not row:
-            from app.source_evidence import read
+        with db() as c:
+            owned_task(c, user, task_id)
+            row = c.execute(
+                "SELECT e.*,d.name FROM task_evidence e JOIN documents d ON d.id=e.document_id AND d.user_id=e.user_id WHERE e.task_id=? AND e.user_id=?",
+                (task_id, user),
+            ).fetchone()
+            if not row:
+                from app.source_evidence import read
 
-            result = read(c, user, task_id)
-            if not result:
-                raise HTTPException(404, "Source evidence is unavailable")
+                result = read(c, user, task_id)
+                if not result:
+                    raise HTTPException(404, "Source evidence is unavailable")
+                return result
+            result = dict(row)
+            result["corrected_fields"] = json.loads(result["corrected_fields"])
             return result
-        result = dict(row)
-        result["corrected_fields"] = json.loads(result["corrected_fields"])
-        return result
+
+    return await run(work)
 
 
 @router.get("/api/jobs/{job_id}")
 async def job(job_id: str, user=Depends(owner)):
-    with db() as c:
-        row = c.execute(
-            "SELECT id,kind,status,attempts,result,error FROM jobs WHERE id=? AND user_id=?",
-            (job_id, user),
-        ).fetchone()
-    if not row:
-        raise HTTPException(404, "Job not found")
-    result = dict(row)
-    result["result"] = json.loads(result["result"]) if result["result"] else None
-    return result
+    def work():
+        with db() as c:
+            row = c.execute(
+                "SELECT id,kind,status,attempts,result,error FROM jobs WHERE id=? AND user_id=?",
+                (job_id, user),
+            ).fetchone()
+        if not row:
+            raise HTTPException(404, "Job not found")
+        result = dict(row)
+        result["result"] = json.loads(result["result"]) if result["result"] else None
+        return result
+
+    return await run(work)
 
 
 @router.post("/api/jobs/{job_id}/retry")
 async def retry_job(job_id: str, user=Depends(owner)):
-    with db(write=True) as c:
-        result = c.execute(
-            "UPDATE jobs SET status='pending',attempts=0,available_at=?,error=NULL,result=NULL,lease_token=NULL,lease_until=NULL WHERE id=? AND user_id=? AND status='failed' AND kind IN ('study','extract','embed','embed_chunk','attachment','replan','delete_original')",
-            (time.time(), job_id, user),
-        )
-        if result.rowcount != 1:
-            raise HTTPException(409, "Only failed replay-safe owned jobs can be retried")
-    return {"status": "pending", "job_id": job_id}
+    def work():
+        with db(write=True) as c:
+            result = c.execute(
+                "UPDATE jobs SET status='pending',attempts=0,available_at=?,error=NULL,result=NULL,lease_token=NULL,lease_until=NULL WHERE id=? AND user_id=? AND status='failed' AND kind IN ('study','extract','embed','embed_chunk','attachment','replan','delete_original')",
+                (time.time(), job_id, user),
+            )
+            if result.rowcount != 1:
+                raise HTTPException(409, "Only failed replay-safe owned jobs can be retried")
+        return {"status": "pending", "job_id": job_id}
+
+    return await run(work)
 
 
 @router.get("/api/messages/{message_id}")
 async def get_message(message_id: str, user=Depends(owner)):
-    with db() as c:
-        row = c.execute(
-            "SELECT m.id,m.source_id,m.text,d.channel_id,d.occurred_at,d.external_id FROM messages m LEFT JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id WHERE m.id=? AND m.user_id=?",
-            (message_id, user),
-        ).fetchone()
-    if not row:
-        raise HTTPException(404, "Message not found")
-    return dict(row)
+    def work():
+        with db() as c:
+            row = c.execute(
+                "SELECT m.id,m.source_id,m.text,d.channel_id,d.occurred_at,d.external_id FROM messages m LEFT JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id WHERE m.id=? AND m.user_id=?",
+                (message_id, user),
+            ).fetchone()
+        if not row:
+            raise HTTPException(404, "Message not found")
+        return dict(row)
+
+    return await run(work)
 
 
 @router.get("/api/onboarding/parsed-vs-planned")
 async def onboarding_summary(user=Depends(owner)):
-    with db() as c:
-        messages = c.execute(
-            "SELECT count(*) AS n FROM messages WHERE user_id=?", (user,)
-        ).fetchone()["n"]
-        candidates = c.execute(
-            "SELECT count(*) AS n FROM task_details WHERE user_id=? AND status='needs_review'",
-            (user,),
-        ).fetchone()["n"]
-        pending = c.execute(
-            "SELECT count(*) AS n FROM jobs WHERE user_id=? AND status IN ('pending','running')",
-            (user,),
-        ).fetchone()["n"]
-        plans = c.execute("SELECT count(*) AS n FROM plans WHERE user_id=?", (user,)).fetchone()[
-            "n"
-        ]
-    return {
-        "parsed_messages": messages,
-        "tasks_needing_review": candidates,
-        "pending_jobs": pending,
-        "saved_plans": plans,
-    }
+    def work():
+        with db() as c:
+            messages = c.execute(
+                "SELECT count(*) AS n FROM messages WHERE user_id=?", (user,)
+            ).fetchone()["n"]
+            candidates = c.execute(
+                "SELECT count(*) AS n FROM task_details WHERE user_id=? AND status='needs_review'",
+                (user,),
+            ).fetchone()["n"]
+            pending = c.execute(
+                "SELECT count(*) AS n FROM jobs WHERE user_id=? AND status IN ('pending','running')",
+                (user,),
+            ).fetchone()["n"]
+            plans = c.execute(
+                "SELECT count(*) AS n FROM plans WHERE user_id=?", (user,)
+            ).fetchone()["n"]
+        return {
+            "parsed_messages": messages,
+            "tasks_needing_review": candidates,
+            "pending_jobs": pending,
+            "saved_plans": plans,
+        }
+
+    return await run(work)

@@ -9,6 +9,7 @@ from uuid import uuid4
 import httpx
 from fastapi import HTTPException
 
+from app.blocking import run
 from app.db import db
 from app.http_client import http_client
 from app.runtime import choose_provider, mode, require_cloud_grant
@@ -41,13 +42,13 @@ def embedding_configured():
 
 
 async def embed(user, text):
-    from app.ai import finish_call, rates, reserve_call
+    from app.ai import check_pre_wire_guards, finish_call_async, rates, reserve_call_async
 
-    profile = embedding_profile(user)
+    profile = await run(embedding_profile, user)
     if not profile:
         raise HTTPException(503, "No embedding model configured")
     provider, model = profile
-    choose_provider(user, provider, "embedding")
+    await run(choose_provider, user, provider, "embedding")
     if provider != "gemini":
         from app.local_ai import embed as local_embed
 
@@ -60,11 +61,16 @@ async def embed(user, text):
     # Byte count is a conservative upper bound for input tokens, including JSON
     # framing. Unknown usage remains reserved rather than inventing token counts.
     token_bound = len(json.dumps(body, ensure_ascii=False).encode("utf-8"))
-    usage_id = reserve_call(user, provider, model, "embedding", token_bound)
+    usage_id = await reserve_call_async(user, provider, model, "embedding", token_bound)
     response, status = None, "failed"
+
+    def before_send():
+        require_cloud_grant(user, provider, "embedding")
+        check_pre_wire_guards()
+
     try:
         async with http_client() as client:
-            require_cloud_grant(user, provider, "embedding")
+            await run(before_send)
             response = await client.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{quote(model, safe='')}:embedContent",
                 headers={"x-goog-api-key": key},
@@ -93,28 +99,32 @@ async def embed(user, text):
     except (ValueError, KeyError, TypeError, OverflowError):
         raise HTTPException(502, "Invalid embedding response") from None
     finally:
-        finish_call(usage_id, provider, response, status)
+        await finish_call_async(usage_id, provider, response, status)
 
 
 async def index(user, document_id):
     from app.service import enqueue
 
-    profile = embedding_profile(user)
+    profile = await run(embedding_profile, user)
     if not profile:
         raise HTTPException(503, "No embedding model configured")
-    with db(write=True) as c:
-        chunks = c.execute(
-            "SELECT id FROM chunks WHERE user_id=? AND document_id=?", (user, document_id)
-        ).fetchall()
-        for chunk in chunks:
-            enqueue(
-                c,
-                user,
-                "embed_chunk",
-                {"chunk_id": chunk["id"]},
-                "embed-chunk:" + chunk["id"] + ":" + profile[1],
-            )
-    return {"chunks_queued": len(chunks)}
+
+    def queue_chunks():
+        with db(write=True) as c:
+            chunks = c.execute(
+                "SELECT id FROM chunks WHERE user_id=? AND document_id=?", (user, document_id)
+            ).fetchall()
+            for chunk in chunks:
+                enqueue(
+                    c,
+                    user,
+                    "embed_chunk",
+                    {"chunk_id": chunk["id"]},
+                    "embed-chunk:" + chunk["id"] + ":" + profile[1],
+                )
+        return {"chunks_queued": len(chunks)}
+
+    return await run(queue_chunks)
 
 
 def eligible_documents(c, user):
@@ -146,49 +156,81 @@ def eligible_documents(c, user):
 
 
 async def index_chunk(user, chunk_id):
-    profile = embedding_profile(user)
+    from app.ai import pre_wire_guard
+
+    profile = await run(embedding_profile, user)
     if not profile:
         raise HTTPException(503, "No embedding model configured")
     model = profile[1]
-    with db() as c:
-        chunk = c.execute(
-            "SELECT * FROM chunks WHERE user_id=? AND id=?", (user, chunk_id)
-        ).fetchone()
-        if not chunk:
-            raise HTTPException(404, "Chunk not found")
-        if chunk["document_id"] not in eligible_documents(c, user):
-            return {"status": "discarded"}
-        if c.execute(
-            "SELECT 1 FROM local_vectors WHERE user_id=? AND chunk_id=? AND model=?",
-            (user, chunk_id, model),
-        ).fetchone():
-            return {"status": "already_indexed"}
-    values = await embed(user, chunk["text"])
-    with db(write=True) as c:
-        from app.db import revision
 
-        # Serialize the recheck with document policy and content mutations.
-        revision(c, user)
+    def load_chunk():
+        with db() as c:
+            row = c.execute(
+                "SELECT * FROM chunks WHERE user_id=? AND id=?", (user, chunk_id)
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Chunk not found")
+            if row["document_id"] not in eligible_documents(c, user):
+                return None, {"status": "discarded"}
+            if c.execute(
+                "SELECT 1 FROM local_vectors WHERE user_id=? AND chunk_id=? AND model=?",
+                (user, chunk_id, model),
+            ).fetchone():
+                return None, {"status": "already_indexed"}
+            return dict(row), None
+
+    chunk, existing = await run(load_chunk)
+    if existing is not None:
+        return existing
+
+    class DiscardedChunk(Exception):
+        pass
+
+    def valid_chunk(c):
         if chunk["document_id"] not in eligible_documents(c, user):
-            return {"status": "discarded"}
+            return False
         current = c.execute(
             "SELECT document_id,ordinal,text FROM chunks WHERE user_id=? AND id=?",
             (user, chunk_id),
         ).fetchone()
-        if not current or any(
-            current[key] != chunk[key] for key in ("document_id", "ordinal", "text")
-        ):
-            return {"status": "discarded"}
-        c.execute(
-            "INSERT INTO local_vectors VALUES(?,?,?,?) ON CONFLICT(user_id,chunk_id,model) DO NOTHING",
-            (user, chunk_id, model, json.dumps(values)),
+        return bool(current) and all(
+            current[key] == chunk[key] for key in ("document_id", "ordinal", "text")
         )
-        if c.postgres:
+
+    def before_send():
+        from app.db import revision
+
+        with db(write=True) as c:
+            revision(c, user)
+            if not valid_chunk(c):
+                raise DiscardedChunk()
+
+    try:
+        with pre_wire_guard(before_send):
+            values = await embed(user, chunk["text"])
+    except DiscardedChunk:
+        return {"status": "discarded"}
+
+    def save_vector():
+        with db(write=True) as c:
+            from app.db import revision
+
+            # Serialize the recheck with document policy and content mutations.
+            revision(c, user)
+            if not valid_chunk(c):
+                return {"status": "discarded"}
             c.execute(
-                "INSERT INTO knowledge_vectors VALUES(?,?,?,?,?::vector) ON CONFLICT(user_id,chunk_id,model) DO NOTHING",
-                (str(uuid4()), user, chunk_id, model, json.dumps(values)),
+                "INSERT INTO local_vectors VALUES(?,?,?,?) ON CONFLICT(user_id,chunk_id,model) DO NOTHING",
+                (user, chunk_id, model, json.dumps(values)),
             )
-    return {"chunk_id": chunk_id}
+            if c.postgres:
+                c.execute(
+                    "INSERT INTO knowledge_vectors VALUES(?,?,?,?,?::vector) ON CONFLICT(user_id,chunk_id,model) DO NOTHING",
+                    (str(uuid4()), user, chunk_id, model, json.dumps(values)),
+                )
+        return {"chunk_id": chunk_id}
+
+    return await run(save_vector)
 
 
 def cosine(a, b):
@@ -199,10 +241,10 @@ def cosine(a, b):
 
 
 async def retrieve(user, query, limit=10):
-    profile = embedding_profile(user)
+    profile = await run(embedding_profile, user)
     if profile:
         # A local mode must not query a cloud embedding service even if its env is present.
-        if profile[0] == "gemini" and mode(user) == "local":
+        if profile[0] == "gemini" and await run(mode, user) == "local":
             profile = None
     semantic_error = None
     if profile:
@@ -213,7 +255,8 @@ async def retrieve(user, query, limit=10):
                 raise
             semantic_error = error.status_code
             profile = None
-    if profile:
+
+    def semantic_search():
         with db() as c:
             allowed = eligible_documents(c, user)
             if c.postgres:
@@ -242,19 +285,29 @@ async def retrieve(user, query, limit=10):
                 "items": [r for _, r in sorted(scores, key=lambda x: -x[0])[:limit]],
                 "method": "local_cosine",
             }
-    terms = query.casefold().split()
-    with db() as c:
-        allowed = eligible_documents(c, user)
-        rows = c.execute(
-            "SELECT id,document_id,ordinal,text FROM chunks WHERE user_id=? LIMIT 2000", (user,)
-        ).fetchall()
-    scores = [
-        (sum(t in r["text"].casefold() for t in terms), dict(r))
-        for r in rows
-        if r["document_id"] in allowed
-    ]
-    return {
-        "items": [r for score, r in sorted(scores, key=lambda x: -x[0])[:limit] if score],
-        "method": "lexical",
-        "semantic_unavailable": semantic_error is not None,
-    }
+        return None
+
+    if profile:
+        result = await run(semantic_search)
+        if result is not None:
+            return result
+
+    def lexical_search():
+        terms = query.casefold().split()
+        with db() as c:
+            allowed = eligible_documents(c, user)
+            rows = c.execute(
+                "SELECT id,document_id,ordinal,text FROM chunks WHERE user_id=? LIMIT 2000", (user,)
+            ).fetchall()
+        scores = [
+            (sum(t in r["text"].casefold() for t in terms), dict(r))
+            for r in rows
+            if r["document_id"] in allowed
+        ]
+        return {
+            "items": [r for score, r in sorted(scores, key=lambda x: -x[0])[:limit] if score],
+            "method": "lexical",
+            "semantic_unavailable": semantic_error is not None,
+        }
+
+    return await run(lexical_search)

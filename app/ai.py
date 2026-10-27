@@ -2,11 +2,14 @@
 All remote responses are validated locally, including tool proposals.
 """
 
+import asyncio
 import base64
 import json
 import logging
 import os
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from decimal import ROUND_CEILING, Decimal
 from urllib.parse import quote
@@ -15,9 +18,37 @@ from uuid import uuid4
 import httpx
 from fastapi import HTTPException
 
+from app.blocking import run
 from app.db import db
 from app.http_client import http_client
 from app.runtime import LOCAL_PROVIDERS, choose_provider, require_cloud_grant
+
+_pre_wire_guards = ContextVar("ai_pre_wire_guards", default=())
+
+
+@contextmanager
+def pre_wire_guard(check):
+    """Add a synchronous origin check, with its own short-lived DB connection.
+
+    The context follows this task into blocking work. Nested callers retain all
+    their checks without changing adapter signatures or capturing DB handles.
+    """
+    token = _pre_wire_guards.set((*_pre_wire_guards.get(), check))
+    try:
+        yield
+    finally:
+        _pre_wire_guards.reset(token)
+
+
+def check_pre_wire_guards():
+    for check in _pre_wire_guards.get():
+        check()
+
+
+def check_pre_wire(user, provider, purpose):
+    if provider not in LOCAL_PROVIDERS:
+        require_cloud_grant(user, provider, purpose)
+    check_pre_wire_guards()
 
 
 def rates(provider):
@@ -124,15 +155,60 @@ def finish_call(ident, provider, response, status):
         )
 
 
+async def _complete_accounting(task):
+    """Retain ownership of a ledger write even through repeated cancellation."""
+    while True:
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if task.cancelled():
+                raise
+
+
+async def reserve_call_async(user, provider, model, purpose, token_bound):
+    # A cancelled offload may still commit. Keep its result so that every committed
+    # reservation is finalized, and never start delivery after cancellation.
+    task = asyncio.create_task(run(reserve_call, user, provider, model, purpose, token_bound))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        try:
+            ident = await _complete_accounting(task)
+        except Exception:
+            # reserve_call is transactional: an unsuccessful reservation rolls back.
+            pass
+        else:
+            try:
+                await _complete_accounting(
+                    asyncio.create_task(run(finish_call, ident, provider, None, "failed"))
+                )
+            except Exception:
+                logging.getLogger("knowly.ai").error("Cancelled AI usage finalization failed")
+        raise
+
+
+async def finish_call_async(ident, provider, response, status):
+    task = asyncio.create_task(run(finish_call, ident, provider, response, status))
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        try:
+            await _complete_accounting(task)
+        except Exception:
+            logging.getLogger("knowly.ai").error("Cancelled AI usage finalization failed")
+        raise
+
+
 class AI:
     def __init__(self, transport=None):
         self.transport = transport
 
     async def generate(self, user, provider, schema, system, payload, image=None, purpose="chat"):
-        provider = choose_provider(user, provider, purpose)
+        provider = await run(choose_provider, user, provider, purpose)
         if provider in LOCAL_PROVIDERS:
             from app.local_ai import generate
 
+            await run(check_pre_wire, user, provider, purpose)
             return await generate(provider, schema, system, payload, image, self.transport)
         key = os.getenv("GROQ_API_KEY" if provider == "groq" else "GEMINI_API_KEY")
         model = os.getenv("GROQ_MODEL" if provider == "groq" else "GEMINI_MODEL")
@@ -190,11 +266,11 @@ class AI:
                 },
             }
         token_bound = len(json.dumps(body, ensure_ascii=False).encode()) + 6000
-        usage_id = reserve_call(user, provider, model, purpose, token_bound)
+        usage_id = await reserve_call_async(user, provider, model, purpose, token_bound)
         response, status = None, "failed"
         try:
             async with http_client(transport=self.transport) as client:
-                require_cloud_grant(user, provider, purpose)
+                await run(check_pre_wire, user, provider, purpose)
                 started = time.monotonic()
                 try:
                     response = await client.post(
@@ -231,7 +307,7 @@ class AI:
         except (ValueError, KeyError, IndexError, TypeError):
             raise HTTPException(502, f"{provider} returned invalid structured output") from None
         finally:
-            finish_call(usage_id, provider, response, status)
+            await finish_call_async(usage_id, provider, response, status)
 
 
 ai = AI()

@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 
 from app import telegram_reads as reads
+from app.blocking import run
 from app.db import changed, db, revision
 from app.planner import load_schedule, plan_period
 from app.service import enqueue, owned_task, set_status
@@ -333,7 +334,7 @@ async def receive_callback(source, credentials, query, timings=None):
         target = (
             {"status": "direct"}
             if navigation_action(action)
-            else await asyncio.to_thread(callback_target, source, query, action, channel)
+            else await run(callback_target, source, query, action, channel)
         )
 
     async def acknowledge():

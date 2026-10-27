@@ -7,6 +7,7 @@ import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Header, HTTPException, Request
 
+from app.blocking import run
 from app.db import db
 from app.http_client import http_client
 
@@ -37,6 +38,17 @@ def decrypt(value):
         raise HTTPException(503, "Source credentials cannot be decrypted") from None
 
 
+def _local_owner(token, request):
+    from app.limits import write_request
+
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    with db() as c:
+        row = c.execute("SELECT id FROM users WHERE token_hash=?", (digest,)).fetchone()
+    if not row:
+        raise HTTPException(401, "Invalid token")
+    return write_request(row["id"], request)
+
+
 async def owner(authorization: str = Header(default=""), request: Request = None):
     from app.limits import write_request
 
@@ -65,12 +77,7 @@ async def owner(authorization: str = Header(default=""), request: Request = None
                 raise HTTPException(503, "Supabase Auth unavailable")
             if response.status_code != 200:
                 raise HTTPException(401, "Invalid or expired session")
-            return write_request(str(UUID(response.json()["id"])), request)
+            return await run(write_request, str(UUID(response.json()["id"])), request)
         except (httpx.HTTPError, ValueError, KeyError):
             raise HTTPException(503, "Supabase Auth unavailable") from None
-    digest = hashlib.sha256(token.encode()).hexdigest()
-    with db() as c:
-        row = c.execute("SELECT id FROM users WHERE token_hash=?", (digest,)).fetchone()
-    if not row:
-        raise HTTPException(401, "Invalid token")
-    return write_request(row["id"], request)
+    return await run(_local_owner, token, request)

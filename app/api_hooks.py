@@ -1,4 +1,3 @@
-import asyncio
 import hashlib
 import hmac
 import json
@@ -9,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
 from app import connectors
+from app.blocking import run
 from app.db import db
 from app.models import Message
 from app.service import (
@@ -54,7 +54,44 @@ def _hook_source(source_id, platform):
 
 
 async def hook_source(source_id, platform):
-    return await asyncio.to_thread(_hook_source, source_id, platform)
+    return await run(_hook_source, source_id, platform)
+
+
+def _telegram_message(source, message, private, update_id):
+    source_id = source["id"]
+    if connectors.link_attempt(message.text):
+        linked = private and connectors.bind_private(source, message)
+        if linked:
+            with db(write=True) as c:
+                enqueue(
+                    c,
+                    source["user_id"],
+                    "telegram_ui",
+                    {
+                        "source_id": source_id,
+                        "channel_id": message.channel_id,
+                        "action": "menu",
+                    },
+                    "telegram-welcome:" + source_id + ":" + str(update_id),
+                )
+        # Authentication codes never enter stored messages or AI context.
+        return {"status": "linked" if linked else "link_invalid"}
+    with db() as c:
+        opts = c.execute(
+            "SELECT agent_channels FROM source_options WHERE source_id=?", (source_id,)
+        ).fetchone()
+    if opts and message.channel_id in json.loads(opts["agent_channels"]) and not private:
+        return None
+    # ingest_message rechecks the current source binding and enabled state in
+    # its write transaction; the authentication snapshot is not authorization.
+    return ingest_message(source_id, message, source["user_id"])
+
+
+def _whatsapp_message(source, message):
+    if connectors.link_attempt(message.text):
+        linked = connectors.bind_private(source, message)
+        return {"status": "linked" if linked else "link_invalid"}
+    return ingest_message(source["id"], message, source["user_id"])
 
 
 @router.post("/hooks/telegram/{source_id}")
@@ -87,32 +124,9 @@ async def telegram_hook(source_id: str, request: Request):
             raw.get("chat", {}).get("type") == "private"
             and str(raw.get("from", {}).get("id")) == message.channel_id
         )
-        if connectors.link_attempt(message.text):
-            linked = private and await asyncio.to_thread(connectors.bind_private, source, message)
-            if linked:
-                with db(write=True) as c:
-                    enqueue(
-                        c,
-                        source["user_id"],
-                        "telegram_ui",
-                        {
-                            "source_id": source_id,
-                            "channel_id": message.channel_id,
-                            "action": "menu",
-                        },
-                        "telegram-welcome:" + source_id + ":" + str(payload["update_id"]),
-                    )
-            # Authentication codes must never become stored messages/AI context,
-            # including expired codes, redeliveries, and accidental group posts.
-            results.append({"status": "linked" if linked else "link_invalid"})
-            continue
-        with db() as c:
-            opts = c.execute(
-                "SELECT agent_channels FROM source_options WHERE source_id=?", (source_id,)
-            ).fetchone()
-        if opts and message.channel_id in json.loads(opts["agent_channels"]) and not private:
-            continue
-        results.append(ingest_message(source_id, message, source["user_id"]))
+        result = await run(_telegram_message, source, message, private, payload.get("update_id"))
+        if result is not None:
+            results.append(result)
     return {"ok": True, "results": results}
 
 
@@ -135,11 +149,7 @@ async def whatsapp_hook(source_id: str, request: Request):
     results = []
     payload = await object_payload(request)
     for message in connectors.whatsapp_messages(payload, creds):
-        if connectors.link_attempt(message.text):
-            linked = await asyncio.to_thread(connectors.bind_private, source, message)
-            results.append({"status": "linked" if linked else "link_invalid"})
-            continue
-        results.append(ingest_message(source_id, message, source["user_id"]))
+        results.append(await run(_whatsapp_message, source, message))
     return {"ok": True, "results": results}
 
 
@@ -148,8 +158,13 @@ async def teams_hook(source_id: str, request: Request):
     source, creds = await hook_source(source_id, "ms_teams")
     if request.query_params.get("validationToken"):
         return Response(request.query_params["validationToken"], media_type="text/plain")
+    return await run(_teams_notifications, source, creds, await object_payload(request))
+
+
+def _teams_notifications(source, creds, payload):
+    source_id = source["id"]
     jobs = []
-    for notification in (await object_payload(request)).get("value", []):
+    for notification in payload.get("value", []):
         if not hmac.compare_digest(notification.get("clientState", ""), creds["client_state"]):
             raise HTTPException(401, "Invalid client state")
         team, channel, message = connectors.graph_resource(notification.get("resource", ""))
@@ -190,9 +205,14 @@ async def teams_bot_hook(source_id: str, request: Request):
         text=activity.get("text", ""),
         occurred_at=activity["timestamp"],
     )
+    return await run(_teams_bot_message, source, message, activity["serviceUrl"])
+
+
+def _teams_bot_message(source, message, service_url):
+    source_id = source["id"]
     linked = False
     if connectors.link_attempt(message.text):
-        linked = await asyncio.to_thread(connectors.bind_private, source, message)
+        linked = connectors.bind_private(source, message)
         if not linked:
             return {"status": "link_invalid"}
     with db(write=True) as c:
@@ -208,6 +228,6 @@ async def teams_bot_hook(source_id: str, request: Request):
             return {"status": "discarded"}
         c.execute(
             "INSERT INTO bot_routes VALUES(?,?,?,?) ON CONFLICT(source_id,channel_id) DO UPDATE SET service_url=excluded.service_url",
-            (source_id, source["user_id"], message.channel_id, activity["serviceUrl"]),
+            (source_id, source["user_id"], message.channel_id, service_url),
         )
     return {"status": "linked"} if linked else ingest_message(source_id, message, source["user_id"])
