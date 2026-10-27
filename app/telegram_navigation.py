@@ -44,6 +44,14 @@ def screen(user, source, channel, action):
     from app.telegram_ui import button, draft_card, inline, render
 
     try:
+        if action == "schedule" or action.startswith("sc:"):
+            from app.telegram_schedule import handle
+
+            return handle(user, action, (source, channel))
+        if action.startswith("h:"):
+            from app.telegram_presets import handle
+
+            return handle(user, action, (source, channel))
         if action not in ("today", "week") and not action.startswith("e:"):
             with db(read_only=True) as c:
                 frame = ReadFrame(c, user, source, action)

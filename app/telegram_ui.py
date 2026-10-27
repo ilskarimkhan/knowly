@@ -27,6 +27,7 @@ def inline(*rows):
 MENU = inline(
     [button("📋 Задачи", "tasks"), button("📅 Сегодня", "today")],
     [button("📆 Неделя", "week"), button("📎 Документы", "documents")],
+    [button("🕒 Учебные окна", "schedule")],
     [button("⚙️ Настройки", "settings"), button("❓ Помощь", "help")],
 )
 
@@ -62,7 +63,7 @@ def legacy_draft_reply(payload):
             continue
         for item in row:
             action = parse_action(item.get("callback_data")) if isinstance(item, dict) else None
-            if action and action.startswith(("a:", "c:", "e:", "d:", "m:")):
+            if action and action.startswith(("a:", "c:", "e:", "d:", "m:", "h:", "q:")):
                 return True
     return False
 
@@ -79,6 +80,10 @@ def proposal_origins(c, user, ident):
 
 
 def navigation_action(action):
+    if action == "schedule" or (
+        action and (action.startswith(("sc:t:", "sc:d:", "sc:s:", "sc:e:", "sc:r:", "h:")))
+    ):
+        return True
     return action in ("menu", "today", "week", "settings", "help", "documents", "consent") or (
         action is not None and action.startswith(("tasks", "t:", "e:"))
     )
@@ -187,6 +192,11 @@ def parse_action(data):
     except UnicodeError:
         return None
     action = data[2:]
+    from app.telegram_presets import recognizes as preset_action
+    from app.telegram_schedule import recognizes as schedule_action
+
+    if schedule_action(action) or preset_action(action):
+        return action
     if action in (
         "menu",
         "today",
@@ -356,7 +366,7 @@ def render(user, action, connection=None):
     )
     if action == "menu":
         return (
-            "Knowly\n\nВыберите действие в меню или напишите, с чем помочь. Можно прислать учебный документ. Изменения задач подтверждаются отдельно.",
+            "Knowly\n\nСначала настройте учебные окна: когда вам удобно заниматься. Затем напишите агенту или пришлите учебный документ. Изменения задач подтверждаются отдельно.",
             MENU,
         )
     if action == "help":
@@ -423,8 +433,11 @@ def render(user, action, connection=None):
                 schedule = load_schedule(c, user)
             except HTTPException:
                 return (
-                    "Учебные окна пока не настроены. Задайте расписание в Knowly, затем откройте план.",
-                    nav,
+                    "Учебные окна пока не настроены. Выберите время для занятий, затем откройте план.",
+                    inline(
+                        [button("🕒 Настроить учебные окна", "schedule")],
+                        [button("🏠 Меню", "menu")],
+                    ),
                 )
             today = datetime.now(timezone.utc).astimezone(ZoneInfo(schedule.timezone)).date()
             days = plan_period(c, user, today, count=7 if action == "week" else 1)
@@ -448,6 +461,7 @@ def render(user, action, connection=None):
                     f"Не размещено задач: {len(plan['unscheduled'])}. Проверьте окна и дедлайны."
                 )
         return "\n".join(text), inline(
+            [button("🕒 Учебные окна и часовой пояс", "schedule")],
             [
                 button("Обновить", action),
                 button(
@@ -494,6 +508,7 @@ def render(user, action, connection=None):
             )
         return "\n".join(text), inline(
             [button("Разрешить / продлить на час", "consent")],
+            [button("🕒 Учебные окна и часовой пояс", "schedule")],
             [button("Отозвать разрешения Groq", "revoke")],
             [button("🏠 Меню", "menu")],
         )
@@ -535,7 +550,14 @@ def draft_card(user, ident, index, connection=None):
         if task.get("deadline")
         else "не указан"
     )
-    text = f"Задание {index + 1}: {task['title']}\nДлительность: {task.get('duration_minutes') or 'не указана'} мин\nДедлайн: {deadline}"
+    corrected = set(view.get("corrected_fields", {}).get(str(index), []))
+    duration_label = (
+        "Ваша оценка длительности"
+        if "duration_minutes" in corrected
+        else "Длительность в черновике"
+    )
+    deadline_label = "Срок, указанный вами" if "deadline" in corrected else "Срок в черновике"
+    text = f"Задание {index + 1}: {task['title']}\n{duration_label}: {task.get('duration_minutes') or 'не указана'} мин\n{deadline_label}: {deadline}\nЧасовой пояс: {user_zone(user, connection).key}"
     if raw.get("evidence"):
         text += "\n\nИсточник: «" + raw["evidence"][:700] + "»"
     if view["issues"][index]:
@@ -544,8 +566,8 @@ def draft_card(user, ident, index, connection=None):
         text,
         inline(
             [
-                button("📅 Исправить срок", f"d:{index}:{ident}"),
-                button("⏱ Минуты", f"m:{index}:{ident}"),
+                button("📅 Выбрать срок", f"h:d:{index}:{view['version']}:{ident}"),
+                button("⏱ Выбрать минуты", f"h:m:{index}:{view['version']}:{ident}"),
             ],
             *proposal_buttons(ident, view["actions"])["inline_keyboard"],
         ),
@@ -554,6 +576,15 @@ def draft_card(user, ident, index, connection=None):
 
 
 def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
+    from app.telegram_presets import handle as preset_handle
+    from app.telegram_presets import recognizes as preset_action
+    from app.telegram_schedule import handle as schedule_handle
+    from app.telegram_schedule import recognizes as schedule_action
+
+    if schedule_action(action):
+        return schedule_handle(user, action, binding, job_id)
+    if preset_action(action):
+        return preset_handle(user, action, binding, job_id)
     if action == "cancel_edit":
         with db(write=True) as c:
             revision(c, user)

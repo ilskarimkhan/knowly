@@ -503,6 +503,8 @@ def proposal_view(c, user, ident):
         "issues": [action_issues(a) for a in envelope["actions"]],
         "duplicate_suggestions": suggestions(c, user, envelope["actions"]),
         "document_id": document_id,
+        "corrected_fields": envelope.get("corrections", {}),
+        "original_values": envelope.get("original_values", {}),
         **(
             {
                 "source_message_id": envelope["source_message_id"],
@@ -536,6 +538,9 @@ def edit_proposal(c, user, ident, index, expected_version, fields):
         "SELECT actions FROM proposals WHERE id=? AND user_id=?", (ident, user)
     ).fetchone()
     envelope = proposal_envelope(row["actions"])
+    envelope.setdefault("original_values", {}).setdefault(
+        str(index), envelope["actions"][index].get("task")
+    )
     envelope["actions"][index] = action.model_dump(mode="json")
     corrected = envelope.setdefault("corrections", {})
     corrected[str(index)] = sorted(set(corrected.get(str(index), [])) | set(fields))

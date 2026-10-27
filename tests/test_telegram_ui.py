@@ -214,7 +214,7 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result["status"], "sent")  # Mocked in-place delivery.
         with db() as c:
             self.assertEqual(c.execute("SELECT count(*) AS n FROM jobs").fetchone()["n"], before)
-        self.assertEqual(self.edited.await_count, 6)
+        self.assertEqual(self.edited.await_count, sum(len(row) for row in MENU["inline_keyboard"]))
         self.assertTrue(all(call.args[3] == 200 for call in self.edited.call_args_list))
 
     async def test_slow_ack_does_not_delay_screen_delivery(self):
