@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -38,14 +39,20 @@ class Processes(unittest.TestCase):
     def test_stale_pid_and_foreign_command_never_signal_process(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            command = [sys.executable, "-c", "import time; time.sleep(30)"]
-            child = subprocess.Popen(command, cwd=root)
+            command = [
+                sys.executable,
+                "-c",
+                "import time; print('ready', flush=True); time.sleep(30)",
+            ]
+            child = subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, text=True)
             try:
-                for _ in range(50):
-                    saved = phone.process_identity(child.pid)
-                    if saved:
-                        break
-                    time.sleep(0.01)
+                # A readable /proc record alone does not establish that child
+                # startup has completed on a loaded runner. Wait for the child.
+                self.assertTrue(
+                    select.select([child.stdout], [], [], 5)[0], "Child did not become ready"
+                )
+                self.assertEqual(child.stdout.readline(), "ready\n")
+                saved = phone.process_identity(child.pid)
                 self.assertTrue(phone.matches(saved, root, command))
                 stale = {**saved, "start": "wrong"}
                 self.assertFalse(phone.stop_process(stale, root, command, timeout=0))
@@ -59,6 +66,7 @@ class Processes(unittest.TestCase):
                 if child.poll() is None:
                     child.kill()
                     child.wait()
+                child.stdout.close()
 
     def test_lock_and_external_port_fail_without_spawning(self):
         with tempfile.TemporaryDirectory() as folder:
