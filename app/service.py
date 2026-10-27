@@ -17,41 +17,21 @@ def enqueue(c, user, kind, payload, key):
     from app.privacy import active
 
     active(c, user)
-    if kind in (
-        "chat",
-        "extract",
-        "attachment",
-        "embed",
-        "study",
-        "replan",
-        "renew",
-        "document_next",
-    ):
-        existing = c.execute(
-            "SELECT id FROM jobs WHERE user_id=? AND dedupe_key=?", (user, key)
-        ).fetchone()
-        if existing:
-            return existing["id"]
-        from app.limits import paired
+    from app.queueing import admit, is_capacity_error, typing_key
 
-        pending = c.execute(
-            "SELECT count(*) AS n FROM jobs WHERE user_id=? AND status IN ('pending','running')",
-            (user,),
-        ).fetchone()["n"]
-        if pending >= int(os.getenv("KNOWLY_MAX_PENDING_JOBS", "100")):
-            raise HTTPException(429, {"code": "QUEUE_FULL"})
-        global_pending = c.execute(
-            "SELECT count(*) AS n FROM jobs WHERE status IN ('pending','running')"
-        ).fetchone()["n"]
-        if global_pending >= int(os.getenv("KNOWLY_MAX_GLOBAL_PENDING_JOBS", "1000")):
-            raise HTTPException(429, {"code": "QUEUE_FULL"})
-        paired(
-            c,
-            "jobs",
-            user,
-            int(os.getenv("KNOWLY_JOBS_PER_DAY", "2000")),
-            int(os.getenv("KNOWLY_GLOBAL_JOBS_PER_DAY", "20000")),
-        )
+    if kind == "telegram_typing":
+        key = typing_key(payload)
+    existing = c.execute(
+        "SELECT id FROM jobs WHERE user_id=? AND dedupe_key=?", (user, key)
+    ).fetchone()
+    if existing:
+        return existing["id"]
+    try:
+        admit(c, user, kind)
+    except HTTPException as error:
+        if kind == "telegram_typing" and is_capacity_error(error):
+            return None  # A cosmetic pulse must not roll back a real message.
+        raise
     ident = str(uuid4())
     c.execute(
         "INSERT INTO jobs(id,user_id,kind,payload,status,available_at,dedupe_key) VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,dedupe_key) DO NOTHING",

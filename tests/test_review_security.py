@@ -294,9 +294,9 @@ class ReviewSecurity(unittest.IsolatedAsyncioTestCase):
                 json={"title": "New", "duration_minutes": 30, "deadline": "2030-01-08T10:00:00Z"},
                 headers=headers,
             )
-        with patch.dict(os.environ, {"KNOWLY_JOBS_PER_DAY": "1"}):
+        with patch.dict(os.environ, {"KNOWLY_SERVICE_JOBS_PER_DAY": "1"}):
             with db(write=True) as c:
-                enqueue(c, self.user, "chat", {}, "exhaust")
+                enqueue(c, self.user, "renew", {}, "exhaust")
             tick()
         with db() as c:
             self.assertEqual(
@@ -313,7 +313,7 @@ class ReviewSecurity(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(
                 c.execute(
-                    "SELECT used FROM quota_counters WHERE bucket='jobs' AND subject='global'"
+                    "SELECT used FROM quota_counters WHERE bucket='jobs_service' AND subject='global'"
                 ).fetchone()[0],
                 2,
             )

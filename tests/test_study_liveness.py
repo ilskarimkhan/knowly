@@ -53,7 +53,7 @@ class StudyLiveness(unittest.IsolatedAsyncioTestCase):
         operations = (
             (lambda: study_pack(self.user, self.task, "groq"), "SELECT t.*"),
             (lambda: retrieve(self.user, "Алгебра"), "SELECT id,document_id,ordinal,text"),
-            (lambda: index(self.user, self.document), "SELECT id FROM chunks"),
+            (lambda: index(self.user, self.document), "SELECT ch.id FROM chunks"),
             (lambda: index_chunk(self.user, self.chunk), "SELECT * FROM chunks"),
         )
         original = Connection.execute

@@ -102,27 +102,58 @@ async def embed(user, text):
         await finish_call_async(usage_id, provider, response, status)
 
 
-async def index(user, document_id):
-    from app.service import enqueue
-
+async def index(user, document_id, after=""):
     profile = await run(embedding_profile, user)
     if not profile:
         raise HTTPException(503, "No embedding model configured")
 
     def queue_chunks():
+        from app.queueing import capacity_error, enqueue_work_batch, remaining
+
+        try:
+            batch_size = max(1, min(32, int(os.getenv("KNOWLY_EMBED_BATCH_SIZE", "16"))))
+        except ValueError:
+            raise HTTPException(503, "Invalid embedding batch configuration") from None
         with db(write=True) as c:
+            if document_id not in eligible_documents(c, user):
+                return {"chunks_queued": 0, "status": "discarded"}
+            room = remaining(c, user, "embed_chunk")
+            if room < 1:
+                raise capacity_error("work")
+            # Reserve a slot for a continuation when there is more work. It is
+            # queued after its children and claims the same account compute lane.
+            batch_size = min(batch_size, max(1, room - 1))
             chunks = c.execute(
-                "SELECT id FROM chunks WHERE user_id=? AND document_id=?", (user, document_id)
+                "SELECT ch.id FROM chunks ch WHERE ch.user_id=? AND ch.document_id=? AND ch.id>? "
+                "AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.user_id=ch.user_id "
+                "AND j.dedupe_key='embed-chunk:' || ch.id || ?) "
+                "ORDER BY ch.id LIMIT ?",
+                (user, document_id, after, ":" + profile[1], batch_size + 1),
             ).fetchall()
-            for chunk in chunks:
-                enqueue(
-                    c,
-                    user,
+            if len(chunks) > batch_size and room < 2:
+                raise capacity_error("work")
+            selected = chunks[:batch_size]
+            items = [
+                (
                     "embed_chunk",
                     {"chunk_id": chunk["id"]},
                     "embed-chunk:" + chunk["id"] + ":" + profile[1],
                 )
-        return {"chunks_queued": len(chunks)}
+                for chunk in selected
+            ]
+            continuation = len(chunks) > batch_size
+            if continuation:
+                cursor = selected[-1]["id"]
+                items.append(
+                    (
+                        "embed",
+                        {"document_id": document_id, "after": cursor},
+                        "embed-page:" + document_id + ":" + profile[1] + ":" + cursor,
+                    )
+                )
+            ids = enqueue_work_batch(c, user, items) if items else []
+            continuation = ids[-1] if continuation else None
+        return {"chunks_queued": len(selected), "continuation_job_id": continuation}
 
     return await run(queue_chunks)
 

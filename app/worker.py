@@ -12,8 +12,8 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from app.db import db
+from app.queueing import FAST_JOBS, SERVICE_JOBS, is_capacity_error, sql_kinds
 
-FAST_JOBS = ("reply", "telegram_ui", "telegram_edit", "telegram_typing")
 LEASE_SECONDS = 420
 HEARTBEAT_SECONDS = 30
 _metrics = logging.getLogger("knowly.performance")
@@ -84,20 +84,39 @@ def renewal_context(user, payload):
 def claim(lane=None, exclude_users=()):
     now = time.time()
     with db(write=True) as c:
-        fast = ",".join("'" + kind + "'" for kind in FAST_JOBS)
-        lane_filter = f" AND j.kind {'IN' if lane == 'fast' else 'NOT IN'} ({fast})" if lane else ""
+        fast, service = sql_kinds(FAST_JOBS), sql_kinds(SERVICE_JOBS)
+        if lane not in (None, "fast", "work", "compute", "service"):
+            raise ValueError("Unknown worker lane")
+        lane_filter = {
+            None: "",
+            "fast": f" AND j.kind IN ({fast})",
+            "work": f" AND j.kind NOT IN ({fast})",  # Legacy single-consumer API.
+            "compute": f" AND j.kind NOT IN ({fast},{service})",
+            "service": f" AND j.kind IN ({service})",
+        }[lane]
+
+        def cohort(alias):
+            return f"CASE WHEN {alias}.kind IN ({fast}) THEN 0 WHEN {alias}.kind IN ({service}) THEN 1 ELSE 2 END"
+
         eligible = (
             "j.attempts<5 AND ((j.status='pending' AND j.available_at<=?) OR (j.status='running' AND j.lease_until<? AND j.kind<>'reply'))"
             + lane_filter
         )
-        # A live lease serializes compute for an account across worker processes.
-        # Fast controls/delivery remain independent of the model's compute lease.
-        eligible += f" AND (j.kind IN ({fast}) OR NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.user_id=j.user_id AND busy.id<>j.id AND busy.kind NOT IN ({fast}) AND busy.status='running' AND busy.lease_until>?))"
+        # Each account has independent delivery, service and compute leases.
+        # Multiple worker processes cannot concurrently send its durable replies.
+        eligible += (
+            " AND NOT EXISTS(SELECT 1 FROM jobs busy WHERE busy.user_id=j.user_id AND busy.id<>j.id "
+            "AND busy.status='running' AND busy.lease_until>? AND "
+            + cohort("busy")
+            + "="
+            + cohort("j")
+            + ")"
+        )
         arguments = (now, now, now)
         if exclude_users:
             eligible += " AND j.user_id NOT IN (" + ",".join("?" for _ in exclude_users) + ")"
             arguments += tuple(exclude_users)
-        priority = f"CASE WHEN j.kind IN ({fast}) THEN 0 WHEN j.kind IN ('chat','attachment','document_next') THEN 1 WHEN j.kind IN ('replan','renew','delete_original','extract') THEN 2 WHEN j.kind='study' THEN 3 ELSE 4 END,j.available_at"
+        priority = f"CASE WHEN j.kind IN ({fast}) THEN 0 WHEN j.kind IN ('erase_account','delete_original') THEN 1 WHEN j.kind IN ('replan','renew') THEN 2 WHEN j.kind IN ('chat','attachment','document_next','extract') THEN 3 WHEN j.kind='study' THEN 4 ELSE 5 END,j.available_at,j.id"
         token = str(uuid4())
         if c.postgres:
             row = c.execute(
@@ -111,27 +130,40 @@ def claim(lane=None, exclude_users=()):
             if not row:
                 return None
             job = dict(row)
-            if job["kind"] not in FAST_JOBS:
-                # Two transactions can select different pending jobs before either
-                # sees the other's new lease. This short transaction lock closes
-                # that race without holding a DB connection during compute.
-                locked = c.execute(
-                    "SELECT pg_try_advisory_xact_lock(hashtextextended(?,0)) AS acquired",
-                    ("knowly.compute:" + job["user_id"],),
-                ).fetchone()["acquired"]
-                busy = (
-                    locked
-                    and c.execute(
-                        f"SELECT 1 FROM jobs WHERE user_id=? AND id<>? AND kind NOT IN ({fast}) AND status='running' AND lease_until>? LIMIT 1",
-                        (job["user_id"], job["id"], now),
-                    ).fetchone()
+            group = (
+                "delivery"
+                if job["kind"] in FAST_JOBS
+                else "service"
+                if job["kind"] in SERVICE_JOBS
+                else "compute"
+            )
+            # Non-blocking account/cohort lock closes the simultaneous-claim race.
+            locked = c.execute(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(?,0)) AS acquired",
+                ("knowly." + group + ":" + job["user_id"],),
+            ).fetchone()["acquired"]
+            kinds = (
+                f"kind IN ({fast})"
+                if group == "delivery"
+                else f"kind IN ({service})"
+                if group == "service"
+                else f"kind NOT IN ({fast},{service})"
+            )
+            busy = (
+                locked
+                and c.execute(
+                    "SELECT 1 FROM jobs WHERE user_id=? AND id<>? AND "
+                    + kinds
+                    + " AND status='running' AND lease_until>? LIMIT 1",
+                    (job["user_id"], job["id"], now),
+                ).fetchone()
+            )
+            if not locked or busy:
+                c.execute(
+                    "UPDATE jobs SET status='pending',attempts=attempts-1,lease_until=NULL,lease_token=NULL WHERE id=? AND lease_token=?",
+                    (job["id"], token),
                 )
-                if not locked or busy:
-                    c.execute(
-                        "UPDATE jobs SET status='pending',attempts=attempts-1,lease_until=NULL,lease_token=NULL WHERE id=? AND lease_token=?",
-                        (job["id"], token),
-                    )
-                    return None
+                return None
             return job
         c.execute(
             "UPDATE jobs SET status=CASE WHEN kind='reply' THEN 'delivery_unknown' ELSE 'failed' END,error='LeaseExpired' WHERE status='running' AND lease_until<? AND (attempts>=5 OR kind='reply')",
@@ -334,7 +366,7 @@ async def dispatch(job):
     if job["kind"] == "embed":
         from app.knowledge import index
 
-        return await index(user, payload["document_id"])
+        return await index(user, payload["document_id"], after=payload.get("after", ""))
     if job["kind"] == "embed_chunk":
         from app.knowledge import index_chunk
 
@@ -531,6 +563,8 @@ def notify_failure(c, job, error, terminal):
         )
     elif isinstance(error, HTTPException) and error.status_code == 409:
         text = "План изменился после подготовки предложения. Попросите подготовить его заново."
+    elif is_capacity_error(error):
+        text = "Очередь обработки заполнена. Повторите запрос позже; задачи автоматически не добавлены."
     elif isinstance(error, HTTPException) and error.status_code == 429:
         text = "Достигнут суточный лимит обращений к ИИ. Повторите запрос после обновления лимита."
     else:
@@ -630,6 +664,7 @@ def fail(job, error):
         422,
         429,
     )
+    permanent = permanent and not is_capacity_error(error)
     terminal = permanent or job["attempts"] >= 5
     # Never resend after an ambiguous outbound result, even after lease loss.
     status = "delivery_unknown" if job["kind"] == "reply" else ("failed" if terminal else "pending")
@@ -650,7 +685,17 @@ def fail(job, error):
                     "UPDATE account_erasure SET status='failed' WHERE user_id=? AND status<>'completed'",
                     (job["user_id"],),
                 )
-            notify_failure(c, job, error, terminal)
+            c.execute("SAVEPOINT job_notice")
+            try:
+                notify_failure(c, job, error, terminal)
+            except HTTPException as notice_error:
+                c.execute("ROLLBACK TO SAVEPOINT job_notice")
+                detail = notice_error.detail if isinstance(notice_error.detail, dict) else {}
+                if not is_capacity_error(notice_error) and detail.get("code") != "QUOTA_EXCEEDED":
+                    raise
+                _metrics.warning("job_notice queue_capacity_exceeded=true")
+            finally:
+                c.execute("RELEASE SAVEPOINT job_notice")
 
 
 async def run_once(lane=None, *, active_users=None, claim_lock=None):
@@ -709,7 +754,7 @@ async def loop(once=False):
                 continue
             if did_work:
                 delay = 0.05 if lane == "fast" else 0.1
-                if lane == "work":
+                if lane in ("work", "compute", "service"):
                     fast_wake.set()  # Deliver a completed model response without another poll delay.
             else:
                 if lane == "fast":
@@ -736,11 +781,14 @@ async def loop(once=False):
             return
         active_users, claim_lock = set(), asyncio.Lock()
         concurrency = max(1, min(4, int(os.getenv("KNOWLY_WORKER_CONCURRENCY", "2"))))
-        _metrics.info("worker responsive=true fast_lane=1 compute_slots=%d", concurrency)
+        _metrics.info(
+            "worker responsive=true fast_lane=1 service_slots=1 compute_slots=%d", concurrency
+        )
         async with asyncio.TaskGroup() as group:
             group.create_task(consume("fast"))
+            group.create_task(consume("service"))
             for _ in range(concurrency):
-                group.create_task(consume("work", active_users, claim_lock))
+                group.create_task(consume("compute", active_users, claim_lock))
             group.create_task(watch())
             group.create_task(typing_loop())
     finally:

@@ -330,12 +330,21 @@ async def receive_callback(source, credentials, query, timings=None):
         and 0 < len(query["id"]) <= 256
     )
     target = None
+    overloaded = False
     if valid:
-        target = (
-            {"status": "direct"}
-            if navigation_action(action)
-            else await run(callback_target, source, query, action, channel)
-        )
+        from app.queueing import is_capacity_error
+
+        try:
+            target = (
+                {"status": "direct"}
+                if navigation_action(action)
+                else await run(callback_target, source, query, action, channel)
+            )
+        except HTTPException as error:
+            detail = error.detail if isinstance(error.detail, dict) else {}
+            if not is_capacity_error(error) and detail.get("code") != "QUOTA_EXCEEDED":
+                raise
+            overloaded = True
 
     async def acknowledge():
         started = time.perf_counter()
@@ -351,7 +360,9 @@ async def receive_callback(source, credentials, query, timings=None):
                         {}
                         if target
                         else {
-                            "text": "Кнопка недоступна. Откройте меню в подключённом личном чате."
+                            "text": "Сейчас много запросов. Повторите нажатие позже."
+                            if overloaded
+                            else "Кнопка недоступна. Откройте меню в подключённом личном чате."
                         }
                     ),
                 },
@@ -375,7 +386,7 @@ async def receive_callback(source, credentials, query, timings=None):
         )
         return result
     await acknowledge()
-    return target or {"status": "discarded"}
+    return target or {"status": "busy" if overloaded else "discarded"}
 
 
 def command_action(text):

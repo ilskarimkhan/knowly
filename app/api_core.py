@@ -583,14 +583,10 @@ async def job(job_id: str, user=Depends(owner)):
 @router.post("/api/jobs/{job_id}/retry")
 async def retry_job(job_id: str, user=Depends(owner)):
     def work():
+        from app.queueing import retry
+
         with db(write=True) as c:
-            result = c.execute(
-                "UPDATE jobs SET status='pending',attempts=0,available_at=?,error=NULL,result=NULL,lease_token=NULL,lease_until=NULL WHERE id=? AND user_id=? AND status='failed' AND kind IN ('study','extract','embed','embed_chunk','attachment','replan','delete_original')",
-                (time.time(), job_id, user),
-            )
-            if result.rowcount != 1:
-                raise HTTPException(409, "Only failed replay-safe owned jobs can be retried")
-        return {"status": "pending", "job_id": job_id}
+            return retry(c, user, job_id)
 
     return await run(work)
 
