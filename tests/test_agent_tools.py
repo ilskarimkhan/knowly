@@ -377,6 +377,12 @@ class AgentToolsPostgreSQL(unittest.TestCase):
         from app.api_core import MessageDraft
 
         user, other, source = str(uuid4()), str(uuid4()), str(uuid4())
+
+        def remove_synthetic_jobs():
+            with db(write=True) as c:
+                c.execute("DELETE FROM jobs WHERE user_id=?", (user,))
+
+        self.addCleanup(remove_synthetic_jobs)
         env = {"KNOWLY_ENCRYPTION_KEY": Fernet.generate_key().decode(), "KNOWLY_AUTH_MODE": "local"}
         with patch.dict(os.environ, env):
             with db(write=True) as c:
