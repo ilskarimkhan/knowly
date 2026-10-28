@@ -16,6 +16,14 @@ class IngressGuard:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope.get("path") == "/health":
             return await self.app(scope, receive, send)
+        from app.recovery import locked
+
+        if locked():
+            return await JSONResponse(
+                {"detail": {"code": "RECOVERY_LOCKED"}},
+                status_code=503,
+                headers={"Retry-After": "60", "Cache-Control": "no-store"},
+            )(scope, receive, send)
         now = int(time.monotonic()) // 60
         if now != self.window:
             self.window, self.total = now, 0

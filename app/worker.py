@@ -798,6 +798,10 @@ async def run_once(lane=None, *, active_users=None, claim_lock=None):
 
 
 async def loop(once=False):
+    from app.recovery import locked
+
+    if locked():
+        raise RuntimeError("Worker disabled during recovery")
     from app.db_pool import close_pools
     from app.http_client import close_http_client
     from app.queue_wake import Wake

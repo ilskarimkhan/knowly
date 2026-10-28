@@ -14,6 +14,10 @@ FAILURE = {"status": "not_ready", "database": "unavailable", "worker": "unknown"
 
 def check():
     try:
+        from app.recovery import locked
+
+        if locked():
+            return dict(FAILURE)
         required = os.getenv("KNOWLY_REQUIRE_WORKER", "1" if node_role() == "server" else "0")
         if required not in ("0", "1"):
             raise ValueError("Invalid worker readiness configuration")
