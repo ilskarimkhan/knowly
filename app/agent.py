@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -40,7 +41,12 @@ def permitted_documents(c, user):
 def request_fingerprint(body, document_id):
     return hashlib.sha256(
         json.dumps(
-            {"text": body.text, "provider": body.provider, "document_id": document_id},
+            {
+                "text": body.text,
+                "provider": body.provider,
+                "document_id": document_id,
+                **({"search_documents": True} if body.search_documents else {}),
+            },
             ensure_ascii=False,
             sort_keys=True,
         ).encode()
@@ -54,13 +60,22 @@ def check_context_documents(c, user, related):
 
 
 def cached_response(c, user, value, fingerprint):
-    result = json.loads(value)
+    result = decode_response(value)
     if result.get("request_fingerprint", fingerprint) != fingerprint:
         raise HTTPException(409, "Request ID already used for different input")
     related = result.get("context_documents")
     # Old responses without provenance cannot safely be replayed after revocation.
     check_context_documents(c, user, related)
     require_origins(c, user, response_origins(result))
+    return result
+
+
+def decode_response(value):
+    result = json.loads(value)
+    if isinstance(result, dict) and set(result) == {"encrypted_search_response"}:
+        from app.security import decrypt
+
+        return json.loads(decrypt(result["encrypted_search_response"]))
     return result
 
 
@@ -84,8 +99,49 @@ def document_context(c, user, document_id, *, allow_long=False):
     return {"name": row["name"], "text": row["text"]}
 
 
+def search_context(c, user, query, policies):
+    """Bounded lexical search; document permission is checked before exposure."""
+    terms = set(re.findall(r"[^\W_]{3,}", query.casefold()))
+    if not terms:
+        return []
+    rows = c.execute(
+        "SELECT ch.id,ch.document_id,ch.ordinal,ch.text,d.name FROM chunks ch "
+        "JOIN documents d ON d.id=ch.document_id AND d.user_id=ch.user_id "
+        "WHERE ch.user_id=? ORDER BY ch.id LIMIT 2000",
+        (user,),
+    ).fetchall()
+    scored = []
+    for row in rows:
+        score = sum(term in row["text"].casefold() for term in terms)
+        if score and policies.allowed([document_origin(row["document_id"])]):
+            scored.append((score, dict(row)))
+    scored.sort(key=lambda item: (-item[0], item[1]["id"]))
+    return [item for _, item in scored[:4]]
+
+
+def require_search_snapshot(c, user, excerpts):
+    for item in excerpts:
+        row = c.execute(
+            "SELECT ch.id,ch.document_id,ch.ordinal,ch.text,d.name FROM chunks ch "
+            "JOIN documents d ON d.id=ch.document_id AND d.user_id=ch.user_id "
+            "WHERE ch.id=? AND ch.user_id=?",
+            (item["id"], user),
+        ).fetchone()
+        if not row or dict(row) != item:
+            raise HTTPException(409, "Search material changed; retry request")
+
+
 async def chat(user, body, document_id=None, message_id=None):
     document = None
+    if body.search_documents and document_id:
+        raise HTTPException(422, "Search and document extraction are separate requests")
+    if body.search_documents:
+        from app.security import encrypt
+
+        try:
+            encrypt("")
+        except ValueError:
+            raise HTTPException(503, "Search requires a valid encryption key") from None
     fingerprint = request_fingerprint(body, document_id)
     with db() as c:
         if document_id:
@@ -105,6 +161,12 @@ async def chat(user, body, document_id=None, message_id=None):
         tasks = sorted(tasks, key=lambda task: task["deadline"])[:60]
         visible = {t["id"] for t in tasks}
         context_origins = [o for t in tasks for o in origins[t["id"]]]
+        excerpts = (
+            search_context(c, user, body.text, policies)
+            if body.search_documents and not document_id
+            else []
+        )
+        context_origins.extend(document_origin(item["document_id"]) for item in excerpts)
         if document_id:
             context_origins.append(document_origin(document_id))
         if message_id:
@@ -131,7 +193,14 @@ async def chat(user, body, document_id=None, message_id=None):
         ).fetchall()
         filtered_history = []
         for row in history:
-            related = response_origins(json.loads(row["response"]))
+            stored = json.loads(row["response"])
+            if (
+                not body.search_documents
+                and isinstance(stored, dict)
+                and "encrypted_search_response" in stored
+            ):
+                continue
+            related = response_origins(decode_response(row["response"]))
             if policies.allowed(related):
                 try:
                     normalize(context_origins + related)
@@ -150,6 +219,7 @@ async def chat(user, body, document_id=None, message_id=None):
             active(c, user)
             current_policies = Reader(c, user)
             current_policies.require(context_origins)
+            require_search_snapshot(c, user, excerpts)
             current_tasks = {task["id"]: task for task in tasks_for(c, user)}
             if any(
                 current_tasks.get(task["id"]) != task
@@ -194,19 +264,30 @@ async def chat(user, body, document_id=None, message_id=None):
                 [
                     {
                         "user": h["request_text"][:1200],
-                        "assistant": json.loads(h["response"])["reply"][:1200],
+                        "assistant": decode_response(h["response"])["reply"][:1200],
                     }
                     for h in reversed(history)
                 ],
                 datetime.now(timezone.utc).astimezone(ZoneInfo(zone)).isoformat(),
                 zone,
                 document,
+                [
+                    {
+                        "document_id": item["document_id"],
+                        "name": item["name"],
+                        "fragment": item["ordinal"] + 1,
+                        "text": item["text"][:1200],
+                    }
+                    for item in excerpts
+                ],
+                body.search_documents,
             ),
             purpose="extraction" if document else "chat",
         )
     with db(write=True) as c:
         revision(c, user)
         Reader(c, user).require(context_origins)
+        require_search_snapshot(c, user, excerpts)
         if document_id:
             current_document = document_context(c, user, document_id)
             if current_document != document:
@@ -217,6 +298,10 @@ async def chat(user, body, document_id=None, message_id=None):
         ).fetchone()
         if existing:
             return cached_response(c, user, existing["response"], fingerprint)
+        if body.search_documents and response.actions:
+            raise HTTPException(
+                422, "Document search is read-only; request task changes separately"
+            )
         for action in response.actions:
             if document and action.tool != "create_task":
                 raise HTTPException(422, "Document extraction may only propose new tasks")
@@ -234,6 +319,20 @@ async def chat(user, body, document_id=None, message_id=None):
             "context_documents": sorted(context_documents),
             "context_origins": context_origins,
             "request_fingerprint": fingerprint,
+            **(
+                {
+                    "search_sources": [
+                        {
+                            "document_id": item["document_id"],
+                            "name": item["name"],
+                            "fragment": item["ordinal"] + 1,
+                        }
+                        for item in excerpts
+                    ]
+                }
+                if body.search_documents
+                else {}
+            ),
         }
         if response.actions:
             ident = str(uuid4())
@@ -267,9 +366,14 @@ async def chat(user, body, document_id=None, message_id=None):
                 {key: value for key, value in view.items() if key != "duplicate_suggestions"}
             )
         conversation_id = str(uuid4())
+        stored_response = json.dumps(result)
+        if body.search_documents:
+            from app.security import encrypt
+
+            stored_response = json.dumps({"encrypted_search_response": encrypt(stored_response)})
         c.execute(
             "INSERT INTO conversations VALUES(?,?,?,?)",
-            (conversation_id, user, body.request_id, json.dumps(result)),
+            (conversation_id, user, body.request_id, stored_response),
         )
         number = c.execute(
             "SELECT COALESCE(MAX(turn_number),0)+1 AS n FROM conversation_turns WHERE user_id=?",
@@ -566,6 +670,8 @@ def discard_proposal_action(user, proposal_id, index, expected_version, binding=
 
 def proposal_envelope(value):
     raw = json.loads(value)
+    if isinstance(raw, dict) and "message_draft_ciphertext" in raw:
+        raise HTTPException(409, "Use the message draft endpoint")
     return raw if isinstance(raw, dict) else {"actions": raw, "corrections": {}}
 
 
@@ -625,7 +731,7 @@ def check_proposal_context(c, user, ident, envelope):
             (user, ident),
         ).fetchone()
         if conversation:
-            saved = json.loads(conversation["response"])
+            saved = decode_response(conversation["response"])
             related = saved.get("context_documents")
             resolved = response_origins(saved)
         else:

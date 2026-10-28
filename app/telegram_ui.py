@@ -296,7 +296,7 @@ def parse_action(data):
             return action
         if (
             len(parts) == 2
-            and parts[0] in ("a", "c", "t", "done", "restore")
+            and parts[0] in ("a", "c", "t", "done", "restore", "md", "mx", "ms")
             and str(UUID(parts[1])) == parts[1]
         ):
             return action
@@ -701,6 +701,38 @@ def draft_card(user, ident, index, connection=None):
 
 
 def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
+    if action.startswith(("md:", "mx:", "ms:")):
+        from app.agent_message_tools import cancel, confirm, view
+
+        ident = action[3:]
+        if action.startswith("mx:"):
+            cancel(user, ident, binding=binding)
+            return "Черновик отменён.", MENU
+        with db(read_only=True) as c:
+            draft = view(c, user, ident)
+        if binding[0] != draft["content"]["source_id"]:
+            raise HTTPException(403, "Draft belongs to another source")
+        result = (
+            confirm(user, ident, draft["digest"], binding=binding)
+            if action.startswith("md:")
+            else draft
+        )
+        state = result["delivery"]["status"] if result["delivery"] else "unknown"
+        if result["delivery"] and result["delivery"]["result"] == {"status": "discarded"}:
+            state = "discarded"
+        label = {
+            "pending": "ожидает отправки",
+            "running": "отправляется",
+            "completed": "отправлено провайдеру",
+            "delivery_unknown": "результат неизвестен — проверьте чат перед повтором",
+            "cancelled": "отменено",
+            "discarded": "не отправлено: доступ отозван",
+            "failed": "ошибка",
+            "unknown": "не подтверждено",
+        }.get(state, state)
+        return f"Статус сообщения: {label}.", inline(
+            [button("🔄 Обновить статус", "ms:" + ident)], [button("🏠 Меню", "menu")]
+        )
     from app.telegram_sessions import handle as session_handle
     from app.telegram_sessions import recognizes as session_action
 

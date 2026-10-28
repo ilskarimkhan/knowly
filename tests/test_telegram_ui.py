@@ -204,6 +204,87 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent.call_args_list[0].kwargs["reply_markup"], MENU)
         self.assertTrue(all("reply_markup" in call.kwargs for call in self.sent.call_args_list))
 
+    async def test_confirmed_message_draft_only_sends_after_button(self):
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE sources SET channels=? WHERE id=? AND user_id=?",
+                (json.dumps(["77", "-100100"]), self.source, self.user),
+            )
+        await self.message("/draft -100100 Синтетическое сообщение")
+        await self.drain()
+        preview = self.sent.call_args_list[-1]
+        self.assertEqual(preview.args[2], "77")
+        self.assertIn("-100100", preview.args[3])
+        self.assertIn("Синтетическое сообщение", preview.args[3])
+        callback = preview.kwargs["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        self.assertTrue(callback.startswith("k:md:"))
+        self.assertFalse(any(call.args[2] == "-100100" for call in self.sent.call_args_list))
+        await self.callback(callback[2:])
+        await self.drain()
+        sent = [call for call in self.sent.call_args_list if call.args[2] == "-100100"]
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0].args[3], "Синтетическое сообщение")
+        await self.callback(callback[2:])
+        await self.drain()
+        self.assertEqual(
+            len([call for call in self.sent.call_args_list if call.args[2] == "-100100"]), 1
+        )
+
+    async def test_explicit_search_command_includes_visible_citations(self):
+        from app.models import AgentReply
+
+        document, chunk = str(uuid4()), str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (document, self.user, "Учебник.txt", "txt", "{}", "формула алгебра"),
+            )
+            c.execute("INSERT INTO document_policy VALUES(?,?,1,NULL,NULL)", (self.user, document))
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                (chunk, self.user, document, 0, "формула алгебра"),
+            )
+        model = AsyncMock(return_value=AgentReply(reply="Найдена формула."))
+        with patch("app.agent.ai.generate", model):
+            await self.message("/find алгебра")
+            await self.drain()
+        self.assertEqual(model.await_args.args[4]["search_excerpts"][0]["document_id"], document)
+        self.assertIn("Учебник.txt · фрагмент 1", self.sent.call_args_list[-1].args[3])
+
+    async def test_draft_last_agent_reply_obeys_document_revocation(self):
+        from app.models import AgentReply
+
+        document, chunk = str(uuid4()), str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE sources SET channels=? WHERE id=?",
+                (json.dumps(["77", "-100100"]), self.source),
+            )
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (document, self.user, "Учебник.txt", "txt", "{}", "алгебра"),
+            )
+            c.execute("INSERT INTO document_policy VALUES(?,?,1,NULL,NULL)", (self.user, document))
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)", (chunk, self.user, document, 0, "алгебра")
+            )
+        with patch(
+            "app.agent.ai.generate",
+            AsyncMock(return_value=AgentReply(reply="Объяснение из материала")),
+        ):
+            await self.message("/find алгебра")
+            await self.drain()
+        await self.message("/draftreply -100100")
+        await self.drain()
+        preview = self.sent.call_args_list[-1]
+        self.assertIn("Объяснение из материала", preview.args[3])
+        callback = preview.kwargs["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        with db(write=True) as c:
+            c.execute("UPDATE document_policy SET ai_allowed=0 WHERE document_id=?", (document,))
+        await self.callback(callback[2:])
+        await self.drain()
+        self.assertFalse(any(call.args[2] == "-100100" for call in self.sent.call_args_list))
+
     async def test_navigation_opens_without_worker_jobs_or_ai(self):
         with db() as c:
             before = c.execute("SELECT count(*) AS n FROM jobs").fetchone()["n"]

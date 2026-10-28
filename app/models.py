@@ -177,6 +177,7 @@ class Chat(Model):
     text: str = Field(min_length=1, max_length=8000)
     request_id: str = Field(min_length=1, max_length=200)
     provider: Provider = "auto"
+    search_documents: bool = False
 
 
 class Slide(Model):

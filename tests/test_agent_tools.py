@@ -1,0 +1,417 @@
+"""Agent search and explicitly confirmed message delivery, using synthetic data."""
+
+import asyncio
+import hashlib
+import json
+import os
+import tempfile
+import unittest
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+import httpx
+from cryptography.fernet import Fernet
+from fastapi import HTTPException
+
+from app.agent import chat
+from app.db import db
+from app.main import app
+from app.models import Action, AgentReply, Chat, TaskDraft
+from app.security import encrypt
+from app.worker import claim, complete, dispatch, fail
+
+
+class AgentTools(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.user, self.other, self.source = str(uuid4()), str(uuid4()), str(uuid4())
+        self.env = patch.dict(
+            os.environ,
+            {
+                "KNOWLY_DB": self.tmp.name + "/db",
+                "KNOWLY_NODE_ROLE": "device",
+                "KNOWLY_MODE": "cloud",
+                "KNOWLY_AUTH_MODE": "local",
+                "KNOWLY_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+            },
+            clear=True,
+        )
+        self.env.start()
+        with db(write=True) as c:
+            for user in (self.user, self.other):
+                c.execute(
+                    "INSERT INTO users VALUES(?,?)",
+                    (user, hashlib.sha256(user.encode()).hexdigest()),
+                )
+            c.execute(
+                "INSERT INTO sources VALUES(?,?,?,?)",
+                (self.source, self.user, "telegram", json.dumps(["77", "-100100"])),
+            )
+            c.execute(
+                "INSERT INTO source_options VALUES(?,?,?,1)", (self.source, self.user, '["77"]')
+            )
+            c.execute(
+                "INSERT INTO source_secrets VALUES(?,?,?)",
+                (
+                    self.source,
+                    self.user,
+                    encrypt(json.dumps({"bot_token": "synthetic", "webhook_secret": "synthetic"})),
+                ),
+            )
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("test-" + self.user, 1)),
+            base_url="http://test",
+            headers={"Authorization": "Bearer " + self.user},
+        )
+
+    async def asyncTearDown(self):
+        await self.client.aclose()
+        self.env.stop()
+        self.tmp.cleanup()
+
+    async def draft(self, **changes):
+        body = {
+            "request_id": str(uuid4()),
+            "source_id": self.source,
+            "channel_id": "-100100",
+            "text": "Synthetic message",
+        }
+        body.update(changes)
+        response = await self.client.post("/api/agent/message-drafts", json=body)
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json(), body
+
+    async def test_confirmation_is_explicit_idempotent_and_audited(self):
+        draft, body = await self.draft()
+        with db(read_only=True) as c:
+            self.assertEqual(c.execute("SELECT count(*) AS n FROM jobs").fetchone()["n"], 0)
+            stored = c.execute(
+                "SELECT actions FROM proposals WHERE id=?", (draft["id"],)
+            ).fetchone()["actions"]
+            self.assertNotIn(body["text"], stored)
+        url = "/api/agent/message-drafts/" + draft["id"]
+        self.assertEqual(
+            (await self.client.post(url + "/confirm", json={"digest": "0" * 64})).status_code, 409
+        )
+        sent = await self.client.post(url + "/confirm", json={"digest": draft["digest"]})
+        self.assertEqual(sent.status_code, 200, sent.text)
+        self.assertEqual(sent.json()["delivery"]["status"], "pending")
+        self.assertEqual(
+            (
+                await self.client.post(url + "/confirm", json={"digest": draft["digest"]})
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            (await self.client.post("/api/agent/proposals/" + draft["id"] + "/apply")).status_code,
+            409,
+        )
+        job = claim()
+        with patch("app.connectors.send_reply", AsyncMock(return_value={"status": "sent"})) as send:
+            result = await dispatch(job)
+            self.assertTrue(complete(job, result))
+            self.assertEqual(send.await_count, 1)
+            self.assertEqual(send.await_args.args[2:4], (body["channel_id"], body["text"]))
+        status = (await self.client.get(url)).json()
+        self.assertEqual(status["delivery"], {"status": "completed", "result": {"status": "sent"}})
+        history = (await self.client.get("/api/agent/message-drafts")).json()["items"]
+        self.assertEqual(history[0]["id"], draft["id"])
+        self.assertEqual(history[0]["delivery"]["status"], "completed")
+
+    async def test_revoked_destination_and_cancellation_prevent_send(self):
+        draft, _ = await self.draft()
+        url = "/api/agent/message-drafts/" + draft["id"]
+        await self.client.post(url + "/confirm", json={"digest": draft["digest"]})
+        with db(write=True) as c:
+            c.execute("UPDATE source_options SET enabled=0 WHERE source_id=?", (self.source,))
+        job = claim()
+        with patch("app.connectors.send_reply", AsyncMock()) as send:
+            result = await dispatch(job)
+            self.assertEqual(result["status"], "discarded")
+            send.assert_not_awaited()
+        with db(write=True) as c:
+            c.execute("UPDATE source_options SET enabled=1 WHERE source_id=?", (self.source,))
+        second, _ = await self.draft()
+        path = "/api/agent/message-drafts/" + second["id"]
+        await self.client.post(path + "/confirm", json={"digest": second["digest"]})
+        self.assertEqual((await self.client.post(path + "/cancel")).json()["status"], "cancelled")
+        self.assertEqual(
+            (
+                await self.client.post(path + "/confirm", json={"digest": second["digest"]})
+            ).status_code,
+            409,
+        )
+
+    async def test_unknown_delivery_is_not_automatically_retried(self):
+        draft, _ = await self.draft()
+        url = "/api/agent/message-drafts/" + draft["id"]
+        await self.client.post(url + "/confirm", json={"digest": draft["digest"]})
+        job = claim()
+        with (
+            patch(
+                "app.connectors.send_reply", AsyncMock(side_effect=HTTPException(502, "unknown"))
+            ),
+            self.assertRaises(HTTPException) as caught,
+        ):
+            await dispatch(job)
+        self.assertTrue(fail(job, caught.exception))
+        self.assertEqual(
+            (await self.client.get(url)).json()["delivery"]["status"], "delivery_unknown"
+        )
+        self.assertIsNone(claim())
+
+    async def test_concurrent_confirmation_queues_only_one_delivery(self):
+        draft, _ = await self.draft()
+        url = "/api/agent/message-drafts/" + draft["id"] + "/confirm"
+        responses = await asyncio.gather(
+            *(self.client.post(url, json={"digest": draft["digest"]}) for _ in range(2))
+        )
+        self.assertTrue(all(response.status_code == 200 for response in responses))
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute("SELECT count(*) AS n FROM jobs WHERE kind='reply'").fetchone()["n"], 1
+            )
+
+    async def test_changed_payload_or_expired_draft_never_reaches_provider(self):
+        draft, _ = await self.draft()
+        url = "/api/agent/message-drafts/" + draft["id"]
+        await self.client.post(url + "/confirm", json={"digest": draft["digest"]})
+        job = claim()
+        tampered = json.loads(job["payload"])
+        tampered["text"] = "Unapproved"
+        job["payload"] = json.dumps(tampered)
+        with patch("app.connectors.send_reply", AsyncMock()) as send:
+            self.assertEqual(await dispatch(job), {"status": "discarded"})
+            send.assert_not_awaited()
+        second, _ = await self.draft()
+        with patch("app.agent_message_tools.time.time", return_value=second["expires_at"] + 1):
+            self.assertEqual(
+                (
+                    await self.client.post(
+                        "/api/agent/message-drafts/" + second["id"] + "/confirm",
+                        json={"digest": second["digest"]},
+                    )
+                ).status_code,
+                409,
+            )
+
+    async def test_wrong_owner_forbidden_recipient_and_idempotent_create(self):
+        draft, body = await self.draft()
+        self.assertEqual(
+            (await self.client.post("/api/agent/message-drafts", json=body)).json()["id"],
+            draft["id"],
+        )
+        body["text"] = "Changed"
+        self.assertEqual(
+            (await self.client.post("/api/agent/message-drafts", json=body)).status_code, 409
+        )
+        body.update(request_id=str(uuid4()), channel_id="not-allowed")
+        self.assertEqual(
+            (await self.client.post("/api/agent/message-drafts", json=body)).status_code, 403
+        )
+        other_headers = {"Authorization": "Bearer " + self.other}
+        self.assertEqual(
+            (
+                await self.client.get(
+                    "/api/agent/message-drafts/" + draft["id"], headers=other_headers
+                )
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            (
+                await self.client.post(
+                    "/api/agent/message-drafts/" + draft["id"] + "/confirm",
+                    json={"digest": draft["digest"]},
+                    headers=other_headers,
+                )
+            ).status_code,
+            404,
+        )
+
+    def make_document(self, allowed=True):
+        ident, chunk = str(uuid4()), str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (ident, self.user, "Synthetic.txt", "txt", "{}", "алгебра примеры"),
+            )
+            c.execute(
+                "INSERT INTO document_policy VALUES(?,?,?,NULL,NULL)",
+                (self.user, ident, int(allowed)),
+            )
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                (chunk, self.user, ident, 0, "алгебра примеры"),
+            )
+        return ident, chunk
+
+    async def test_search_is_opt_in_and_revoked_material_is_not_cached_or_sent(self):
+        document, _ = self.make_document()
+        self.make_document(allowed=False)
+        model = AsyncMock(return_value=AgentReply(reply="Пример с источником"))
+        with patch("app.agent.ai.generate", model):
+            await chat(self.user, Chat(text="алгебра", request_id="ordinary"))
+            self.assertNotIn("search_excerpts", model.await_args.args[4])
+            result = await chat(
+                self.user, Chat(text="алгебра", request_id="search", search_documents=True)
+            )
+            excerpts = model.await_args.args[4]["search_excerpts"]
+            self.assertEqual(len(excerpts), 1)
+            self.assertEqual(excerpts[0]["document_id"], document)
+            self.assertEqual(result["search_sources"][0]["document_id"], document)
+            with db(read_only=True) as c:
+                stored = c.execute(
+                    "SELECT response FROM conversations WHERE user_id=? AND request_id=?",
+                    (self.user, "search"),
+                ).fetchone()["response"]
+                self.assertNotIn("Пример с источником", stored)
+                self.assertNotIn("Synthetic.txt", stored)
+            with db(write=True) as c:
+                c.execute(
+                    "UPDATE document_policy SET ai_allowed=0 WHERE document_id=?", (document,)
+                )
+            with self.assertRaises(HTTPException) as error:
+                await chat(
+                    self.user, Chat(text="алгебра", request_id="search", search_documents=True)
+                )
+            self.assertEqual(error.exception.status_code, 403)
+
+    async def test_search_requires_encryption_before_inference(self):
+        with (
+            patch.dict(os.environ, {"KNOWLY_ENCRYPTION_KEY": ""}),
+            patch("app.agent.ai.generate", AsyncMock()) as model,
+        ):
+            with self.assertRaises(HTTPException) as error:
+                await chat(
+                    self.user, Chat(text="алгебра", request_id="no-key", search_documents=True)
+                )
+            self.assertEqual(error.exception.status_code, 503)
+            model.assert_not_awaited()
+
+    async def test_search_cannot_silently_create_an_action(self):
+        self.make_document()
+        model = AgentReply(
+            reply="Suggested", actions=[Action(tool="create_task", task=TaskDraft(title="Task"))]
+        )
+        with (
+            patch("app.agent.ai.generate", AsyncMock(return_value=model)),
+            self.assertRaises(HTTPException) as error,
+        ):
+            await chat(
+                self.user, Chat(text="алгебра", request_id="no-action", search_documents=True)
+            )
+        self.assertEqual(error.exception.status_code, 422)
+        with db(read_only=True) as c:
+            self.assertIsNone(
+                c.execute("SELECT id FROM conversations WHERE request_id='no-action'").fetchone()
+            )
+
+    async def test_search_rejects_changed_material_during_inference(self):
+        _, chunk = self.make_document()
+
+        async def changed(*args, **kwargs):
+            with db(write=True) as c:
+                c.execute("UPDATE chunks SET text='changed' WHERE id=?", (chunk,))
+            return AgentReply(reply="Stale answer")
+
+        with (
+            patch("app.agent.ai.generate", side_effect=changed),
+            self.assertRaises(HTTPException) as error,
+        ):
+            await chat(self.user, Chat(text="алгебра", request_id="changed", search_documents=True))
+        self.assertEqual(error.exception.status_code, 409)
+        with db(read_only=True) as c:
+            self.assertIsNone(
+                c.execute("SELECT id FROM conversations WHERE request_id='changed'").fetchone()
+            )
+
+    async def test_derived_draft_is_blocked_if_document_permission_is_revoked(self):
+        document, _ = self.make_document()
+        with patch(
+            "app.agent.ai.generate", AsyncMock(return_value=AgentReply(reply="Document answer"))
+        ):
+            await chat(self.user, Chat(text="алгебра", request_id="answer", search_documents=True))
+        draft, _ = await self.draft(text="Document answer", conversation_request_id="answer")
+        url = "/api/agent/message-drafts/" + draft["id"]
+        self.assertEqual(
+            (
+                await self.client.post(url + "/confirm", json={"digest": draft["digest"]})
+            ).status_code,
+            200,
+        )
+        with db(write=True) as c:
+            c.execute("UPDATE document_policy SET ai_allowed=0 WHERE document_id=?", (document,))
+        self.assertEqual((await self.client.get(url)).status_code, 403)
+        history = (await self.client.get("/api/agent/message-drafts")).json()["items"]
+        self.assertEqual(
+            history, [{"id": draft["id"], "status": "applied", "content_redacted": True}]
+        )
+        job = claim()
+        with patch("app.connectors.send_reply", AsyncMock()) as send:
+            self.assertEqual(await dispatch(job), {"status": "discarded"})
+            send.assert_not_awaited()
+
+
+@unittest.skipUnless(
+    os.getenv("KNOWLY_TEST_POSTGRES") and os.getenv("KNOWLY_TEST_DISPOSABLE") == "1",
+    "Disposable PostgreSQL not configured",
+)
+class AgentToolsPostgreSQL(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from tests.test_postgres import PostgreSQL
+
+        PostgreSQL.setUpClass()
+
+    @classmethod
+    def tearDownClass(cls):
+        from tests.test_postgres import PostgreSQL
+
+        PostgreSQL.tearDownClass()
+
+    def test_draft_confirmation_history_and_private_rls(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from app.agent_message_tools import confirm, create, history
+        from app.api_core import MessageDraft
+
+        user, other, source = str(uuid4()), str(uuid4()), str(uuid4())
+        env = {"KNOWLY_ENCRYPTION_KEY": Fernet.generate_key().decode(), "KNOWLY_AUTH_MODE": "local"}
+        with patch.dict(os.environ, env):
+            with db(write=True) as c:
+                c.execute(
+                    "INSERT INTO sources VALUES(?,?,?,?)", (source, user, "telegram", '["-100100"]')
+                )
+                c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (source, user, "[]"))
+                c.execute(
+                    "INSERT INTO source_secrets VALUES(?,?,?)",
+                    (source, user, encrypt(json.dumps({"bot_token": "synthetic"}))),
+                )
+            draft = create(
+                user,
+                MessageDraft(
+                    request_id="postgres-case",
+                    source_id=source,
+                    channel_id="-100100",
+                    text="Private synthetic message",
+                ),
+            )
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(
+                    pool.map(lambda _: confirm(user, draft["id"], draft["digest"]), range(2))
+                )
+            self.assertEqual([r["delivery"]["status"] for r in results], ["pending", "pending"])
+            self.assertEqual(history(user)["items"][0]["id"], draft["id"])
+            self.assertEqual(history(other)["items"], [])
+            with db() as c:
+                c.execute("SET LOCAL ROLE authenticated")
+                c.execute("SELECT set_config('request.jwt.claim.sub',?,true)", (user,))
+                row = c.execute(
+                    "SELECT actions FROM proposals WHERE user_id=? AND id=?", (user, draft["id"])
+                ).fetchone()
+                self.assertNotIn("Private synthetic message", row["actions"])
+                c.execute("SELECT set_config('request.jwt.claim.sub',?,true)", (other,))
+                self.assertIsNone(
+                    c.execute("SELECT actions FROM proposals WHERE id=?", (draft["id"],)).fetchone()
+                )

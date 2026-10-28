@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from app import connectors
 from app.agent import apply_proposal, chat, edit_proposal, proposal_view
@@ -349,6 +349,64 @@ async def task_status(task_id: str, body: Status, user=Depends(owner)):
 @router.post("/api/agent/chat")
 async def agent_chat(body: Chat, user=Depends(owner)):
     return await chat(user, body)
+
+
+class MessageDraft(Model):
+    request_id: str = Field(min_length=1, max_length=200)
+    source_id: str = Field(min_length=1, max_length=128)
+    channel_id: str = Field(min_length=1, max_length=200)
+    text: str = Field(min_length=1, max_length=4000)
+    conversation_request_id: str | None = Field(default=None, min_length=1, max_length=200)
+
+    @field_validator("text", "channel_id", "request_id")
+    @classmethod
+    def nonblank(cls, value):
+        if not value.strip():
+            raise ValueError("Value must not be blank")
+        return value
+
+
+class MessageConfirmation(Model):
+    digest: str = Field(pattern="^[0-9a-f]{64}$")
+
+
+@router.post("/api/agent/message-drafts", status_code=201)
+async def create_message_draft(body: MessageDraft, user=Depends(owner)):
+    from app.agent_message_tools import create
+
+    return await run(create, user, body)
+
+
+@router.get("/api/agent/message-drafts")
+async def message_history(user=Depends(owner)):
+    from app.agent_message_tools import history
+
+    return await run(history, user)
+
+
+@router.get("/api/agent/message-drafts/{draft_id}")
+async def get_message_draft(draft_id: str, user=Depends(owner)):
+    from app.agent_message_tools import view
+
+    def read():
+        with db(read_only=True) as c:
+            return view(c, user, draft_id)
+
+    return await run(read)
+
+
+@router.post("/api/agent/message-drafts/{draft_id}/confirm")
+async def confirm_message_draft(draft_id: str, body: MessageConfirmation, user=Depends(owner)):
+    from app.agent_message_tools import confirm
+
+    return await run(confirm, user, draft_id, body.digest)
+
+
+@router.post("/api/agent/message-drafts/{draft_id}/cancel")
+async def cancel_message_draft(draft_id: str, user=Depends(owner)):
+    from app.agent_message_tools import cancel
+
+    return await run(cancel, user, draft_id)
 
 
 @router.post("/api/plan/write-changes")

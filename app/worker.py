@@ -458,6 +458,74 @@ async def dispatch(job):
                     {"source_id": source["id"], "channel_id": m["channel_id"], "action": action},
                     job["id"],
                 )
+            if m["text"].startswith(("/draft ", "/draftreply ")):
+                from app.agent_message_tools import create
+                from app.api_core import MessageDraft
+                from app.provenance import origins_for
+                from app.telegram_ui import button, inline
+
+                use_reply = m["text"].startswith("/draftreply ")
+                parts = m["text"][12:].split() if use_reply else m["text"][7:].split(maxsplit=1)
+                with db(read_only=True) as c:
+                    message_origins = origins_for(c, user, "message", m["id"])
+                try:
+                    conversation_request_id = None
+                    if use_reply:
+                        if len(parts) != 1:
+                            raise HTTPException(422, "Invalid draft")
+                        with db(read_only=True) as c:
+                            last = c.execute(
+                                "SELECT c.request_id,c.response FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id AND c.user_id=t.user_id WHERE t.user_id=? ORDER BY t.turn_number DESC LIMIT 1",
+                                (user,),
+                            ).fetchone()
+                        if not last:
+                            raise HTTPException(404, "No agent reply")
+                        conversation_request_id = last["request_id"]
+                        from app.agent import decode_response
+
+                        parts.append(decode_response(last["response"])["reply"])
+                    if len(parts) != 2 or len(parts[1]) > 2500:
+                        raise HTTPException(422, "Invalid draft")
+                    draft = await asyncio.to_thread(
+                        create,
+                        user,
+                        MessageDraft(
+                            request_id="telegram:" + m["id"],
+                            source_id=source["id"],
+                            channel_id=parts[0],
+                            text=parts[1],
+                            conversation_request_id=conversation_request_id,
+                        ),
+                        binding=(source["id"], m["channel_id"]),
+                        message_id=m["id"],
+                    )
+                    reply = f"Проверьте сообщение перед отправкой.\nПолучатель: {draft['content']['channel_id']}\n\n{draft['content']['text']}"
+                    message_origins = draft["context_origins"]
+                    markup = inline(
+                        [
+                            button("✅ Отправить", "md:" + draft["id"]),
+                            button("✖️ Отменить", "mx:" + draft["id"]),
+                        ]
+                    )
+                except (HTTPException, ValueError):
+                    reply = "Не удалось подготовить черновик. Используйте /draft ID_чата текст или /draftreply ID_чата; чат должен быть разрешён, ответ — доступен и не длиннее 2500 символов."
+                    markup = None
+                with db(write=True) as c:
+                    enqueue(
+                        c,
+                        user,
+                        "reply",
+                        {
+                            "source_id": source["id"],
+                            "channel_id": m["channel_id"],
+                            "text": reply,
+                            "ai_response": True,
+                            "context_origins": message_origins,
+                            **({"reply_markup": markup} if markup else {}),
+                        },
+                        "reply:" + m["id"],
+                    )
+                return {"status": "reply_queued"}
         markup = None
         if payload.get("document_id") and source["platform"] == "telegram":
             with db() as c:
@@ -480,13 +548,23 @@ async def dispatch(job):
             r = await asyncio.to_thread(apply_proposal, user, m["text"][7:].strip())
             reply = "Изменения применены."
         else:
+            search_documents = m["text"].startswith("/find ") and not payload.get("document_id")
             r = await chat(
                 user,
-                Chat(text=m["text"][:8000], request_id="message:" + m["id"]),
+                Chat(
+                    text=m["text"][6:8000] if search_documents else m["text"][:8000],
+                    request_id="message:" + m["id"],
+                    search_documents=search_documents,
+                ),
                 document_id=payload.get("document_id"),
                 message_id=m["id"],
             )
             reply = r["reply"][:1500]
+            if search_documents and r.get("search_sources"):
+                reply += "\n\nНайденные источники: " + "; ".join(
+                    f"{item['name'][:100]} · фрагмент {item['fragment']}"
+                    for item in r["search_sources"]
+                )
             if payload.get("document_id") and r["actions"]:
                 from app.telegram_ui import local_time, user_zone
 
@@ -533,11 +611,19 @@ async def dispatch(job):
     if job["kind"] == "reply":
         if job.get("dedupe_key", "").startswith("reply:") and "context_origins" not in payload:
             return {"status": "discarded"}
-        context = await asyncio.to_thread(reply_context, user, payload)
+
+        def check():
+            if "message_draft_id" in payload:
+                from app.agent_message_tools import delivery_context
+
+                return delivery_context(user, payload, job["id"])
+            return reply_context(user, payload)
+
+        context = await asyncio.to_thread(check)
         if not context:
             return {"status": "discarded"}
         source, credentials = context
-        with output_guard(lambda: reply_context(user, payload) == context):
+        with output_guard(lambda: check() == context):
             if source["platform"] == "telegram" and payload.get("message_id"):
                 from app.connectors import edit_telegram_message
 
