@@ -1,0 +1,17 @@
+{
+  "scope": "synthetic_disposable_postgres_and_local_encrypted_objects",
+  "checks": {
+    "owner_access": true,
+    "cross_owner_blocked": true,
+    "encrypted_original_restored": true,
+    "wrong_key_rejected": true,
+    "database_dump_excludes_objects": true,
+    "credentials_decrypt": true,
+    "receipts_preserved": true,
+    "post_snapshot_deletion_resurrected": true
+  },
+  "passed": true,
+  "safe_for_real_restore": false,
+  "elapsed_seconds": 3.08,
+  "limitation": "Deletion after backup reappears after restore; no independent deletion ledger or replay is implemented. Supabase Storage and managed restore are not tested."
+}
