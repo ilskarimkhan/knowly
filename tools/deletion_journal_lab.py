@@ -20,11 +20,17 @@ MAX_EVENTS = 10000
 
 
 def _event(value):
-    if not isinstance(value, dict) or set(value) != {"event_id", "user_id", "kind", "entity_id"}:
+    basic = {"event_id", "user_id", "kind", "entity_id"}
+    if not isinstance(value, dict) or set(value) not in (basic, basic | {"generation"}):
         raise ValueError("Invalid event")
     if value["kind"] not in KINDS:
         raise ValueError("Unsupported event")
-    for name in ("event_id", "user_id", "entity_id"):
+    if "generation" in value and value["kind"] != "task":
+        raise ValueError("Unsupported generation event")
+    names = ("event_id", "user_id", "entity_id")
+    if "generation" in value:
+        names += ("generation",)
+    for name in names:
         if not isinstance(value[name], str) or str(UUID(value[name])) != value[name]:
             raise ValueError("Invalid identifier")
     return value
