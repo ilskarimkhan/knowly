@@ -3,11 +3,35 @@
 import json
 import os
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 
 from tools.deletion_journal_lab import MAX_EVENTS, _event
+
+
+@contextmanager
+def _single_writer(path):
+    # Lab-only local POSIX lock: it is not a distributed lease or a fencing token.
+    try:
+        import fcntl
+    except ImportError:
+        raise RuntimeError("The laboratory protocol requires POSIX file locks") from None
+    if not hasattr(os, "O_NOFOLLOW"):
+        raise RuntimeError("The laboratory protocol requires O_NOFOLLOW")
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise BlockingIOError("Another laboratory writer is active") from None
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 class Protocol:
@@ -85,6 +109,10 @@ class Protocol:
         return candidate
 
     def record(self, event, fault=lambda stage: None):
+        with _single_writer(self.path):
+            return self._record(event, fault)
+
+    def _record(self, event, fault):
         self._separate()
         event = dict(_event(event))
         pending = self._load()
