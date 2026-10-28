@@ -21,15 +21,23 @@ MAX_EVENTS = 10000
 
 def _event(value):
     basic = {"event_id", "user_id", "kind", "entity_id"}
-    if not isinstance(value, dict) or set(value) not in (basic, basic | {"generation"}):
+    if not isinstance(value, dict) or set(value) not in (
+        basic,
+        basic | {"generation"},
+        basic | {"generation", "original_generation"},
+    ):
         raise ValueError("Invalid event")
     if value["kind"] not in KINDS:
         raise ValueError("Unsupported event")
-    if "generation" in value and value["kind"] != "task":
+    if "generation" in value and value["kind"] not in ("task", "document"):
         raise ValueError("Unsupported generation event")
+    if ("original_generation" in value) != (value["kind"] == "document" and "generation" in value):
+        raise ValueError("Document and original generations must be paired")
     names = ("event_id", "user_id", "entity_id")
     if "generation" in value:
         names += ("generation",)
+    if "original_generation" in value:
+        names += ("original_generation",)
     for name in names:
         if not isinstance(value[name], str) or str(UUID(value[name])) != value[name]:
             raise ValueError("Invalid identifier")
