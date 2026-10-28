@@ -1,5 +1,7 @@
 # Ядро Knowly: проверенная контрольная точка 26.10.2026
 
+Новое: [лабораторное свидетельство журнала](reviews/DELETION-WITNESS-LAB-2026-10-28.md).
+
 Новое: [лабораторный checkpoint журнала](reviews/DELETION-CHECKPOINT-LAB-2026-10-28.md).
 
 Новое: [эксперимент с журналом удалений](reviews/DELETION-JOURNAL-LAB-2026-10-28.md).
