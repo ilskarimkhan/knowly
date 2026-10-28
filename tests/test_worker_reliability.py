@@ -91,14 +91,16 @@ class WorkerReliability(unittest.IsolatedAsyncioTestCase):
             return {"status": "done"}
 
         with (
-            patch.object(worker, "LEASE_SECONDS", 0.2),
-            patch.object(worker, "HEARTBEAT_SECONDS", 0.02),
+            # Leave enough scheduling margin for shared CI runners while still
+            # waiting longer than the initial lease before attempting a claim.
+            patch.object(worker, "LEASE_SECONDS", 1.0),
+            patch.object(worker, "HEARTBEAT_SECONDS", 0.05),
             patch.object(worker, "dispatch", work),
         ):
             pending = asyncio.create_task(worker.run_once("work"))
             try:
                 await asyncio.wait_for(started.wait(), 2)
-                await asyncio.sleep(0.3)
+                await asyncio.sleep(1.2)
                 self.assertIsNone(worker.claim("work"))
                 self.assertGreater(self.row(first)["lease_until"], time.time())
             finally:
