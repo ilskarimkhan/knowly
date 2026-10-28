@@ -106,6 +106,7 @@ async def scenario(config):
     from app import worker
     from app.blocking import snapshot
     from app.db import db
+    from app.db_metrics import snapshot as database_snapshot
     from app.main import app
     from app.models import Task
     from app.security import encrypt
@@ -468,6 +469,7 @@ async def scenario(config):
         },
         "provider_calls": wire,
         "blocking_capacity_at_end": capacity,
+        "database_timings": database_snapshot(),
         "checks": checks,
         "passed": all(checks.values()),
         "limitations": [
@@ -497,6 +499,11 @@ def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", choices=("sqlite", "postgres"), default="sqlite")
     parser.add_argument("--disposable-postgres", action="store_true")
+    parser.add_argument(
+        "--idle-probe",
+        action="store_true",
+        help="Measure idle SQL and jobs from a separate producer process",
+    )
     parser.add_argument("--accounts", type=bounded(2, 16), default=6)
     parser.add_argument("--rounds", type=bounded(1, 8), default=4)
     parser.add_argument("--delivery-concurrency", type=bounded(1, 4), default=2)
@@ -570,7 +577,12 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="knowly-load-") as folder:
             with database(args.backend, Path(folder)):
-                report = asyncio.run(scenario(config))
+                if args.idle_probe:
+                    from tools.idle_probe import scenario as idle_scenario
+
+                    report = asyncio.run(idle_scenario(config))
+                else:
+                    report = asyncio.run(scenario(config))
     except Exception as error:
         print(
             json.dumps({"schema_version": 1, "passed": False, "error_type": type(error).__name__})

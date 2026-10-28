@@ -800,20 +800,21 @@ async def run_once(lane=None, *, active_users=None, claim_lock=None):
 async def loop(once=False):
     from app.db_pool import close_pools
     from app.http_client import close_http_client
+    from app.queue_wake import Wake
     from app.telegram_activity import typing_loop
     from app.watch import invalidate_legacy_plans, tick
 
     await asyncio.to_thread(invalidate_legacy_plans)
 
-    fast_wakes = []
+    wake_signals = {"fast": [], "service": [], "compute": []}
+    wake_queue = None
     monitor = None
 
     async def consume(name, lane, active_users=None, claim_lock=None, wake=None):
         with monitor.lane(name):
-            await consume_lane(lane, active_users, claim_lock, wake)
+            await consume_lane(name, lane, active_users, claim_lock, wake)
 
-    async def consume_lane(lane, active_users=None, claim_lock=None, wake=None):
-        delay = 0.05 if lane == "fast" else 0.1
+    async def consume_lane(name, lane, active_users=None, claim_lock=None, wake=None):
         while True:
             if wake is not None:
                 wake.clear()
@@ -824,20 +825,12 @@ async def loop(once=False):
                 await asyncio.sleep(1)
                 continue
             if did_work:
-                delay = 0.05 if lane == "fast" else 0.1
                 # Each consumer owns its event; clearing one cannot swallow a
                 # sibling's wake. Fast completion also releases an account lease.
-                for wake_signal in fast_wakes:
+                for wake_signal in wake_signals["fast"]:
                     wake_signal.set()
             else:
-                if wake is not None:
-                    try:
-                        await asyncio.wait_for(wake.wait(), delay)
-                    except TimeoutError:
-                        pass
-                else:
-                    await asyncio.sleep(delay)
-                delay = min(0.5 if lane == "fast" else 1.0, delay * 1.5)
+                await wake_queue.wait(name, lane, wake)
 
     async def watch():
         while True:
@@ -857,7 +850,6 @@ async def loop(once=False):
         active_users, claim_lock = set(), asyncio.Lock()
         delivery_users, delivery_lock = set(), asyncio.Lock()
         delivery = delivery_concurrency()
-        fast_wakes = [asyncio.Event() for _ in range(delivery)]
         concurrency = max(1, min(4, int(os.getenv("KNOWLY_WORKER_CONCURRENCY", "2"))))
         _metrics.info(
             "worker responsive=true delivery_slots=%d service_slots=1 compute_slots=%d",
@@ -865,21 +857,30 @@ async def loop(once=False):
             concurrency,
         )
         monitor = Monitor(concurrency, delivery)
+        wake_queue = Wake(monitor)
+        names = {}
+        for name in monitor.lanes:
+            if name != "watch":
+                event = asyncio.Event()
+                names[event] = name
+                lane = (
+                    "fast"
+                    if name.startswith("fast")
+                    else "compute"
+                    if name.startswith("compute")
+                    else "service"
+                )
+                wake_signals[lane].append(event)
         async with asyncio.TaskGroup() as group:
             group.create_task(report(monitor))
-            for index, wake in enumerate(fast_wakes):
-                group.create_task(
-                    consume(
-                        "fast" if index == 0 else f"fast:{index}",
-                        "fast",
-                        delivery_users,
-                        delivery_lock,
-                        wake,
-                    )
-                )
-            group.create_task(consume("service", "service"))
-            for index in range(concurrency):
-                group.create_task(consume(f"compute:{index}", "compute", active_users, claim_lock))
+            for wake, name in names.items():
+                if name.startswith("fast"):
+                    group.create_task(consume(name, "fast", delivery_users, delivery_lock, wake))
+                elif name.startswith("compute"):
+                    group.create_task(consume(name, "compute", active_users, claim_lock, wake))
+                else:
+                    group.create_task(consume(name, "service", wake=wake))
+            group.create_task(wake_queue.loop())
             group.create_task(watch())
             group.create_task(typing_loop())
     finally:

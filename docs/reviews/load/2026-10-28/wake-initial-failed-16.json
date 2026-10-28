@@ -1,0 +1,227 @@
+{
+  "schema_version": 1,
+  "scope": "synthetic_single_process_asgi_api_and_worker",
+  "external_services": "mocked_no_network",
+  "probe_sha256": "b3e25aa3c07f70a316a3d685adae5e4ab377bdade971a19e3e3b1fa372a50410",
+  "configuration": {
+    "backend": "postgres",
+    "idle_probe": false,
+    "accounts": 16,
+    "rounds": 4,
+    "delivery_concurrency": 2,
+    "provider_ms": 20,
+    "slow_provider_ms": 400,
+    "compute_ms": 100,
+    "callback_budget_ms": 1000
+  },
+  "runtime": {
+    "python": "3.12.14",
+    "architecture": "x86_64",
+    "logical_cpus": 3
+  },
+  "warmup_seconds": 5.093,
+  "enqueue_batch_ms": 512.8,
+  "elapsed_seconds": 7.416,
+  "latency": {
+    "tasks": {
+      "count": 64,
+      "p50_ms": 243.44,
+      "p95_ms": 373.82,
+      "max_ms": 492.04
+    },
+    "callback": {
+      "count": 64,
+      "p50_ms": 693.23,
+      "p95_ms": 1006.14,
+      "max_ms": 1059.06
+    },
+    "health": {
+      "count": 64,
+      "p50_ms": 3.06,
+      "p95_ms": 9.4,
+      "max_ms": 44.62
+    },
+    "ready": {
+      "count": 64,
+      "p50_ms": 5.47,
+      "p95_ms": 270.78,
+      "max_ms": 325.14
+    },
+    "callback_ack": {
+      "count": 64,
+      "p50_ms": 21.55,
+      "p95_ms": 28.32,
+      "max_ms": 58.01
+    },
+    "callback_edit": {
+      "count": 64,
+      "p50_ms": 23.31,
+      "p95_ms": 44.77,
+      "max_ms": 60.51
+    },
+    "event_loop_lag": {
+      "count": 283,
+      "p50_ms": 1.12,
+      "p95_ms": 14.47,
+      "max_ms": 177.46
+    }
+  },
+  "http_and_navigation_statuses": {
+    "tasks": {
+      "200": 64
+    },
+    "callback": {
+      "200": 64
+    },
+    "health": {
+      "200": 64
+    },
+    "ready": {
+      "200": 64
+    },
+    "navigation": {
+      "updated": 64
+    }
+  },
+  "overlap": {
+    "tasks_during_compute": 46,
+    "callback_during_compute": 44,
+    "callback_during_slow_send": 4
+  },
+  "queue": {
+    "time_origin": "bulk_enqueue_start_including_admission_and_commit",
+    "expected_jobs": 89,
+    "final_statuses": {
+      "completed": 89
+    },
+    "wait_until_first_dispatch": {
+      "compute": {
+        "count": 57,
+        "p50_ms": 4731.78,
+        "p95_ms": 7010.38,
+        "max_ms": 7251.66
+      },
+      "service": {
+        "count": 16,
+        "p50_ms": 2291.75,
+        "p95_ms": 3618.51,
+        "max_ms": 3618.51
+      },
+      "delivery": {
+        "count": 16,
+        "p50_ms": 3330.69,
+        "p95_ms": 5288.54,
+        "max_ms": 5288.54
+      }
+    },
+    "until_saved_receipt": {
+      "compute": {
+        "count": 57,
+        "p50_ms": 4870.01,
+        "p95_ms": 7117.54,
+        "max_ms": 7359.57
+      },
+      "service": {
+        "count": 16,
+        "p50_ms": 2359.72,
+        "p95_ms": 3689.44,
+        "max_ms": 3689.44
+      },
+      "delivery": {
+        "count": 16,
+        "p50_ms": 3767.85,
+        "p95_ms": 5367.81,
+        "max_ms": 5367.81
+      }
+    },
+    "dispatch_until_saved_receipt": {
+      "compute": {
+        "count": 57,
+        "p50_ms": 140.57,
+        "p95_ms": 272.37,
+        "max_ms": 348.96
+      },
+      "service": {
+        "count": 16,
+        "p50_ms": 69.82,
+        "p95_ms": 251.07,
+        "max_ms": 251.07
+      },
+      "delivery": {
+        "count": 16,
+        "p50_ms": 445.5,
+        "p95_ms": 1063.07,
+        "max_ms": 1063.07
+      }
+    },
+    "first_compute_grant_positions_sorted": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16
+    ],
+    "delivery_other_accounts": {
+      "wait_until_first_dispatch": {
+        "count": 15,
+        "p50_ms": 3666.57,
+        "p95_ms": 5288.54,
+        "max_ms": 5288.54
+      },
+      "until_saved_receipt": {
+        "count": 15,
+        "p50_ms": 4115.13,
+        "p95_ms": 5367.81,
+        "max_ms": 5367.81
+      }
+    }
+  },
+  "provider_calls": {
+    "auth": 64,
+    "ack": 64,
+    "edit": 64,
+    "send": 16,
+    "unexpected": 0
+  },
+  "blocking_capacity_at_end": {
+    "scope": "process_event_loop",
+    "capacity": 8,
+    "active": 0,
+    "waiting": 0,
+    "max_waiters": 64,
+    "completed": 485,
+    "rejected": 0,
+    "cancelled_waiters": 0,
+    "last_wait_ms": 0.4,
+    "last_run_ms": 17.0
+  },
+  "checks": {
+    "all_http_successful": true,
+    "all_screens_updated": true,
+    "all_jobs_completed": true,
+    "expected_provider_calls": true,
+    "all_accounts_received_compute": true,
+    "task_payloads_correct": true,
+    "callback_p95_within_budget": false
+  },
+  "passed": false,
+  "limitations": [
+    "No TCP/TLS, real provider or phone measurements",
+    "API and worker share one process and DB pool",
+    "Queue starts with a finite bulk backlog; this is not sustained arrival capacity",
+    "Latency includes failed HTTP responses; status counts must be read with percentiles",
+    "Ready may use its normal one-second cache",
+    "No cold-start or multi-worker capacity claim"
+  ]
+}

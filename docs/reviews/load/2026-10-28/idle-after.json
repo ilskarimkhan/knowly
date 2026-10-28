@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "scope": "synthetic_single_worker_external_process_producer",
+  "configuration": {
+    "backend": "postgres",
+    "idle_probe": true,
+    "accounts": 6,
+    "rounds": 4,
+    "delivery_concurrency": 2,
+    "provider_ms": 20,
+    "slow_provider_ms": 400,
+    "compute_ms": 100,
+    "callback_budget_ms": 1000
+  },
+  "worker_sha256": "088edda8d58b68b703382cb71c4b0f702641ab7e0d3948f5fc3cf301e5b047ae",
+  "probe_sha256": "07357b10f5a84faf2f3d09177807ba4e7cbecc51c668bcdca44be5b2d956604d",
+  "idle_seconds": 3.001,
+  "idle": {
+    "claims": 0,
+    "app_sql_execute": 14
+  },
+  "enqueue_start_to_dispatch": {
+    "fast": {
+      "count": 4,
+      "p50_ms": 118.49,
+      "p95_ms": 200.65,
+      "max_ms": 200.65
+    },
+    "service": {
+      "count": 4,
+      "p50_ms": 117.3,
+      "p95_ms": 239.15,
+      "max_ms": 239.15
+    },
+    "compute": {
+      "count": 4,
+      "p50_ms": 35.56,
+      "p95_ms": 193.8,
+      "max_ms": 193.8
+    }
+  },
+  "final_statuses": {
+    "completed": 12
+  },
+  "checks": {
+    "ready_after_idle": true,
+    "all_receipts_completed": true,
+    "all_external_process_jobs_observed": true
+  },
+  "passed": true,
+  "limitations": [
+    "No live providers or phone",
+    "Latency includes producer admission and commit",
+    "SQL count covers Connection.execute, excluding driver BEGIN/COMMIT/reset",
+    "One short idle interval and few samples, not production p95",
+    "Dispatch bodies are synthetic; actual SQL claim, completion and leases are used"
+  ]
+}
