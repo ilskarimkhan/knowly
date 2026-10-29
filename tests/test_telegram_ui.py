@@ -185,6 +185,35 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tasks[0]["minutes"], 55)
         self.assertEqual(tasks[0]["deadline"], "2030-01-10T13:00:00+00:00")
 
+    async def test_calendar_screen_and_revoked_source(self):
+        from app.calendar_sources import screen_allowed
+
+        calendar, event = str(uuid4()), str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO calendar_sources VALUES(?,?,?,?,0,1,?)",
+                (calendar, self.user, "School", "UTC", time.time()),
+            )
+            c.execute(
+                "INSERT INTO calendar_events VALUES(?,?,?,?,?,?,?)",
+                (
+                    event,
+                    self.user,
+                    calendar,
+                    time.time() + 3600,
+                    time.time() + 7200,
+                    "Physics",
+                    "fingerprint",
+                ),
+            )
+        await self.callback("calendar")
+        self.assertIn("Physics", self.sent.call_args_list[-1].args[3])
+        snapshot = [{"id": event, "source_id": calendar, "fingerprint": "fingerprint"}]
+        with db(write=True) as c:
+            self.assertTrue(screen_allowed(c, self.user, snapshot))
+            c.execute("UPDATE calendar_sources SET enabled=0 WHERE id=?", (calendar,))
+            self.assertFalse(screen_allowed(c, self.user, snapshot))
+
     async def test_menu_commands_do_not_call_ai(self):
         with patch(
             "app.agent.ai.generate", AsyncMock(side_effect=AssertionError("No AI for menus"))

@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from app import db_metrics
+from app.calendar_schema import SCHEMA as CALENDAR_SCHEMA
 from app.continuation_schema import SCHEMA as CONTINUATION_SCHEMA
 from app.db_errors import unavailable
 from app.offline_schema import SCHEMA
@@ -192,6 +193,7 @@ def db(write=False, read_only=False, initialize=True):
                             + TASK_ACTIONS_SCHEMA
                             + STUDY_SESSIONS_SCHEMA
                             + OPERATIONS_SCHEMA
+                            + CALENDAR_SCHEMA
                         )
                         if identity:
                             if len(_sqlite_ready) >= 128:

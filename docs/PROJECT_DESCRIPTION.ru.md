@@ -523,7 +523,7 @@ watcher; отсутствие ANN-индекса retrieval; write lock SQLite. �
 | 6 | Новый официальный messenger adapter | Исследование Telegram connected bot / WhatsApp agent-chat, допустимость и live приёмка |
 | 7 | Personal account / QR sources | [Локальный QR-эксперимент](PERSONAL_SOURCES.md) с vault, выбором чатов и отзывом; права, применимость условий и реальное подключение ещё требуют подтверждения |
 | 8 | Agent tools | Явный поиск, черновик и подтверждаемая отправка, журнал статуса реализованы; [ограничения и приёмка](AGENT_TOOLS.md) |
-| 9 | Календари и наблюдение | Opt-in уведомления, quiet hours, missed/delete reconciliation, внешние календари |
+| 9 | Календари и наблюдение | Код ICS и Microsoft Graph delta, занятость, opt-in наблюдение и уведомления: [состояние и ограничения](CALENDAR.md); реальная приёмка Graph и Google OAuth остаются |
 | 10 | Расширение обучения | Subjects/topics, error log, проверенная spaced repetition, затем mindmap и voice tutor |
 | 11 | Отдельные продуктовые эксперименты | Лицензированная новостная лента, видео, технический billing/подписки и институциональные роли |
 

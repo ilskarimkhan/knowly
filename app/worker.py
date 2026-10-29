@@ -51,6 +51,21 @@ def reply_context(user, payload):
             return None
         if not allowed(c, user, payload.get("context_origins", [])):
             return None
+        if "calendar_reminder" in payload:
+            from app.calendar_reminders import allowed as calendar_allowed
+
+            if not calendar_allowed(c, user, payload):
+                return None
+        if "calendar_change" in payload:
+            from app.calendar_reminders import change_allowed
+
+            if not change_allowed(c, user, payload):
+                return None
+        if "calendar_screen" in payload:
+            from app.calendar_sources import screen_allowed
+
+            if not screen_allowed(c, user, payload["calendar_screen"]):
+                return None
         if "study_resource" in payload and not study_resource_current(
             c, user, payload["study_resource"]
         ):
@@ -373,6 +388,10 @@ async def dispatch(job):
             user, payload["document_id"], payload["kind"], generation=payload.get("generation")
         )
         return {"status": "deleted"}
+    if job["kind"] == "calendar_graph_poll":
+        from app.calendar_graph_watch import execute
+
+        return await execute(user, payload)
     if job["kind"] == "replan":
         return await asyncio.to_thread(rebuild_plan, user, payload)
     if job["kind"] == "renew":

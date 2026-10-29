@@ -11,7 +11,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
-from app import api_core, api_hooks, api_learning, api_personal, api_plans, api_runtime, api_sync
+from app import (
+    api_calendar,
+    api_core,
+    api_hooks,
+    api_learning,
+    api_personal,
+    api_plans,
+    api_runtime,
+    api_sync,
+)
 from app.db import db as db
 from app.documents import MAX_BYTES
 from app.ingress import IngressGuard
@@ -82,7 +91,16 @@ app.add_middleware(
 )
 
 
-for module in (api_core, api_plans, api_learning, api_hooks, api_runtime, api_sync, api_personal):
+for module in (
+    api_core,
+    api_plans,
+    api_learning,
+    api_hooks,
+    api_runtime,
+    api_sync,
+    api_personal,
+    api_calendar,
+):
     app.include_router(module.router)
 
 

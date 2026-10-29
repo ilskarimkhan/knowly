@@ -106,3 +106,8 @@ def tick():
                 {"source_id": row["source_id"], "subscription_id": row["id"]},
                 f"renew:{row['id']}:{row['expires_at']}",
             )
+        from app.calendar_graph_watch import enqueue_due
+        from app.calendar_reminders import due
+
+        due(c)
+        enqueue_due(c)

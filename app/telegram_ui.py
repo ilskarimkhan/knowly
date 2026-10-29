@@ -28,6 +28,7 @@ def inline(*rows):
 MENU = inline(
     [button("📋 Задачи", "tasks"), button("📅 Сегодня", "today")],
     [button("📆 Неделя", "week"), button("📎 Документы", "documents")],
+    [button("🗓 Календарь", "calendar")],
     [button("🕒 Учебные окна", "schedule")],
     [button("↩️ Последнее действие", "last")],
     [button("⚙️ Настройки", "settings"), button("❓ Помощь", "help")],
@@ -37,12 +38,13 @@ MENU = inline(
 class DraftScreen(tuple):
     """Keep draft provenance with its rendered text through queue/await boundaries."""
 
-    def __new__(cls, text, markup, origins, study_resource=None):
+    def __new__(cls, text, markup, origins, study_resource=None, calendar_snapshot=None):
         from app.provenance import normalize
 
         screen = super().__new__(cls, (text, markup))
         screen.context_origins = normalize(origins)
         screen.study_resource = study_resource
+        screen.calendar_snapshot = calendar_snapshot
         return screen
 
 
@@ -52,6 +54,11 @@ def delivery_allowed(user, screen, connection=None):
     from app.provenance import allowed
 
     with nullcontext(connection) if connection is not None else db(read_only=True) as c:
+        if screen.calendar_snapshot is not None:
+            from app.calendar_sources import screen_allowed
+
+            if not screen_allowed(c, user, screen.calendar_snapshot):
+                return False
         if screen.study_resource and not study_resource_current(c, user, screen.study_resource):
             return False
         return allowed(c, user, screen.context_origins)
@@ -120,9 +127,16 @@ def navigation_action(action):
         action and (action.startswith(("sc:t:", "sc:d:", "sc:s:", "sc:e:", "sc:r:", "h:")))
     ):
         return True
-    return action in ("menu", "today", "week", "settings", "help", "documents", "consent") or (
-        action is not None and action.startswith(("tasks", "t:", "e:"))
-    )
+    return action in (
+        "menu",
+        "today",
+        "week",
+        "settings",
+        "help",
+        "documents",
+        "consent",
+        "calendar",
+    ) or (action is not None and action.startswith(("tasks", "t:", "e:")))
 
 
 def callback_target(source, query, action, channel):
@@ -265,6 +279,7 @@ def parse_action(data):
         "settings",
         "help",
         "documents",
+        "calendar",
         "consent",
         "grant",
         "revoke",
@@ -421,6 +436,7 @@ def command_action(text):
         "/today": "today",
         "/week": "week",
         "/documents": "documents",
+        "/calendar": "calendar",
         "/cancel": "cancel_edit",
         "/settings": "settings",
         "/help": "help",
@@ -553,7 +569,19 @@ def render(user, action, connection=None):
                     ),
                 )
             today = datetime.now(timezone.utc).astimezone(ZoneInfo(schedule.timezone)).date()
-            days = plan_period(c, user, today, count=7 if action == "week" else 1)
+            try:
+                days = plan_period(c, user, today, count=7 if action == "week" else 1)
+            except HTTPException as error:
+                if isinstance(error.detail, dict) and error.detail.get("code") in (
+                    "CALENDAR_STALE",
+                    "CALENDAR_OUTSIDE_WINDOW",
+                    "CALENDAR_WINDOW_INVALID",
+                ):
+                    return (
+                        "Данные календаря устарели или не покрывают выбранные даты. Обновите календарь либо временно отключите его в настройках Knowly.",
+                        inline([button("🏠 Меню", "menu")]),
+                    )
+                raise
         zone = ZoneInfo(schedule.timezone)
         today = datetime.now(timezone.utc).astimezone(zone).date()
         text = [
@@ -593,6 +621,37 @@ def render(user, action, connection=None):
             "\nПримеры:\n" + "\n".join("• " + r["name"][:120] for r in rows) if rows else ""
         )
         return text, inline([button("Разрешения ИИ", "settings")], [button("🏠 Меню", "menu")])
+    if action == "calendar":
+        with store() as c:
+            rows = c.execute(
+                "SELECT e.id,e.title,e.start_at,e.end_at,e.fingerprint,s.id AS source_id "
+                "FROM calendar_events e JOIN calendar_sources s ON s.id=e.source_id AND s.user_id=e.user_id "
+                "WHERE e.user_id=? AND s.enabled=1 AND e.end_at>? AND e.start_at<? ORDER BY e.start_at,e.id LIMIT 6",
+                (user, time.time(), time.time() + 14 * 86400),
+            ).fetchall()
+        zone = user_zone(user, connection)
+        lines = ["🗓 Календарь · ближайшие события", "Часовой пояс: " + zone.key]
+        for item in rows[:5]:
+            begin = (
+                datetime.fromtimestamp(item["start_at"], timezone.utc)
+                .astimezone(zone)
+                .strftime("%d.%m %H:%M")
+            )
+            lines.append(f"\n{begin} · {item['title'][:100]}")
+        if not rows:
+            lines.append("\nСобытий пока нет. Подключите календарь в Knowly.")
+        elif len(rows) > 5:
+            lines.append("\nПоказаны первые 5 событий.")
+        snapshot = [
+            {"id": item["id"], "source_id": item["source_id"], "fingerprint": item["fingerprint"]}
+            for item in rows[:5]
+        ]
+        return DraftScreen(
+            "\n".join(lines),
+            inline([button("🔄 Обновить", "calendar")], [button("🏠 Меню", "menu")]),
+            [],
+            calendar_snapshot=snapshot,
+        )
     if action == "settings":
         from app.runtime import deployment_mode
 
@@ -1042,6 +1101,11 @@ def process(user, payload, key):
                 **(
                     {"study_resource": screen.study_resource}
                     if isinstance(screen, DraftScreen) and screen.study_resource
+                    else {}
+                ),
+                **(
+                    {"calendar_screen": screen.calendar_snapshot}
+                    if isinstance(screen, DraftScreen) and screen.calendar_snapshot is not None
                     else {}
                 ),
                 **({"message_id": payload["message_id"]} if payload.get("message_id") else {}),

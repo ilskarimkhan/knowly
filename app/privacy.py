@@ -124,6 +124,12 @@ async def erase_account(user):
             ).fetchone()
         # Children before parents on both engines. Minimal erasure receipt survives.
         tables = [
+            "calendar_notifications",
+            "calendar_graph_watch",
+            "calendar_graph_state",
+            "calendar_imports",
+            "calendar_events",
+            "calendar_sources",
             "queue_turns",
             "outbound_limits",
             "study_sessions",

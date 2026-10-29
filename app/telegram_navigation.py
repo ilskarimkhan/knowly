@@ -72,6 +72,11 @@ def screen(user, source, channel, action):
             from app.telegram_presets import handle
 
             return handle(user, action, (source, channel))
+        if action == "calendar":
+            with db(read_only=True) as c:
+                if not access(c, user, source, channel):
+                    return None
+                return render(user, action, connection=c)
         if action not in ("today", "week") and not action.startswith("e:"):
             with db(read_only=True) as c:
                 frame = ReadFrame(c, user, source, action)

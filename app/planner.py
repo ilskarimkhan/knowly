@@ -188,6 +188,59 @@ def plan_period(c, user, day, count=1, now=None, rebuild=None):
     schedule, tasks = load_schedule(c, user), tasks_for(c, user)
     now = now or datetime.now(timezone.utc)
     today = now.astimezone(ZoneInfo(schedule.timezone)).date()
+    stale = c.execute(
+        "SELECT s.id FROM calendar_sources s JOIN calendar_graph_watch w ON w.source_id=s.id AND w.user_id=s.user_id "
+        "WHERE s.user_id=? AND s.enabled=1 AND (w.last_error IS NOT NULL OR "
+        "(w.enabled=1 AND w.last_success_at<?-CASE WHEN w.interval_minutes*120>3600 THEN w.interval_minutes*120 ELSE 3600 END)) LIMIT 1",
+        (user, now.timestamp()),
+    ).fetchone()
+    if stale:
+        raise HTTPException(409, {"code": "CALENDAR_STALE", "calendar_id": stale["id"]})
+    from app.security import decrypt
+
+    window_start = wall(day, datetime.min.time(), ZoneInfo(schedule.timezone)).timestamp()
+    window_end = wall(
+        day + timedelta(days=count), datetime.min.time(), ZoneInfo(schedule.timezone)
+    ).timestamp()
+    graph_states = c.execute(
+        "SELECT s.id,g.ciphertext FROM calendar_sources s JOIN calendar_graph_state g "
+        "ON g.user_id=s.user_id AND g.source_id=s.id WHERE s.user_id=? AND s.enabled=1",
+        (user,),
+    ).fetchall()
+    for item in graph_states:
+        try:
+            graph = json.loads(decrypt(item["ciphertext"]))
+            if type(graph.get("start_at")) not in (int, float) or type(graph.get("end_at")) not in (
+                int,
+                float,
+            ):
+                raise ValueError()
+            if window_start < graph["start_at"] or window_end > graph["end_at"]:
+                raise HTTPException(
+                    409, {"code": "CALENDAR_OUTSIDE_WINDOW", "calendar_id": item["id"]}
+                )
+        except (ValueError, TypeError):
+            raise HTTPException(
+                409, {"code": "CALENDAR_WINDOW_INVALID", "calendar_id": item["id"]}
+            ) from None
+    # Fixed UTC bounds include all timezone offsets; subtract() clips to each day.
+    start_bound = datetime.combine(day, datetime.min.time(), timezone.utc) - timedelta(days=2)
+    end_bound = start_bound + timedelta(days=count + 4)
+    calendar_rows = c.execute(
+        "SELECT e.start_at,e.end_at FROM calendar_events e JOIN calendar_sources s "
+        "ON s.id=e.source_id AND s.user_id=e.user_id WHERE e.user_id=? AND s.enabled=1 "
+        "AND e.end_at>? AND e.start_at<? LIMIT 10001",
+        (user, start_bound.timestamp(), end_bound.timestamp()),
+    ).fetchall()
+    if len(calendar_rows) > 10000:
+        raise HTTPException(413, "Calendar window exceeds planning limit")
+    calendar_busy = [
+        (
+            datetime.fromtimestamp(row["start_at"], timezone.utc),
+            datetime.fromtimestamp(row["end_at"], timezone.utc),
+        )
+        for row in calendar_rows
+    ]
     saved = {}
     expired_days = set()
     reserved = {}
@@ -215,7 +268,7 @@ def plan_period(c, user, day, count=1, now=None, rebuild=None):
     for offset in range(count):
         target = day + timedelta(days=offset)
         existing = saved.get(target.isoformat())
-        occupied = (
+        occupied = calendar_busy + (
             [
                 (datetime.fromisoformat(step["start"]), datetime.fromisoformat(step["end"]))
                 for step in existing["steps"]
