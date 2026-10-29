@@ -81,6 +81,19 @@ class StudyUI(unittest.IsolatedAsyncioTestCase):
                 values.append(value[2:])
         return values
 
+    async def test_mindmap_navigation_and_revoked_resource(self):
+        task = await self.task()
+        resource = self.resource(task)
+        await self.callback("st:" + task)
+        self.assertIn(f"sm:0:0:{resource}", self.controls())
+        await self.callback(f"sm:0:0:{resource}")
+        self.assertIn("Формула", self.text())
+        self.assertIn("a² + b² = c²", self.text())
+        with db(write=True) as c:
+            c.execute("DELETE FROM resources WHERE user_id=? AND id=?", (self.user, resource))
+        await self.callback(f"sm:0:0:{resource}")
+        self.assertIn("недоступна", self.text())
+
     async def test_open_read_quiz_duplicate_answer_and_next_question_no_ai(self):
         task = await self.task()
         resource = self.resource(task)

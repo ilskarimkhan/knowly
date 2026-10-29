@@ -91,6 +91,24 @@ class StudyStation(unittest.IsolatedAsyncioTestCase):
             await mindmap(self.task, self.resource, self.user)
         self.assertEqual(error.exception.status_code, 403)
 
+    async def test_mindmap_viewer_escapes_untrusted_labels(self):
+        from app.mindmap_viewer import render
+
+        html = render(
+            {
+                "stale": True,
+                "root": {
+                    "label": "<script>alert(1)</script>",
+                    "children": [{"label": "Branch", "children": [{"label": "<img src=x>"}]}],
+                },
+            }
+        )
+        self.assertNotIn("<script>alert(1)</script>", html)
+        self.assertNotIn("<img src=x>", html)
+        self.assertIn("&lt;img src=x&gt;", html)
+        self.assertIn("Content-Security-Policy", html)
+        self.assertIn("могут устареть", html)
+
     async def test_mistake_history_respects_source_revocation(self):
         from app.learning import drill_mistakes
 

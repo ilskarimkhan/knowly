@@ -97,7 +97,7 @@ def screen(user, source, channel, action):
             return render(user, action, connection=c)
     except HTTPException as error:
         if error.status_code not in (404, 409, 422) and not (
-            error.status_code == 403 and action.startswith(("st:", "sr:", "sj:", "s:"))
+            error.status_code == 403 and action.startswith(("st:", "sr:", "sj:", "s:", "sm:"))
         ):
             raise
         return (

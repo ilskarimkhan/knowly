@@ -24,6 +24,12 @@ def recognizes(action):
 
         return (
             (len(parts) == 2 and parts[0] in ("st", "sr", "sy", "sj"))
+            or (
+                len(parts) == 4
+                and parts[0] == "sm"
+                and number(parts[1], 14)
+                and number(parts[2], 99999)
+            )
             or (len(parts) == 3 and parts[0] == "sg" and number(parts[1], 999999999999))
             or (
                 parts[0] == "s"
@@ -138,6 +144,7 @@ def _home(c, user, task_id):
         + f"\n\nВопросов с ответом: {answered} из {len(data['pack'].drills)}. Это история тренировки, а не оценка освоения темы.\nПроверяйте факты по исходным материалам.",
         [
             [button("📖 Конспект", f"s:m:0:{ident}"), button("🖼 Слайды", f"s:l:0:{ident}")],
+            [button("🌿 Карта темы", f"sm:0:0:{ident}")],
             [button("🧩 Тренировка", f"s:q:0:0:{ident}")],
             [button("К задаче", "t:" + task_id)],
         ],
@@ -278,6 +285,38 @@ def handle(user, action, binding, job_id=None, requested_at=None):
             return _home(c, user, parts[1])
         data = _resource(c, user, parts[-1])
         pack, ident = data["pack"], data["resource_id"]
+        if parts[0] == "sm":
+            index, page = int(parts[1]), int(parts[2])
+            if index >= len(pack.slides):
+                raise HTTPException(422, "Branch not found")
+            slide = pack.slides[index]
+            content = pages(
+                pack.title
+                + "\n└ "
+                + slide.title
+                + "\n"
+                + "\n".join("   • " + item for item in slide.bullets)
+            )
+            if page >= len(content):
+                raise HTTPException(422, "Page not found")
+            rows = []
+            paging = ([button("← Страница", f"sm:{index}:{page - 1}:{ident}")] if page else []) + (
+                [button("Страница →", f"sm:{index}:{page + 1}:{ident}")]
+                if page + 1 < len(content)
+                else []
+            )
+            branches = ([button("← Ветка", f"sm:{index - 1}:0:{ident}")] if index else []) + (
+                [button("Ветка →", f"sm:{index + 1}:0:{ident}")]
+                if index + 1 < len(pack.slides)
+                else []
+            )
+            if paging:
+                rows.append(paging)
+            if branches:
+                rows.append(branches)
+            return _screen(
+                data, f"🌿 Карта · ветка {index + 1}/{len(pack.slides)}\n\n" + content[page], rows
+            )
         if parts[0] == "sa":
             index, selected = int(parts[1]), int(parts[2])
             if index >= len(pack.drills):

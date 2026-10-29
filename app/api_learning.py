@@ -323,6 +323,23 @@ async def mindmap(task_id: str, expected_resource: str | None = None, user=Depen
     )
 
 
+@router.get("/api/study-station/{task_id}/mindmap/viewer")
+async def mindmap_viewer(task_id: str, expected_resource: str | None = None, user=Depends(owner)):
+    from fastapi.responses import HTMLResponse
+
+    from app.mindmap_viewer import render
+
+    result = await mindmap(task_id, expected_resource, user)
+    return HTMLResponse(
+        render(json.loads(result.body)),
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+        },
+    )
+
+
 class DrillAnswer(Model):
     question_id: str
     answer_index: StrictInt = Field(ge=0)
