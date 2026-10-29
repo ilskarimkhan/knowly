@@ -1,21 +1,25 @@
 """Telegram Mini App authenticated per request with signed initData."""
 
+import asyncio
 import hashlib
 import hmac
 import json
 import re
 import secrets
 import time
+from datetime import date
+from typing import Literal
 from urllib.parse import parse_qsl
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import Field
 
+from app.api_calendar import CalendarCreate
 from app.blocking import run
 from app.db import db
-from app.models import Model
+from app.models import Model, Schedule
 from app.privacy import active
 from app.security import decrypt
 
@@ -75,6 +79,33 @@ class ConsentAction(RequestData):
 class ReminderAction(RequestData):
     enabled: bool = Field(strict=True)
     expected_version: int = Field(strict=True, ge=0)
+
+
+class ScheduleAction(RequestData):
+    expected_revision: int = Field(strict=True, ge=0)
+    schedule: Schedule
+
+
+class DocumentRead(RequestData):
+    document_id: UUID
+
+
+class DocumentMutation(DocumentRead):
+    expected_revision: int = Field(strict=True, ge=0)
+
+
+class DocumentPermission(DocumentMutation):
+    ai_allowed: bool = Field(strict=True)
+
+
+class MiniCalendarCreate(RequestData):
+    calendar: CalendarCreate
+
+
+class MiniCalendarApply(RequestData):
+    calendar_id: UUID
+    preview_id: UUID
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 def authenticate(c, source_id, data):
@@ -264,6 +295,350 @@ async def plan(source_id: UUID, body: RequestData):
             schedule = load_schedule(c, user)
             today = datetime.now(timezone.utc).astimezone(ZoneInfo(schedule.timezone)).date()
             return {"timezone": schedule.timezone, "days": plan_period(c, user, today, count=7)}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/schedule")
+async def schedule(source_id: UUID, body: RequestData):
+    def work():
+        from app.planner import load_schedule
+
+        with db(read_only=True) as c:
+            user, _ = authenticate(c, str(source_id), body.init_data)
+            row = c.execute("SELECT revision FROM user_state WHERE user_id=?", (user,)).fetchone()
+            try:
+                current = load_schedule(c, user)
+            except HTTPException as error:
+                if error.status_code != 409:
+                    raise
+                current = None
+            return {
+                "revision": row["revision"] if row else 0,
+                "schedule": current.model_dump(mode="json") if current else None,
+            }
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/schedule/save")
+async def save_mini_schedule(source_id: UUID, body: ScheduleAction):
+    def work():
+        from app.db import revision
+        from app.limits import paired
+        from app.planner import load_schedule
+        from app.service import save_schedule
+        from app.telegram_navigation import access
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            current_revision = revision(c, user)
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            if current_revision != body.expected_revision:
+                raise HTTPException(409, "Schedule has changed; reload before saving")
+            try:
+                current = load_schedule(c, user)
+            except HTTPException as error:
+                if error.status_code != 409:
+                    raise
+                current = None
+            value = Schedule(
+                timezone=body.schedule.timezone,
+                available_windows=body.schedule.available_windows,
+                blocked_windows=current.blocked_windows if current else [],
+                exceptions=current.exceptions if current else [],
+            )
+            return {"revision": save_schedule(c, user, value)}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+def calendar_identity(source_id, init_data, write=False):
+    from app.limits import paired
+
+    with db(write=write) as c:
+        user, channel = authenticate(c, source_id, init_data)
+        if write:
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+        return user, (source_id, channel)
+
+
+@router.post("/mini/{source_id}/calendars")
+async def calendars(source_id: UUID, body: RequestData):
+    def work():
+        with db(read_only=True) as c:
+            user, _ = authenticate(c, str(source_id), body.init_data)
+            rows = c.execute(
+                "SELECT id,name,timezone,version,enabled FROM calendar_sources WHERE user_id=? ORDER BY created_at,id",
+                (user,),
+            ).fetchall()
+            return {"items": [dict(row) for row in rows]}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/calendar/create", status_code=201)
+async def calendar_create(source_id: UUID, body: MiniCalendarCreate):
+    from app.calendar_sources import create_source
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    value = await run(
+        create_source, user, body.calendar.name, body.calendar.timezone, binding=binding
+    )
+    return JSONResponse(value, status_code=201, headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/calendar/preview", status_code=201)
+async def calendar_preview(
+    source_id: UUID,
+    init_data: str = Form(min_length=1, max_length=8192),
+    calendar_id: UUID = Form(),
+    start: date = Form(),
+    end_exclusive: date = Form(),
+    mode: Literal["merge", "replace_range"] = Form("merge"),
+    file: UploadFile = File(...),
+):
+    from app.calendar_parse import MAX_INPUT
+    from app.calendar_sources import prepare
+
+    if not (file.filename or "").lower().endswith(".ics"):
+        raise HTTPException(415, "Choose an .ics calendar file")
+    user, binding = await run(calendar_identity, str(source_id), init_data, True)
+    value = await prepare(
+        user, str(calendar_id), await file.read(MAX_INPUT + 1), start, end_exclusive, mode, binding
+    )
+    return JSONResponse(value, status_code=201, headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/calendar/apply")
+async def calendar_apply(source_id: UUID, body: MiniCalendarApply):
+    from app.calendar_sources import apply
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    value = await run(
+        apply,
+        user,
+        str(body.calendar_id),
+        str(body.preview_id),
+        body.digest,
+        binding=binding,
+    )
+    return JSONResponse(value, headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/documents")
+async def documents(source_id: UUID, body: RequestData):
+    def work():
+        with db(read_only=True) as c:
+            user, _ = authenticate(c, str(source_id), body.init_data)
+            revision_row = c.execute(
+                "SELECT revision FROM user_state WHERE user_id=?", (user,)
+            ).fetchone()
+            rows = c.execute(
+                "SELECT d.id,d.name,d.kind,p.ai_allowed FROM documents d "
+                "LEFT JOIN document_policy p ON p.document_id=d.id AND p.user_id=d.user_id "
+                "WHERE d.user_id=? ORDER BY d.id LIMIT 21 OFFSET ?",
+                (user, body.page * 20),
+            ).fetchall()
+            return {
+                "items": [dict(row) for row in rows[:20]],
+                "has_next": len(rows) > 20,
+                "revision": revision_row["revision"] if revision_row else 0,
+            }
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/document/upload", status_code=201)
+async def document_upload(
+    source_id: UUID,
+    init_data: str = Form(min_length=1, max_length=8192),
+    file: UploadFile = File(...),
+):
+    from app.documents import MAX_BYTES, delete_original, parse_async, store_original
+    from app.limits import parse_attempt
+
+    def authenticate_upload():
+        from app.limits import paired
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), init_data)
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            return user, channel
+
+    user, channel = await run(authenticate_upload)
+    await run(parse_attempt, user)
+    data = await file.read(MAX_BYTES + 1)
+    name = (file.filename or "document").replace("\\", "/").split("/")[-1][:200]
+    parsed = await parse_async(name, data)
+    if parsed["needs_ocr"]:
+        raise HTTPException(422, {"code": "OCR_REQUIRED", "fields": ["file"]})
+    ident = str(uuid4())
+    ext = name.rsplit(".", 1)[-1].lower()
+
+    def save():
+        from app.db import changed, revision
+        from app.knowledge import embedding_configured
+        from app.limits import register_document
+        from app.security import scrub
+        from app.service import enqueue
+        from app.telegram_navigation import access
+
+        with db(write=True) as c:
+            authenticated, current_channel = authenticate(c, str(source_id), init_data)
+            if authenticated != user or current_channel != channel:
+                raise HTTPException(403, "Telegram chat is not linked")
+            revision(c, user)
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (
+                    ident,
+                    user,
+                    name,
+                    ext,
+                    json.dumps({k: v for k, v in parsed.items() if k != "text"}),
+                    scrub(parsed["text"]),
+                ),
+            )
+            register_document(c, user, ident, len(data))
+            c.execute(
+                "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,1)",
+                (user, ident),
+            )
+            for i in range(0, len(parsed["text"]), 1500):
+                c.execute(
+                    "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                    (str(uuid4()), user, ident, i // 1500, scrub(parsed["text"][i : i + 1700])),
+                )
+            changed(c, user, "document.created", ident)
+            if embedding_configured():
+                enqueue(c, user, "embed", {"document_id": ident}, "embed:" + ident)
+
+    async def store_and_save():
+        try:
+            await store_original(user, ident, ext, data)
+            await run(save)
+        except BaseException:
+            await delete_original(user, ident, ext)
+            raise
+
+    # A cancelled request must not delete the original while its database thread
+    # can still commit. Keep ownership of the entire transaction/cleanup task.
+    operation = asyncio.create_task(store_and_save())
+    try:
+        await asyncio.shield(operation)
+    except asyncio.CancelledError:
+        while not operation.done():
+            try:
+                await asyncio.shield(operation)
+            except asyncio.CancelledError:
+                if operation.cancelled():
+                    break
+            except Exception:
+                break
+        if not operation.cancelled():
+            operation.exception()
+        raise
+    from app.document_coverage import summary
+
+    return JSONResponse(
+        {"id": ident, **summary(parsed)},
+        status_code=201,
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@router.post("/mini/{source_id}/document")
+async def document(source_id: UUID, body: DocumentRead):
+    def work():
+        with db(read_only=True) as c:
+            user, _ = authenticate(c, str(source_id), body.init_data)
+            row = c.execute(
+                "SELECT name,preview FROM documents WHERE user_id=? AND id=?",
+                (user, str(body.document_id)),
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Document not found")
+            return {"name": row["name"], "preview": json.loads(row["preview"])}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+def document_write(c, source_id, body):
+    from app.db import revision
+    from app.limits import paired
+    from app.telegram_navigation import access
+
+    user, channel = authenticate(c, source_id, body.init_data)
+    paired(c, "mini_write", user, 120, 1200, seconds=60)
+    current = revision(c, user)
+    if not access(c, user, source_id, channel):
+        raise HTTPException(403, "Telegram chat is not linked")
+    if current != body.expected_revision:
+        raise HTTPException(409, "Documents changed; reload before saving")
+    row = c.execute(
+        "SELECT kind FROM documents WHERE user_id=? AND id=?", (user, str(body.document_id))
+    ).fetchone()
+    if not row:
+        raise HTTPException(404, "Document not found")
+    return user, row
+
+
+@router.post("/mini/{source_id}/document/permission")
+async def document_permission(source_id: UUID, body: DocumentPermission):
+    def work():
+        from app.db import changed
+
+        with db(write=True) as c:
+            user, _ = document_write(c, str(source_id), body)
+            ident = str(body.document_id)
+            if (
+                body.ai_allowed
+                and c.execute(
+                    "SELECT 1 FROM origin_tombstones WHERE user_id=? AND origin_kind='document' AND origin_id=?",
+                    (user, ident),
+                ).fetchone()
+            ):
+                raise HTTPException(409, "Document ID retired; upload it again")
+            c.execute(
+                "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,?) "
+                "ON CONFLICT(document_id) DO UPDATE SET ai_allowed=excluded.ai_allowed",
+                (user, ident, int(body.ai_allowed)),
+            )
+            return {"revision": changed(c, user, "document.permissions", ident)}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/document/delete")
+async def document_delete(source_id: UUID, body: DocumentMutation):
+    def work():
+        from app.db import changed
+        from app.documents import original_generation
+        from app.service import enqueue
+        from app.sync import apply_data
+
+        with db(write=True) as c:
+            user, row = document_write(c, str(source_id), body)
+            ident = str(body.document_id)
+            generation = original_generation(c, user, ident)
+            apply_data(c, user, "document", ident, {}, True)
+            c.execute(
+                "DELETE FROM document_policy WHERE user_id=? AND document_id=?", (user, ident)
+            )
+            value = changed(c, user, "document.deleted", ident)
+            enqueue(
+                c,
+                user,
+                "delete_original",
+                {"document_id": ident, "kind": row["kind"], "generation": generation},
+                "delete-original:" + ident + ":" + str(generation),
+            )
+            return {"revision": value, "original_cleanup": "queued"}
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 

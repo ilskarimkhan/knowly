@@ -41,6 +41,308 @@ class MiniSignatures(unittest.TestCase):
 
 
 class MiniAccount(CalendarFixture):
+    async def test_upload_finishes_consistently_when_client_cancels(self):
+        import asyncio
+        import os
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from app.documents import store_original
+        from app.security import encrypt
+
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed_store(*args, **kwargs):
+            started.set()
+            await release.wait()
+            return await store_original(*args, **kwargs)
+
+        with (
+            patch.dict(os.environ, {"KNOWLY_FILE_ROOT": self.tmp.name + "/files"}),
+            patch("app.documents.store_original", delayed_store),
+        ):
+            request = asyncio.create_task(
+                self.client.post(
+                    "/mini/" + self.bot + "/document/upload",
+                    data={"init_data": signed("123:synthetic")},
+                    files={"file": ("cancel.txt", b"content", "text/plain")},
+                )
+            )
+            await asyncio.wait_for(started.wait(), timeout=10)
+            request.cancel()
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await request
+            with db(read_only=True) as c:
+                saved = c.execute(
+                    "SELECT id FROM documents WHERE user_id=? AND name='cancel.txt'", (self.user,)
+                ).fetchone()
+            self.assertIsNotNone(saved)
+            self.assertTrue(
+                (Path(self.tmp.name) / "files" / self.user / saved["id"] / "original.txt").is_file()
+            )
+
+    async def test_upload_revoked_during_parsing_removes_staged_original(self):
+        import os
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from app.documents import parse_async
+        from app.security import encrypt
+
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+
+        async def revoke_after_parse(*args):
+            result = await parse_async(*args)
+            with db(write=True) as c:
+                c.execute(
+                    "UPDATE source_options SET enabled=0 WHERE user_id=? AND source_id=?",
+                    (self.user, self.bot),
+                )
+            return result
+
+        with (
+            patch.dict(os.environ, {"KNOWLY_FILE_ROOT": self.tmp.name + "/files"}),
+            patch("app.documents.parse_async", revoke_after_parse),
+        ):
+            response = await self.client.post(
+                "/mini/" + self.bot + "/document/upload",
+                data={"init_data": signed("123:synthetic")},
+                files={"file": ("revoked.txt", b"content", "text/plain")},
+            )
+            self.assertEqual(response.status_code, 403)
+            with db(read_only=True) as c:
+                self.assertFalse(
+                    c.execute("SELECT 1 FROM documents WHERE user_id=?", (self.user,)).fetchone()
+                )
+            self.assertFalse(any(p.is_file() for p in (Path(self.tmp.name) / "files").rglob("*")))
+
+    async def test_calendar_preview_requires_confirmation_and_binding(self):
+        from app.security import encrypt
+        from tests.test_calendar import event, ics
+
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        result = await self.client.post(url + "/calendars", json={"init_data": token})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertIn(self.calendar, [item["id"] for item in result.json()["items"]])
+        data = {
+            "init_data": token,
+            "calendar_id": self.calendar,
+            "start": "2030-01-07",
+            "end_exclusive": "2030-01-15",
+            "mode": "replace_range",
+        }
+        preview = await self.client.post(
+            url + "/calendar/preview",
+            data=data,
+            files={"file": ("schedule.ics", ics(event()), "text/calendar")},
+        )
+        self.assertEqual(preview.status_code, 201, preview.text)
+        draft = preview.json()
+        self.assertEqual(draft["added"], 1)
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute(
+                    "SELECT count(*) AS n FROM calendar_events WHERE user_id=?", (self.user,)
+                ).fetchone()["n"],
+                0,
+            )
+        body = {
+            "init_data": token,
+            "calendar_id": self.calendar,
+            "preview_id": draft["id"],
+            "digest": draft["digest"],
+        }
+        applied = await self.client.post(url + "/calendar/apply", json=body)
+        self.assertEqual(applied.status_code, 200, applied.text)
+        self.assertEqual(applied.json()["added"], 1)
+        self.assertEqual(
+            (await self.client.post(url + "/calendar/apply", json=body)).json()["status"],
+            "already_applied",
+        )
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_options SET enabled=0 WHERE user_id=? AND source_id=?",
+                (self.user, self.bot),
+            )
+        self.assertEqual(
+            (await self.client.post(url + "/calendar/apply", json=body)).status_code, 403
+        )
+
+    async def test_upload_document_and_block_unlinked_chat(self):
+        import os
+        from unittest.mock import patch
+
+        from app.security import encrypt
+
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        with patch.dict(os.environ, {"KNOWLY_FILE_ROOT": self.tmp.name + "/files"}):
+            uploaded = await self.client.post(
+                url + "/document/upload",
+                data={"init_data": token},
+                files={"file": ("note.txt", "Учебная заметка".encode(), "text/plain")},
+            )
+            self.assertEqual(uploaded.status_code, 201, uploaded.text)
+            ident = uploaded.json()["id"]
+            value = await self.client.post(
+                url + "/document", json={"init_data": token, "document_id": ident}
+            )
+            self.assertEqual(value.status_code, 200, value.text)
+            self.assertEqual(value.json()["name"], "note.txt")
+            with db(write=True) as c:
+                c.execute(
+                    "UPDATE source_options SET enabled=0 WHERE user_id=? AND source_id=?",
+                    (self.user, self.bot),
+                )
+            denied = await self.client.post(
+                url + "/document/upload",
+                data={"init_data": token},
+                files={"file": ("blocked.txt", b"blocked", "text/plain")},
+            )
+            self.assertEqual(denied.status_code, 403)
+
+    async def test_documents_are_private_and_mutations_are_versioned(self):
+        from uuid import uuid4
+
+        from app.security import encrypt
+
+        ident, other_id = str(uuid4()), str(uuid4())
+        preview = {"pages": [{"title": "1", "blocks": [{"type": "paragraph", "text": "Test"}]}]}
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            for doc, owner in ((ident, self.user), (other_id, self.other)):
+                c.execute(
+                    "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                    (doc, owner, "test.txt", "txt", json.dumps(preview), "Test"),
+                )
+                c.execute(
+                    "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,1)",
+                    (owner, doc),
+                )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        listing = await self.client.post(url + "/documents", json={"init_data": token})
+        self.assertEqual(listing.status_code, 200, listing.text)
+        self.assertEqual([item["id"] for item in listing.json()["items"]], [ident])
+        found = await self.client.post(
+            url + "/document", json={"init_data": token, "document_id": ident}
+        )
+        self.assertEqual(found.json()["preview"], preview)
+        self.assertEqual(
+            (
+                await self.client.post(
+                    url + "/document", json={"init_data": token, "document_id": other_id}
+                )
+            ).status_code,
+            404,
+        )
+        body = {
+            "init_data": token,
+            "document_id": ident,
+            "expected_revision": listing.json()["revision"],
+        }
+        changed = await self.client.post(
+            url + "/document/permission", json={**body, "ai_allowed": False}
+        )
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual(
+            (await self.client.post(url + "/document/delete", json=body)).status_code, 409
+        )
+        body["expected_revision"] = changed.json()["revision"]
+        deleted = await self.client.post(url + "/document/delete", json=body)
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        self.assertEqual(deleted.json()["original_cleanup"], "queued")
+        with db(read_only=True) as c:
+            self.assertFalse(c.execute("SELECT 1 FROM documents WHERE id=?", (ident,)).fetchone())
+            self.assertTrue(c.execute("SELECT 1 FROM documents WHERE id=?", (other_id,)).fetchone())
+            self.assertTrue(
+                c.execute(
+                    "SELECT 1 FROM jobs WHERE user_id=? AND kind='delete_original'", (self.user,)
+                ).fetchone()
+            )
+
+    async def test_schedule_write_preserves_blocked_time_and_rejects_stale_changes(self):
+        from app.models import Schedule
+        from app.planner import load_schedule
+        from app.security import encrypt
+        from app.service import save_schedule
+
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            save_schedule(
+                c,
+                self.user,
+                Schedule(
+                    timezone="Asia/Qyzylorda",
+                    available_windows=[{"weekday": 0, "start": "09:00", "end": "12:00"}],
+                    blocked_windows=[{"weekday": 0, "start": "10:00", "end": "11:00"}],
+                    exceptions=[{"date": "2030-01-07", "start": "11:00", "end": "12:00"}],
+                ),
+            )
+        url = "/mini/" + self.bot
+        token = signed("123:synthetic")
+        read = await self.client.post(url + "/schedule", json={"init_data": token})
+        self.assertEqual(read.status_code, 200, read.text)
+        snapshot = read.json()
+        body = {
+            "init_data": token,
+            "expected_revision": snapshot["revision"],
+            "schedule": {
+                "timezone": "Europe/Moscow",
+                "available_windows": [{"weekday": 1, "start": "16:00", "end": "17:30"}],
+            },
+        }
+        saved = await self.client.post(url + "/schedule/save", json=body)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        with db(read_only=True) as c:
+            current = load_schedule(c, self.user)
+        self.assertEqual(current.timezone, "Europe/Moscow")
+        self.assertEqual(current.available_windows[0].weekday, 1)
+        self.assertEqual(len(current.blocked_windows), 1)
+        self.assertEqual(len(current.exceptions), 1)
+        self.assertEqual(
+            (await self.client.post(url + "/schedule/save", json=body)).status_code, 409
+        )
+        body["expected_revision"] = saved.json()["revision"]
+        body["schedule"]["available_windows"].append(
+            {"weekday": 1, "start": "17:00", "end": "18:00"}
+        )
+        self.assertEqual(
+            (await self.client.post(url + "/schedule/save", json=body)).status_code, 422
+        )
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_options SET enabled=0 WHERE user_id=? AND source_id=?",
+                (self.user, self.bot),
+            )
+        self.assertEqual(
+            (await self.client.post(url + "/schedule", json={"init_data": token})).status_code, 403
+        )
+
     async def test_card_creation_is_idempotent(self):
         from app.security import encrypt
 

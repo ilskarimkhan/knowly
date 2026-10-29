@@ -4,16 +4,122 @@
 def render(nonce):
     template = """<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-NONCE' https://telegram.org; style-src 'nonce-NONCE'; connect-src 'self'; base-uri 'none'; form-action 'none'"><script src="https://telegram.org/js/telegram-web-app.js"></script><title>Knowly</title><style nonce="NONCE">
 *{box-sizing:border-box}body{margin:0;font:16px/1.45 system-ui;color:var(--tg-theme-text-color,#19243b);background:var(--tg-theme-bg-color,#f6f7fb)}header{padding:24px 20px 8px}h1{margin:0;font-size:27px}small,.meta{opacity:.7}nav{display:flex;flex-wrap:wrap;gap:8px;padding:16px 20px}button{border:0;border-radius:14px;padding:12px 15px;font:inherit;background:var(--tg-theme-secondary-bg-color,#e8ecf6);color:inherit;cursor:pointer}button:disabled{opacity:.5}nav button[aria-selected=true],.primary{background:var(--tg-theme-button-color,#4f63cd);color:var(--tg-theme-button-text-color,#fff)}main{padding:0 20px 30px}.card{padding:16px;margin:10px 0;border-radius:18px;background:var(--tg-theme-secondary-bg-color,#fff);overflow-wrap:anywhere}.meta{font-size:13px;margin:6px 0}.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}#status{padding:8px 20px}.muted{opacity:.75}.edit{margin:10px 0}.edit summary{cursor:pointer}.form label{display:block;margin:10px 0}.form input{display:block;width:100%;padding:10px;border:1px solid #99a3b8;border-radius:10px;background:var(--tg-theme-bg-color,#fff);color:inherit;font:inherit}.card h2{font-size:18px;margin:0 0 8px}
-</style></head><body><header><h1>Knowly</h1><small>Учёба в одном месте</small></header><nav><button data-view="tasks" aria-selected="true">Задачи</button><button data-view="plan" aria-selected="false">План</button><button data-view="proposals" aria-selected="false">Предложения</button><button data-view="cards" aria-selected="false">Повторение</button><button data-view="events" aria-selected="false">Календарь</button><button data-view="settings" aria-selected="false">Настройки</button></nav><div id="status" role="status">Загружаем…</div><main id="content"></main><script nonce="NONCE">
-const tg=window.Telegram?.WebApp, content=document.querySelector('#content'),status=document.querySelector('#status');let state=null,view='tasks',page=0,busy=false;
+.form select{display:block;width:100%;padding:10px;border:1px solid #99a3b8;border-radius:10px;background:var(--tg-theme-bg-color,#fff);color:inherit;font:inherit}.document-page{white-space:pre-wrap}.document-page table{border-collapse:collapse;display:block;overflow:auto}.document-page td{border:1px solid #99a3b8;padding:6px}
+</style></head><body><header><h1>Knowly</h1><small>Учёба в одном месте</small></header><nav><button data-view="tasks" aria-selected="true">Задачи</button><button data-view="plan" aria-selected="false">План</button><button data-view="schedule" aria-selected="false">Учебное время</button><button data-view="documents" aria-selected="false">Материалы</button><button data-view="proposals" aria-selected="false">Предложения</button><button data-view="cards" aria-selected="false">Повторение</button><button data-view="events" aria-selected="false">Календарь</button><button data-view="settings" aria-selected="false">Настройки</button></nav><div id="status" role="status">Загружаем…</div><main id="content"></main><script nonce="NONCE">
+const tg=window.Telegram?.WebApp, content=document.querySelector('#content'),status=document.querySelector('#status');let state=null,view='tasks',page=0,documentPage=0,busy=false;
 function id(){const b=new Uint8Array(16);crypto.getRandomValues(b);return Array.from(b,x=>x.toString(16).padStart(2,'0')).join('')}
 async function call(path,extra={}){const r=await fetch(location.pathname+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({init_data:tg.initData,...extra}),cache:'no-store'});if(!r.ok){let e;try{e=await r.json()}catch{}throw new Error(r.status===409?'Данные изменились или план недоступен. Обновите экран.':r.status===403?'Доступ отключён. Проверьте привязку бота.':'Не удалось выполнить действие. Попробуйте ещё раз.')}return r.json()}
 function element(tag,text,cls){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e}
 function button(text,handler,cls){const b=element('button',text,cls);b.onclick=handler;return b}
-async function action(work){if(busy)return;busy=true;try{await work()}catch(e){status.textContent=e.message}finally{busy=false}}
+async function action(work){if(busy)return;busy=true;const previous=status.textContent;status.textContent='Выполняем…';content.setAttribute('aria-busy','true');try{await work()}catch(e){status.textContent=e.message}finally{if(status.textContent==='Выполняем…')status.textContent=previous;content.setAttribute('aria-busy','false');busy=false}}
 function base(title){let c=element('section','','card');c.append(element('h2',title));content.append(c);return c}
 async function refresh(){state=await call('/data',{page});await show()}
+async function showSchedule(){
+  status.textContent='Загружаем учебное время…';
+  const result=await call('/schedule'), current=result.schedule;
+  status.textContent='Выберите доступное время для учёбы';
+  const c=base('Учебное время'), form=element('div','','form');
+  c.append(element('div','Окна задаются по местному времени. Существующие занятые периоды и исключения сохранятся с теми же местными часами; сроки задач не изменятся.','meta'));
+  const zoneLabel=element('label','Часовой пояс (например, Asia/Qyzylorda)'), zone=document.createElement('input');
+  zone.value=current?.timezone||state.timezone||'Asia/Qyzylorda';zone.maxLength=100;zoneLabel.append(zone);form.append(zoneLabel);
+  const rows=element('div');form.append(rows);
+  const days=['Понедельник','Вторник','Среда','Четверг','Пятница','Суббота','Воскресенье'];
+  function addRow(slot){
+    const row=element('div','','card'), dayLabel=element('label','День'), day=document.createElement('select');
+    for(const [i,label] of days.entries()){let option=element('option',label);option.value=String(i);day.append(option)}
+    day.value=String(slot.weekday);dayLabel.append(day);row.append(dayLabel);
+    function timeField(label,value){const box=element('label',label),input=document.createElement('input');input.type='time';input.required=true;input.value=value.slice(0,5);box.append(input);row.append(box);return input}
+    const start=timeField('Начало',slot.start),end=timeField('Конец',slot.end);
+    row.append(button('Удалить окно',()=>row.remove()));rows.append(row);
+    row.getValues=()=>({weekday:Number(day.value),start:start.value,end:end.value});
+  }
+  for(const slot of current?.available_windows||[])addRow(slot);
+  form.append(button('Добавить окно',()=>addRow({weekday:0,start:'16:00',end:'17:00'})));
+  form.append(button('Сохранить',()=>action(async()=>{
+    const slots=Array.from(rows.children,row=>row.getValues());
+    if(!zone.value.trim()||slots.some(s=>!s.start||!s.end||s.end<=s.start)){status.textContent='Укажите часовой пояс и корректное время начала и окончания каждого окна.';return}
+    if(!confirm('Сохранить учебное время и часовой пояс? Это заменит все доступные учебные окна.'))return;
+    await call('/schedule/save',{expected_revision:result.revision,schedule:{timezone:zone.value.trim(),available_windows:slots}});
+    await refresh();status.textContent='Учебное время сохранено.';
+  }),'primary'));c.append(form);
+}
+async function showDocuments(){
+  status.textContent='Загружаем материалы…';
+  const result=await call('/documents',{page:documentPage});
+  status.textContent=result.items.length?'Ваши материалы':'Материалов пока нет.';
+  const upload=base('Добавить материал'),form=element('div','','form'),picker=document.createElement('input');
+  picker.type='file';picker.accept='.txt,.pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg';form.append(picker);
+  form.append(element('div','До 10 МиБ. ИИ сможет использовать материал только при наличии разрешения на обработку; доступ к отдельному материалу можно отключить ниже.','meta'));
+  form.append(button('Загрузить',()=>action(async()=>{
+    if(!picker.files.length){status.textContent='Выберите файл.';return}const file=picker.files[0];
+    if(file.size>10*1024*1024){status.textContent='Размер файла больше 10 МиБ.';return}
+    const data=new FormData();data.append('init_data',tg.initData);data.append('file',file);status.textContent='Загружаем и обрабатываем материал…';
+    const response=await fetch(location.pathname+'/document/upload',{method:'POST',body:data,cache:'no-store'});
+    if(!response.ok){status.textContent='Не удалось обработать файл. Проверьте формат и обновите список перед повторной отправкой.';return}
+    const uploaded=await response.json();documentPage=0;await show();status.textContent=uploaded.coverage==='complete'?'Материал загружен.':'Материал загружен, но полнота чтения не гарантирована.';
+  }),'primary'));upload.append(form);
+  for(const item of result.items){
+    const c=base(item.name),row=element('div','','actions'),allowed=item.ai_allowed===1;
+    c.append(element('div',(item.kind||'Файл')+' · '+(allowed?'ИИ может использовать материал при наличии отдельного разрешения':'Использование ИИ запрещено'),'meta'));
+    row.append(button('Открыть',()=>action(async()=>showDocument(item.id)),'primary'));
+    row.append(button(allowed?'Запретить ИИ':'Разрешить ИИ',()=>action(async()=>{
+      if(!confirm(allowed?'Запретить ИИ использовать этот материал?':'Разрешить использование этого материала ИИ при наличии разрешения на обработку?'))return;
+      await call('/document/permission',{document_id:item.id,expected_revision:result.revision,ai_allowed:!allowed});await show();
+    })));
+    row.append(button('Удалить',()=>action(async()=>{
+      if(!confirm('Удалить материал «'+item.name+'»? Очистка исходного файла будет выполнена в фоне.'))return;
+      await call('/document/delete',{document_id:item.id,expected_revision:result.revision});await show();status.textContent='Материал удалён; очистка исходного файла поставлена в очередь.';
+    })));c.append(row);
+  }
+  const controls=element('div','','actions');
+  if(documentPage>0)controls.append(button('← Назад',()=>action(async()=>{documentPage--;await show()})));
+  if(result.has_next)controls.append(button('Дальше →',()=>action(async()=>{documentPage++;await show()})));
+  content.append(controls);
+}
+async function showDocument(ident){
+  status.textContent='Загружаем материал…';const value=await call('/document',{document_id:ident}),preview=value.preview,pages=preview.pages||[];
+  content.replaceChildren();status.textContent=preview.partial===true?'В документе есть непрочитанные части.':preview.partial===false?'':'Полнота чтения документа не проверена.';
+  const c=base(value.name),controls=element('div','','actions'),display=element('div','','document-page');let index=0;
+  function renderPage(){display.replaceChildren();if(!pages.length){display.append(element('p','Нет страниц для просмотра.'));return}const p=pages[index];display.append(element('h3',(index+1)+' / '+pages.length+' · '+(p.title||'')));for(const block of p.blocks||[]){if(block.type==='table'){const table=element('table');for(const values of block.rows||[]){let tr=element('tr');for(const cell of values)tr.append(element('td',String(cell)));table.append(tr)}display.append(table)}else display.append(element('p',block.text||''))}}
+  controls.append(button('←',()=>{index=Math.max(0,index-1);renderPage()}),button('→',()=>{index=Math.min(pages.length-1,index+1);renderPage()}),button('Полный экран',async()=>{try{await c.requestFullscreen()}catch{status.textContent='Полный экран недоступен в этом окне.'}}),button('К материалам',()=>action(show)));
+  c.append(controls,display);renderPage();
+}
+async function showCalendars(){
+  status.textContent='Загружаем календари…';const result=await call('/calendars');status.textContent='Календарь';
+  const upcoming=base('Ближайшие события');
+  if(!state.events.length)upcoming.append(element('div','Нет ближайших событий.','meta'));
+  for(const event of state.events)upcoming.append(element('div',event.title+' · '+new Date(event.start_at*1000).toLocaleString('ru-RU',{timeZone:event.timezone})+' ('+event.timezone+')'));
+  const create=base('Новый календарь'),createForm=element('div','','form');
+  function field(parent,label,value,type='text'){const box=element('label',label),input=document.createElement('input');input.type=type;input.value=value;box.append(input);parent.append(box);return input}
+  const name=field(createForm,'Название','Учёба'),zone=field(createForm,'Часовой пояс',state.timezone);
+  createForm.append(button('Создать календарь',()=>action(async()=>{
+    if(!name.value.trim()||!zone.value.trim()){status.textContent='Укажите название и часовой пояс.';return}
+    await call('/calendar/create',{calendar:{name:name.value.trim(),timezone:zone.value.trim()}});await show();status.textContent='Календарь создан.';
+  }),'primary'));create.append(createForm);
+  if(!result.items.length)return;
+  const imports=base('Импорт файла .ics'),form=element('div','','form'),selectLabel=element('label','Календарь'),select=document.createElement('select');
+  for(const calendar of result.items){const option=element('option',calendar.name+' · '+calendar.timezone+(calendar.enabled?'':' · отключён'));option.value=calendar.id;select.append(option)}selectLabel.append(select);form.append(selectLabel);
+  const start=field(form,'Начало периода включительно','','date'),end=field(form,'Конец периода не включается','','date'),file=field(form,'Файл .ics','','file');file.accept='.ics,text/calendar';
+  const modeLabel=element('label','Режим импорта'),mode=document.createElement('select');for(const [value,title] of [['merge','Добавить или обновить события'],['replace_range','Заменить события в выбранном периоде']]){const option=element('option',title);option.value=value;mode.append(option)}modeLabel.append(mode);form.append(modeLabel);
+  form.append(element('div','Можно выбрать от 1 до 93 дней. В режиме замены отсутствующие в файле события этого календаря в указанном периоде будут удалены. До подтверждения изменения не применяются.','meta'));
+  const previewBox=element('div');
+  form.append(button('Проверить импорт',()=>action(async()=>{
+    if(!start.value||!end.value||end.value<=start.value||!file.files.length){status.textContent='Выберите период и файл .ics.';return}
+    if(file.files[0].size>1024*1024){status.textContent='Файл календаря больше 1 МиБ.';return}
+    const rangeStart=start.value,rangeEnd=end.value;const data=new FormData();data.append('init_data',tg.initData);data.append('calendar_id',select.value);data.append('start',rangeStart);data.append('end_exclusive',rangeEnd);data.append('mode',mode.value);data.append('file',file.files[0]);status.textContent='Проверяем календарь…';
+    const response=await fetch(location.pathname+'/calendar/preview',{method:'POST',body:data,cache:'no-store'});
+    if(!response.ok){status.textContent='Не удалось проверить импорт. Проверьте формат, период и доступ к календарю.';return}
+    const draft=await response.json();previewBox.replaceChildren();previewBox.append(element('h3','Проверьте изменения'));previewBox.append(element('div','Добавится: '+draft.added+' · изменится: '+draft.updated+' · удалится: '+draft.removed));
+    previewBox.append(element('div','Период: '+rangeStart+' — до '+rangeEnd+' не включительно. '+(draft.mode==='replace_range'?'Замена событий за период.':'Добавление и обновление событий.'),'meta'));
+    for(const event of draft.events.slice(0,15))previewBox.append(element('div',event.title+' · '+new Date(event.start_at*1000).toLocaleString('ru-RU',{timeZone:result.items.find(c=>c.id===draft.calendar_id)?.timezone||state.timezone}),'meta'));
+    if(draft.events.length>15)previewBox.append(element('div','Показаны первые 15 из '+draft.events.length+' событий.','meta'));
+    previewBox.append(button('Применить импорт',()=>action(async()=>{if(!confirm('Применить проверенные изменения календаря?'))return;await call('/calendar/apply',{calendar_id:draft.calendar_id,preview_id:draft.id,digest:draft.digest});await refresh();status.textContent='Календарь обновлён.'}),'primary'));status.textContent='Проверьте изменения перед подтверждением.';
+  }),'primary'));form.append(previewBox);imports.append(form);
+}
 async function show(){content.replaceChildren();document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.view===view)));status.textContent='';if(view==='plan'){status.textContent='Загружаем план…';try{const plan=await call('/plan');status.textContent='Часовой пояс: '+plan.timezone;for(const day of plan.days){let c=base(day.plan_date);if(!day.steps.length)c.append(element('div','Нет запланированных шагов','muted'));for(const step of day.steps){let from=new Date(step.start).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:plan.timezone}),to=new Date(step.end).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:plan.timezone});c.append(element('div',from+'–'+to+' · '+step.title))}}}catch(e){status.textContent=e.message}return}
+if(view==='schedule'){await showSchedule();return}
+if(view==='documents'){await showDocuments();return}
+if(view==='events'){await showCalendars();return}
 if(view==='settings'){status.textContent='Загружаем настройки…';try{const cfg=await call('/settings');status.textContent='Настройки аккаунта';let c=base('Облачный ИИ');c.append(element('div','Groq может получать ваш запрос, связанные задачи и историю. Для файлов используется отдельная обработка. Разрешение для чата и извлечения действует один час.','meta'));const enabled=!!cfg.grants.chat;let row=element('div','','actions');row.append(button(enabled?'Отозвать разрешение':'Разрешить на час',()=>action(async()=>{if(!confirm(enabled?'Отозвать разрешение Groq?':'Разрешить Groq обработку чата и извлечение заданий на один час?'))return;await call('/settings/consent',{enabled:!enabled,confirms_data_processing:!enabled});await show()}),'primary'));c.append(row);c=base('Напоминания о повторении');const remind=!!cfg.reminder.enabled;c.append(element('div',remind?'Включены · после '+cfg.reminder.reminder_time+' ('+cfg.reminder.timezone+')':'Выключены · после включения: 09:00, тихие часы 22:00–08:00 ('+cfg.timezone+')','meta'));row=element('div','','actions');row.append(button(remind?'Выключить':'Включить',()=>action(async()=>{if(!confirm(remind?'Выключить напоминания?':'Включить ежедневные напоминания в этом чате?'))return;await call('/settings/reminder',{enabled:!remind,expected_version:cfg.reminder.version});await show()}),'primary'));c.append(row)}catch(e){status.textContent=e.message}return}
 if(view==='proposals'){status.textContent='Загружаем предложения…';try{const result=await call('/proposals');status.textContent=result.items.length?'Проверьте все данные перед подтверждением':'Нет ожидающих предложений';for(const proposal of result.items){let c=base('Предложение');for(const [i,a] of proposal.actions.entries()){if(proposal.action_states[i]!=='pending')continue;const t=a.task||{};c.append(element('div',(i+1)+'. '+(t.title||a.tool)));c.append(element('div',t.deadline?'Срок: '+new Date(t.deadline).toLocaleString('ru-RU',{timeZone:state.timezone})+' ('+state.timezone+')':'Срок нужно уточнить','meta'));c.append(element('div',t.duration_minutes?'Длительность: '+t.duration_minutes+' мин':'Длительность нужно уточнить','meta'));if(t.subject)c.append(element('div','Предмет: '+t.subject,'meta'));if(t.exam_weight)c.append(element('div','Вес экзамена: '+t.exam_weight,'meta'));if(a.evidence)c.append(element('div','Источник: '+a.evidence,'meta'));if(proposal.issues[i]?.length)c.append(element('div','Нужно уточнить: '+proposal.issues[i].join(', '),'meta'));if(a.tool==='create_task'){const edit=element('details','','edit');edit.append(element('summary','Исправить данные'));const form=element('div','','form');function field(label,value){const box=element('label',label),input=document.createElement('input');input.value=value;box.append(input);form.append(box);return input}const title=field('Название',t.title||''),minutes=field('Минуты',t.duration_minutes||''),deadline=field('Срок с часовым поясом, например 2026-11-10T18:00:00+05:00',t.deadline||'');form.append(button('Сохранить',()=>action(async()=>{const duration=Number(minutes.value);if(!title.value.trim()||!Number.isInteger(duration)||!deadline.value.trim()){status.textContent='Заполните название, минуты и срок.';return}await call('/proposal/edit',{proposal_id:proposal.proposal_id,expected_version:proposal.version,index:i,title:title.value.trim(),duration_minutes:duration,deadline:deadline.value.trim()});await show()}),'primary'));edit.append(form);c.append(edit)}}if(proposal.duplicate_suggestions.length)c.append(element('div','Возможные дубликаты: '+proposal.duplicate_suggestions.length+'. Проверьте задачи перед подтверждением.','meta'));if(proposal.pending_indices.length&&!proposal.remaining_issues.length&&!proposal.duplicate_suggestions.length&&proposal.pending_indices.every(i=>proposal.actions[i].tool==='create_task')){let row=element('div','','actions');row.append(button('Подтвердить',()=>action(async()=>{if(!confirm('Применить показанные изменения?'))return;await call('/proposal/apply',{proposal_id:proposal.proposal_id,expected_version:proposal.version,indices:proposal.pending_indices});await refresh();view='proposals';await show()}),'primary'));c.append(row)}else c.append(element('div','Для уточнения или проверки дубликатов откройте предложение в чате.','meta'))}}catch(e){status.textContent=e.message}return}
 const items=state[view];if(!items.length)status.textContent='Здесь пока пусто.';for(const item of items){let c=base(item.title||item.prompt||'');if(view==='tasks'){c.append(element('div',`${item.minutes} мин · срок ${new Date(item.deadline).toLocaleString('ru-RU',{timeZone:state.timezone})+' ('+state.timezone+')'}`,'meta'));if(item.status!=='completed'){let row=element('div','','actions');row.append(button('Завершить',()=>action(async()=>{if(!confirm('Отметить задачу выполненной?'))return;await call('/task/complete',{task_id:item.id,expected_revision:state.revision,request_id:id()});await refresh()}),'primary'));c.append(row)}}else if(view==='events'){c.append(element('div',new Date(item.start_at*1000).toLocaleString('ru-RU',{timeZone:item.timezone}),'meta'))}else if(view==='cards'){let row=element('div','','actions');row.append(button('Показать ответ',()=>action(async()=>{const value=await call('/card',{card_id:item.id});row.replaceChildren();c.append(element('div','Ответ: '+value.answer));if(value.note)c.append(element('div',value.note,'meta'));for(const [label,rating] of [['Не помню','again'],['Сложно','hard'],['Хорошо','good'],['Легко','easy']])row.append(button(label,()=>action(async()=>{await call('/card/review',{card_id:item.id,expected_version:value.version,rating,request_id:id()});await refresh()})))}),'primary'));c.append(row)}}if(view==='cards'){let c=base('Новая карточка'),form=element('div','','form');function field(label){let box=element('label',label),input=document.createElement('input');box.append(input);form.append(box);return input}const subject=field('Предмет'),topic=field('Тема'),question=field('Вопрос'),answer=field('Ответ');form.append(button('Создать',()=>action(async()=>{if(!subject.value.trim()||!topic.value.trim()||!question.value.trim()||!answer.value.trim()){status.textContent='Заполните все поля карточки.';return}await call('/card/create',{subject:subject.value.trim(),topic:topic.value.trim(),prompt:question.value.trim(),answer:answer.value.trim(),request_id:id()});await refresh()}),'primary'));c.append(form)}if(view==='tasks'){let row=element('div','','actions');if(page>0)row.append(button('← Назад',()=>action(async()=>{page--;await refresh()})));if(state.has_next)row.append(button('Дальше →',()=>action(async()=>{page++;await refresh()})));content.append(row)}}

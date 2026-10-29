@@ -23,9 +23,18 @@ def source(c, user, ident):
     return row
 
 
-def create_source(user, name, timezone_name):
+def require_binding(c, user, binding):
+    if binding is not None:
+        from app.telegram_navigation import access
+
+        if not access(c, user, *binding):
+            raise HTTPException(403, "Telegram chat is not linked")
+
+
+def create_source(user, name, timezone_name, binding=None):
     with db(write=True) as c:
         revision(c, user)
+        require_binding(c, user, binding)
         if (
             c.execute(
                 "SELECT count(*) AS n FROM calendar_sources WHERE user_id=?", (user,)
@@ -82,7 +91,7 @@ def bounds(start_day, end_day, timezone_name):
     return start, end
 
 
-async def prepare(user, ident, data, start_day, end_day, mode):
+async def prepare(user, ident, data, start_day, end_day, mode, binding=None):
     from app.blocking import run as blocking
     from app.calendar_parse import MAX_INPUT
     from app.local_process import run
@@ -92,6 +101,7 @@ async def prepare(user, ident, data, start_day, end_day, mode):
 
     def config():
         with db(read_only=True) as c:
+            require_binding(c, user, binding)
             info = dict(source(c, user, ident))
             if c.execute(
                 "SELECT 1 FROM calendar_graph_state WHERE user_id=? AND source_id=?", (user, ident)
@@ -117,6 +127,7 @@ async def prepare(user, ident, data, start_day, end_day, mode):
     def save():
         with db(write=True) as c:
             revision(c, user)
+            require_binding(c, user, binding)
             current = source(c, user, ident)
             if current["version"] != info["version"] or current["timezone"] != info["timezone"]:
                 raise HTTPException(409, "Calendar changed; upload again")
@@ -206,9 +217,10 @@ async def prepare(user, ident, data, start_day, end_day, mode):
     return await blocking(save)
 
 
-def apply(user, ident, preview_id, digest, watch_version=None):
+def apply(user, ident, preview_id, digest, watch_version=None, binding=None):
     with db(write=True) as c:
         revision(c, user)
+        require_binding(c, user, binding)
         parent = source(c, user, ident)
         if watch_version is not None:
             from app.calendar_graph_watch import require_watch
