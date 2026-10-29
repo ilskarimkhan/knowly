@@ -448,6 +448,33 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.manager._event(self.user, session, event, False)
         self.assertEqual(len((await self.client.get(self.path + "/events")).json()["items"]), 1)
 
+    async def test_background_connection_watch_and_resume(self):
+        self.manager.monitor_interval = 0.01
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.client.put(self.path + "/chats", json={"chat_ids": ["123"]})
+        consent = {"enabled": True, "acknowledges_rights_and_platform_terms": True}
+        await self.client.put(self.path + "/monitoring", json=consent)
+        session = self.manager.sessions[self.user]
+        event = SimpleNamespace(
+            chat_id=123,
+            message=SimpleNamespace(
+                id=1, message="private", media=None, ttl_period=None, fwd_from=None
+            ),
+        )
+        await self.manager._event(self.user, session, event, False)
+        self.clients[-1].disconnected = True
+        await asyncio.wait_for(session.health_task, timeout=1)
+        self.assertFalse(session.monitoring)
+        self.assertEqual(list(session.events), [])
+        self.assertEqual(session.error, "connection_lost")
+        self.clients[-1].disconnected = False
+        await self.client.put(self.path + "/monitoring", json=consent)
+        self.assertFalse(session.health_task.done())
+        await self.client.put(self.path + "/monitoring", json={"enabled": False})
+        await self.client.put(self.path + "/monitoring", json=consent)
+        self.assertFalse(session.health_task.done())
+
     async def test_two_factor_password_and_bounded_buffer(self):
         qr = await self.login()
         with patch("app.personal_telegram.password_needed", return_value=True):

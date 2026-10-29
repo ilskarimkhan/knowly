@@ -147,6 +147,7 @@ class Session:
     uri: str | None = None
     expires: float | None = None
     task: asyncio.Task | None = None
+    health_task: asyncio.Task | None = None
     user_id: int | None = None
     error: str | None = None
     handlers: list = field(default_factory=list)
@@ -154,11 +155,16 @@ class Session:
 
 class PersonalTelegram:
     def __init__(
-        self, vault_factory=OSVault, client_factory=default_client, event_factory=default_events
+        self,
+        vault_factory=OSVault,
+        client_factory=default_client,
+        event_factory=default_events,
+        monitor_interval=2.0,
     ):
         self.vault_factory = vault_factory
         self.client_factory = client_factory
         self.event_factory = event_factory
+        self.monitor_interval = monitor_interval
         self.sessions = {}
         self.closing = set()
         self.lock = asyncio.Lock()
@@ -197,6 +203,16 @@ class PersonalTelegram:
             "error": session.error,
             "coverage": "live_best_effort_no_history_or_gap_reconciliation",
         }
+
+    async def _watch_connection(self, user, session):
+        while True:
+            await asyncio.sleep(self.monitor_interval)
+            async with self.lock:
+                if self.sessions.get(user) is not session or not session.monitoring:
+                    return
+                self._pause_disconnected(session)
+                if not session.monitoring:
+                    return
 
     async def begin(self, user, api_id, api_hash):
         async with self.lock:
@@ -475,6 +491,9 @@ class PersonalTelegram:
             session.selected = selected
             session.monitoring = False
             session.events.clear()
+            if session.health_task and not session.health_task.done():
+                session.health_task.cancel()
+                session.health_task = None
             return self.status(user)
 
     async def monitoring(self, user, enabled):
@@ -492,6 +511,11 @@ class PersonalTelegram:
                 session.error = None
             if not enabled:
                 session.events.clear()
+                if session.health_task and not session.health_task.done():
+                    session.health_task.cancel()
+                    session.health_task = None
+            elif not session.health_task or session.health_task.done():
+                session.health_task = asyncio.create_task(self._watch_connection(user, session))
             return self.status(user)
 
     async def _event(self, user, session, event, edited):
@@ -591,6 +615,8 @@ class PersonalTelegram:
             session.monitoring = False
             session.events.clear()
             session.selected.clear()
+            if session.health_task and not session.health_task.done():
+                session.health_task.cancel()
             if (
                 session.task
                 and session.task is not asyncio.current_task()
@@ -604,6 +630,8 @@ class PersonalTelegram:
             return
         if session.task and session.task is not asyncio.current_task():
             await asyncio.gather(session.task, return_exceptions=True)
+        if session.health_task and session.health_task is not asyncio.current_task():
+            await asyncio.gather(session.health_task, return_exceptions=True)
         try:
             await session.client.disconnect()
         except Exception:
@@ -627,6 +655,8 @@ class PersonalTelegram:
         if session:
             if session.task and session.task is not asyncio.current_task():
                 await asyncio.gather(session.task, return_exceptions=True)
+            if session.health_task and session.health_task is not asyncio.current_task():
+                await asyncio.gather(session.health_task, return_exceptions=True)
             if allow_network:
                 async with self.lock:
                     try:
