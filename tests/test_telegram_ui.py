@@ -418,6 +418,45 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
                 release.set()
                 await pending
 
+    async def test_screen_retries_short_unsent_contention_but_not_provider_rejection(self):
+        from app.outbound import OutboundDeferred
+
+        with patch(
+            "app.connectors.edit_telegram_message",
+            AsyncMock(side_effect=[OutboundDeferred(0.05), {"status": "updated"}]),
+        ) as edit:
+            result = await self.callback("tasks")
+        self.assertEqual(result["status"], "updated")
+        self.assertEqual(edit.await_count, 2)
+
+        with patch(
+            "app.connectors.edit_telegram_message",
+            AsyncMock(side_effect=OutboundDeferred(0.05, charge_attempt=True)),
+        ) as edit:
+            result = await self.callback("tasks")
+        self.assertEqual(result["status"], "rate_limited")
+        self.assertEqual(edit.await_count, 1)
+
+    async def test_new_screen_supersedes_old_screen_waiting_to_retry(self):
+        from app.outbound import OutboundDeferred
+
+        entered = asyncio.Event()
+
+        async def edit(*args):
+            if "Настройки ИИ" not in args[4]:
+                entered.set()
+                raise OutboundDeferred(0.1)
+            return {"status": "updated"}
+
+        with patch("app.connectors.edit_telegram_message", side_effect=edit) as edit_mock:
+            first = asyncio.create_task(self.callback("tasks"))
+            await asyncio.wait_for(entered.wait(), 2)
+            second = asyncio.create_task(self.callback("settings"))
+            result, later = await asyncio.gather(first, second)
+        self.assertEqual(result["status"], "superseded")
+        self.assertEqual(later["status"], "updated")
+        self.assertEqual(edit_mock.await_count, 2)
+
     async def test_slow_old_screen_cannot_overwrite_new_navigation(self):
         from app.telegram_navigation import _screens, screen
 

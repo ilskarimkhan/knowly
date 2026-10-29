@@ -154,15 +154,23 @@ async def open_screen(source, credentials, channel, message_id, action, timings=
                     ).fetchone()
                     return bool(row) and json.loads(decrypt(row["ciphertext"])) == credentials
 
-            try:
-                with output_guard(fresh):
-                    result = await edit_telegram_message(
-                        source, credentials, channel, message_id, view[0], view[1]
-                    )
-            except OutputDiscarded:
-                return {"status": "superseded" if version != state["version"] else "discarded"}
-            except OutboundDeferred as error:
-                return {"status": "rate_limited", "retry_after": error.retry_after}
+            for attempt in range(3):
+                if version != state["version"]:
+                    return {"status": "superseded"}
+                try:
+                    with output_guard(fresh):
+                        result = await edit_telegram_message(
+                            source, credentials, channel, message_id, view[0], view[1]
+                        )
+                    break
+                except OutputDiscarded:
+                    return {"status": "superseded" if version != state["version"] else "discarded"}
+                except OutboundDeferred as error:
+                    # Only short, definitely-unsent local contention is safe to
+                    # retry. Provider 429s and longer cooldowns remain visible.
+                    if error.charge_attempt or error.retry_after > 0.15 or attempt == 2:
+                        return {"status": "rate_limited", "retry_after": error.retry_after}
+                    await asyncio.sleep(error.retry_after)
             timings["delivery_ms"] = (time.perf_counter() - mark) * 1000
             return result
     finally:
