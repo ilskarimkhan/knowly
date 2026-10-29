@@ -1,0 +1,502 @@
+"""Local personal-source lifecycle; provider and vault are synthetic."""
+
+import asyncio
+import hashlib
+import json
+import os
+import tempfile
+import threading
+import unittest
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
+
+import httpx
+from fastapi import HTTPException
+
+from app import api_personal
+from app.db import db
+from app.main import app
+from app.personal_telegram import PersonalTelegram
+
+
+class FakeVault:
+    data = {}
+    fail_save = False
+    fail_delete = False
+
+    def __init__(self, user):
+        self.user = user
+
+    def load(self):
+        return self.data.get(self.user)
+
+    def save(self, value):
+        if self.fail_save:
+            raise RuntimeError("vault unavailable")
+        self.data[self.user] = value.copy()
+
+    def delete(self):
+        if self.fail_delete:
+            return False
+        self.data.pop(self.user, None)
+        return True
+
+
+class FakeQR:
+    def __init__(self):
+        self.url = "tg://login?token=synthetic-secret"
+        self.expires = datetime.now(timezone.utc) + timedelta(seconds=30)
+        self.started = asyncio.Event()
+        self.result = asyncio.get_running_loop().create_future()
+
+    async def wait(self):
+        self.started.set()
+        return await self.result
+
+
+class FakeClient:
+    def __init__(self, api_id, api_hash, session):
+        self.session = SimpleNamespace(save=lambda: "synthetic-session")
+        self.qrs = []
+        self.handlers = []
+        self.logout_calls = 0
+        self.disconnected = False
+        self.authorized = bool(session)
+        self.identity = SimpleNamespace(id=8080)
+        self.logout_error = False
+
+    async def connect(self):
+        return None
+
+    def is_connected(self):
+        return not self.disconnected
+
+    async def qr_login(self):
+        qr = FakeQR()
+        self.qrs.append(qr)
+        return qr
+
+    async def is_user_authorized(self):
+        return self.authorized
+
+    async def get_me(self):
+        return self.identity
+
+    async def sign_in(self, password):
+        if password != "test-password":
+            raise ValueError("provider internal message")
+        return self.identity
+
+    def add_event_handler(self, handler, event):
+        self.handlers.append((handler, event))
+
+    async def iter_dialogs(self, limit):
+        for item in (SimpleNamespace(id=123, name="School"), SimpleNamespace(id=-456, name="Math")):
+            yield item
+
+    async def log_out(self):
+        self.logout_calls += 1
+        if self.logout_error:
+            raise TimeoutError("unconfirmed")
+        return True
+
+    async def disconnect(self):
+        self.disconnected = True
+
+
+class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        FakeVault.data, FakeVault.fail_save, FakeVault.fail_delete = {}, False, False
+        self.tmp = tempfile.TemporaryDirectory()
+        self.user, self.other = str(uuid4()), str(uuid4())
+        self.env = patch.dict(
+            os.environ,
+            {
+                "KNOWLY_DB": self.tmp.name + "/db",
+                "KNOWLY_NODE_ROLE": "device",
+                "KNOWLY_MODE": "cloud",
+                "KNOWLY_AUTH_MODE": "local",
+                "KNOWLY_PERSONAL_QR_EXPERIMENT": "1",
+            },
+            clear=True,
+        )
+        self.env.start()
+        with db(write=True) as c:
+            for user in (self.user, self.other):
+                c.execute(
+                    "INSERT INTO users VALUES(?,?)",
+                    (user, hashlib.sha256(user.encode()).hexdigest()),
+                )
+                c.execute(
+                    "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                    (user, "cloud", "adult", "KZ"),
+                )
+        self.clients = []
+
+        def factory(*args):
+            value = FakeClient(*args)
+            self.clients.append(value)
+            return value
+
+        self.manager = PersonalTelegram(FakeVault, factory, lambda: ("new", "edit", "delete"))
+        self.patch_manager = patch.object(api_personal, "manager", self.manager)
+        self.patch_manager.start()
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 2222)),
+            base_url="http://127.0.0.1",
+            headers={"Authorization": "Bearer " + self.user},
+        )
+        self.path = "/api/personal/telegram"
+
+    async def asyncTearDown(self):
+        await self.manager.close()
+        await self.client.aclose()
+        self.patch_manager.stop()
+        self.env.stop()
+        self.tmp.cleanup()
+
+    async def login(self):
+        response = await self.client.post(
+            self.path + "/login",
+            json={
+                "api_id": 123,
+                "api_hash": "a" * 32,
+                "acknowledges_personal_session": True,
+                "acknowledges_no_ai_or_cloud_sync": True,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        qr = self.clients[-1].qrs[-1]
+        self.assertTrue(qr.started.is_set())
+        return qr
+
+    async def authorized(self):
+        qr = await self.login()
+        qr.result.set_result(self.clients[-1].identity)
+        await asyncio.wait_for(self.manager.sessions[self.user].task, 3)
+        self.assertEqual((await self.client.get(self.path + "/status")).json()["state"], "ready")
+
+    async def test_local_guard_and_no_insecure_vault_fallback(self):
+        with patch.dict(os.environ, {"KNOWLY_PERSONAL_QR_EXPERIMENT": "0"}):
+            self.assertEqual((await self.client.get(self.path + "/status")).status_code, 404)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("192.0.2.10", 111)),
+            base_url="http://127.0.0.1",
+            headers={"Authorization": "Bearer " + self.user},
+        ) as remote:
+            self.assertEqual((await remote.get(self.path + "/status")).status_code, 403)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 111)),
+            base_url="http://0.0.0.0",
+            headers={"Authorization": "Bearer " + self.user},
+        ) as exposed:
+            self.assertEqual((await exposed.get(self.path + "/status")).status_code, 403)
+        self.assertEqual(
+            (
+                await self.client.get(
+                    self.path + "/status", headers={"Authorization": "Bearer wrong"}
+                )
+            ).status_code,
+            401,
+        )
+        from app.personal_telegram import OSVault
+
+        fake_keyring = SimpleNamespace(get_keyring=lambda: object())
+        with patch.dict("sys.modules", {"keyring": fake_keyring}), self.assertRaises(HTTPException):
+            OSVault(self.user)
+
+    async def test_minor_or_unknown_profile_cannot_connect(self):
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE runtime_preferences SET age_group='minor' WHERE user_id=?", (self.user,)
+            )
+        response = await self.client.post(
+            self.path + "/login",
+            json={
+                "api_id": 123,
+                "api_hash": "a" * 32,
+                "acknowledges_personal_session": True,
+                "acknowledges_no_ai_or_cloud_sync": True,
+            },
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.clients, [])
+
+    async def test_real_telethon_uses_memory_session_without_connecting(self):
+        from telethon.sessions import StringSession
+
+        from app.personal_telegram import default_client
+
+        client = default_client(123, "a" * 32, None)
+        self.assertIsInstance(client.session, StringSession)
+        self.assertFalse(client.session.save_entities)
+        self.assertFalse(client.is_connected())
+
+    async def test_qr_selection_filter_pause_and_delete(self):
+        qr = await self.login()
+        self.assertNotIn(
+            "synthetic-secret", json.dumps((await self.client.get(self.path + "/status")).json())
+        )
+        qr.result.set_result(self.clients[-1].identity)
+        await asyncio.wait_for(self.manager.sessions[self.user].task, 3)
+        self.assertEqual(FakeVault.data[self.user]["session"], "synthetic-session")
+        chats = await self.client.get(self.path + "/chats")
+        self.assertEqual({i["id"] for i in chats.json()["items"]}, {"123", "-456"})
+        self.assertEqual(
+            (await self.client.put(self.path + "/chats", json={"chat_ids": ["777"]})).status_code,
+            422,
+        )
+        self.assertEqual(
+            (await self.client.put(self.path + "/chats", json={"chat_ids": ["123"]})).status_code,
+            200,
+        )
+        self.assertEqual(
+            (await self.client.put(self.path + "/monitoring", json={"enabled": True})).status_code,
+            422,
+        )
+        self.assertEqual(
+            (
+                await self.client.put(
+                    self.path + "/monitoring",
+                    json={"enabled": True, "acknowledges_rights_and_platform_terms": True},
+                )
+            ).status_code,
+            200,
+        )
+        session = self.manager.sessions[self.user]
+
+        class Forbidden:
+            @property
+            def message(self):
+                raise AssertionError("Unselected contents must not be inspected")
+
+        await self.manager._event(
+            self.user, session, SimpleNamespace(chat_id=-456, message=Forbidden()), False
+        )
+
+        def event(chat, text, ident=9, **kwargs):
+            return SimpleNamespace(
+                chat_id=chat,
+                message=SimpleNamespace(
+                    id=ident,
+                    message=text,
+                    media=kwargs.get("media"),
+                    ttl_period=kwargs.get("ttl"),
+                    fwd_from=kwargs.get("forward"),
+                ),
+            )
+
+        await self.manager._event(self.user, session, event(123, "selected"), False)
+        await self.manager._event(self.user, session, event(123, "selected"), False)
+        await self.manager._event(self.user, session, event(123, "media", media=True), False)
+        await self.manager._event(self.user, session, event(123, "secret", ttl=5), False)
+        self.assertEqual(
+            [e["text"] for e in (await self.client.get(self.path + "/events")).json()["items"]],
+            ["selected"],
+        )
+        await self.manager._event(self.user, session, event(123, "x" * 2001, ident=10), False)
+        self.assertTrue(
+            (await self.client.get(self.path + "/events")).json()["items"][-1]["truncated"]
+        )
+        await self.manager._deleted(
+            self.user, session, SimpleNamespace(chat_id=123, deleted_ids=[10])
+        )
+        await self.manager._event(self.user, session, event(123, "edited"), True)
+        self.assertEqual(
+            (await self.client.get(self.path + "/events")).json()["items"][0]["text"], "edited"
+        )
+        await self.manager._event(self.user, session, event(123, "unsupported", media=True), True)
+        self.assertEqual((await self.client.get(self.path + "/events")).json()["items"], [])
+        await self.manager._event(self.user, session, event(123, "edited"), False)
+        await self.manager._deleted(
+            self.user, session, SimpleNamespace(chat_id=None, deleted_ids=[9])
+        )
+        self.assertEqual((await self.client.get(self.path + "/events")).json()["items"], [])
+        await self.manager._event(self.user, session, event(123, "new"), False)
+        await self.client.put(self.path + "/monitoring", json={"enabled": False})
+        self.assertEqual((await self.client.get(self.path + "/events")).json()["items"], [])
+        response = (await self.client.delete(self.path + "/session")).json()
+        self.assertTrue(response["local_removed"])
+        self.assertTrue(response["provider_revoked"])
+        self.assertNotIn(self.user, FakeVault.data)
+        self.assertTrue(self.clients[-1].disconnected)
+
+    async def test_restore_is_paused_and_identity_mismatch_fails_closed(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.client.put(self.path + "/chats", json={"chat_ids": ["123"]})
+        await self.client.put(
+            self.path + "/monitoring",
+            json={"enabled": True, "acknowledges_rights_and_platform_terms": True},
+        )
+        await self.manager.close()
+        restored = await self.client.post(self.path + "/restore")
+        self.assertEqual(restored.status_code, 200, restored.text)
+        self.assertFalse(restored.json()["monitoring"])
+        self.assertEqual(restored.json()["selected_count"], 1)
+        await self.manager.close()
+        FakeVault.data[self.user]["telegram_user_id"] = 9999
+        self.assertEqual((await self.client.post(self.path + "/restore")).status_code, 409)
+        self.assertEqual(self.manager.status(self.user)["state"], "disconnected")
+        self.assertIn(self.user, FakeVault.data)
+
+    async def test_qr_refresh_disconnect_and_vault_failure(self):
+        first = await self.login()
+        response = await self.client.post(self.path + "/qr/refresh")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(first.result.cancelled())
+        self.assertTrue(self.clients[-1].qrs[-1].started.is_set())
+        self.clients[-1].logout_error = True
+        result = (await self.client.delete(self.path + "/session")).json()
+        self.assertTrue(result["local_removed"])
+        self.assertFalse(result["provider_revoked"])
+        qr = await self.login()
+        FakeVault.fail_save = True
+        qr.result.set_result(self.clients[-1].identity)
+        await asyncio.wait_for(self.manager.sessions[self.user].task, 3)
+        self.assertEqual(self.manager.status(self.user)["state"], "vault_failed")
+        self.assertEqual(self.clients[-1].logout_calls, 1)
+        self.assertTrue(self.clients[-1].disconnected)
+        self.assertEqual(
+            (
+                await self.client.put(
+                    self.path + "/monitoring",
+                    json={"enabled": True, "acknowledges_rights_and_platform_terms": True},
+                )
+            ).status_code,
+            409,
+        )
+
+    async def test_switch_to_local_disconnects_and_preserves_vault(self):
+        await self.authorized()
+        client = self.clients[-1]
+        result = await self.client.put(
+            "/api/runtime/preferences",
+            json={"mode": "local", "age_group": "adult", "country": "KZ"},
+        )
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertTrue(client.disconnected)
+        self.assertEqual(self.manager.status(self.user)["state"], "disconnected")
+        self.assertIn(self.user, FakeVault.data)
+        self.assertEqual((await self.client.post(self.path + "/restore")).status_code, 403)
+        removed = (await self.client.delete(self.path + "/session")).json()
+        self.assertTrue(removed["local_removed"])
+        self.assertFalse(removed["provider_revoked"])
+
+    async def test_switch_to_minor_suspends_live_session(self):
+        await self.authorized()
+        client = self.clients[-1]
+        result = await self.client.put(
+            "/api/runtime/preferences",
+            json={"mode": "cloud", "age_group": "minor", "country": "KZ"},
+        )
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(client.disconnected)
+        self.assertEqual(self.manager.status(self.user)["state"], "disconnected")
+        self.assertEqual((await self.client.post(self.path + "/restore")).status_code, 403)
+
+    async def test_account_erasure_revokes_personal_session(self):
+        await self.authorized()
+        response = await self.client.post(
+            "/api/privacy/erase", json={"confirmation": "DELETE MY KNOWLY DATA"}
+        )
+        self.assertEqual(response.status_code, 202, response.text)
+        self.assertTrue(response.json()["personal_session"]["local_removed"])
+        self.assertTrue(response.json()["personal_session"]["provider_revoked"])
+        self.assertNotIn(self.user, FakeVault.data)
+
+    async def test_account_erasure_removes_saved_session_even_when_feature_disabled(self):
+        await self.authorized()
+        await self.manager.close()
+        with patch.dict(os.environ, {"KNOWLY_PERSONAL_QR_EXPERIMENT": "0"}):
+            response = await self.client.post(
+                "/api/privacy/erase", json={"confirmation": "DELETE MY KNOWLY DATA"}
+            )
+        self.assertEqual(response.status_code, 202)
+        self.assertTrue(response.json()["personal_session"]["local_removed"])
+        self.assertFalse(response.json()["personal_session"]["provider_revoked"])
+        self.assertNotIn(self.user, FakeVault.data)
+
+    async def test_two_factor_password_and_bounded_buffer(self):
+        qr = await self.login()
+        with patch("app.personal_telegram.password_needed", return_value=True):
+            qr.result.set_exception(RuntimeError("2fa"))
+            await asyncio.wait_for(self.manager.sessions[self.user].task, 3)
+        self.assertEqual(self.manager.status(self.user)["state"], "password_required")
+        self.assertEqual(
+            (
+                await self.client.post(self.path + "/password", json={"password": "wrong"})
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            (
+                await self.client.post(self.path + "/password", json={"password": "test-password"})
+            ).status_code,
+            200,
+        )
+        await self.client.get(self.path + "/chats")
+        await self.client.put(self.path + "/chats", json={"chat_ids": ["123"]})
+        await self.client.put(
+            self.path + "/monitoring",
+            json={"enabled": True, "acknowledges_rights_and_platform_terms": True},
+        )
+        session = self.manager.sessions[self.user]
+        for ident in range(55):
+            msg = SimpleNamespace(
+                id=ident, message=f"item-{ident}", media=None, ttl_period=None, fwd_from=None
+            )
+            await self.manager._event(
+                self.user, session, SimpleNamespace(chat_id=123, message=msg), False
+            )
+        data = (await self.client.get(self.path + "/events")).json()
+        self.assertEqual(len(data["items"]), 50)
+        self.assertEqual(data["dropped"], 5)
+
+    async def test_personal_events_never_reach_database_or_ai(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.client.put(self.path + "/chats", json={"chat_ids": ["123"]})
+        await self.client.put(
+            self.path + "/monitoring",
+            json={"enabled": True, "acknowledges_rights_and_platform_terms": True},
+        )
+        msg = SimpleNamespace(
+            id=1, message="exclusive-personal-content", media=None, ttl_period=None, fwd_from=None
+        )
+        with patch("app.agent.ai.generate", side_effect=AssertionError("No AI call")):
+            await self.manager._event(
+                self.user,
+                self.manager.sessions[self.user],
+                SimpleNamespace(chat_id=123, message=msg),
+                False,
+            )
+        with db(read_only=True) as c:
+            for table in ("messages", "documents", "chunks", "jobs", "conversations"):
+                self.assertEqual(c.execute("SELECT count(*) AS n FROM " + table).fetchone()["n"], 0)
+
+    async def test_cancelled_vault_write_cannot_recreate_revoked_session(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        session = self.manager.sessions[self.user]
+        entered, release = threading.Event(), threading.Event()
+        original = session.vault.save
+
+        def slow_save(data):
+            entered.set()
+            if not release.wait(3):
+                raise TimeoutError("fixture")
+            original(data)
+
+        with patch.object(session.vault, "save", side_effect=slow_save):
+            selection = asyncio.create_task(self.manager.select(self.user, ["123"]))
+            self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+            selection.cancel()
+            removal = asyncio.create_task(self.manager.disconnect(self.user))
+            release.set()
+            await asyncio.gather(selection, return_exceptions=True)
+            self.assertTrue((await removal)["local_removed"])
+        self.assertNotIn(self.user, FakeVault.data)

@@ -108,14 +108,25 @@ async def runtime(user=Depends(owner)):
 async def set_preferences(body: Preferences, user=Depends(owner)):
     if deployment_mode() == "local" and body.mode != "local":
         raise HTTPException(409, "Restart the deployment in hybrid/cloud mode first")
-    with db(write=True) as c:
-        c.execute(
-            "INSERT INTO runtime_preferences VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET mode=excluded.mode,age_group=excluded.age_group,country=excluded.country",
-            (user, body.mode, body.age_group, body.country),
-        )
-        # A policy change requires fresh permission; queued jobs cannot reuse old grants.
-        c.execute("DELETE FROM cloud_grants WHERE user_id=?", (user,))
-        changed(c, user, "privacy.preferences")
+
+    def save():
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO runtime_preferences VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET mode=excluded.mode,age_group=excluded.age_group,country=excluded.country",
+                (user, body.mode, body.age_group, body.country),
+            )
+            c.execute("DELETE FROM cloud_grants WHERE user_id=?", (user,))
+            changed(c, user, "privacy.preferences")
+
+    if body.mode == "local" or body.age_group != "adult":
+        from app.api_personal import manager
+
+        async with manager.lock:
+            await run(save)
+            session = manager.detach_locked(user)
+        await manager.finish_suspend(session)
+    else:
+        await run(save)
     return preferences(user)
 
 

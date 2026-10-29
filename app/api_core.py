@@ -33,6 +33,21 @@ async def erase_data(body: ErasureConfirmation, user=Depends(owner)):
         with db(write=True) as c:
             return request_erasure(c, user)
 
+    if os.getenv("KNOWLY_NODE_ROLE") == "device":
+        from app.api_personal import manager
+        from app.runtime import mode
+
+        async with manager.lock:
+            allow_network = await run(mode, user) != "local"
+            result = await run(work)
+            session = manager.detach_locked(user)
+        try:
+            result["personal_session"] = await manager.finish_disconnect(
+                user, session, allow_network=allow_network
+            )
+        except HTTPException:
+            result["personal_session"] = {"local_removed": False, "provider_revoked": False}
+        return result
     return await run(work)
 
 

@@ -1,0 +1,642 @@
+"""Local-only, opt-in Telegram personal-session experiment.
+
+Never connects personal content to Knowly AI, server sync, jobs or the database.
+The provider receives updates beyond the selection; only selected plain text is
+kept in a bounded volatile buffer. This is not a complete Telegram client.
+"""
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import time
+from collections import deque
+from dataclasses import dataclass, field
+
+from fastapi import HTTPException
+
+
+def check_network(user):
+    from app.db import db
+    from app.privacy import active
+    from app.runtime import preferences, require_network
+
+    require_network(user)
+    if preferences(user)["age_group"] != "adult":
+        raise HTTPException(403, "Personal source experiment is limited to adult profiles")
+    with db(read_only=True) as c:
+        active(c, user)
+
+
+async def vault_call(function, *args):
+    """Complete OS-vault mutation before releasing the session lock on cancellation."""
+    operation = asyncio.create_task(asyncio.to_thread(function, *args))
+    try:
+        return await asyncio.shield(operation)
+    except asyncio.CancelledError:
+        await operation
+        raise
+
+
+class OSVault:
+    """Use only known OS keyrings; reject plaintext/file fallback backends."""
+
+    def __init__(self, user):
+        try:
+            import keyring
+        except ImportError:
+            raise HTTPException(503, "A supported OS credential vault is required") from None
+
+        try:
+            backend = keyring.get_keyring()
+        except Exception:
+            raise HTTPException(503, "A supported OS credential vault is required") from None
+        module = type(backend).__module__
+        allowed = (
+            "keyring.backends.SecretService",
+            "keyring.backends.Windows",
+            "keyring.backends.macOS",
+            "keyring.backends.kwallet",
+        )
+        if module not in allowed:
+            raise HTTPException(503, "A supported OS credential vault is required")
+        profile = os.path.realpath(os.getenv("KNOWLY_DB", "work/knowly.db"))
+        self.service = (
+            "knowly.personal.telegram."
+            + hashlib.sha256((profile + "\0" + user).encode()).hexdigest()
+        )
+        self.keyring = keyring
+
+    def load(self):
+        try:
+            raw = self.keyring.get_password(self.service, "session")
+            return json.loads(raw) if raw else None
+        except Exception:
+            raise HTTPException(503, "Personal session vault is unavailable") from None
+
+    def save(self, value):
+        raw = json.dumps(value, separators=(",", ":"))
+        try:
+            self.keyring.set_password(self.service, "session", raw)
+            if self.keyring.get_password(self.service, "session") != raw:
+                raise ValueError("Vault write was not confirmed")
+        except Exception:
+            raise HTTPException(503, "Personal session vault could not save the session") from None
+
+    def delete(self):
+        try:
+            if self.keyring.get_password(self.service, "session") is not None:
+                self.keyring.delete_password(self.service, "session")
+            return self.keyring.get_password(self.service, "session") is None
+        except Exception:
+            return False
+
+
+def default_client(api_id, api_hash, session):
+    try:
+        from telethon import TelegramClient
+        from telethon.sessions import StringSession
+    except ImportError:
+        raise HTTPException(503, "Install the optional personal Telegram dependencies") from None
+    logger = logging.getLogger("knowly.personal.telethon")
+    logger.setLevel(logging.CRITICAL + 1)
+    logger.propagate = False
+    if not logger.handlers:
+        logger.addHandler(logging.NullHandler())
+    client = TelegramClient(
+        StringSession(session or ""),
+        api_id,
+        api_hash,
+        catch_up=False,
+        receive_updates=True,
+        base_logger=logger,
+    )
+    client.session.save_entities = False
+    return client
+
+
+def default_events():
+    from telethon import events
+
+    return events.NewMessage(), events.MessageEdited(), events.MessageDeleted()
+
+
+def password_needed(error):
+    try:
+        from telethon.errors import SessionPasswordNeededError
+    except ImportError:
+        return False
+    return isinstance(error, SessionPasswordNeededError)
+
+
+@dataclass(repr=False)
+class Session:
+    client: object
+    vault: object
+    api_id: int
+    api_hash: str
+    state: str = "connecting"
+    selected: set = field(default_factory=set)
+    dialogs: set = field(default_factory=set)
+    events: deque = field(default_factory=lambda: deque(maxlen=50))
+    sequence: int = 0
+    dropped: int = 0
+    monitoring: bool = False
+    uri: str | None = None
+    expires: float | None = None
+    task: asyncio.Task | None = None
+    user_id: int | None = None
+    error: str | None = None
+    handlers: list = field(default_factory=list)
+
+
+class PersonalTelegram:
+    def __init__(
+        self, vault_factory=OSVault, client_factory=default_client, event_factory=default_events
+    ):
+        self.vault_factory = vault_factory
+        self.client_factory = client_factory
+        self.event_factory = event_factory
+        self.sessions = {}
+        self.closing = set()
+        self.lock = asyncio.Lock()
+
+    def _get(self, user):
+        session = self.sessions.get(user)
+        if session is None:
+            raise HTTPException(404, "Personal session is not connected")
+        return session
+
+    def _ready(self, user):
+        session = self._get(user)
+        if session.state != "ready":
+            raise HTTPException(409, "Personal session is not ready")
+        return session
+
+    def status(self, user):
+        session = self.sessions.get(user)
+        if session is None:
+            return {"state": "disconnected", "monitoring": False}
+        return {
+            "state": session.state,
+            "monitoring": session.monitoring,
+            "connected": bool(session.client.is_connected()),
+            "selected_count": len(session.selected),
+            "buffered": len(session.events),
+            "dropped": session.dropped,
+            "error": session.error,
+            "coverage": "live_best_effort_no_history_or_gap_reconciliation",
+        }
+
+    async def begin(self, user, api_id, api_hash):
+        async with self.lock:
+            await asyncio.to_thread(check_network, user)
+            if user in self.sessions or user in self.closing:
+                raise HTTPException(409, "Disconnect the existing session first")
+            vault = self.vault_factory(user)
+            if await vault_call(vault.load) is not None:
+                raise HTTPException(409, "A saved session exists; restore or disconnect it")
+            client = self.client_factory(api_id, api_hash, None)
+            session = Session(client=client, vault=vault, api_id=api_id, api_hash=api_hash)
+            session.task = asyncio.current_task()
+            self.sessions[user] = session
+        try:
+            await client.connect()
+            qr = await client.qr_login()
+            async with self.lock:
+                if self.sessions.get(user) is not session:
+                    raise HTTPException(409, "Session cancelled")
+                session.uri = qr.url
+                session.expires = qr.expires.timestamp()
+                session.state = "waiting_qr"
+                session.task = asyncio.create_task(self._wait(user, session, qr))
+            await asyncio.sleep(0)  # QR wait must be running before scanning.
+            return self.qr(user)
+        except Exception as error:
+            await self._stop_failed(user, session)
+            if isinstance(error, HTTPException):
+                raise
+            raise HTTPException(502, "Telegram login could not start") from None
+
+    def qr(self, user):
+        session = self._get(user)
+        if session.state != "waiting_qr" or not session.uri or session.expires <= time.time():
+            raise HTTPException(409, "QR login is unavailable or expired")
+        return {"state": "waiting_qr", "auth_uri": session.uri, "expires_at": session.expires}
+
+    async def refresh(self, user):
+        async with self.lock:
+            await asyncio.to_thread(check_network, user)
+            session = self._get(user)
+            if session.state not in ("waiting_qr", "login_failed"):
+                raise HTTPException(409, "QR cannot be refreshed in this state")
+            old_task = session.task
+            if old_task and not old_task.done():
+                old_task.cancel()
+            session.state = "refreshing"
+            session.uri = None
+            session.expires = None
+            session.task = asyncio.current_task()
+        if old_task:
+            await asyncio.gather(old_task, return_exceptions=True)
+        try:
+            qr = await session.client.qr_login()
+            async with self.lock:
+                if self.sessions.get(user) is not session:
+                    raise HTTPException(409, "Session cancelled")
+                session.uri, session.expires, session.state = (
+                    qr.url,
+                    qr.expires.timestamp(),
+                    "waiting_qr",
+                )
+                session.task = asyncio.create_task(self._wait(user, session, qr))
+            await asyncio.sleep(0)
+            return self.qr(user)
+        except Exception as error:
+            async with self.lock:
+                if self.sessions.get(user) is session:
+                    session.state = "login_failed"
+                    session.error = "QR refresh failed"
+                    session.task = None
+            if isinstance(error, HTTPException):
+                raise
+            raise HTTPException(502, "Could not refresh Telegram QR") from None
+
+    async def _wait(self, user, session, qr):
+        try:
+            identity = await qr.wait()
+            await self._activate(user, session, identity)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            async with self.lock:
+                if self.sessions.get(user) is session:
+                    session.uri = None
+                    session.expires = None
+                    if session.state not in ("vault_failed", "setup_failed"):
+                        session.state = (
+                            "password_required" if password_needed(error) else "login_failed"
+                        )
+                        session.error = (
+                            None
+                            if session.state == "password_required"
+                            else "Login expired or failed"
+                        )
+
+    async def password(self, user, password):
+        async with self.lock:
+            await asyncio.to_thread(check_network, user)
+            session = self._get(user)
+            if session.state != "password_required":
+                raise HTTPException(409, "Password is not requested")
+            session.state = "authorizing"
+            try:
+                identity = await asyncio.wait_for(
+                    session.client.sign_in(password=password), timeout=15
+                )
+            except Exception:
+                session.state = "password_required"
+                raise HTTPException(403, "Telegram password was not accepted") from None
+        await self._activate(user, session, identity)
+        return self.status(user)
+
+    async def _activate(self, user, session, identity):
+        if not identity or type(getattr(identity, "id", None)) is not int or identity.id <= 0:
+            raise HTTPException(502, "Telegram identity is unavailable")
+        async with self.lock:
+            if self.sessions.get(user) is not session:
+                return
+            session.user_id = identity.id
+            data = {
+                "api_id": session.api_id,
+                "api_hash": session.api_hash,
+                "session": session.client.session.save(),
+                "telegram_user_id": identity.id,
+                "selected": sorted(session.selected),
+            }
+            try:
+                await vault_call(session.vault.save, data)
+            except Exception:
+                session.state = "vault_failed"
+                session.uri = None
+                session.error = (
+                    "Could not save session; disconnect and revoke it in Telegram Devices"
+                )
+                try:
+                    await asyncio.wait_for(session.client.log_out(), timeout=10)
+                except Exception:
+                    pass
+                await vault_call(session.vault.delete)
+                try:
+                    await session.client.disconnect()
+                except Exception:
+                    pass
+                raise HTTPException(
+                    503, "Personal session vault could not save the session"
+                ) from None
+            try:
+                self._handlers(user, session)
+            except Exception:
+                session.state = "setup_failed"
+                session.error = "Session setup failed; disconnect or restore it"
+                raise HTTPException(503, "Personal session setup failed") from None
+            session.uri = None
+            session.expires = None
+            session.state = "ready"
+            session.error = None
+
+    def _handlers(self, user, session):
+        new, edited, deleted = self.event_factory()
+
+        async def on_new(event):
+            await self._event(user, session, event, False)
+
+        async def on_edit(event):
+            await self._event(user, session, event, True)
+
+        async def on_delete(event):
+            await self._deleted(user, session, event)
+
+        for handler, event in ((on_new, new), (on_edit, edited), (on_delete, deleted)):
+            session.client.add_event_handler(handler, event)
+            session.handlers.append(handler)
+
+    async def restore(self, user):
+        async with self.lock:
+            await asyncio.to_thread(check_network, user)
+            if user in self.sessions or user in self.closing:
+                raise HTTPException(409, "Disconnect the existing session first")
+            vault = self.vault_factory(user)
+            data = await vault_call(vault.load)
+            if not isinstance(data, dict) or set(data) != {
+                "api_id",
+                "api_hash",
+                "session",
+                "telegram_user_id",
+                "selected",
+            }:
+                raise HTTPException(404, "No valid saved personal session")
+            if (
+                type(data["api_id"]) is not int
+                or data["api_id"] <= 0
+                or not isinstance(data["api_hash"], str)
+                or not re.fullmatch(r"[0-9a-fA-F]{32}", data["api_hash"])
+                or not isinstance(data["session"], str)
+                or not 1 <= len(data["session"]) <= 1000
+                or type(data["telegram_user_id"]) is not int
+                or data["telegram_user_id"] <= 0
+                or not isinstance(data["selected"], list)
+                or len(data["selected"]) > 30
+                or any(
+                    not isinstance(i, str) or not re.fullmatch(r"-?[0-9]{1,20}", i)
+                    for i in data["selected"]
+                )
+            ):
+                raise HTTPException(409, "Saved session metadata is invalid")
+            client = self.client_factory(data["api_id"], data["api_hash"], data["session"])
+            session = Session(
+                client=client,
+                vault=vault,
+                api_id=data["api_id"],
+                api_hash=data["api_hash"],
+                selected=set(data["selected"]),
+            )
+            session.task = asyncio.current_task()
+            self.sessions[user] = session
+        try:
+            await client.connect()
+            if not await client.is_user_authorized():
+                raise HTTPException(409, "Saved Telegram session is no longer authorized")
+            identity = await client.get_me()
+            if not identity or identity.id != data["telegram_user_id"]:
+                raise HTTPException(409, "Saved Telegram identity does not match")
+            await self._activate(user, session, identity)
+            async with self.lock:
+                if self.sessions.get(user) is session:
+                    session.task = None
+            return self.status(user)
+        except Exception as error:
+            await self._stop_failed(user, session)
+            if isinstance(error, HTTPException):
+                raise
+            raise HTTPException(502, "Telegram session could not be restored") from None
+
+    async def _stop_failed(self, user, session):
+        async with self.lock:
+            if self.sessions.get(user) is session:
+                self.sessions.pop(user)
+        try:
+            await session.client.disconnect()
+        except Exception:
+            pass
+
+    async def dialogs(self, user):
+        session = self._ready(user)
+        found = []
+        try:
+            async for item in session.client.iter_dialogs(limit=100):
+                if len(found) >= 100:
+                    break
+                if isinstance(item.id, int) and item.id:
+                    found.append({"id": str(item.id), "title": str(item.name or "")[:200]})
+        except Exception:
+            raise HTTPException(502, "Could not list Telegram chats") from None
+        async with self.lock:
+            if self.sessions.get(user) is not session or session.state != "ready":
+                raise HTTPException(409, "Session changed")
+            session.dialogs = {item["id"] for item in found}
+        return {"items": found, "limit": 100, "more_possible": len(found) == 100}
+
+    async def select(self, user, selected):
+        async with self.lock:
+            session = self._ready(user)
+            selected = set(selected)
+            if len(selected) > 30 or not selected <= session.dialogs:
+                raise HTTPException(422, "Select chats from the current list")
+            data = {
+                "api_id": session.api_id,
+                "api_hash": session.api_hash,
+                "session": session.client.session.save(),
+                "telegram_user_id": session.user_id,
+                "selected": sorted(selected),
+            }
+            await vault_call(session.vault.save, data)
+            session.selected = selected
+            session.monitoring = False
+            session.events.clear()
+            return self.status(user)
+
+    async def monitoring(self, user, enabled):
+        async with self.lock:
+            if enabled:
+                await asyncio.to_thread(check_network, user)
+            session = self._ready(user)
+            if enabled and not session.selected:
+                raise HTTPException(409, "Select at least one chat first")
+            if enabled and not session.client.is_connected():
+                raise HTTPException(409, "Telegram connection is unavailable")
+            session.monitoring = enabled
+            if not enabled:
+                session.events.clear()
+            return self.status(user)
+
+    async def _event(self, user, session, event, edited):
+        async with self.lock:
+            if (
+                self.sessions.get(user) is not session
+                or session.state != "ready"
+                or not session.monitoring
+            ):
+                return
+            chat_id = str(getattr(event, "chat_id", ""))
+            if chat_id not in session.selected:
+                return
+            try:
+                await asyncio.to_thread(check_network, user)
+            except HTTPException:
+                return
+            msg = getattr(event, "message", None)
+            ident = getattr(msg, "id", None) if msg else None
+            if edited and isinstance(ident, int):
+                session.events = deque(
+                    (
+                        e
+                        for e in session.events
+                        if not (e["chat_id"] == chat_id and e["message_id"] == ident)
+                    ),
+                    maxlen=50,
+                )
+            if (
+                not msg
+                or getattr(msg, "media", None)
+                or getattr(msg, "ttl_period", None)
+                or getattr(msg, "fwd_from", None)
+                or getattr(msg, "noforwards", None)
+            ):
+                return
+            text = getattr(msg, "message", None)
+            if not isinstance(text, str) or not text.strip() or not isinstance(ident, int):
+                return
+            if not edited:
+                session.events = deque(
+                    (
+                        e
+                        for e in session.events
+                        if not (e["chat_id"] == chat_id and e["message_id"] == ident)
+                    ),
+                    maxlen=50,
+                )
+            if len(session.events) == 50:
+                session.dropped += 1
+            session.sequence += 1
+            session.events.append(
+                {
+                    "sequence": session.sequence,
+                    "chat_id": chat_id,
+                    "message_id": ident,
+                    "text": text[:2000],
+                    "truncated": len(text) > 2000,
+                    "edited": edited,
+                }
+            )
+
+    async def _deleted(self, user, session, event):
+        async with self.lock:
+            if self.sessions.get(user) is not session or not session.monitoring:
+                return
+            chat = getattr(event, "chat_id", None)
+            ids = set(getattr(event, "deleted_ids", []) or [])
+            if chat is None:
+                session.dropped += len(session.events)
+                session.events.clear()  # Provider does not always identify the chat.
+            elif str(chat) in session.selected:
+                session.events = deque(
+                    (
+                        e
+                        for e in session.events
+                        if not (e["chat_id"] == str(chat) and e["message_id"] in ids)
+                    ),
+                    maxlen=50,
+                )
+
+    async def read(self, user):
+        async with self.lock:
+            session = self._ready(user)
+            return {
+                "items": list(session.events),
+                "dropped": session.dropped,
+                "coverage": "live_best_effort_no_history_or_gap_reconciliation",
+            }
+
+    def detach_locked(self, user):
+        session = self.sessions.pop(user, None)
+        if session:
+            session.monitoring = False
+            session.events.clear()
+            session.selected.clear()
+            if (
+                session.task
+                and session.task is not asyncio.current_task()
+                and not session.task.done()
+            ):
+                session.task.cancel()
+        return session
+
+    async def finish_suspend(self, session):
+        if not session:
+            return
+        if session.task and session.task is not asyncio.current_task():
+            await asyncio.gather(session.task, return_exceptions=True)
+        try:
+            await session.client.disconnect()
+        except Exception:
+            pass
+
+    async def disconnect(self, user, *, allow_network=True):
+        async with self.lock:
+            if user in self.closing:
+                raise HTTPException(409, "Personal session removal is already in progress")
+            self.closing.add(user)
+            session = self.detach_locked(user)
+        try:
+            return await self.finish_disconnect(user, session, allow_network=allow_network)
+        finally:
+            async with self.lock:
+                self.closing.discard(user)
+
+    async def finish_disconnect(self, user, session, *, allow_network=True):
+        vault = session.vault if session else self.vault_factory(user)
+        remote_revoked = False
+        if session:
+            if session.task and session.task is not asyncio.current_task():
+                await asyncio.gather(session.task, return_exceptions=True)
+            if allow_network:
+                async with self.lock:
+                    try:
+                        from app.runtime import mode
+
+                        if await asyncio.to_thread(mode, user) != "local":
+                            remote_revoked = bool(
+                                await asyncio.wait_for(session.client.log_out(), timeout=10)
+                            )
+                    except Exception:
+                        pass
+        local_removed = await vault_call(vault.delete)
+        if session:
+            try:
+                await session.client.disconnect()
+            except Exception:
+                pass
+        return {
+            "state": "disconnected",
+            "local_removed": local_removed,
+            "provider_revoked": remote_revoked,
+        }
+
+    async def close(self):
+        async with self.lock:
+            sessions = [self.detach_locked(user) for user in list(self.sessions)]
+        for session in sessions:
+            await self.finish_suspend(session)  # Keep the vault session for explicit restore.
