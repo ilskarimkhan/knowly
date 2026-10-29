@@ -39,6 +39,14 @@ class PhoneTelegram(unittest.IsolatedAsyncioTestCase):
                         "menu", {c["command"] for c in json.loads(request.content)["commands"]}
                     )
                     result = True
+                elif method == "setChatMenuButton":
+                    menu = json.loads(request.content)["menu_button"]
+                    self.assertEqual(menu["type"], "web_app")
+                    self.assertEqual(
+                        menu["web_app"]["url"],
+                        "https://current.trycloudflare.com/mini/" + source_id,
+                    )
+                    result = True
                 else:
                     self.assertEqual(method, "setWebhook")
                     body = json.loads(request.content)

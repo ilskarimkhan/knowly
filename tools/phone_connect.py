@@ -356,6 +356,16 @@ async def telegram_check(client):
             ],
         },
     )
+    await telegram_request(
+        "setChatMenuButton",
+        json={
+            "menu_button": {
+                "type": "web_app",
+                "text": "Knowly",
+                "web_app": {"url": public + "/mini/" + source_id},
+            }
+        },
+    )
     from app.connectors import TELEGRAM_COMMANDS
 
     await telegram_request("setMyCommands", json={"commands": TELEGRAM_COMMANDS})

@@ -21,6 +21,7 @@ from app import (
     api_review,
     api_runtime,
     api_sync,
+    miniapp,
 )
 from app.db import db as db
 from app.documents import MAX_BYTES
@@ -102,6 +103,7 @@ for module in (
     api_sync,
     api_personal,
     api_calendar,
+    miniapp,
 ):
     app.include_router(module.router)
 
