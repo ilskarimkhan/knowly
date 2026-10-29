@@ -169,8 +169,8 @@ class LearningRemindersPostgreSQL(unittest.TestCase):
             with db(read_only=True) as c:
                 self.assertEqual(
                     c.execute(
-                        "SELECT count(*) AS n FROM jobs WHERE user_id=? AND dedupe_key LIKE 'learning-reminder:%'",
-                        (user,),
+                        "SELECT count(*) AS n FROM jobs WHERE user_id=? AND dedupe_key LIKE ?",
+                        (user, "learning-reminder:%"),
                     ).fetchone()["n"],
                     1,
                 )
