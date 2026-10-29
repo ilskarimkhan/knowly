@@ -4,7 +4,7 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import Field, StrictInt
 
 from app.db import changed, db, revision
@@ -292,6 +292,35 @@ async def station(task_id: str, user=Depends(owner)):
         }
 
     return await asyncio.to_thread(read)
+
+
+@router.get("/api/study-station/{task_id}/mindmap")
+async def mindmap(task_id: str, expected_resource: str | None = None, user=Depends(owner)):
+    """Project the current permitted study slides into a bounded tree."""
+    from app.study_station import load
+
+    def read():
+        with db(read_only=True) as c:
+            station = load(c, user, task_id, expected_resource)
+            pack = station["pack"]
+            return {
+                "resource_id": station["resource_id"],
+                "stale": station["stale"],
+                "root": {
+                    "label": pack.title,
+                    "children": [
+                        {
+                            "label": slide.title,
+                            "children": [{"label": bullet} for bullet in slide.bullets],
+                        }
+                        for slide in pack.slides
+                    ],
+                },
+            }
+
+    return JSONResponse(
+        await asyncio.to_thread(read), headers={"Cache-Control": "private, no-store"}
+    )
 
 
 class DrillAnswer(Model):

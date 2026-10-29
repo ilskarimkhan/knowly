@@ -76,6 +76,21 @@ class StudyStation(unittest.IsolatedAsyncioTestCase):
                 operation()
             self.assertEqual(caught.exception.status_code, 403)
 
+    async def test_mindmap_uses_current_authorized_materials(self):
+        import json
+
+        from app.api_learning import mindmap
+
+        response = await mindmap(self.task, self.resource, self.user)
+        result = json.loads(response.body)
+        self.assertEqual(result["root"]["label"], "Algebra")
+        self.assertEqual(result["root"]["children"][0]["children"][0]["label"], "2+2=4")
+        self.assertEqual(response.headers["cache-control"], "private, no-store")
+        fixture.Stage1Privacy.revoke(self)
+        with self.assertRaises(HTTPException) as error:
+            await mindmap(self.task, self.resource, self.user)
+        self.assertEqual(error.exception.status_code, 403)
+
     async def test_mistake_history_respects_source_revocation(self):
         from app.learning import drill_mistakes
 
