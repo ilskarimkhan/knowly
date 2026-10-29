@@ -76,6 +76,18 @@ class StudyStation(unittest.IsolatedAsyncioTestCase):
                 operation()
             self.assertEqual(caught.exception.status_code, 403)
 
+    async def test_mistake_history_respects_source_revocation(self):
+        from app.learning import drill_mistakes
+
+        self.answer(index=0)
+        self.assertEqual(drill_mistakes(self.user, self.task)[0]["correct_answer"], "4")
+        self.answer(index=1, request="corrected")
+        self.assertEqual(drill_mistakes(self.user, self.task), [])
+        fixture.Stage1Privacy.revoke(self)
+        with self.assertRaises(HTTPException) as error:
+            drill_mistakes(self.user, self.task)
+        self.assertEqual(error.exception.status_code, 403)
+
     async def test_legacy_resource_is_not_treated_as_manual_task_only(self):
         with db(write=True) as c:
             c.execute(

@@ -18,6 +18,7 @@ from app import (
     api_learning,
     api_personal,
     api_plans,
+    api_review,
     api_runtime,
     api_sync,
 )
@@ -97,6 +98,7 @@ for module in (
     api_learning,
     api_hooks,
     api_runtime,
+    api_review,
     api_sync,
     api_personal,
     api_calendar,

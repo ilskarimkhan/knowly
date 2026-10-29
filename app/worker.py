@@ -61,6 +61,11 @@ def reply_context(user, payload):
 
             if not change_allowed(c, user, payload):
                 return None
+        if "learning_screen" in payload:
+            from app.telegram_review import screen_allowed
+
+            if not screen_allowed(c, user, payload["learning_screen"]):
+                return None
         if "calendar_screen" in payload:
             from app.calendar_sources import screen_allowed
 
@@ -443,7 +448,7 @@ async def dispatch(job):
         return await study_pack(user, payload["task_id"], payload["provider"])
     if job["kind"] == "teams_fetch":
         return await fetch_teams_message(user, payload)
-    if job["kind"] == "chat":
+    if job["kind"] in ("chat", "telegram_card"):
         with db() as c:
             m = c.execute(
                 "SELECT m.*,d.channel_id,s.platform,s.channels,o.enabled,o.agent_channels FROM messages m JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id JOIN sources s ON s.id=m.source_id AND s.user_id=m.user_id JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id WHERE m.user_id=? AND m.id=?",
@@ -477,6 +482,47 @@ async def dispatch(job):
                     {"source_id": source["id"], "channel_id": m["channel_id"], "action": action},
                     job["id"],
                 )
+            if m["text"].startswith("/card "):
+                from app.learning import create_from_telegram
+                from app.telegram_ui import button, inline
+
+                try:
+                    value = await asyncio.to_thread(
+                        create_from_telegram,
+                        user,
+                        (source["id"], m["channel_id"]),
+                        m["id"],
+                        m["text"][6:],
+                    )
+                    reply = (
+                        "Команда уже обработана."
+                        if value["replayed"]
+                        else "✅ Карточка сохранена. Можно начать повторение."
+                    )
+                except HTTPException as error:
+                    if error.status_code == 403:
+                        return {"status": "discarded"}
+                    reply = "Не удалось сохранить карточку. Формат: /card Предмет | Тема | Вопрос | Ответ"
+                with db(write=True) as c:
+                    from app.telegram_navigation import access
+
+                    if not access(c, user, source["id"], m["channel_id"]):
+                        return {"status": "discarded"}
+                    enqueue(
+                        c,
+                        user,
+                        "reply",
+                        {
+                            "source_id": source["id"],
+                            "channel_id": m["channel_id"],
+                            "text": reply,
+                            "reply_markup": inline([button("📖 Повторение", "review")]),
+                        },
+                        "reply:" + m["id"],
+                    )
+                return {"status": "reply_queued"}
+            if job["kind"] == "telegram_card":
+                return {"status": "discarded"}
             if m["text"].startswith(("/draft ", "/draftreply ")):
                 from app.agent_message_tools import create
                 from app.api_core import MessageDraft

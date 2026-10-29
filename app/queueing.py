@@ -8,11 +8,11 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-FAST_JOBS = ("reply", "telegram_ui", "telegram_edit", "telegram_typing")
+FAST_JOBS = ("reply", "telegram_ui", "telegram_edit", "telegram_typing", "telegram_card")
 SERVICE_JOBS = ("erase_account", "delete_original", "replan", "renew")
 CLASSES = {
     "delivery": ("reply",),
-    "control": ("telegram_ui", "telegram_edit", "telegram_typing"),
+    "control": ("telegram_ui", "telegram_edit", "telegram_typing", "telegram_card"),
     "service": ("delete_original", "replan", "renew"),
     "erasure": ("erase_account",),
 }

@@ -185,6 +185,58 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tasks[0]["minutes"], 55)
         self.assertEqual(tasks[0]["deadline"], "2030-01-10T13:00:00+00:00")
 
+    async def test_review_card_in_private_chat_is_idempotent(self):
+        subject = (
+            await self.client.post("/api/learning/subjects", json={"name": "Математика"})
+        ).json()["id"]
+        topic = (
+            await self.client.post(
+                f"/api/learning/subjects/{subject}/topics", json={"name": "Счёт"}
+            )
+        ).json()["id"]
+        card = (
+            await self.client.post(
+                "/api/learning/cards",
+                json={"topic_id": topic, "kind": "mistake", "prompt": "2 + 2?", "answer": "4"},
+            )
+        ).json()["id"]
+        await self.callback("review")
+        self.assertIn("2 + 2?", self.sent.call_args_list[-1].args[3])
+        self.assertNotIn("Ответ:", self.sent.call_args_list[-1].args[3])
+        await self.callback(f"la:1:{card}")
+        self.assertIn("Ответ: 4", self.sent.call_args_list[-1].args[3])
+        for _ in range(2):
+            await self.callback(f"lg:g:1:{card}")
+            await self.drain()
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute(
+                    "SELECT count(*) AS n FROM learning_reviews WHERE user_id=?", (self.user,)
+                ).fetchone()["n"],
+                1,
+            )
+            self.assertEqual(
+                c.execute(
+                    "SELECT version FROM learning_cards WHERE user_id=? AND id=?", (self.user, card)
+                ).fetchone()["version"],
+                2,
+            )
+
+    async def test_create_card_from_private_telegram_command(self):
+        await self.callback("reviewhelp")
+        self.assertIn("/card", self.sent.call_args_list[-1].args[3])
+        await self.message("/card Математика | Счёт | 2 + 2? | 4")
+        await self.drain()
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute(
+                    "SELECT count(*) AS n FROM learning_cards WHERE user_id=?", (self.user,)
+                ).fetchone()["n"],
+                1,
+            )
+        await self.callback("review")
+        self.assertIn("2 + 2?", self.sent.call_args_list[-1].args[3])
+
     async def test_calendar_screen_and_revoked_source(self):
         from app.calendar_sources import screen_allowed
 

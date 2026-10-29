@@ -1,0 +1,529 @@
+"""Private learning taxonomy and a transparent, user-rated review schedule."""
+
+import hashlib
+import json
+import time
+import unicodedata
+from uuid import uuid4
+
+from fastapi import HTTPException
+
+from app.db import changed, db, revision
+from app.privacy import active
+
+INTERVALS = (1, 3, 7, 14, 30, 60)
+
+
+def label(value):
+    value = unicodedata.normalize("NFKC", value).strip()
+    if not value or len(value) > 120:
+        raise HTTPException(422, "Use a non-empty name of at most 120 characters")
+    return value, value.casefold()
+
+
+def owned(c, user, table, ident):
+    if table not in ("learning_subjects", "learning_topics", "learning_cards"):
+        raise ValueError("Unknown learning table")
+    row = c.execute(f"SELECT * FROM {table} WHERE user_id=? AND id=?", (user, ident)).fetchone()
+    if not row:
+        raise HTTPException(404, "Learning item not found")
+    return row
+
+
+def create_subject(user, name):
+    name, key = label(name)
+    with db(write=True) as c:
+        revision(c, user)
+        active(c, user)
+        if (
+            c.execute(
+                "SELECT count(*) AS n FROM learning_subjects WHERE user_id=?", (user,)
+            ).fetchone()["n"]
+            >= 100
+        ):
+            raise HTTPException(429, "Subject limit reached")
+        if c.execute(
+            "SELECT 1 FROM learning_subjects WHERE user_id=? AND name_key=?", (user, key)
+        ).fetchone():
+            raise HTTPException(409, "Subject already exists")
+        ident = str(uuid4())
+        c.execute(
+            "INSERT INTO learning_subjects VALUES(?,?,?,?,1,?)",
+            (ident, user, name, key, time.time()),
+        )
+        changed(c, user, "learning.subject.created", ident)
+        return {"id": ident, "name": name, "version": 1}
+
+
+def list_subjects(user):
+    with db(read_only=True) as c:
+        active(c, user)
+        return [
+            dict(row)
+            for row in c.execute(
+                "SELECT id,name,version FROM learning_subjects WHERE user_id=? ORDER BY name_key,id LIMIT 100",
+                (user,),
+            ).fetchall()
+        ]
+
+
+def create_topic(user, subject, name):
+    name, key = label(name)
+    with db(write=True) as c:
+        revision(c, user)
+        active(c, user)
+        owned(c, user, "learning_subjects", subject)
+        if (
+            c.execute(
+                "SELECT count(*) AS n FROM learning_topics WHERE user_id=?", (user,)
+            ).fetchone()["n"]
+            >= 2000
+        ):
+            raise HTTPException(429, "Topic limit reached")
+        if c.execute(
+            "SELECT 1 FROM learning_topics WHERE user_id=? AND subject_id=? AND name_key=?",
+            (user, subject, key),
+        ).fetchone():
+            raise HTTPException(409, "Topic already exists")
+        ident = str(uuid4())
+        c.execute(
+            "INSERT INTO learning_topics VALUES(?,?,?,?,?,1,?)",
+            (ident, user, subject, name, key, time.time()),
+        )
+        changed(c, user, "learning.topic.created", ident)
+        return {"id": ident, "subject_id": subject, "name": name, "version": 1}
+
+
+def list_topics(user, subject):
+    with db(read_only=True) as c:
+        active(c, user)
+        owned(c, user, "learning_subjects", subject)
+        return [
+            dict(row)
+            for row in c.execute(
+                "SELECT id,subject_id,name,version FROM learning_topics WHERE user_id=? AND subject_id=? ORDER BY name_key,id LIMIT 2000",
+                (user, subject),
+            ).fetchall()
+        ]
+
+
+def rename(user, table, ident, name, version):
+    name, key = label(name)
+    with db(write=True) as c:
+        revision(c, user)
+        active(c, user)
+        item = owned(c, user, table, ident)
+        if item["version"] != version:
+            raise HTTPException(409, "Item changed; reload it")
+        scope = " AND subject_id=?" if table == "learning_topics" else ""
+        args = (user, key, ident, item["subject_id"]) if scope else (user, key, ident)
+        if c.execute(
+            f"SELECT 1 FROM {table} WHERE user_id=? AND name_key=? AND id<>?" + scope, args
+        ).fetchone():
+            raise HTTPException(409, "Name already exists")
+        c.execute(
+            f"UPDATE {table} SET name=?,name_key=?,version=version+1 WHERE user_id=? AND id=?",
+            (name, key, user, ident),
+        )
+        changed(c, user, "learning.renamed", ident)
+        return {"id": ident, "name": name, "version": version + 1}
+
+
+def delete_taxonomy(user, table, ident, version):
+    with db(write=True) as c:
+        revision(c, user)
+        active(c, user)
+        item = owned(c, user, table, ident)
+        if item["version"] != version:
+            raise HTTPException(409, "Item changed; reload it")
+        if table == "learning_subjects":
+            used = c.execute(
+                "SELECT 1 FROM learning_topics WHERE user_id=? AND subject_id=? LIMIT 1",
+                (user, ident),
+            ).fetchone()
+        else:
+            used = c.execute(
+                "SELECT 1 FROM learning_cards WHERE user_id=? AND topic_id=? UNION ALL SELECT 1 FROM learning_task_topics WHERE user_id=? AND topic_id=? LIMIT 1",
+                (user, ident, user, ident),
+            ).fetchone()
+        if used:
+            raise HTTPException(409, "Remove or move linked items first")
+        c.execute(f"DELETE FROM {table} WHERE user_id=? AND id=?", (user, ident))
+        changed(c, user, "learning.deleted", ident)
+    return {"deleted": True}
+
+
+def link_task(user, task, topic):
+    from app.service import owned_task
+
+    with db(write=True) as c:
+        revision(c, user)
+        active(c, user)
+        owned_task(c, user, task)
+        if topic is None:
+            result = c.execute(
+                "DELETE FROM learning_task_topics WHERE user_id=? AND task_id=?", (user, task)
+            )
+            if result.rowcount:
+                changed(c, user, "learning.task.unlinked", task)
+            return {"topic_id": None}
+        owned(c, user, "learning_topics", topic)
+        existing = c.execute(
+            "SELECT topic_id FROM learning_task_topics WHERE user_id=? AND task_id=?", (user, task)
+        ).fetchone()
+        if not existing or existing["topic_id"] != topic:
+            c.execute(
+                "INSERT INTO learning_task_topics VALUES(?,?,?) ON CONFLICT(user_id,task_id) DO UPDATE SET topic_id=excluded.topic_id",
+                (user, task, topic),
+            )
+            changed(c, user, "learning.task.linked", task)
+        return {"topic_id": topic}
+
+
+def get_task_topic(user, task):
+    from app.service import owned_task
+
+    with db(read_only=True) as c:
+        active(c, user)
+        owned_task(c, user, task)
+        row = c.execute(
+            "SELECT topic_id FROM learning_task_topics WHERE user_id=? AND task_id=?", (user, task)
+        ).fetchone()
+        return {"topic_id": row["topic_id"] if row else None}
+
+
+def create_card(user, body):
+    now = time.time()
+    with db(write=True) as c:
+        revision(c, user)
+        active(c, user)
+        owned(c, user, "learning_topics", body.topic_id)
+        if (
+            c.execute(
+                "SELECT count(*) AS n FROM learning_cards WHERE user_id=?", (user,)
+            ).fetchone()["n"]
+            >= 5000
+        ):
+            raise HTTPException(429, "Card limit reached")
+        ident = str(uuid4())
+        c.execute(
+            "INSERT INTO learning_cards VALUES(?,?,?,?,?,?,?,?,?,0,1,0)",
+            (
+                ident,
+                user,
+                body.topic_id,
+                body.kind,
+                body.prompt.strip(),
+                body.answer.strip(),
+                body.note.strip(),
+                now,
+                now,
+            ),
+        )
+        changed(c, user, "learning.card.created", ident)
+        return {
+            "id": ident,
+            "topic_id": body.topic_id,
+            "kind": body.kind,
+            "due_at": now,
+            "version": 1,
+        }
+
+
+def cards(user, topic=None, due=False, limit=50, archived=False, after_due=None, after_id=None):
+    with db(read_only=True) as c:
+        active(c, user)
+        if topic is not None:
+            owned(c, user, "learning_topics", topic)
+        where = " AND topic_id=?" if topic else ""
+        args = [user, int(archived)] + ([topic] if topic else [])
+        if due:
+            where += " AND due_at<=?"
+            args.append(time.time())
+        if (after_due is None) != (after_id is None):
+            raise HTTPException(422, "Both cursor fields are required")
+        if after_due is not None:
+            where += " AND (due_at>? OR (due_at=? AND id>?))"
+            args.extend((after_due, after_due, after_id))
+        args.append(limit)
+        rows = c.execute(
+            "SELECT id,topic_id,kind,prompt,due_at,box,version FROM learning_cards WHERE user_id=? AND archived=?"
+            + where
+            + " ORDER BY due_at,id LIMIT ?",
+            tuple(args),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def reveal(user, ident):
+    with db(read_only=True) as c:
+        active(c, user)
+        row = owned(c, user, "learning_cards", ident)
+        return {
+            k: row[k]
+            for k in (
+                "id",
+                "topic_id",
+                "kind",
+                "prompt",
+                "answer",
+                "note",
+                "due_at",
+                "box",
+                "version",
+                "archived",
+            )
+        }
+
+
+def review(user, ident, body, binding=None):
+    now = time.time()
+    fingerprint = hashlib.sha256(
+        json.dumps([ident, body.rating, body.expected_version], separators=(",", ":")).encode()
+    ).hexdigest()
+    with db(write=True) as c:
+        revision(c, user)
+        active(c, user)
+        if binding is not None:
+            from app.telegram_navigation import access
+
+            if not access(c, user, *binding):
+                raise HTTPException(403, "Private chat no longer bound")
+        old = c.execute(
+            "SELECT fingerprint,result FROM learning_reviews WHERE user_id=? AND request_id=?",
+            (user, body.request_id),
+        ).fetchone()
+        if old:
+            if old["fingerprint"] != fingerprint:
+                raise HTTPException(409, "Request id already used")
+            return json.loads(old["result"])
+        card = owned(c, user, "learning_cards", ident)
+        if card["archived"] or card["version"] != body.expected_version:
+            raise HTTPException(409, "Card changed or archived; reload it")
+        if body.rating == "again":
+            box, due_at = 0, now + 600
+        elif body.rating == "hard":
+            box, due_at = max(0, card["box"] - 1), now + 86400
+        else:
+            box = min(6, card["box"] + (2 if body.rating == "easy" else 1))
+            due_at = now + INTERVALS[box - 1] * 86400
+        result = {
+            "id": ident,
+            "rating": body.rating,
+            "box": box,
+            "due_at": due_at,
+            "version": card["version"] + 1,
+        }
+        c.execute(
+            "UPDATE learning_cards SET box=?,due_at=?,version=version+1 WHERE user_id=? AND id=?",
+            (box, due_at, user, ident),
+        )
+        c.execute(
+            "INSERT INTO learning_reviews VALUES(?,?,?,?,?,?,?,?)",
+            (
+                str(uuid4()),
+                user,
+                ident,
+                body.request_id,
+                fingerprint,
+                body.rating,
+                now,
+                json.dumps(result, separators=(",", ":")),
+            ),
+        )
+        changed(c, user, "learning.card.reviewed", ident)
+        return result
+
+
+def archive(user, ident, version, archived):
+    with db(write=True) as c:
+        revision(c, user)
+        active(c, user)
+        row = owned(c, user, "learning_cards", ident)
+        if row["version"] != version:
+            raise HTTPException(409, "Card changed; reload it")
+        c.execute(
+            "UPDATE learning_cards SET archived=?,version=version+1 WHERE user_id=? AND id=?",
+            (int(archived), user, ident),
+        )
+        changed(c, user, "learning.card.archived", ident)
+        return {"id": ident, "archived": archived, "version": version + 1}
+
+
+def delete_card(user, ident, version):
+    with db(write=True) as c:
+        revision(c, user)
+        active(c, user)
+        row = owned(c, user, "learning_cards", ident)
+        if row["version"] != version:
+            raise HTTPException(409, "Card changed; reload it")
+        c.execute("DELETE FROM learning_cards WHERE user_id=? AND id=?", (user, ident))
+        changed(c, user, "learning.card.deleted", ident)
+    return {"deleted": True}
+
+
+def update_card(user, ident, body):
+    with db(write=True) as c:
+        revision(c, user)
+        active(c, user)
+        row = owned(c, user, "learning_cards", ident)
+        if row["version"] != body.expected_version:
+            raise HTTPException(409, "Card changed; reload it")
+        owned(c, user, "learning_topics", body.topic_id)
+        # Editing the learning content makes it due again; history remains historical.
+        content_changed = (
+            row["prompt"] != body.prompt.strip() or row["answer"] != body.answer.strip()
+        )
+        due_at, box = (time.time(), 0) if content_changed else (row["due_at"], row["box"])
+        c.execute(
+            "UPDATE learning_cards SET topic_id=?,kind=?,prompt=?,answer=?,note=?,due_at=?,box=?,version=version+1 WHERE user_id=? AND id=?",
+            (
+                body.topic_id,
+                body.kind,
+                body.prompt.strip(),
+                body.answer.strip(),
+                body.note.strip(),
+                due_at,
+                box,
+                user,
+                ident,
+            ),
+        )
+        changed(c, user, "learning.card.updated", ident)
+        return {"id": ident, "version": row["version"] + 1, "due_at": due_at, "box": box}
+
+
+def history(user, ident, limit):
+    with db(read_only=True) as c:
+        active(c, user)
+        owned(c, user, "learning_cards", ident)
+        return [
+            dict(row)
+            for row in c.execute(
+                "SELECT rating,reviewed_at FROM learning_reviews WHERE user_id=? AND card_id=? ORDER BY reviewed_at DESC,id DESC LIMIT ?",
+                (user, ident, limit),
+            ).fetchall()
+        ]
+
+
+def create_from_telegram(user, binding, message_id, text):
+    """A user-entered private command is saved once, independently of AI extraction."""
+    from app.telegram_navigation import access
+
+    parts = [part.strip() for part in text.split("|", 3)]
+    if len(parts) != 4 or any(not part for part in parts):
+        raise HTTPException(422, "Expected subject | topic | question | answer")
+    subject, subject_key = label(parts[0])
+    topic, topic_key = label(parts[1])
+    prompt, answer = parts[2:]
+    if len(prompt) > 2000 or len(answer) > 4000:
+        raise HTTPException(422, "Question or answer is too long")
+    fingerprint = hashlib.sha256(text.encode()).hexdigest()
+    with db(write=True) as c:
+        revision(c, user)
+        active(c, user)
+        if not access(c, user, *binding):
+            raise HTTPException(403, "Private chat no longer bound")
+        request_id = "telegram:" + message_id
+        receipt = c.execute(
+            "SELECT fingerprint,card_id FROM learning_creation_receipts WHERE user_id=? AND request_id=?",
+            (user, request_id),
+        ).fetchone()
+        if receipt:
+            if receipt["fingerprint"] != fingerprint:
+                raise HTTPException(409, "Command changed")
+            return {"id": receipt["card_id"], "replayed": True}
+        if (
+            c.execute(
+                "SELECT count(*) AS n FROM learning_cards WHERE user_id=?", (user,)
+            ).fetchone()["n"]
+            >= 5000
+        ):
+            raise HTTPException(429, "Card limit reached")
+        now = time.time()
+        row = c.execute(
+            "SELECT id FROM learning_subjects WHERE user_id=? AND name_key=?", (user, subject_key)
+        ).fetchone()
+        if row:
+            subject_id = row["id"]
+        else:
+            if (
+                c.execute(
+                    "SELECT count(*) AS n FROM learning_subjects WHERE user_id=?", (user,)
+                ).fetchone()["n"]
+                >= 100
+            ):
+                raise HTTPException(429, "Subject limit reached")
+            subject_id = str(uuid4())
+            c.execute(
+                "INSERT INTO learning_subjects VALUES(?,?,?,?,1,?)",
+                (subject_id, user, subject, subject_key, now),
+            )
+        row = c.execute(
+            "SELECT id FROM learning_topics WHERE user_id=? AND subject_id=? AND name_key=?",
+            (user, subject_id, topic_key),
+        ).fetchone()
+        if row:
+            topic_id = row["id"]
+        else:
+            if (
+                c.execute(
+                    "SELECT count(*) AS n FROM learning_topics WHERE user_id=?", (user,)
+                ).fetchone()["n"]
+                >= 2000
+            ):
+                raise HTTPException(429, "Topic limit reached")
+            topic_id = str(uuid4())
+            c.execute(
+                "INSERT INTO learning_topics VALUES(?,?,?,?,?,1,?)",
+                (topic_id, user, subject_id, topic, topic_key, now),
+            )
+        ident = str(uuid4())
+        c.execute(
+            "INSERT INTO learning_cards VALUES(?,?,?,?,?,?,?,?,?,0,1,0)",
+            (ident, user, topic_id, "mistake", prompt, answer, "", now, now),
+        )
+        c.execute(
+            "INSERT INTO learning_creation_receipts VALUES(?,?,?,?)",
+            (user, request_id, fingerprint, ident),
+        )
+        changed(c, user, "learning.card.created", ident)
+        return {"id": ident, "replayed": False}
+
+
+def overview(user):
+    """Counts are study activity, not a measurement of mastery."""
+    now = time.time()
+    with db(read_only=True) as c:
+        active(c, user)
+        rows = c.execute(
+            "SELECT s.id AS subject_id,s.name AS subject,t.id AS topic_id,t.name AS topic,COUNT(k.id) AS cards,COALESCE(SUM(CASE WHEN k.due_at<=? THEN 1 ELSE 0 END),0) AS due "
+            "FROM learning_subjects s JOIN learning_topics t ON t.subject_id=s.id AND t.user_id=s.user_id "
+            "LEFT JOIN learning_cards k ON k.topic_id=t.id AND k.user_id=t.user_id AND k.archived=0 "
+            "WHERE s.user_id=? GROUP BY s.id,s.name,s.name_key,t.id,t.name,t.name_key ORDER BY s.name_key,t.name_key,t.id LIMIT 2000",
+            (now, user),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def drill_mistakes(user, task_id):
+    """Show only current permitted resources; do not persist derived question text."""
+    from app.study_station import load
+
+    with db(read_only=True) as c:
+        station = load(c, user, task_id)
+        rows = c.execute(
+            "SELECT question_id,correct FROM (SELECT question_id,correct,ROW_NUMBER() OVER(PARTITION BY question_id ORDER BY created_at DESC,id DESC) AS row_number FROM attempts WHERE user_id=? AND resource_id=?) recent WHERE row_number=1 AND correct=0",
+            (user, station["resource_id"]),
+        ).fetchall()
+        wrong = {row["question_id"] for row in rows}
+        return [
+            {
+                "id": q.id,
+                "question": q.question,
+                "correct_answer": q.options[q.answer_index],
+                "explanation": q.explanation,
+            }
+            for q in station["pack"].drills
+            if q.id in wrong
+        ]

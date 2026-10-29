@@ -28,7 +28,7 @@ def inline(*rows):
 MENU = inline(
     [button("📋 Задачи", "tasks"), button("📅 Сегодня", "today")],
     [button("📆 Неделя", "week"), button("📎 Документы", "documents")],
-    [button("🗓 Календарь", "calendar")],
+    [button("🗓 Календарь", "calendar"), button("📖 Повторение", "review")],
     [button("🕒 Учебные окна", "schedule")],
     [button("↩️ Последнее действие", "last")],
     [button("⚙️ Настройки", "settings"), button("❓ Помощь", "help")],
@@ -38,13 +38,22 @@ MENU = inline(
 class DraftScreen(tuple):
     """Keep draft provenance with its rendered text through queue/await boundaries."""
 
-    def __new__(cls, text, markup, origins, study_resource=None, calendar_snapshot=None):
+    def __new__(
+        cls,
+        text,
+        markup,
+        origins,
+        study_resource=None,
+        calendar_snapshot=None,
+        learning_snapshot=None,
+    ):
         from app.provenance import normalize
 
         screen = super().__new__(cls, (text, markup))
         screen.context_origins = normalize(origins)
         screen.study_resource = study_resource
         screen.calendar_snapshot = calendar_snapshot
+        screen.learning_snapshot = learning_snapshot
         return screen
 
 
@@ -58,6 +67,11 @@ def delivery_allowed(user, screen, connection=None):
             from app.calendar_sources import screen_allowed
 
             if not screen_allowed(c, user, screen.calendar_snapshot):
+                return False
+        if screen.learning_snapshot is not None:
+            from app.telegram_review import screen_allowed
+
+            if not screen_allowed(c, user, screen.learning_snapshot):
                 return False
         if screen.study_resource and not study_resource_current(c, user, screen.study_resource):
             return False
@@ -113,6 +127,10 @@ def proposal_origins(c, user, ident):
 
 
 def navigation_action(action):
+    from app.telegram_review import navigation as review_navigation
+
+    if review_navigation(action):
+        return True
     from app.telegram_sessions import navigation as session_navigation
 
     if session_navigation(action):
@@ -251,6 +269,10 @@ def parse_action(data):
     except UnicodeError:
         return None
     action = data[2:]
+    from app.telegram_review import recognizes as review_action
+
+    if review_action(action):
+        return action
     from app.telegram_sessions import recognizes as session_action
 
     if session_action(action):
@@ -437,6 +459,7 @@ def command_action(text):
         "/week": "week",
         "/documents": "documents",
         "/calendar": "calendar",
+        "/review": "review",
         "/cancel": "cancel_edit",
         "/settings": "settings",
         "/help": "help",
@@ -792,6 +815,11 @@ def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
         return f"Статус сообщения: {label}.", inline(
             [button("🔄 Обновить статус", "ms:" + ident)], [button("🏠 Меню", "menu")]
         )
+    from app.telegram_review import handle as review_handle
+    from app.telegram_review import recognizes as review_action
+
+    if review_action(action):
+        return review_handle(user, action, binding, job_id)
     from app.telegram_sessions import handle as session_handle
     from app.telegram_sessions import recognizes as session_action
 
@@ -1101,6 +1129,11 @@ def process(user, payload, key):
                 **(
                     {"study_resource": screen.study_resource}
                     if isinstance(screen, DraftScreen) and screen.study_resource
+                    else {}
+                ),
+                **(
+                    {"learning_screen": screen.learning_snapshot}
+                    if isinstance(screen, DraftScreen) and screen.learning_snapshot is not None
                     else {}
                 ),
                 **(

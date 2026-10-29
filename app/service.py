@@ -71,6 +71,12 @@ def ingest_message(source_id, body, user):
         if saved != ident:
             return {"id": saved, "status": "duplicate"}
         agent = options and body.channel_id in json.loads(options["agent_channels"])
+        card_command = bool(
+            agent
+            and source["platform"] == "telegram"
+            and not body.attachments
+            and body.text.startswith("/card ")
+        )
         action = None
         if agent and source["platform"] == "telegram" and not body.attachments:
             from app.telegram_ui import command_action
@@ -131,7 +137,7 @@ def ingest_message(source_id, body, user):
                 "message:" + ident,
             )
         else:
-            if agent and source["platform"] == "telegram" and not action:
+            if agent and source["platform"] == "telegram" and not action and not card_command:
                 from app.telegram_activity import enabled
 
                 if enabled():
@@ -145,7 +151,13 @@ def ingest_message(source_id, body, user):
             job = enqueue(
                 c,
                 user,
-                "telegram_ui" if action else "chat" if agent else "extract",
+                "telegram_ui"
+                if action
+                else "telegram_card"
+                if card_command
+                else "chat"
+                if agent
+                else "extract",
                 {
                     "source_id": source_id,
                     "channel_id": body.channel_id,
