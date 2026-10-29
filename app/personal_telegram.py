@@ -175,10 +175,18 @@ class PersonalTelegram:
             raise HTTPException(409, "Personal session is not ready")
         return session
 
+    @staticmethod
+    def _pause_disconnected(session):
+        if session.state == "ready" and not session.client.is_connected() and session.monitoring:
+            session.monitoring = False
+            session.events.clear()
+            session.error = "connection_lost"
+
     def status(self, user):
         session = self.sessions.get(user)
         if session is None:
             return {"state": "disconnected", "monitoring": False}
+        self._pause_disconnected(session)
         return {
             "state": session.state,
             "monitoring": session.monitoring,
@@ -452,6 +460,7 @@ class PersonalTelegram:
     async def select(self, user, selected):
         async with self.lock:
             session = self._ready(user)
+            self._pause_disconnected(session)
             selected = set(selected)
             if len(selected) > 30 or not selected <= session.dialogs:
                 raise HTTPException(422, "Select chats from the current list")
@@ -473,17 +482,21 @@ class PersonalTelegram:
             if enabled:
                 await asyncio.to_thread(check_network, user)
             session = self._ready(user)
+            self._pause_disconnected(session)
             if enabled and not session.selected:
                 raise HTTPException(409, "Select at least one chat first")
             if enabled and not session.client.is_connected():
                 raise HTTPException(409, "Telegram connection is unavailable")
             session.monitoring = enabled
+            if enabled and session.error == "connection_lost":
+                session.error = None
             if not enabled:
                 session.events.clear()
             return self.status(user)
 
     async def _event(self, user, session, event, edited):
         async with self.lock:
+            self._pause_disconnected(session)
             if (
                 self.sessions.get(user) is not session
                 or session.state != "ready"
@@ -544,6 +557,7 @@ class PersonalTelegram:
 
     async def _deleted(self, user, session, event):
         async with self.lock:
+            self._pause_disconnected(session)
             if self.sessions.get(user) is not session or not session.monitoring:
                 return
             chat = getattr(event, "chat_id", None)
@@ -564,6 +578,7 @@ class PersonalTelegram:
     async def read(self, user):
         async with self.lock:
             session = self._ready(user)
+            self._pause_disconnected(session)
             return {
                 "items": list(session.events),
                 "dropped": session.dropped,

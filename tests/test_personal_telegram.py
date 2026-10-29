@@ -420,6 +420,34 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(response.json()["personal_session"]["provider_revoked"])
         self.assertNotIn(self.user, FakeVault.data)
 
+    async def test_connection_loss_clears_buffer_and_requires_explicit_resume(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.client.put(self.path + "/chats", json={"chat_ids": ["123"]})
+        consent = {"enabled": True, "acknowledges_rights_and_platform_terms": True}
+        await self.client.put(self.path + "/monitoring", json=consent)
+        session = self.manager.sessions[self.user]
+        event = SimpleNamespace(
+            chat_id=123,
+            message=SimpleNamespace(
+                id=1, message="private", media=None, ttl_period=None, fwd_from=None
+            ),
+        )
+        await self.manager._event(self.user, session, event, False)
+        self.clients[-1].disconnected = True
+        status = (await self.client.get(self.path + "/status")).json()
+        self.assertFalse(status["monitoring"])
+        self.assertEqual(status["error"], "connection_lost")
+        self.assertEqual((await self.client.get(self.path + "/events")).json()["items"], [])
+        self.clients[-1].disconnected = False
+        await self.manager._event(self.user, session, event, False)
+        self.assertEqual((await self.client.get(self.path + "/events")).json()["items"], [])
+        self.assertEqual(
+            (await self.client.put(self.path + "/monitoring", json=consent)).status_code, 200
+        )
+        await self.manager._event(self.user, session, event, False)
+        self.assertEqual(len((await self.client.get(self.path + "/events")).json()["items"]), 1)
+
     async def test_two_factor_password_and_bounded_buffer(self):
         qr = await self.login()
         with patch("app.personal_telegram.password_needed", return_value=True):
