@@ -47,6 +47,31 @@ class Stage1Privacy(unittest.IsolatedAsyncioTestCase):
     asyncTearDown = fixtures.AgentSecurity.asyncTearDown
     make_document = fixtures.AgentSecurity.make_document
 
+    async def test_chat_context_io_does_not_block_event_loop(self):
+        import asyncio
+        import threading
+
+        entered, release = threading.Event(), threading.Event()
+
+        def slow_tasks(*args):
+            entered.set()
+            release.wait(2)
+            return []
+
+        with (
+            patch("app.agent.tasks_for", side_effect=slow_tasks),
+            patch("app.agent.ai.generate", AsyncMock(return_value=AgentReply(reply="Ready"))),
+        ):
+            task = asyncio.create_task(
+                chat(self.user, Chat(text="Hello", request_id="offload-test"))
+            )
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+                self.assertFalse(task.done())
+            finally:
+                release.set()
+            self.assertEqual((await task)["reply"], "Ready")
+
     async def followup(self, document=None, request="followup"):
         with patch(
             "app.agent.ai.generate", AsyncMock(return_value=AgentReply(reply="Private material"))

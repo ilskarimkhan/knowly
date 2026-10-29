@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 
 from app.ai import ai, pre_wire_guard
+from app.blocking import run
 from app.db import changed, db, revision
 from app.extraction_prompts import AGENT_INSTRUCTION, agent_payload
 from app.models import Action, AgentReply, Task, TaskDraft
@@ -143,74 +144,112 @@ async def chat(user, body, document_id=None, message_id=None):
         except ValueError:
             raise HTTPException(503, "Search requires a valid encryption key") from None
     fingerprint = request_fingerprint(body, document_id)
-    with db() as c:
-        if document_id:
-            document = document_context(c, user, document_id)
-        existing = c.execute(
-            "SELECT response FROM conversations WHERE user_id=? AND request_id=?",
-            (user, body.request_id),
-        ).fetchone()
-        if existing:
-            return cached_response(c, user, existing["response"], fingerprint)
-        base = revision(c, user)
-        policies = Reader(c, user)
-        tasks = tasks_for(c, user)
-        origins = {t["id"]: policies.for_task(t["id"]) for t in tasks}
-        tasks = [t for t in tasks if policies.allowed(origins[t["id"]])]
-        tasks_omitted = max(0, len(tasks) - 60)
-        tasks = sorted(tasks, key=lambda task: task["deadline"])[:60]
-        visible = {t["id"] for t in tasks}
-        context_origins = [o for t in tasks for o in origins[t["id"]]]
-        excerpts = (
-            search_context(c, user, body.text, policies)
-            if body.search_documents and not document_id
-            else []
-        )
-        context_origins.extend(document_origin(item["document_id"]) for item in excerpts)
-        if document_id:
-            context_origins.append(document_origin(document_id))
-        if message_id:
-            context_origins.extend(origins_for(c, user, "message", message_id))
-            policies.require(context_origins)
-            message_snapshot = c.execute(
-                "SELECT m.text,m.source_id,d.channel_id,d.occurred_at,d.mode FROM messages m JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id WHERE m.id=? AND m.user_id=?",
-                (message_id, user),
+
+    def prepare():
+        document = None
+        message_snapshot = None
+        message_origins = None
+        with db() as c:
+            if document_id:
+                document = document_context(c, user, document_id)
+            existing = c.execute(
+                "SELECT response FROM conversations WHERE user_id=? AND request_id=?",
+                (user, body.request_id),
             ).fetchone()
-            message_snapshot = dict(message_snapshot) if message_snapshot else None
-            message_origins = origins_for(c, user, "message", message_id)
-        try:
-            schedule = load_schedule(c, user)
-            day = datetime.now(timezone.utc).astimezone(ZoneInfo(schedule.timezone)).date()
-            plan = preview(c, user, day)
-            plan["steps"] = [s for s in plan["steps"] if s["task_id"] in visible]
-            plan["unscheduled"] = [s for s in plan["unscheduled"] if s["task_id"] in visible]
-        except HTTPException:
-            plan = None
-        zone = schedule.timezone if plan is not None else "Asia/Qyzylorda"
-        history = c.execute(
-            "SELECT c.id,c.response,t.request_text FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id AND c.user_id=t.user_id WHERE t.user_id=? ORDER BY t.turn_number DESC LIMIT 5",
-            (user,),
-        ).fetchall()
-        filtered_history = []
-        for row in history:
-            stored = json.loads(row["response"])
-            if (
-                not body.search_documents
-                and isinstance(stored, dict)
-                and "encrypted_search_response" in stored
-            ):
-                continue
-            related = response_origins(decode_response(row["response"]))
-            if policies.allowed(related):
-                try:
-                    normalize(context_origins + related)
-                except HTTPException:
+            if existing:
+                return {"cached": cached_response(c, user, existing["response"], fingerprint)}
+            base = revision(c, user)
+            policies = Reader(c, user)
+            tasks = tasks_for(c, user)
+            origins = {t["id"]: policies.for_task(t["id"]) for t in tasks}
+            tasks = [t for t in tasks if policies.allowed(origins[t["id"]])]
+            tasks_omitted = max(0, len(tasks) - 60)
+            tasks = sorted(tasks, key=lambda task: task["deadline"])[:60]
+            visible = {t["id"] for t in tasks}
+            context_origins = [o for t in tasks for o in origins[t["id"]]]
+            excerpts = (
+                search_context(c, user, body.text, policies)
+                if body.search_documents and not document_id
+                else []
+            )
+            context_origins.extend(document_origin(item["document_id"]) for item in excerpts)
+            if document_id:
+                context_origins.append(document_origin(document_id))
+            if message_id:
+                context_origins.extend(origins_for(c, user, "message", message_id))
+                policies.require(context_origins)
+                message_snapshot = c.execute(
+                    "SELECT m.text,m.source_id,d.channel_id,d.occurred_at,d.mode FROM messages m JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id WHERE m.id=? AND m.user_id=?",
+                    (message_id, user),
+                ).fetchone()
+                message_snapshot = dict(message_snapshot) if message_snapshot else None
+                message_origins = origins_for(c, user, "message", message_id)
+            try:
+                schedule = load_schedule(c, user)
+                day = datetime.now(timezone.utc).astimezone(ZoneInfo(schedule.timezone)).date()
+                plan = preview(c, user, day)
+                plan["steps"] = [s for s in plan["steps"] if s["task_id"] in visible]
+                plan["unscheduled"] = [s for s in plan["unscheduled"] if s["task_id"] in visible]
+            except HTTPException:
+                plan = None
+            zone = schedule.timezone if plan is not None else "Asia/Qyzylorda"
+            history = c.execute(
+                "SELECT c.id,c.response,t.request_text FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id AND c.user_id=t.user_id WHERE t.user_id=? ORDER BY t.turn_number DESC LIMIT 5",
+                (user,),
+            ).fetchall()
+            filtered_history = []
+            for row in history:
+                stored = json.loads(row["response"])
+                if (
+                    not body.search_documents
+                    and isinstance(stored, dict)
+                    and "encrypted_search_response" in stored
+                ):
                     continue
-                filtered_history.append(row)
-                context_origins.extend(related)
-        history = filtered_history
-        context_origins = normalize(context_origins)
-        context_documents = {o["id"] for o in context_origins if o["kind"] == "document"}
+                related = response_origins(decode_response(row["response"]))
+                if policies.allowed(related):
+                    try:
+                        normalize(context_origins + related)
+                    except HTTPException:
+                        continue
+                    filtered_history.append(row)
+                    context_origins.extend(related)
+            history = filtered_history
+            context_origins = normalize(context_origins)
+            context_documents = {o["id"] for o in context_origins if o["kind"] == "document"}
+
+        return {
+            "document": document,
+            "base": base,
+            "tasks": tasks,
+            "tasks_omitted": tasks_omitted,
+            "origins": origins,
+            "context_origins": context_origins,
+            "excerpts": excerpts,
+            "message_snapshot": message_snapshot,
+            "message_origins": message_origins,
+            "history": history,
+            "zone": zone,
+            "context_documents": context_documents,
+            "plan": plan,
+        }
+
+    prepared = await run(prepare)
+    if "cached" in prepared:
+        return prepared["cached"]
+    document = prepared["document"]
+    base = prepared["base"]
+    tasks = prepared["tasks"]
+    tasks_omitted = prepared["tasks_omitted"]
+    origins = prepared["origins"]
+    context_origins = prepared["context_origins"]
+    excerpts = prepared["excerpts"]
+    message_snapshot = prepared["message_snapshot"]
+    message_origins = prepared["message_origins"]
+    history = prepared["history"]
+    zone = prepared["zone"]
+    context_documents = prepared["context_documents"]
+    plan = prepared["plan"]
 
     def check_pre_wire():
         from app.privacy import active
@@ -284,112 +323,118 @@ async def chat(user, body, document_id=None, message_id=None):
             ),
             purpose="extraction" if document else "chat",
         )
-    with db(write=True) as c:
-        revision(c, user)
-        Reader(c, user).require(context_origins)
-        require_search_snapshot(c, user, excerpts)
-        if document_id:
-            current_document = document_context(c, user, document_id)
-            if current_document != document:
-                raise HTTPException(409, "Document changed; request extraction again")
-        existing = c.execute(
-            "SELECT response FROM conversations WHERE user_id=? AND request_id=?",
-            (user, body.request_id),
-        ).fetchone()
-        if existing:
-            return cached_response(c, user, existing["response"], fingerprint)
-        if body.search_documents and response.actions:
-            raise HTTPException(
-                422, "Document search is read-only; request task changes separately"
-            )
-        for action in response.actions:
-            if document and action.tool != "create_task":
-                raise HTTPException(422, "Document extraction may only propose new tasks")
-            if action.tool != "create_task":
-                owned_task(c, user, action.task_id)
-            elif action.task.message_id:
-                raise HTTPException(422, "Agent cannot assign source message IDs")
-            if document and not valid_evidence(action.evidence, document["text"]):
-                raise HTTPException(502, {"code": "INVALID_DOCUMENT_EVIDENCE"})
-        result = {
-            "reply": response.reply,
-            "proposal_id": None,
-            "base_revision": base,
-            "actions": [a.model_dump(mode="json") for a in response.actions],
-            "context_documents": sorted(context_documents),
-            "context_origins": context_origins,
-            "request_fingerprint": fingerprint,
-            **(
-                {
-                    "search_sources": [
-                        {
-                            "document_id": item["document_id"],
-                            "name": item["name"],
-                            "fragment": item["ordinal"] + 1,
-                        }
-                        for item in excerpts
-                    ]
-                }
-                if body.search_documents
-                else {}
-            ),
-        }
-        if response.actions:
-            ident = str(uuid4())
-            result["proposal_id"] = ident
-            c.execute(
-                "INSERT INTO proposals VALUES(?,?,?,?,?)",
-                (
-                    ident,
-                    user,
-                    base,
-                    json.dumps(
-                        {
-                            "document_id": document_id,
-                            "context_documents": sorted(context_documents),
-                            "context_origins": context_origins,
-                            "actions": result["actions"],
-                            "corrections": {},
-                        }
+
+    def persist():
+        with db(write=True) as c:
+            revision(c, user)
+            Reader(c, user).require(context_origins)
+            require_search_snapshot(c, user, excerpts)
+            if document_id:
+                current_document = document_context(c, user, document_id)
+                if current_document != document:
+                    raise HTTPException(409, "Document changed; request extraction again")
+            existing = c.execute(
+                "SELECT response FROM conversations WHERE user_id=? AND request_id=?",
+                (user, body.request_id),
+            ).fetchone()
+            if existing:
+                return cached_response(c, user, existing["response"], fingerprint)
+            if body.search_documents and response.actions:
+                raise HTTPException(
+                    422, "Document search is read-only; request task changes separately"
+                )
+            for action in response.actions:
+                if document and action.tool != "create_task":
+                    raise HTTPException(422, "Document extraction may only propose new tasks")
+                if action.tool != "create_task":
+                    owned_task(c, user, action.task_id)
+                elif action.task.message_id:
+                    raise HTTPException(422, "Agent cannot assign source message IDs")
+                if document and not valid_evidence(action.evidence, document["text"]):
+                    raise HTTPException(502, {"code": "INVALID_DOCUMENT_EVIDENCE"})
+            result = {
+                "reply": response.reply,
+                "proposal_id": None,
+                "base_revision": base,
+                "actions": [a.model_dump(mode="json") for a in response.actions],
+                "context_documents": sorted(context_documents),
+                "context_origins": context_origins,
+                "request_fingerprint": fingerprint,
+                **(
+                    {
+                        "search_sources": [
+                            {
+                                "document_id": item["document_id"],
+                                "name": item["name"],
+                                "fragment": item["ordinal"] + 1,
+                            }
+                            for item in excerpts
+                        ]
+                    }
+                    if body.search_documents
+                    else {}
+                ),
+            }
+            if response.actions:
+                ident = str(uuid4())
+                result["proposal_id"] = ident
+                c.execute(
+                    "INSERT INTO proposals VALUES(?,?,?,?,?)",
+                    (
+                        ident,
+                        user,
+                        base,
+                        json.dumps(
+                            {
+                                "document_id": document_id,
+                                "context_documents": sorted(context_documents),
+                                "context_origins": context_origins,
+                                "actions": result["actions"],
+                                "corrections": {},
+                            }
+                        ),
+                        "pending",
                     ),
-                    "pending",
+                )
+                c.execute(
+                    "INSERT INTO proposal_details(proposal_id,user_id,version) VALUES(?,?,0)",
+                    (ident, user),
+                )
+                view = proposal_view(c, user, ident)
+                # Similar-task hints are policy-filtered dynamically on GET. Caching
+                # them here would outlive permission revocation for their origins.
+                result.update(
+                    {key: value for key, value in view.items() if key != "duplicate_suggestions"}
+                )
+            conversation_id = str(uuid4())
+            stored_response = json.dumps(result)
+            if body.search_documents:
+                from app.security import encrypt
+
+                stored_response = json.dumps(
+                    {"encrypted_search_response": encrypt(stored_response)}
+                )
+            c.execute(
+                "INSERT INTO conversations VALUES(?,?,?,?)",
+                (conversation_id, user, body.request_id, stored_response),
+            )
+            number = c.execute(
+                "SELECT COALESCE(MAX(turn_number),0)+1 AS n FROM conversation_turns WHERE user_id=?",
+                (user,),
+            ).fetchone()["n"]
+            c.execute(
+                "INSERT INTO conversation_turns VALUES(?,?,?,?,?)",
+                (
+                    conversation_id,
+                    user,
+                    scrub(body.text),
+                    datetime.now(timezone.utc).isoformat(),
+                    number,
                 ),
             )
-            c.execute(
-                "INSERT INTO proposal_details(proposal_id,user_id,version) VALUES(?,?,0)",
-                (ident, user),
-            )
-            view = proposal_view(c, user, ident)
-            # Similar-task hints are policy-filtered dynamically on GET. Caching
-            # them here would outlive permission revocation for their origins.
-            result.update(
-                {key: value for key, value in view.items() if key != "duplicate_suggestions"}
-            )
-        conversation_id = str(uuid4())
-        stored_response = json.dumps(result)
-        if body.search_documents:
-            from app.security import encrypt
+            return result
 
-            stored_response = json.dumps({"encrypted_search_response": encrypt(stored_response)})
-        c.execute(
-            "INSERT INTO conversations VALUES(?,?,?,?)",
-            (conversation_id, user, body.request_id, stored_response),
-        )
-        number = c.execute(
-            "SELECT COALESCE(MAX(turn_number),0)+1 AS n FROM conversation_turns WHERE user_id=?",
-            (user,),
-        ).fetchone()["n"]
-        c.execute(
-            "INSERT INTO conversation_turns VALUES(?,?,?,?,?)",
-            (
-                conversation_id,
-                user,
-                scrub(body.text),
-                datetime.now(timezone.utc).isoformat(),
-                number,
-            ),
-        )
-        return result
+    return await run(persist)
 
 
 def proposal_action_states(envelope, status="pending"):
