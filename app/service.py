@@ -271,8 +271,10 @@ def set_status(c, user, task_id, status):
     changed(c, user, "task." + status, task_id)
 
 
-def preview(c, user, day):
-    return plan_period(c, user, day, rebuild={day.isoformat()})[0]
+def preview(c, user, day, *, _locked_snapshot=None):
+    return plan_period(c, user, day, rebuild={day.isoformat()}, _locked_snapshot=_locked_snapshot)[
+        0
+    ]
 
 
 async def extract_message(user, message_id, provider=None):

@@ -41,6 +41,29 @@ class MiniSignatures(unittest.TestCase):
 
 
 class MiniAccount(CalendarFixture):
+    async def test_snapshot_rechecks_link_before_disclosure(self):
+        from unittest.mock import patch
+
+        from app.security import encrypt
+
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+        url = "/mini/" + self.bot + "/data"
+        token = signed("123:synthetic")
+        with patch("app.telegram_navigation.row_allowed", side_effect=[True, False]) as access:
+            result = await self.client.post(url, json={"init_data": token})
+        self.assertEqual(result.status_code, 403)
+        self.assertEqual(access.call_count, 2)
+        self.assertEqual(
+            (
+                await self.client.post(url, json={"init_data": signed("123:synthetic", stamp=0)})
+            ).status_code,
+            401,
+        )
+
     async def test_revoked_task_origin_is_not_disclosed_or_modified(self):
         from uuid import uuid4
 

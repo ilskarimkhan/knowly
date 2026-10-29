@@ -258,6 +258,22 @@ class SavedPlanProjection(unittest.TestCase):
             )
         return content
 
+    def test_locked_snapshot_produces_same_plan_as_fresh_reads(self):
+        from app.db import revision
+        from app.planner import load_schedule, tasks_for
+
+        self.add_task("first", 30)
+        self.add_task("second", 60)
+        self.save(self.today + timedelta(days=1), [("second", "09:00", "09:30", 30)])
+        now = datetime(2030, 1, 7, 8, tzinfo=timezone.utc)
+        with db(write=True) as c:
+            locked = (revision(c, self.user), load_schedule(c, self.user), tasks_for(c, self.user))
+            fresh = plan_period(c, self.user, self.today, count=2, now=now)
+            reused = plan_period(
+                c, self.user, self.today, count=2, now=now, _locked_snapshot=locked
+            )
+        self.assertEqual(reused, fresh)
+
     def test_ended_saved_sessions_refill_free_capacity_without_overwriting_history(self):
         for ident in ("ended", "ongoing", "later"):
             self.add_task(ident, 30)

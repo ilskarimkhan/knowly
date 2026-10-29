@@ -134,14 +134,19 @@ def search_context(c, user, query, policies):
 
 
 def require_search_snapshot(c, user, excerpts):
+    if not excerpts:
+        return
+    ids = sorted({item["id"] for item in excerpts})
+    marks = ",".join("?" for _ in ids)
+    rows = c.execute(
+        "SELECT ch.id,ch.document_id,ch.ordinal,ch.text,d.name FROM chunks ch "
+        "JOIN documents d ON d.id=ch.document_id AND d.user_id=ch.user_id "
+        "WHERE ch.user_id=? AND ch.id IN (" + marks + ")",
+        (user, *ids),
+    ).fetchall()
+    current = {row["id"]: dict(row) for row in rows}
     for item in excerpts:
-        row = c.execute(
-            "SELECT ch.id,ch.document_id,ch.ordinal,ch.text,d.name FROM chunks ch "
-            "JOIN documents d ON d.id=ch.document_id AND d.user_id=ch.user_id "
-            "WHERE ch.id=? AND ch.user_id=?",
-            (item["id"], user),
-        ).fetchone()
-        if not row or dict(row) != item:
+        if current.get(item["id"]) != item:
             raise HTTPException(409, "Search material changed; retry request")
 
 
@@ -173,9 +178,9 @@ async def chat(user, body, document_id=None, message_id=None):
                 return {"cached": cached_response(c, user, existing["response"], fingerprint)}
             base = revision(c, user)
             policies = Reader(c, user)
-            tasks = tasks_for(c, user)
-            origins = {t["id"]: policies.for_task(t["id"]) for t in tasks}
-            tasks = [t for t in tasks if policies.allowed(origins[t["id"]])]
+            planning_tasks = tasks_for(c, user)
+            origins = {t["id"]: policies.for_task(t["id"]) for t in planning_tasks}
+            tasks = [t for t in planning_tasks if policies.allowed(origins[t["id"]])]
             tasks_omitted = max(0, len(tasks) - 60)
             tasks = sorted(tasks, key=lambda task: task["deadline"])[:60]
             visible = {t["id"] for t in tasks}
@@ -200,7 +205,7 @@ async def chat(user, body, document_id=None, message_id=None):
             try:
                 schedule = load_schedule(c, user)
                 day = datetime.now(timezone.utc).astimezone(ZoneInfo(schedule.timezone)).date()
-                plan = preview(c, user, day)
+                plan = preview(c, user, day, _locked_snapshot=(base, schedule, planning_tasks))
                 plan["steps"] = [s for s in plan["steps"] if s["task_id"] in visible]
                 plan["unscheduled"] = [s for s in plan["unscheduled"] if s["task_id"] in visible]
             except HTTPException:
@@ -292,11 +297,19 @@ async def chat(user, body, document_id=None, message_id=None):
                     or origins_for(c, user, "message", message_id) != message_origins
                 ):
                     raise HTTPException(409, "Message context changed; retry request")
+            if history:
+                marks = ",".join("?" for _ in history)
+                rows = c.execute(
+                    "SELECT c.id,c.response,t.request_text FROM conversation_turns t "
+                    "JOIN conversations c ON c.id=t.conversation_id AND c.user_id=t.user_id "
+                    "WHERE c.user_id=? AND c.id IN (" + marks + ")",
+                    (user, *(turn["id"] for turn in history)),
+                ).fetchall()
+                current_history = {row["id"]: row for row in rows}
+            else:
+                current_history = {}
             for turn in history:
-                current = c.execute(
-                    "SELECT c.response,t.request_text FROM conversation_turns t JOIN conversations c ON c.id=t.conversation_id AND c.user_id=t.user_id WHERE c.id=? AND c.user_id=?",
-                    (turn["id"], user),
-                ).fetchone()
+                current = current_history.get(turn["id"])
                 if not current or any(
                     current[key] != turn[key] for key in ("response", "request_text")
                 ):

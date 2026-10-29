@@ -47,6 +47,34 @@ class Stage1Privacy(unittest.IsolatedAsyncioTestCase):
     asyncTearDown = fixtures.AgentSecurity.asyncTearDown
     make_document = fixtures.AgentSecurity.make_document
 
+    async def test_changed_history_is_rejected_before_provider_send(self):
+        from app.ai import check_pre_wire_guards
+        from app.blocking import run
+
+        with patch("app.agent.ai.generate", AsyncMock(return_value=AgentReply(reply="Earlier"))):
+            await chat(self.user, Chat(text="Earlier", request_id="history-original"))
+
+        async def change_before_send(*args, **kwargs):
+            with db(write=True) as c:
+                c.execute(
+                    "UPDATE conversation_turns SET request_text='Changed' WHERE user_id=?",
+                    (self.user,),
+                )
+            await run(check_pre_wire_guards)
+            return AgentReply(reply="Should never be sent")
+
+        with patch("app.agent.ai.generate", side_effect=change_before_send):
+            with self.assertRaises(HTTPException) as caught:
+                await chat(self.user, Chat(text="Continue", request_id="history-changed"))
+        self.assertEqual(caught.exception.status_code, 409)
+        with db(read_only=True) as c:
+            self.assertIsNone(
+                c.execute(
+                    "SELECT id FROM conversations WHERE user_id=? AND request_id=?",
+                    (self.user, "history-changed"),
+                ).fetchone()
+            )
+
     async def test_chat_defers_duplicate_search_and_records_only_stage_timings(self):
         reply = AgentReply(
             reply="Ready",

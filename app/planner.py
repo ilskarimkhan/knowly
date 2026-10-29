@@ -176,7 +176,7 @@ def step_minutes(steps):
     return result
 
 
-def plan_period(c, user, day, count=1, now=None, rebuild=None):
+def plan_period(c, user, day, count=1, now=None, rebuild=None, *, _locked_snapshot=None):
     """Current saved days reserve minutes; stale snapshots never reserve work.
 
     Writes/save/replan take the same per-account revision lock, so concurrent
@@ -184,8 +184,13 @@ def plan_period(c, user, day, count=1, now=None, rebuild=None):
     """
     from app.db import revision
 
-    current = revision(c, user)
-    schedule, tasks = load_schedule(c, user), tasks_for(c, user)
+    if _locked_snapshot is None:
+        current = revision(c, user)
+        schedule, tasks = load_schedule(c, user), tasks_for(c, user)
+    else:
+        # Internal optimization only: caller must already hold the account
+        # revision lock on this same transaction and supply unfiltered tasks.
+        current, schedule, tasks = _locked_snapshot
     now = now or datetime.now(timezone.utc)
     today = now.astimezone(ZoneInfo(schedule.timezone)).date()
     stale = c.execute(

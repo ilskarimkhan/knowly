@@ -7,6 +7,7 @@ import json
 import re
 import secrets
 import time
+from contextlib import nullcontext
 from datetime import date
 from typing import Annotated, Literal
 from urllib.parse import parse_qsl
@@ -20,7 +21,6 @@ from app.api_calendar import CalendarCreate
 from app.blocking import run
 from app.db import db
 from app.models import Model, Schedule
-from app.privacy import active
 from app.security import decrypt
 
 router = APIRouter(tags=["telegram-miniapp"])
@@ -121,12 +121,18 @@ class MiniCalendarApply(RequestData):
 
 def authenticate(c, source_id, data):
     from app.runtime import deployment_mode
-    from app.telegram_navigation import access
+    from app.telegram_navigation import row_allowed
 
     if deployment_mode() == "local":
         raise HTTPException(403, "Network access disabled")
     row = c.execute(
-        "SELECT s.user_id,k.ciphertext FROM sources s JOIN source_secrets k ON k.source_id=s.id AND k.user_id=s.user_id WHERE s.id=? AND s.platform='telegram'",
+        "SELECT s.user_id,s.channels,k.ciphertext,o.agent_channels,o.enabled,"
+        "r.mode,e.user_id AS erasing FROM sources s "
+        "JOIN source_secrets k ON k.source_id=s.id AND k.user_id=s.user_id "
+        "LEFT JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id "
+        "LEFT JOIN runtime_preferences r ON r.user_id=s.user_id "
+        "LEFT JOIN account_erasure e ON e.user_id=s.user_id "
+        "WHERE s.id=? AND s.platform='telegram'",
         (source_id,),
     ).fetchone()
     if not row:
@@ -137,8 +143,9 @@ def authenticate(c, source_id, data):
     except (KeyError, ValueError, TypeError):
         raise HTTPException(401, "Invalid Telegram authentication") from None
     user = row["user_id"]
-    active(c, user)
-    if not access(c, user, source_id, channel):
+    if row["erasing"]:
+        raise HTTPException(403, {"code": "ACCOUNT_ERASURE_REQUESTED"})
+    if not row_allowed(row, channel):
         raise HTTPException(403, "Telegram chat is not linked")
     return user, channel
 
@@ -168,31 +175,44 @@ def verify(data, token, now=None):
 
 
 def snapshot(source_id, data, page=0):
-    from app.telegram_navigation import access
-    from app.telegram_reads import TASKS
+    from app.telegram_navigation import row_allowed
+    from app.telegram_reads import ACCESS, TASKS
 
     with db(read_only=True) as c:
         user, channel = authenticate(c, source_id, data)
-        rows = c.execute(TASKS, (user, page * 5)).fetchall()
-        tasks = [dict(item) for item in rows[:5]]
-        version = c.execute("SELECT revision FROM user_state WHERE user_id=?", (user,)).fetchone()
-        zone = c.execute("SELECT timezone FROM schedules WHERE user_id=?", (user,)).fetchone()
-        cards = [
-            dict(item)
-            for item in c.execute(
+        now = time.time()
+        queries = [
+            (TASKS, (user, page * 5)),
+            ("SELECT revision FROM user_state WHERE user_id=?", (user,)),
+            ("SELECT timezone FROM schedules WHERE user_id=?", (user,)),
+            (
                 "SELECT id,prompt,due_at,version FROM learning_cards WHERE user_id=? AND archived=0 AND due_at<=? ORDER BY due_at,id LIMIT 5",
-                (user, time.time()),
-            ).fetchall()
-        ]
-        events = [
-            dict(item)
-            for item in c.execute(
+                (user, now),
+            ),
+            (
                 "SELECT e.title,e.start_at,s.timezone FROM calendar_events e JOIN calendar_sources s ON s.id=e.source_id AND s.user_id=e.user_id WHERE e.user_id=? AND s.enabled=1 AND e.end_at>? ORDER BY e.start_at,e.id LIMIT 5",
-                (user, time.time()),
-            ).fetchall()
+                (user, now),
+            ),
         ]
-        active(c, user)
-        if not access(c, user, source_id, channel):
+        pipeline = nullcontext()
+        if c.postgres:
+            from psycopg import Pipeline
+
+            if Pipeline.is_supported():
+                pipeline = c.raw.pipeline()
+        with pipeline:
+            cursors = [c.execute(sql, args) for sql, args in queries]
+        rows, version_rows, zone_rows, card_rows, event_rows = [
+            cursor.fetchall() for cursor in cursors
+        ]
+        tasks = [dict(item) for item in rows[:5]]
+        version = version_rows[0] if version_rows else None
+        zone = zone_rows[0] if zone_rows else None
+        cards, events = [dict(item) for item in card_rows], [dict(item) for item in event_rows]
+        latest = c.execute(ACCESS, (source_id, user)).fetchone()
+        if latest and latest["erasing"]:
+            raise HTTPException(403, {"code": "ACCOUNT_ERASURE_REQUESTED"})
+        if not row_allowed(latest, channel):
             raise HTTPException(403, "Telegram chat is not linked")
         return {
             "tasks": tasks,

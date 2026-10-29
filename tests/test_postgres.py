@@ -73,6 +73,47 @@ ALTER TABLE storage.buckets ADD COLUMN IF NOT EXISTS allowed_mime_types text[];
         close_pools()
         cls.env.stop()
 
+    def test_mini_snapshot_pipeline_preserves_binding_and_isolation(self):
+        from cryptography.fernet import Fernet
+        from fastapi import HTTPException
+
+        from app.db import db
+        from app.miniapp import snapshot
+        from app.models import Schedule, Task
+        from app.security import encrypt
+        from app.service import add_task, save_schedule
+        from tests.test_miniapp import signed
+
+        user, other, source = str(uuid4()), str(uuid4()), str(uuid4())
+        with patch.dict(os.environ, {"KNOWLY_ENCRYPTION_KEY": Fernet.generate_key().decode()}):
+            with db(write=True) as c:
+                c.execute(
+                    "INSERT INTO sources VALUES(?,?,?,?)", (source, user, "telegram", '["77"]')
+                )
+                c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (source, user, '["77"]'))
+                c.execute(
+                    "INSERT INTO source_secrets VALUES(?,?,?)",
+                    (source, user, encrypt('{"bot_token":"123:synthetic"}')),
+                )
+                save_schedule(c, user, Schedule(timezone="Asia/Qyzylorda", available_windows=[]))
+                for owner, title in ((user, "Own task"), (other, "Foreign task")):
+                    add_task(
+                        c,
+                        owner,
+                        Task(title=title, duration_minutes=30, deadline="2030-01-01T12:00:00Z"),
+                    )
+            value = snapshot(source, signed("123:synthetic"))
+            self.assertEqual([task["title"] for task in value["tasks"]], ["Own task"])
+            self.assertEqual(value["timezone"], "Asia/Qyzylorda")
+            with self.assertRaises(HTTPException) as foreign:
+                snapshot(source, signed("123:synthetic", uid=78))
+            self.assertEqual(foreign.exception.status_code, 403)
+            with db(write=True) as c:
+                c.execute("UPDATE source_options SET enabled=0 WHERE source_id=?", (source,))
+            with self.assertRaises(HTTPException) as revoked:
+                snapshot(source, signed("123:synthetic"))
+            self.assertEqual(revoked.exception.status_code, 403)
+
     def test_pgvector_rls_and_cross_tenant_constraints(self):
         import psycopg
 
