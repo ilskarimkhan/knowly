@@ -454,7 +454,7 @@ class NativeTermuxWrapper(unittest.TestCase):
             "#!" + sys.executable + "\n"
             "import json, os, sys\n"
             "if sys.argv[1:] == ['login','--help']:\n"
-            "    print(os.environ.get('PHONE_STUB_HELP','--detach --no-kill-on-exit'))\n"
+            "    print(os.environ.get('PHONE_STUB_HELP','--detach --no-kill-on-exit'), file=sys.stderr if os.environ.get('PHONE_STUB_HELP_STDERR') else sys.stdout)\n"
             "else:\n"
             "    with open(os.environ['PHONE_STUB_LOG'],'w') as file: json.dump(sys.argv[1:],file)\n"
         )
@@ -494,6 +494,12 @@ class NativeTermuxWrapper(unittest.TestCase):
             self.assertNotIn("--detach", arguments)
             self.assertEqual(arguments[-1], action)
             self.assertIn("tools.phone_service", arguments)
+
+    def test_help_on_stderr_is_detected(self):
+        self.env["PHONE_STUB_HELP_STDERR"] = "1"
+        response = self.run_wrapper("start", "--take-over")
+        self.assertEqual(response.returncode, 0, response.stderr)
+        self.assertIn("--detach", json.loads(self.log.read_text()))
 
     def test_unsupported_flags_and_shell_input_never_start_session(self):
         self.env["PHONE_STUB_HELP"] = "--detach"

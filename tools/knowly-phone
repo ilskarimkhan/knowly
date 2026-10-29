@@ -35,7 +35,7 @@ case "$action" in
         ;;
 esac
 
-login_help=$(proot-distro login --help)
+login_help=$(proot-distro login --help 2>&1)
 if [[ $login_help != *--detach* || $login_help != *--no-kill-on-exit* ]]; then
     printf '%s\n' 'Нужен PRoot-Distro с login --detach и --no-kill-on-exit (например 5.10.2). Ничего не запущено.' >&2
     exit 1
