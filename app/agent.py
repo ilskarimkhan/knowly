@@ -1,6 +1,8 @@
 import hashlib
 import json
+import logging
 import re
+import time
 from datetime import datetime, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -29,6 +31,17 @@ from app.provenance import (
 )
 from app.security import scrub
 from app.service import add_task, owned_task, preview, set_status
+
+
+async def timed_stage(stage, operation):
+    """Record elapsed time only; never log user text, IDs, or provider output."""
+    started = time.monotonic()
+    try:
+        return await operation
+    finally:
+        logging.getLogger("knowly.performance").info(
+            "agent stage=%s elapsed_ms=%d", stage, int((time.monotonic() - started) * 1000)
+        )
 
 
 def permitted_documents(c, user):
@@ -234,7 +247,7 @@ async def chat(user, body, document_id=None, message_id=None):
             "plan": plan,
         }
 
-    prepared = await run(prepare)
+    prepared = await timed_stage("context", run(prepare))
     if "cached" in prepared:
         return prepared["cached"]
     document = prepared["document"]
@@ -290,38 +303,41 @@ async def chat(user, body, document_id=None, message_id=None):
                     raise HTTPException(409, "Conversation context changed; retry request")
 
     with pre_wire_guard(check_pre_wire):
-        response = await ai.generate(
-            user,
-            body.provider,
-            AgentReply,
-            AGENT_INSTRUCTION,
-            agent_payload(
-                scrub(body.text),
-                tasks,
-                tasks_omitted,
-                plan,
-                [
-                    {
-                        "user": h["request_text"][:1200],
-                        "assistant": decode_response(h["response"])["reply"][:1200],
-                    }
-                    for h in reversed(history)
-                ],
-                datetime.now(timezone.utc).astimezone(ZoneInfo(zone)).isoformat(),
-                zone,
-                document,
-                [
-                    {
-                        "document_id": item["document_id"],
-                        "name": item["name"],
-                        "fragment": item["ordinal"] + 1,
-                        "text": item["text"][:1200],
-                    }
-                    for item in excerpts
-                ],
-                body.search_documents,
+        response = await timed_stage(
+            "provider_and_guard",
+            ai.generate(
+                user,
+                body.provider,
+                AgentReply,
+                AGENT_INSTRUCTION,
+                agent_payload(
+                    scrub(body.text),
+                    tasks,
+                    tasks_omitted,
+                    plan,
+                    [
+                        {
+                            "user": h["request_text"][:1200],
+                            "assistant": decode_response(h["response"])["reply"][:1200],
+                        }
+                        for h in reversed(history)
+                    ],
+                    datetime.now(timezone.utc).astimezone(ZoneInfo(zone)).isoformat(),
+                    zone,
+                    document,
+                    [
+                        {
+                            "document_id": item["document_id"],
+                            "name": item["name"],
+                            "fragment": item["ordinal"] + 1,
+                            "text": item["text"][:1200],
+                        }
+                        for item in excerpts
+                    ],
+                    body.search_documents,
+                ),
+                purpose="extraction" if document else "chat",
             ),
-            purpose="extraction" if document else "chat",
         )
 
     def persist():
@@ -400,11 +416,17 @@ async def chat(user, body, document_id=None, message_id=None):
                     "INSERT INTO proposal_details(proposal_id,user_id,version) VALUES(?,?,0)",
                     (ident, user),
                 )
-                view = proposal_view(c, user, ident)
+                # The chat response does not contain duplicate hints or review
+                # snapshots. Compute those only when a user opens the review.
+                view = proposal_view(c, user, ident, include_review=False)
                 # Similar-task hints are policy-filtered dynamically on GET. Caching
                 # them here would outlive permission revocation for their origins.
                 result.update(
-                    {key: value for key, value in view.items() if key != "duplicate_suggestions"}
+                    {
+                        key: value
+                        for key, value in view.items()
+                        if key not in {"duplicate_suggestions", "action_targets", "review_tokens"}
+                    }
                 )
             conversation_id = str(uuid4())
             stored_response = json.dumps(result)
@@ -434,7 +456,7 @@ async def chat(user, body, document_id=None, message_id=None):
             )
             return result
 
-    return await run(persist)
+    return await timed_stage("save", run(persist))
 
 
 def proposal_action_states(envelope, status="pending"):
@@ -479,7 +501,16 @@ def proposal_result(c, user, proposal_id, proposal, envelope):
     }
 
 
-def apply_proposal(user, proposal_id, binding=None, *, indices=None, expected_version=None):
+def apply_proposal(
+    user,
+    proposal_id,
+    binding=None,
+    *,
+    indices=None,
+    expected_version=None,
+    review_token=None,
+    acknowledge_duplicates=False,
+):
     with db(write=True) as c:
         current = revision(c, user)
         if binding:
@@ -535,6 +566,18 @@ def apply_proposal(user, proposal_id, binding=None, *, indices=None, expected_ve
         selected = [
             i for i in (indices if explicit else range(len(actions))) if states[i] == "pending"
         ]
+        if review_token is not None:
+            if len(selected) != 1:
+                raise HTTPException(422, "Review one action at a time")
+            reviewed = proposal_view(c, user, proposal_id)
+            index = selected[0]
+            if reviewed["review_tokens"][index] != review_token:
+                raise HTTPException(409, "Proposal or task changed; review again")
+            if any(d["action_index"] == index for d in reviewed["duplicate_suggestions"]):
+                if acknowledge_duplicates is not True:
+                    raise HTTPException(409, "Review and acknowledge similar tasks")
+            if actions[index]["tool"] != "create_task" and not reviewed["action_targets"][index]:
+                raise HTTPException(409, "Task is unavailable for review")
         if any(action_issues(actions[i]) for i in selected):
             raise HTTPException(
                 422,
@@ -622,27 +665,49 @@ def apply_proposal(user, proposal_id, binding=None, *, indices=None, expected_ve
                     )
             else:
                 task = owned_task(c, user, action.task_id)
+                require_origins(c, user, origins_for(c, user, "task", action.task_id))
                 add_origins(c, user, "task", action.task_id, inherited_origins)
                 if action.tool == "resize_task":
-                    c.execute(
-                        "UPDATE tasks SET minutes=? WHERE id=? AND user_id=?",
-                        (action.duration_minutes, action.task_id, user),
+                    from app.tasks import TaskCorrection, correct, view
+
+                    if view(c, user, action.task_id)["status"] != "scheduled":
+                        raise HTTPException(409, "Task is not scheduled")
+                    correct(
+                        c,
+                        user,
+                        action.task_id,
+                        TaskCorrection(
+                            expected_revision=revision(c, user),
+                            duration_minutes=action.duration_minutes,
+                        ),
                     )
                 if action.tool == "move_task":
-                    if action.not_before >= datetime.fromisoformat(task["deadline"]):
-                        raise HTTPException(422, "Move would pass deadline")
-                    c.execute(
-                        "UPDATE task_details SET not_before=? WHERE task_id=? AND user_id=?",
-                        (
-                            action.not_before.astimezone(timezone.utc).isoformat(),
-                            action.task_id,
-                            user,
+                    from datetime import timedelta
+
+                    from app.tasks import TaskCorrection, correct, view
+
+                    current_task = view(c, user, action.task_id)
+                    if (
+                        current_task["status"] != "scheduled"
+                        or action.not_before <= datetime.now(timezone.utc)
+                        or action.not_before + timedelta(minutes=current_task["remaining_minutes"])
+                        > datetime.fromisoformat(task["deadline"])
+                    ):
+                        raise HTTPException(422, "Remaining work must fit before the deadline")
+                    correct(
+                        c,
+                        user,
+                        action.task_id,
+                        TaskCorrection(
+                            expected_revision=revision(c, user), not_before=action.not_before
                         ),
                     )
                 if action.tool == "complete_task":
+                    from app.tasks import view
+
+                    if view(c, user, action.task_id)["status"] != "scheduled":
+                        raise HTTPException(409, "Task is not scheduled")
                     set_status(c, user, action.task_id, "completed")
-                else:
-                    changed(c, user, "task.updated", action.task_id)
                 decisions[str(index)] = {"status": "applied", "task_id": action.task_id}
         status = (
             "pending"
@@ -808,8 +873,9 @@ def evidence_locator(c, user, document_id, quote):
     return f"Текст, символ {row['text'].find(quote) + 1}"
 
 
-def proposal_view(c, user, ident):
+def proposal_view(c, user, ident, *, include_review=True):
     from app.duplicates import suggestions
+    from app.tasks import view as task_view
 
     row = c.execute("SELECT * FROM proposals WHERE id=? AND user_id=?", (ident, user)).fetchone()
     if not row:
@@ -829,10 +895,74 @@ def proposal_view(c, user, ident):
         action_issues(action) if states[index] == "pending" else []
         for index, action in enumerate(envelope["actions"])
     ]
+    duplicates = (
+        [
+            item
+            for item in suggestions(c, user, envelope["actions"])
+            if states[item["action_index"]] == "pending"
+        ]
+        if include_review
+        else []
+    )
+    targets = []
+    reader = (
+        Reader(c, user)
+        if include_review
+        and any(
+            states[i] == "pending" and action.get("tool") != "create_task"
+            for i, action in enumerate(envelope["actions"])
+        )
+        else None
+    )
+    for index, action in enumerate(envelope["actions"]):
+        target = None
+        if reader and states[index] == "pending" and action.get("tool") != "create_task":
+            task_id = action.get("task_id")
+            try:
+                if task_id and reader.allowed(reader.for_task(task_id)):
+                    task = task_view(c, user, task_id)
+                    target = {
+                        key: task[key]
+                        for key in (
+                            "id",
+                            "title",
+                            "minutes",
+                            "deadline",
+                            "status",
+                            "not_before",
+                            "remaining_minutes",
+                        )
+                    }
+            except HTTPException as error:
+                if error.status_code not in (403, 404, 409):
+                    raise
+        targets.append(target)
+    version = details["version"] if details else 0
+    tokens = [
+        hashlib.sha256(
+            json.dumps(
+                {
+                    "proposal_id": ident,
+                    "version": version,
+                    "base_revision": row["base_revision"],
+                    "index": index,
+                    "action": action,
+                    "target": targets[index],
+                    "duplicates": [d for d in duplicates if d["action_index"] == index],
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
+        if include_review and states[index] == "pending"
+        else None
+        for index, action in enumerate(envelope["actions"])
+    ]
     return {
         "proposal_id": ident,
         "status": row["status"],
-        "version": details["version"] if details else 0,
+        "version": version,
         "actions": envelope["actions"],
         "issues": issues,
         "remaining_issues": [
@@ -843,11 +973,9 @@ def proposal_view(c, user, ident):
         "action_states": states,
         "pending_indices": [index for index, state in enumerate(states) if state == "pending"],
         "applied_task_ids": json.loads(details["applied_task_ids"]) if details else [],
-        "duplicate_suggestions": [
-            item
-            for item in suggestions(c, user, envelope["actions"])
-            if states[item["action_index"]] == "pending"
-        ],
+        "duplicate_suggestions": duplicates,
+        "action_targets": targets,
+        "review_tokens": tokens,
         "document_id": document_id,
         "corrected_fields": envelope.get("corrections", {}),
         "original_values": envelope.get("original_values", {}),

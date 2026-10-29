@@ -41,6 +41,215 @@ class MiniSignatures(unittest.TestCase):
 
 
 class MiniAccount(CalendarFixture):
+    async def test_revoked_task_origin_is_not_disclosed_or_modified(self):
+        from uuid import uuid4
+
+        from app.db import revision
+        from app.provenance import add_origins, document_origin
+        from app.security import encrypt
+
+        ident = str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            add_origins(c, self.user, "task", self.task, [document_origin(str(uuid4()))])
+            c.execute(
+                "INSERT INTO proposals VALUES(?,?,?,?,?)",
+                (
+                    ident,
+                    self.user,
+                    revision(c, self.user),
+                    json.dumps(
+                        {
+                            "actions": [{"tool": "complete_task", "task_id": self.task}],
+                            "context_documents": [],
+                            "context_origins": [],
+                        }
+                    ),
+                    "pending",
+                ),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        response = await self.client.post(url + "/proposals", json={"init_data": token})
+        proposal = response.json()["items"][0]
+        self.assertIsNone(proposal["action_targets"][0])
+        self.assertNotIn("Algebra", response.text)
+        result = await self.client.post(
+            url + "/proposal/apply",
+            json={
+                "init_data": token,
+                "proposal_id": ident,
+                "expected_version": 0,
+                "indices": [0],
+                "review_token": proposal["review_tokens"][0],
+            },
+        )
+        self.assertEqual(result.status_code, 409)
+
+    async def test_proposals_require_review_of_duplicates_and_allow_individual_rejection(self):
+        from uuid import uuid4
+
+        from app.db import revision
+        from app.security import encrypt
+
+        ident = str(uuid4())
+        actions = [
+            {
+                "tool": "create_task",
+                "task": {
+                    "title": "Algebra",
+                    "duration_minutes": 30,
+                    "deadline": "2030-01-12T12:00:00Z",
+                },
+            },
+            {
+                "tool": "create_task",
+                "task": {
+                    "title": "History essay",
+                    "duration_minutes": 45,
+                    "deadline": "2030-01-13T12:00:00Z",
+                },
+            },
+        ]
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            c.execute(
+                "INSERT INTO proposals VALUES(?,?,?,?,?)",
+                (
+                    ident,
+                    self.user,
+                    revision(c, self.user),
+                    json.dumps(
+                        {"actions": actions, "context_documents": [], "context_origins": []}
+                    ),
+                    "pending",
+                ),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        proposal = (await self.client.post(url + "/proposals", json={"init_data": token})).json()[
+            "items"
+        ][0]
+        self.assertEqual(proposal["duplicate_suggestions"][0]["task_id"], self.task)
+        body = {
+            "init_data": token,
+            "proposal_id": ident,
+            "expected_version": 0,
+            "indices": [0],
+            "review_token": proposal["review_tokens"][0],
+        }
+        self.assertEqual(
+            (await self.client.post(url + "/proposal/apply", json=body)).status_code, 409
+        )
+        self.assertEqual(
+            (
+                await self.client.post(
+                    url + "/proposal/apply",
+                    json={**body, "review_token": "0" * 64, "acknowledge_duplicates": True},
+                )
+            ).status_code,
+            409,
+        )
+        applied = await self.client.post(
+            url + "/proposal/apply", json={**body, "acknowledge_duplicates": True}
+        )
+        self.assertEqual(applied.status_code, 200, applied.text)
+        self.assertEqual(applied.json()["action_states"], ["applied", "pending"])
+        self.assertEqual(
+            (
+                await self.client.post(
+                    url + "/proposal/apply", json={**body, "acknowledge_duplicates": True}
+                )
+            ).json(),
+            applied.json(),
+        )
+        rejected = await self.client.post(
+            url + "/proposal/discard",
+            json={"init_data": token, "proposal_id": ident, "expected_version": 1, "index": 1},
+        )
+        self.assertEqual(rejected.status_code, 200, rejected.text)
+        self.assertEqual(rejected.json()["action_states"], ["applied", "rejected"])
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute(
+                    "SELECT count(*) AS n FROM tasks WHERE user_id=?", (self.user,)
+                ).fetchone()["n"],
+                2,
+            )
+
+    async def test_existing_task_review_checks_staleness_and_applies_one_action(self):
+        from uuid import uuid4
+
+        from app.db import revision
+        from app.security import encrypt
+
+        ident = str(uuid4())
+        actions = [{"tool": "resize_task", "task_id": self.task, "duration_minutes": 40}]
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            c.execute(
+                "INSERT INTO proposals VALUES(?,?,?,?,?)",
+                (
+                    ident,
+                    self.user,
+                    revision(c, self.user),
+                    json.dumps(
+                        {"actions": actions, "context_documents": [], "context_origins": []}
+                    ),
+                    "pending",
+                ),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        proposal = (await self.client.post(url + "/proposals", json={"init_data": token})).json()[
+            "items"
+        ][0]
+        self.assertEqual(proposal["action_targets"][0]["title"], "Algebra")
+        body = {
+            "init_data": token,
+            "proposal_id": ident,
+            "expected_version": 0,
+            "indices": [0],
+            "review_token": proposal["review_tokens"][0],
+        }
+        self.assertEqual(
+            (
+                await self.client.post(
+                    url + "/proposal/apply", json={**body, "review_token": "0" * 64}
+                )
+            ).status_code,
+            409,
+        )
+        # Even a change that did not advance the account revision invalidates
+        # the exact task snapshot shown at review time.
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE tasks SET minutes=95 WHERE user_id=? AND id=?", (self.user, self.task)
+            )
+        self.assertEqual(
+            (await self.client.post(url + "/proposal/apply", json=body)).status_code, 409
+        )
+        proposal = (await self.client.post(url + "/proposals", json={"init_data": token})).json()[
+            "items"
+        ][0]
+        self.assertEqual(proposal["action_targets"][0]["minutes"], 95)
+        body["review_token"] = proposal["review_tokens"][0]
+        applied = await self.client.post(url + "/proposal/apply", json=body)
+        self.assertEqual(applied.status_code, 200, applied.text)
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute(
+                    "SELECT minutes FROM tasks WHERE user_id=? AND id=?", (self.user, self.task)
+                ).fetchone()["minutes"],
+                40,
+            )
+
     async def test_upload_finishes_consistently_when_client_cancels(self):
         import asyncio
         import os
@@ -473,7 +682,13 @@ class MiniAccount(CalendarFixture):
         )
         self.assertEqual(edit.status_code, 200, edit.text)
         self.assertEqual(edit.json()["version"], 1)
-        body = {"init_data": token, "proposal_id": ident, "expected_version": 1, "indices": [0]}
+        body = {
+            "init_data": token,
+            "proposal_id": ident,
+            "expected_version": 1,
+            "indices": [0],
+            "review_token": edit.json()["review_tokens"][0],
+        }
         applied = await self.client.post(url + "/proposal/apply", json=body)
         self.assertEqual(applied.status_code, 200, applied.text)
         with db(read_only=True) as c:

@@ -7818,6 +7818,57 @@
         }
       }
     },
+    "/mini/{source_id}/proposal/discard": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Discard Proposal",
+        "operationId": "discard_proposal_mini__source_id__proposal_discard_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProposalDiscard"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/mini/{source_id}/proposal/edit": {
       "post": {
         "tags": [
@@ -9527,12 +9578,24 @@
           },
           "indices": {
             "items": {
-              "type": "integer"
+              "type": "integer",
+              "maximum": 7.0,
+              "minimum": 0.0
             },
             "type": "array",
-            "maxItems": 8,
+            "maxItems": 1,
             "minItems": 1,
             "title": "Indices"
+          },
+          "review_token": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Review Token"
+          },
+          "acknowledge_duplicates": {
+            "type": "boolean",
+            "title": "Acknowledge Duplicates",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -9541,7 +9604,8 @@
           "init_data",
           "proposal_id",
           "expected_version",
-          "indices"
+          "indices",
+          "review_token"
         ],
         "title": "ProposalApply"
       },
@@ -9611,6 +9675,48 @@
         ],
         "title": "ProposalCorrection"
       },
+      "ProposalDiscard": {
+        "properties": {
+          "init_data": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Init Data"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "default": 0
+          },
+          "proposal_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Proposal Id"
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Version"
+          },
+          "index": {
+            "type": "integer",
+            "maximum": 7.0,
+            "minimum": 0.0,
+            "title": "Index"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "init_data",
+          "proposal_id",
+          "expected_version",
+          "index"
+        ],
+        "title": "ProposalDiscard"
+      },
       "ProposalEdit": {
         "properties": {
           "init_data": {
@@ -9654,6 +9760,18 @@
               }
             ],
             "title": "Title"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject"
           },
           "duration_minutes": {
             "anyOf": [

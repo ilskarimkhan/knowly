@@ -47,6 +47,35 @@ class Stage1Privacy(unittest.IsolatedAsyncioTestCase):
     asyncTearDown = fixtures.AgentSecurity.asyncTearDown
     make_document = fixtures.AgentSecurity.make_document
 
+    async def test_chat_defers_duplicate_search_and_records_only_stage_timings(self):
+        reply = AgentReply(
+            reply="Ready",
+            actions=[
+                {
+                    "tool": "create_task",
+                    "task": {
+                        "title": "Example task",
+                        "duration_minutes": 30,
+                        "deadline": "2030-01-01T18:00:00Z",
+                    },
+                }
+            ],
+        )
+        with (
+            patch("app.agent.ai.generate", AsyncMock(return_value=reply)),
+            patch(
+                "app.duplicates.suggestions", side_effect=AssertionError("eager duplicate search")
+            ),
+            self.assertLogs("knowly.performance", level="INFO") as records,
+        ):
+            result = await chat(self.user, Chat(text="private question", request_id="perf-1"))
+        self.assertIsNotNone(result["proposal_id"])
+        self.assertTrue(any("stage=context" in line for line in records.output))
+        self.assertTrue(any("stage=provider_and_guard" in line for line in records.output))
+        self.assertTrue(any("stage=save" in line for line in records.output))
+        self.assertNotIn("private question", " ".join(records.output))
+        self.assertNotIn(self.user, " ".join(records.output))
+
     async def test_chat_context_io_does_not_block_event_loop(self):
         import asyncio
         import threading

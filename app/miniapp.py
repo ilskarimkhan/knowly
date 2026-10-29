@@ -8,7 +8,7 @@ import re
 import secrets
 import time
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import parse_qsl
 from uuid import UUID, uuid4
 
@@ -59,7 +59,17 @@ class CardCreate(RequestData):
 class ProposalApply(RequestData):
     proposal_id: UUID
     expected_version: int = Field(strict=True, ge=0)
-    indices: list[int] = Field(min_length=1, max_length=8)
+    indices: list[Annotated[int, Field(strict=True, ge=0, le=7)]] = Field(
+        min_length=1, max_length=1
+    )
+    review_token: str = Field(pattern=r"^[0-9a-f]{64}$")
+    acknowledge_duplicates: bool = Field(default=False, strict=True)
+
+
+class ProposalDiscard(RequestData):
+    proposal_id: UUID
+    expected_version: int = Field(strict=True, ge=0)
+    index: int = Field(strict=True, ge=0, le=7)
 
 
 class ProposalEdit(RequestData):
@@ -67,6 +77,7 @@ class ProposalEdit(RequestData):
     expected_version: int = Field(strict=True, ge=0)
     index: int = Field(strict=True, ge=0, le=7)
     title: str | None = Field(default=None, min_length=1, max_length=300)
+    subject: str | None = Field(default=None, max_length=100)
     duration_minutes: int | None = Field(default=None, strict=True, ge=5, le=480)
     deadline: str | None = Field(default=None, max_length=100)
 
@@ -670,29 +681,39 @@ async def proposals(source_id: UUID, body: RequestData):
 async def apply_proposal(source_id: UUID, body: ProposalApply):
     def work():
         from app.agent import apply_proposal as apply
-        from app.agent import proposal_view
         from app.limits import paired
 
         with db(write=True) as c:
             user, channel = authenticate(c, str(source_id), body.init_data)
             paired(c, "mini_write", user, 120, 1200, seconds=60)
-            proposal = proposal_view(c, user, str(body.proposal_id))
-            if (
-                proposal["version"] != body.expected_version
-                or any(i not in proposal["pending_indices"] for i in body.indices)
-                or any(
-                    proposal["actions"][i]["tool"] != "create_task" or proposal["issues"][i]
-                    for i in body.indices
-                )
-                or proposal["duplicate_suggestions"]
-            ):
-                raise HTTPException(409, "Review proposal details in the chat")
         return apply(
             user,
             str(body.proposal_id),
             binding=(str(source_id), channel),
             indices=body.indices,
             expected_version=body.expected_version,
+            review_token=body.review_token,
+            acknowledge_duplicates=body.acknowledge_duplicates,
+        )
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/proposal/discard")
+async def discard_proposal(source_id: UUID, body: ProposalDiscard):
+    def work():
+        from app.agent import discard_proposal_action
+        from app.limits import paired
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+        return discard_proposal_action(
+            user,
+            str(body.proposal_id),
+            body.index,
+            body.expected_version,
+            (str(source_id), channel),
         )
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
@@ -713,7 +734,7 @@ async def edit_proposal(source_id: UUID, body: ProposalEdit):
                 raise HTTPException(403, "Telegram chat is not linked")
             paired(c, "mini_write", user, 120, 1200, seconds=60)
             fields = body.model_dump(
-                exclude_unset=True, include={"title", "duration_minutes", "deadline"}
+                exclude_unset=True, include={"title", "subject", "duration_minutes", "deadline"}
             )
             return edit(c, user, str(body.proposal_id), body.index, body.expected_version, fields)
 
