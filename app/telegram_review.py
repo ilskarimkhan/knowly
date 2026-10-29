@@ -13,12 +13,14 @@ RATINGS = {"a": "again", "h": "hard", "g": "good", "e": "easy"}
 
 
 def recognizes(action):
-    if action in ("review", "reviewhelp"):
+    if action in ("review", "reviewhelp", "rn", "rs"):
         return True
     if not isinstance(action, str):
         return False
     parts = action.split(":")
     try:
+        if len(parts) == 3 and parts[0] == "re" and parts[1] in ("on", "off"):
+            return bool(re.fullmatch(r"0|[1-9][0-9]{0,11}", parts[2]))
         if len(parts) == 3 and parts[0] in ("lq", "la"):
             version, ident = parts[1:]
         elif len(parts) == 4 and parts[0] == "lg" and parts[1] in RATINGS:
@@ -31,7 +33,7 @@ def recognizes(action):
 
 
 def navigation(action):
-    return recognizes(action) and not action.startswith("lg:")
+    return recognizes(action) and not action.startswith(("lg:", "re:"))
 
 
 def screen_allowed(c, user, snapshot):
@@ -52,6 +54,61 @@ def handle(user, action, binding, job_id=None):
     if not recognizes(action):
         raise HTTPException(400, "Unknown review action")
     parts = action.split(":")
+    if parts[0] == "re":
+        if not job_id or not binding:
+            raise HTTPException(409, "A durable action request is required")
+        from app.learning_reminders import configure, disable
+
+        if parts[1] == "off":
+            disable(user, int(parts[2]), binding)
+        else:
+            with db(read_only=True) as c:
+                if not access(c, user, *binding):
+                    raise HTTPException(403, "Private chat no longer bound")
+                saved = c.execute(
+                    "SELECT timezone FROM schedules WHERE user_id=?", (user,)
+                ).fetchone()
+                zone = saved["timezone"] if saved else "Asia/Qyzylorda"
+            configure(user, *binding, zone, "09:00", "22:00", "08:00", int(parts[2]), binding)
+        return handle(user, "rn", binding)
+    if action == "rs":
+        from app.learning import activity_report
+
+        with db(read_only=True) as c:
+            active(c, user)
+            if not binding or not access(c, user, *binding):
+                raise HTTPException(403, "Private chat no longer bound")
+        report = activity_report(user)
+        ratings = report["ratings"]
+        text = (
+            f"📊 За последние 30 дней: {report['review_count']} повторений.\n"
+            f"Не помню: {ratings['again']} · сложно: {ratings['hard']}\n"
+            f"Хорошо: {ratings['good']} · легко: {ratings['easy']}\n\n"
+            "Это ваши самооценки, а не оценка знаний или доказательство эффективности."
+        )
+        if report["truncated"]:
+            text += "\nПоказаны последние 5000 повторений."
+        return text, inline([button("📖 Повторение", "review")], [button("🏠 Меню", "menu")])
+    if action == "rn":
+        with db(read_only=True) as c:
+            active(c, user)
+            if not binding or not access(c, user, *binding):
+                raise HTTPException(403, "Private chat no longer bound")
+            row = c.execute("SELECT * FROM learning_reminders WHERE user_id=?", (user,)).fetchone()
+            version = row["version"] if row else 0
+            if row and row["enabled"]:
+                text = f"🔔 Напоминания включены: после {row['reminder_time']} ({row['timezone']}). Не больше одного в день, если есть карточки."
+                option = button("🔕 Выключить", f"re:off:{version}")
+            else:
+                saved = c.execute(
+                    "SELECT timezone FROM schedules WHERE user_id=?", (user,)
+                ).fetchone()
+                zone = saved["timezone"] if saved else "Asia/Qyzylorda"
+                text = f"🔕 Напоминания выключены. Можно включить одно сообщение после 09:00 ({zone}); тихие часы 22:00–08:00."
+                option = button("🔔 Включить", f"re:on:{version}")
+            return text, inline(
+                [option], [button("📖 Повторение", "review")], [button("🏠 Меню", "menu")]
+            )
     if action == "reviewhelp":
         return (
             "➕ Новая карточка\n\nОтправьте одним сообщением:\n/card Предмет | Тема | Вопрос | Ответ\n\nНапример: /card Математика | Сложение | 2 + 2? | 4\n\nКарточка сохранится в аккаунте, ИИ не вызывается.",
@@ -91,7 +148,9 @@ def handle(user, action, binding, job_id=None):
                 return (
                     "📖 Повторение\n\nСейчас нет карточек к повторению. Создайте карточки в Knowly.",
                     inline(
-                        [button("➕ Новая карточка", "reviewhelp")], [button("🏠 Меню", "menu")]
+                        [button("➕ Новая карточка", "reviewhelp")],
+                        [button("🔔 Напоминания", "rn"), button("📊 Статистика", "rs")],
+                        [button("🏠 Меню", "menu")],
                     ),
                 )
             reveal = False
@@ -122,5 +181,12 @@ def handle(user, action, binding, job_id=None):
                 [button("Хорошо", grade("g")), button("Легко", grade("e"))],
             ]
         return DraftScreen(
-            text, inline(*rows, [button("🏠 Меню", "menu")]), [], learning_snapshot=snapshot
+            text,
+            inline(
+                *rows,
+                [button("🔔 Напоминания", "rn"), button("📊 Статистика", "rs")],
+                [button("🏠 Меню", "menu")],
+            ),
+            [],
+            learning_snapshot=snapshot,
         )

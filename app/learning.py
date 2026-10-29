@@ -312,6 +312,7 @@ def review(user, ident, body, binding=None):
             "rating": body.rating,
             "box": box,
             "due_at": due_at,
+            "previous_due_at": card["due_at"],
             "version": card["version"] + 1,
         }
         c.execute(
@@ -527,3 +528,37 @@ def drill_mistakes(user, task_id):
             for q in station["pack"].drills
             if q.id in wrong
         ]
+
+
+def activity_report(user, days=30, now=None):
+    """Account-local self-ratings and timing, never an efficacy or mastery score."""
+    now = time.time() if now is None else now
+    with db(read_only=True) as c:
+        active(c, user)
+        rows = c.execute(
+            "SELECT rating,reviewed_at,result FROM learning_reviews WHERE user_id=? AND reviewed_at>=? AND reviewed_at<=? ORDER BY reviewed_at DESC,id DESC LIMIT 5001",
+            (user, now - days * 86400, now),
+        ).fetchall()
+    truncated = len(rows) > 5000
+    rows = rows[:5000]
+    ratings = {"again": 0, "hard": 0, "good": 0, "easy": 0}
+    timing = {"early": 0, "on_time": 0, "late": 0, "unknown": 0}
+    for row in rows:
+        if row["rating"] in ratings:
+            ratings[row["rating"]] += 1
+        try:
+            due = json.loads(row["result"]).get("previous_due_at")
+            if type(due) not in (int, float) or not 0 <= due < 100000000000:
+                raise ValueError()
+            delay = row["reviewed_at"] - due
+            timing["early" if delay < 0 else "on_time" if delay <= 86400 else "late"] += 1
+        except (TypeError, ValueError, AttributeError):
+            timing["unknown"] += 1
+    return {
+        "days": days,
+        "review_count": len(rows),
+        "ratings": ratings,
+        "timing": timing,
+        "truncated": truncated,
+        "interpretation": "self_reported_not_mastery",
+    }

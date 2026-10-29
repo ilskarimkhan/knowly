@@ -41,3 +41,14 @@ CREATE TABLE IF NOT EXISTS learning_creation_receipts(
  PRIMARY KEY(user_id,request_id)
 );
 """
+
+REMINDER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS learning_reminders(
+ user_id TEXT PRIMARY KEY,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+ source_id TEXT NOT NULL,channel_id TEXT NOT NULL,timezone TEXT NOT NULL,
+ reminder_time TEXT NOT NULL,quiet_start TEXT,quiet_end TEXT,
+ version INTEGER NOT NULL CHECK(version>=1),next_check DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS learning_reminders_due ON learning_reminders(enabled,next_check);
+CREATE INDEX IF NOT EXISTS learning_reviews_activity ON learning_reviews(user_id,reviewed_at DESC,id DESC);
+"""

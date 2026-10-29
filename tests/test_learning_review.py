@@ -146,6 +146,27 @@ class LearningReview(unittest.IsolatedAsyncioTestCase):
             (await self.client.get("/api/learning/cards?after_due=1")).status_code, 422
         )
 
+    async def test_activity_report_is_owner_scoped_and_records_timing(self):
+        _, _, card, _ = await self.setup_card()
+        for version, rating in ((1, "good"), (2, "again")):
+            result = await self.client.post(
+                f"/api/learning/cards/{card['id']}/review",
+                json={
+                    "rating": rating,
+                    "expected_version": version,
+                    "request_id": f"activity-{version}",
+                },
+            )
+            self.assertEqual(result.status_code, 200, result.text)
+        report = (await self.client.get("/api/learning/activity")).json()
+        self.assertEqual(report["review_count"], 2)
+        self.assertEqual((report["ratings"]["good"], report["ratings"]["again"]), (1, 1))
+        self.assertEqual((report["timing"]["on_time"], report["timing"]["early"]), (1, 1))
+        self.assertEqual(report["interpretation"], "self_reported_not_mastery")
+        self.assertEqual(
+            (await self.other_client.get("/api/learning/activity")).json()["review_count"], 0
+        )
+
     async def test_all_six_intervals_are_reachable(self):
         _, _, card, _ = await self.setup_card()
         for version, days in enumerate((1, 3, 7, 14, 30, 60), 1):

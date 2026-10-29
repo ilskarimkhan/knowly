@@ -185,6 +185,20 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tasks[0]["minutes"], 55)
         self.assertEqual(tasks[0]["deadline"], "2030-01-10T13:00:00+00:00")
 
+    async def test_review_reminders_can_be_enabled_and_revoked(self):
+        await self.callback("rn")
+        self.assertIn("выключены", self.sent.call_args_list[-1].args[3])
+        await self.callback("re:on:0")
+        await self.drain()
+        value = (await self.client.get("/api/learning/reminders")).json()
+        self.assertEqual(
+            (value["enabled"], value["reminder_time"], value["quiet_start"], value["quiet_end"]),
+            (1, "09:00", "22:00", "08:00"),
+        )
+        await self.callback("re:off:1")
+        await self.drain()
+        self.assertFalse((await self.client.get("/api/learning/reminders")).json()["enabled"])
+
     async def test_review_card_in_private_chat_is_idempotent(self):
         subject = (
             await self.client.post("/api/learning/subjects", json={"name": "Математика"})

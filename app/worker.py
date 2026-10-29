@@ -66,6 +66,11 @@ def reply_context(user, payload):
 
             if not screen_allowed(c, user, payload["learning_screen"]):
                 return None
+        if "learning_reminder" in payload:
+            from app.learning_reminders import allowed as learning_reminder_allowed
+
+            if not learning_reminder_allowed(c, user, payload):
+                return None
         if "calendar_screen" in payload:
             from app.calendar_sources import screen_allowed
 

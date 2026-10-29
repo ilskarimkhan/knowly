@@ -1,9 +1,11 @@
 """Private subject/topic taxonomy and explicit self-rated recall reviews."""
 
+from datetime import time
 from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Query, Response
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from app import learning
 from app.blocking import run
@@ -55,6 +57,73 @@ class Archive(Model):
     expected_version: int = Field(strict=True, ge=1)
 
 
+class ReminderConfig(Model):
+    source_id: str = Field(min_length=1, max_length=128)
+    channel_id: str = Field(min_length=1, max_length=200)
+    timezone: str = Field(min_length=1, max_length=100)
+    reminder_time: time
+    quiet_start: time | None = None
+    quiet_end: time | None = None
+    expected_version: int = Field(strict=True, ge=0)
+    acknowledges_notifications: Literal[True]
+
+    @field_validator("timezone")
+    @classmethod
+    def valid_zone(cls, value):
+        try:
+            ZoneInfo(value)
+        except (ValueError, ZoneInfoNotFoundError):
+            raise ValueError("Unknown timezone") from None
+        return value
+
+    @model_validator(mode="after")
+    def valid_times(self):
+        if (self.quiet_start is None) != (self.quiet_end is None):
+            raise ValueError("Both quiet times are required")
+        for item in (self.reminder_time, self.quiet_start, self.quiet_end):
+            if item is not None and (item.tzinfo is not None or item.second or item.microsecond):
+                raise ValueError("Use local hour and minute")
+        if self.quiet_start is not None and self.quiet_start == self.quiet_end:
+            raise ValueError("Quiet times must differ")
+        return self
+
+
+class ReminderDisable(Model):
+    expected_version: int = Field(strict=True, ge=0)
+
+
+@router.get("/reminders")
+async def reminder_settings(response: Response, user=Depends(owner)):
+    from app.learning_reminders import settings
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return await run(settings, user)
+
+
+@router.put("/reminders")
+async def reminder_configure(body: ReminderConfig, user=Depends(owner)):
+    from app.learning_reminders import configure
+
+    return await run(
+        configure,
+        user,
+        body.source_id,
+        body.channel_id,
+        body.timezone,
+        body.reminder_time.strftime("%H:%M"),
+        body.quiet_start.strftime("%H:%M") if body.quiet_start else None,
+        body.quiet_end.strftime("%H:%M") if body.quiet_end else None,
+        body.expected_version,
+    )
+
+
+@router.post("/reminders/disable")
+async def reminder_disable(body: ReminderDisable, user=Depends(owner)):
+    from app.learning_reminders import disable
+
+    return await run(disable, user, body.expected_version)
+
+
 @router.get("/subjects")
 async def subjects(response: Response, user=Depends(owner)):
     response.headers["Cache-Control"] = "private, no-store"
@@ -99,6 +168,14 @@ async def rename_topic(ident: str, body: Rename, user=Depends(owner)):
 @router.delete("/topics/{ident}")
 async def delete_topic(ident: str, version: int = Query(ge=1), user=Depends(owner)):
     return await run(learning.delete_taxonomy, user, "learning_topics", ident, version)
+
+
+@router.get("/activity")
+async def activity(
+    response: Response, days: int = Query(default=30, ge=1, le=365), user=Depends(owner)
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await run(learning.activity_report, user, days)
 
 
 @router.get("/overview")

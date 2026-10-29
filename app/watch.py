@@ -108,6 +108,8 @@ def tick():
             )
         from app.calendar_graph_watch import enqueue_due
         from app.calendar_reminders import due
+        from app.learning_reminders import schedule_due
 
         due(c)
         enqueue_due(c)
+        schedule_due(c)

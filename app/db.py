@@ -16,6 +16,7 @@ from app import db_metrics
 from app.calendar_schema import SCHEMA as CALENDAR_SCHEMA
 from app.continuation_schema import SCHEMA as CONTINUATION_SCHEMA
 from app.db_errors import unavailable
+from app.learning_schema import REMINDER_SCHEMA
 from app.learning_schema import SCHEMA as LEARNING_SCHEMA
 from app.offline_schema import SCHEMA
 from app.operations_schema import SCHEMA as OPERATIONS_SCHEMA
@@ -196,6 +197,7 @@ def db(write=False, read_only=False, initialize=True):
                             + OPERATIONS_SCHEMA
                             + CALENDAR_SCHEMA
                             + LEARNING_SCHEMA
+                            + REMINDER_SCHEMA
                         )
                         if identity:
                             if len(_sqlite_ready) >= 128:
