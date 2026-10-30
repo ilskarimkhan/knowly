@@ -63,10 +63,48 @@ class MiniAccount(CalendarFixture):
                     None,
                 ),
             )
+            c.execute(
+                "INSERT INTO calendar_graph_state VALUES(?,?,?)",
+                (
+                    self.user,
+                    self.calendar,
+                    encrypt(
+                        json.dumps(
+                            {
+                                "start_at": 1894000000,
+                                "end_at": 1895000000,
+                                "delta_link": "secret-link",
+                            }
+                        )
+                    ),
+                ),
+            )
         url, token = "/mini/" + self.bot, signed("123:synthetic")
         calendars = (await self.client.post(url + "/calendars", json={"init_data": token})).json()
         item = next(item for item in calendars["items"] if item["id"] == self.calendar)
         self.assertEqual(item["watch_enabled"], 1)
+        self.assertFalse(item["watch_stale"])
+        self.assertTrue(item["graph_connected"])
+        self.assertEqual(item["graph_window"], {"start_at": 1894000000, "end_at": 1895000000})
+        self.assertNotIn("secret-link", json.dumps(calendars))
+        self.assertNotIn("graph_state", item)
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE calendar_graph_watch SET last_success_at=? WHERE user_id=? AND source_id=?",
+                (time.time() - 4000, self.user, self.calendar),
+            )
+            c.execute(
+                "UPDATE calendar_graph_state SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (
+                    encrypt(json.dumps({"start_at": "invalid", "end_at": 1895000000})),
+                    self.user,
+                    self.calendar,
+                ),
+            )
+        invalid = (await self.client.post(url + "/calendars", json={"init_data": token})).json()
+        self.assertTrue(invalid["items"][0]["graph_connected"])
+        self.assertTrue(invalid["items"][0]["watch_stale"])
+        self.assertIsNone(invalid["items"][0]["graph_window"])
         disable = {"init_data": token, "calendar_id": self.calendar, "expected_version": 0}
         self.assertEqual(
             (await self.client.post(url + "/calendar/watch/disable", json=disable)).status_code, 409

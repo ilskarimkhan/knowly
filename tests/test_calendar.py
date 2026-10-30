@@ -123,6 +123,8 @@ class CalendarTests(CalendarFixture):
         self.assertEqual(value.status_code, 201, value.text)
         draft = value.json()
         self.assertEqual((draft["added"], draft["removed"]), (1, 0))
+        self.assertEqual([item["title"] for item in draft["added_events"]], ["Lecture"])
+        self.assertEqual(draft["removed_events"], [])
         self.assertEqual(self.plan()["steps"], before["steps"])
         self.assertEqual((await self.apply(draft)).json()["status"], "applied")
         result = self.plan()
@@ -143,9 +145,18 @@ class CalendarTests(CalendarFixture):
             await self.preview(ics(event(start="20300107T103000", end="20300107T113000")))
         ).json()
         self.assertEqual((changed["added"], changed["updated"], changed["removed"]), (0, 1, 0))
+        self.assertEqual(changed["updated_events"][0]["before"]["title"], "Lecture")
+        self.assertEqual(
+            changed["updated_events"][0]["after"]["start_at"]
+            - changed["updated_events"][0]["before"]["start_at"],
+            1800,
+        )
         await self.apply(changed)
+        merge = (await self.preview(ics(), mode="merge")).json()
+        self.assertEqual((merge["removed"], merge["removed_events"]), (0, []))
         removal = (await self.preview(ics())).json()
         self.assertEqual(removal["removed"], 1)
+        self.assertEqual([item["title"] for item in removal["removed_events"]], ["Lecture"])
         await self.apply(removal)
         with db(read_only=True) as c:
             self.assertEqual(

@@ -178,6 +178,21 @@ async def prepare(user, ident, data, start_day, end_day, mode, binding=None):
                 for k, v in new.items()
             )
             removed = len(set(old) - set(new)) if mode == "replace_range" else 0
+
+            def display(item):
+                return {key: item[key] for key in ("title", "start_at", "end_at")}
+
+            additions = [display(new[key]) for key in sorted(set(new) - set(existing))]
+            updates = [
+                {"before": display(existing[key]), "after": display(new[key])}
+                for key in sorted(new)
+                if key in existing and existing[key]["fingerprint"] != new[key]["fingerprint"]
+            ]
+            removals = (
+                [display(old[key]) for key in sorted(set(old) - set(new))]
+                if mode == "replace_range"
+                else []
+            )
             if len(existing) + added - removed > 5000:
                 raise HTTPException(413, "Calendar event limit exceeded")
             payload = {"events": mapped, "added": added, "updated": updated, "removed": removed}
@@ -212,6 +227,9 @@ async def prepare(user, ident, data, start_day, end_day, mode, binding=None):
                 "updated": updated,
                 "removed": removed,
                 "events": mapped,
+                "added_events": additions,
+                "updated_events": updates,
+                "removed_events": removals,
             }
 
     return await blocking(save)

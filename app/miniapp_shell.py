@@ -100,7 +100,14 @@ async function showCalendars(ticket){
   for(const calendar of result.items){
     const card=base(calendar.name),row=element('div','','actions'),enabled=!!calendar.enabled,watch=!!calendar.watch_enabled;
     card.append(element('div',(enabled?'Учитывается в плане':'Не учитывается в плане')+' · '+calendar.timezone,'meta'));
-    if(calendar.watch_last_error)card.append(element('div',watch?'Наблюдение включено, но есть ошибка синхронизации.':'Наблюдение остановлено из-за ошибки. Проверьте подключение календаря.','meta'));else if(watch)card.append(element('div','Наблюдение Graph включено.','meta'));
+    if(calendar.watch_last_error)card.append(element('div',watch?'Наблюдение включено, но есть ошибка синхронизации.':'Наблюдение остановлено из-за ошибки. Проверьте подключение календаря.','meta'));else if(calendar.watch_stale)card.append(element('div','Синхронизация просрочена: планирование остановится до обновления календаря или отключения источника.','meta'));else if(watch)card.append(element('div','Наблюдение Graph включено.','meta'));
+    if(calendar.graph_connected){
+      const fmt=value=>new Date(value*1000).toLocaleString('ru-RU',{timeZone:calendar.timezone});
+      if(calendar.watch_last_success_at)card.append(element('div','Последняя успешная синхронизация: '+fmt(calendar.watch_last_success_at)+' ('+calendar.timezone+').','meta'));
+      if(calendar.graph_window)card.append(element('div','Период Graph: '+fmt(calendar.graph_window.start_at)+' — до '+fmt(calendar.graph_window.end_at)+' не включительно ('+calendar.timezone+'). За пределами периода планирование остановится.','meta'));
+      else card.append(element('div','Период Graph недоступен. Проверьте подключение календаря перед планированием.','meta'));
+      card.append(element('div',watch?'Период не продлевается автоматически. При устаревшей синхронизации планирование остановится.':'Наблюдение выключено: сохранённые события не обновляются автоматически.','meta'));
+    }
     row.append(button(enabled?'Исключить из плана':'Учитывать в плане',()=>action(async()=>{if(!confirm(enabled?'Исключить события календаря из планирования? Сохранённые данные останутся.':'Снова учитывать события этого календаря?'))return;await call('/calendar/toggle',{calendar_id:calendar.id,expected_version:calendar.version,enabled:!enabled});await refresh();status.textContent='Настройка календаря обновлена.'})));
     if(watch)row.append(button('Остановить наблюдение',()=>action(async()=>{if(!confirm('Остановить фоновое наблюдение и удалить сохранённый ключ обновления? События останутся в календаре.'))return;await call('/calendar/watch/disable',{calendar_id:calendar.id,expected_version:calendar.watch_version});await show();status.textContent='Наблюдение остановлено.'})));card.append(row);
   }
@@ -131,8 +138,12 @@ async function showCalendars(ticket){
     if(!response.ok){status.textContent='Не удалось проверить импорт. Проверьте формат, период и доступ к календарю.';return}
     const draft=await response.json();previewBox.replaceChildren();previewBox.append(element('h3','Проверьте изменения'));previewBox.append(element('div','Добавится: '+draft.added+' · изменится: '+draft.updated+' · удалится: '+draft.removed));
     previewBox.append(element('div','Период: '+rangeStart+' — до '+rangeEnd+' не включительно. '+(draft.mode==='replace_range'?'Замена событий за период.':'Добавление и обновление событий.'),'meta'));
-    for(const event of draft.events.slice(0,15))previewBox.append(element('div',event.title+' · '+new Date(event.start_at*1000).toLocaleString('ru-RU',{timeZone:result.items.find(c=>c.id===draft.calendar_id)?.timezone||state.timezone}),'meta'));
-    if(draft.events.length>15)previewBox.append(element('div','Показаны первые 15 из '+draft.events.length+' событий.','meta'));
+    const calendarZone=result.items.find(c=>c.id===draft.calendar_id)?.timezone||state.timezone;
+    function formatEvent(event){const fmt=value=>new Date(value*1000).toLocaleString('ru-RU',{timeZone:calendarZone});return event.title+' · '+fmt(event.start_at)+' — '+fmt(event.end_at)+' ('+calendarZone+')'}
+    function group(title,items,format){if(!items.length)return;const section=element('section','','card'),list=element('div');let offset=0;section.append(element('h4',title+' · '+items.length),list);const more=button('Показать ещё',()=>next());function next(){for(const item of items.slice(offset,offset+25))list.append(element('div',format(item),'meta'));offset=Math.min(items.length,offset+25);more.hidden=offset>=items.length}section.append(more);previewBox.append(section);next()}
+    group('Добавятся',draft.added_events,formatEvent);
+    group('Изменятся',draft.updated_events,item=>'Было: '+formatEvent(item.before)+' → Станет: '+formatEvent(item.after));
+    group('Удалятся',draft.removed_events,formatEvent);
     previewBox.append(button('Применить импорт',()=>action(async()=>{if(!confirm('Применить проверенные изменения календаря?'))return;await call('/calendar/apply',{calendar_id:draft.calendar_id,preview_id:draft.id,digest:draft.digest});await refresh();status.textContent='Календарь обновлён.'}),'primary'));status.textContent='Проверьте изменения перед подтверждением.';
   }),'primary'));form.append(previewBox);imports.append(form);
 }

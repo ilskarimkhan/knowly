@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import math
 import re
 import secrets
 import time
@@ -490,8 +491,10 @@ async def calendars(source_id: UUID, body: RequestData):
             rows = c.execute(
                 "SELECT s.id,s.name,s.timezone,s.version,s.enabled,w.enabled AS watch_enabled,"
                 "w.version AS watch_version,w.last_success_at AS watch_last_success_at,"
-                "w.last_error AS watch_last_error FROM calendar_sources s "
+                "w.interval_minutes AS watch_interval_minutes,"
+                "w.last_error AS watch_last_error,g.ciphertext AS graph_state FROM calendar_sources s "
                 "LEFT JOIN calendar_graph_watch w ON w.user_id=s.user_id AND w.source_id=s.id "
+                "LEFT JOIN calendar_graph_state g ON g.user_id=s.user_id AND g.source_id=s.id "
                 "WHERE s.user_id=? ORDER BY s.created_at,s.id",
                 (user,),
             ).fetchall()
@@ -499,8 +502,38 @@ async def calendars(source_id: UUID, body: RequestData):
                 "SELECT enabled,version,timezone,quiet_start,quiet_end,lead_minutes,notify_changes FROM calendar_notifications WHERE user_id=?",
                 (user,),
             ).fetchone()
+            items = []
+            now = time.time()
+            for row in rows:
+                item = dict(row)
+                item["watch_stale"] = bool(
+                    item["watch_enabled"]
+                    and item["watch_last_success_at"]
+                    < now - max(item["watch_interval_minutes"] * 120, 3600)
+                )
+                encrypted = item.pop("graph_state")
+                item["graph_connected"] = encrypted is not None
+                item["graph_window"] = None
+                if encrypted:
+                    try:
+                        state = json.loads(decrypt(encrypted))
+                        start, end = state["start_at"], state["end_at"]
+                        if (
+                            type(start) not in (int, float)
+                            or type(end) not in (int, float)
+                            or abs(start) > 8.64e12
+                            or abs(end) > 8.64e12
+                            or not math.isfinite(start)
+                            or not math.isfinite(end)
+                            or start >= end
+                        ):
+                            raise ValueError()
+                        item["graph_window"] = {"start_at": start, "end_at": end}
+                    except (HTTPException, KeyError, TypeError, ValueError):
+                        pass
+                items.append(item)
             return {
-                "items": [dict(row) for row in rows],
+                "items": items,
                 "reminder": dict(reminder) if reminder else {"enabled": False, "version": 0},
             }
 
