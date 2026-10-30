@@ -127,6 +127,20 @@ class MiniCalendarApply(RequestData):
     digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class MiniMessageCreate(RequestData):
+    channel_id: str = Field(min_length=1, max_length=200)
+    text: str = Field(min_length=1, max_length=4000)
+    request_id: str = Field(min_length=1, max_length=180)
+
+
+class MiniMessageDecision(RequestData):
+    draft_id: UUID
+
+
+class MiniMessageConfirm(MiniMessageDecision):
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 def authenticate(c, source_id, data):
     from app.runtime import deployment_mode
     from app.telegram_navigation import row_allowed
@@ -754,8 +768,15 @@ async def proposals(source_id: UUID, body: RequestData):
 
         with db(read_only=True) as c:
             user, _ = authenticate(c, str(source_id), body.init_data)
+            marker = (
+                "jsonb_exists(actions::jsonb,'message_draft_ciphertext')"
+                if c.postgres
+                else "json_type(actions,'$.message_draft_ciphertext') IS NOT NULL"
+            )
             rows = c.execute(
-                "SELECT id FROM proposals WHERE user_id=? AND status='pending' ORDER BY id LIMIT 20",
+                "SELECT id FROM proposals WHERE user_id=? AND status='pending' AND NOT ("
+                + marker
+                + ") ORDER BY id LIMIT 20",
                 (user,),
             ).fetchall()
             result = []
@@ -768,6 +789,84 @@ async def proposals(source_id: UUID, body: RequestData):
             return {"items": result}
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/message-drafts")
+async def message_drafts(source_id: UUID, body: RequestData):
+    def work():
+        from app.agent_message_tools import _load, view
+
+        with db(read_only=True) as c:
+            user, _ = authenticate(c, str(source_id), body.init_data)
+            source = c.execute(
+                "SELECT channels FROM sources WHERE id=? AND user_id=?", (str(source_id), user)
+            ).fetchone()
+            marker = (
+                "jsonb_exists(actions::jsonb,'message_draft_ciphertext')"
+                if c.postgres
+                else "json_type(actions,'$.message_draft_ciphertext') IS NOT NULL"
+            )
+            created = (
+                "actions::jsonb->>'created_at'"
+                if c.postgres
+                else "json_extract(actions,'$.created_at')"
+            )
+            rows = c.execute(
+                "SELECT id FROM proposals WHERE user_id=? AND "
+                + marker
+                + " ORDER BY CAST("
+                + created
+                + " AS DOUBLE PRECISION) DESC,id DESC LIMIT 100",
+                (user,),
+            ).fetchall()
+            items = []
+            for row in rows:
+                try:
+                    _, draft = _load(c, user, row["id"])
+                    if draft["content"]["source_id"] == str(source_id):
+                        items.append(view(c, user, row["id"]))
+                except HTTPException as error:
+                    if error.status_code not in (403, 404, 409):
+                        raise
+            return {"channels": json.loads(source["channels"]), "items": items}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/message-draft/create")
+async def create_mini_message(source_id: UUID, body: MiniMessageCreate):
+    from app.agent_message_tools import create
+    from app.api_core import MessageDraft
+
+    if not body.text.strip() or not body.channel_id.strip() or not body.request_id.strip():
+        raise HTTPException(422, "Message, destination and request ID must not be blank")
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    draft = MessageDraft(
+        request_id="mini:" + body.request_id,
+        source_id=str(source_id),
+        channel_id=body.channel_id,
+        text=body.text,
+    )
+    value = await run(create, user, draft, binding=binding)
+    return JSONResponse(value, headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/message-draft/confirm")
+async def confirm_mini_message(source_id: UUID, body: MiniMessageConfirm):
+    from app.agent_message_tools import confirm
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    value = await run(confirm, user, str(body.draft_id), body.digest, binding=binding)
+    return JSONResponse(value, headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/message-draft/cancel")
+async def cancel_mini_message(source_id: UUID, body: MiniMessageDecision):
+    from app.agent_message_tools import cancel
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    value = await run(cancel, user, str(body.draft_id), binding=binding)
+    return JSONResponse(value, headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/mini/{source_id}/proposal/apply")

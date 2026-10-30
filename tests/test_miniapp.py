@@ -41,6 +41,154 @@ class MiniSignatures(unittest.TestCase):
 
 
 class MiniAccount(CalendarFixture):
+    async def test_message_drafts_do_not_hide_task_proposals(self):
+        from app.db import revision
+        from app.security import encrypt
+
+        ident = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            c.execute(
+                "INSERT INTO proposals VALUES(?,?,?,?,?)",
+                (
+                    ident,
+                    self.user,
+                    revision(c, self.user),
+                    json.dumps(
+                        {
+                            "actions": [
+                                {
+                                    "tool": "create_task",
+                                    "task": {
+                                        "title": "Geometry",
+                                        "duration_minutes": 30,
+                                        "deadline": "2030-01-12T12:00:00Z",
+                                    },
+                                }
+                            ],
+                            "context_documents": [],
+                            "context_origins": [],
+                        }
+                    ),
+                    "pending",
+                ),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        for i in range(21):
+            result = await self.client.post(
+                url + "/message-draft/create",
+                json={
+                    "init_data": token,
+                    "channel_id": "77",
+                    "text": "Draft",
+                    "request_id": str(i),
+                },
+            )
+            self.assertEqual(result.status_code, 200, result.text)
+        response = await self.client.post(url + "/proposals", json={"init_data": token})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual([item["proposal_id"] for item in response.json()["items"]], [ident])
+
+    async def test_message_drafts_do_not_cross_between_bots_on_same_account(self):
+        from uuid import uuid4
+
+        from app.security import encrypt
+
+        other = str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            c.execute(
+                "INSERT INTO sources VALUES(?,?,?,?)", (other, self.user, "telegram", '["77"]')
+            )
+            c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (other, self.user, '["77"]'))
+            c.execute(
+                "INSERT INTO source_secrets VALUES(?,?,?)",
+                (other, self.user, encrypt(json.dumps({"bot_token": "456:other"}))),
+            )
+        mine = {"init_data": signed("123:synthetic")}
+        second = {
+            "init_data": signed("456:other"),
+            "channel_id": "77",
+            "text": "Private to other bot",
+            "request_id": "draft-other",
+        }
+        created = await self.client.post("/mini/" + other + "/message-draft/create", json=second)
+        self.assertEqual(created.status_code, 200, created.text)
+        draft = created.json()
+        listing = await self.client.post("/mini/" + self.bot + "/message-drafts", json=mine)
+        self.assertEqual(listing.json()["items"], [])
+        response = await self.client.post(
+            "/mini/" + self.bot + "/message-draft/confirm",
+            json={**mine, "draft_id": draft["id"], "digest": draft["digest"]},
+        )
+        self.assertEqual(response.status_code, 403)
+
+    async def test_message_draft_requires_explicit_confirmation_and_binding(self):
+        from app.security import encrypt
+
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            c.execute(
+                "UPDATE sources SET channels=? WHERE id=? AND user_id=?",
+                (json.dumps(["77", "-100100"]), self.bot, self.user),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        body = {
+            "init_data": token,
+            "channel_id": "-100100",
+            "text": "Первая строка\nВторая строка",
+            "request_id": "draft-1",
+        }
+        created = await self.client.post(url + "/message-draft/create", json=body)
+        self.assertEqual(created.status_code, 200, created.text)
+        draft = created.json()
+        with db(read_only=True) as c:
+            self.assertFalse(
+                c.execute(
+                    "SELECT 1 FROM jobs WHERE user_id=? AND kind='reply'", (self.user,)
+                ).fetchone()
+            )
+        listing = await self.client.post(url + "/message-drafts", json={"init_data": token})
+        self.assertEqual(listing.status_code, 200, listing.text)
+        self.assertEqual(listing.json()["items"][0]["content"]["text"], body["text"])
+        payload = {"init_data": token, "draft_id": draft["id"], "digest": "0" * 64}
+        self.assertEqual(
+            (await self.client.post(url + "/message-draft/confirm", json=payload)).status_code, 409
+        )
+        payload["digest"] = draft["digest"]
+        confirmed = await self.client.post(url + "/message-draft/confirm", json=payload)
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        self.assertEqual(confirmed.json()["delivery"]["status"], "pending")
+        self.assertEqual(
+            (await self.client.post(url + "/message-draft/confirm", json=payload)).json()[
+                "delivery"
+            ]["status"],
+            "pending",
+        )
+        with db(write=True) as c:
+            self.assertEqual(
+                c.execute(
+                    "SELECT count(*) AS n FROM jobs WHERE user_id=? AND kind='reply'", (self.user,)
+                ).fetchone()["n"],
+                1,
+            )
+            c.execute(
+                "UPDATE source_options SET enabled=0 WHERE user_id=? AND source_id=?",
+                (self.user, self.bot),
+            )
+        self.assertEqual(
+            (await self.client.post(url + "/message-draft/confirm", json=payload)).status_code, 403
+        )
+
     async def test_document_extract_stops_before_send_if_binding_revoked(self):
         from unittest.mock import patch
         from uuid import uuid4

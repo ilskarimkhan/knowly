@@ -73,6 +73,72 @@ ALTER TABLE storage.buckets ADD COLUMN IF NOT EXISTS allowed_mime_types text[];
         close_pools()
         cls.env.stop()
 
+    def test_mini_message_drafts_are_private_and_require_confirmation(self):
+        import json
+
+        from cryptography.fernet import Fernet
+
+        from app.db import db
+        from app.miniapp import (
+            MiniMessageConfirm,
+            MiniMessageCreate,
+            RequestData,
+            confirm_mini_message,
+            create_mini_message,
+            message_drafts,
+            proposals,
+        )
+        from app.security import encrypt
+        from tests.test_miniapp import signed
+
+        user, source = str(uuid4()), str(uuid4())
+        with patch.dict(os.environ, {"KNOWLY_ENCRYPTION_KEY": Fernet.generate_key().decode()}):
+            with db(write=True) as c:
+                c.execute(
+                    "INSERT INTO sources VALUES(?,?,?,?)", (source, user, "telegram", '["77"]')
+                )
+                c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (source, user, '["77"]'))
+                c.execute(
+                    "INSERT INTO source_secrets VALUES(?,?,?)",
+                    (source, user, encrypt('{"bot_token":"123:synthetic"}')),
+                )
+
+            async def exercise():
+                token = signed("123:synthetic")
+                created = await create_mini_message(
+                    source,
+                    MiniMessageCreate(
+                        init_data=token,
+                        channel_id="77",
+                        text="Synthetic draft",
+                        request_id="pg-draft",
+                    ),
+                )
+                draft = json.loads(created.body)
+                history = json.loads(
+                    (await message_drafts(source, RequestData(init_data=token))).body
+                )
+                self.assertEqual(history["items"][0]["id"], draft["id"])
+                self.assertEqual(
+                    json.loads((await proposals(source, RequestData(init_data=token))).body)[
+                        "items"
+                    ],
+                    [],
+                )
+                confirmed = json.loads(
+                    (
+                        await confirm_mini_message(
+                            source,
+                            MiniMessageConfirm(
+                                init_data=token, draft_id=draft["id"], digest=draft["digest"]
+                            ),
+                        )
+                    ).body
+                )
+                self.assertEqual(confirmed["delivery"]["status"], "pending")
+
+            asyncio.run(exercise())
+
     def test_mini_snapshot_pipeline_preserves_binding_and_isolation(self):
         from cryptography.fernet import Fernet
         from fastapi import HTTPException
