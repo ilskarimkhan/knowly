@@ -41,6 +41,27 @@ class MiniSignatures(unittest.TestCase):
 
 
 class MiniAccount(CalendarFixture):
+    async def test_week_plan_reports_unplaced_work_with_owned_title(self):
+        from app.models import Schedule
+        from app.security import encrypt
+        from app.service import save_schedule
+
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            save_schedule(c, self.user, Schedule(timezone="Asia/Qyzylorda", available_windows=[]))
+        response = await self.client.post(
+            "/mini/" + self.bot + "/plan", json={"init_data": signed("123:synthetic")}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["unplanned_count"], 1)
+        item = response.json()["unplanned"][0]
+        self.assertEqual(item["title"], "Algebra")
+        self.assertEqual(item["remaining_minutes"], 90)
+        self.assertEqual(item["reason"], "no_capacity_before_deadline_or_step_limit")
+
     async def test_snapshot_rechecks_link_before_disclosure(self):
         from unittest.mock import patch
 

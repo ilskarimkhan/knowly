@@ -325,7 +325,26 @@ async def plan(source_id: UUID, body: RequestData):
             user, _ = authenticate(c, str(source_id), body.init_data)
             schedule = load_schedule(c, user)
             today = datetime.now(timezone.utc).astimezone(ZoneInfo(schedule.timezone)).date()
-            return {"timezone": schedule.timezone, "days": plan_period(c, user, today, count=7)}
+            days = plan_period(c, user, today, count=7)
+            pending = days[-1].get("unscheduled", []) if days else []
+            names = {}
+            if pending:
+                names = {
+                    row["id"]: row["title"]
+                    for row in c.execute(
+                        "SELECT id,title FROM tasks WHERE user_id=?", (user,)
+                    ).fetchall()
+                }
+            unplanned = [
+                {**item, "title": names.get(item["task_id"], "Задача недоступна")}
+                for item in pending[:50]
+            ]
+            return {
+                "timezone": schedule.timezone,
+                "days": days,
+                "unplanned": unplanned,
+                "unplanned_count": len(pending),
+            }
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 
