@@ -37,6 +37,10 @@ class TaskAction(RequestData):
     request_id: str = Field(min_length=1, max_length=200)
 
 
+class TaskPostpone(TaskAction):
+    not_before: str = Field(min_length=1, max_length=100)
+
+
 class CardAction(RequestData):
     card_id: UUID
     expected_version: int = Field(strict=True, ge=1)
@@ -233,8 +237,7 @@ async def data(source_id: UUID, body: RequestData):
     )
 
 
-@router.post("/mini/{source_id}/task/complete")
-async def complete_task(source_id: UUID, body: TaskAction):
+async def task_action(source_id: UUID, body: TaskAction, kind: str, not_before=None):
     def work():
         from app.limits import paired
         from app.task_actions import perform
@@ -246,13 +249,29 @@ async def complete_task(source_id: UUID, body: TaskAction):
                 c,
                 user,
                 str(body.task_id),
-                "complete",
+                kind,
                 body.expected_revision,
                 body.request_id,
+                not_before=not_before,
                 binding=(str(source_id), channel),
             )
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/task/complete")
+async def complete_task(source_id: UUID, body: TaskAction):
+    return await task_action(source_id, body, "complete")
+
+
+@router.post("/mini/{source_id}/task/restore")
+async def restore_task(source_id: UUID, body: TaskAction):
+    return await task_action(source_id, body, "restore")
+
+
+@router.post("/mini/{source_id}/task/postpone")
+async def postpone_task(source_id: UUID, body: TaskPostpone):
+    return await task_action(source_id, body, "postpone", body.not_before)
 
 
 @router.post("/mini/{source_id}/card")

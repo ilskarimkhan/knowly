@@ -41,6 +41,139 @@ class MiniSignatures(unittest.TestCase):
 
 
 class MiniAccount(CalendarFixture):
+    async def test_postpone_and_restore_use_revision_and_preserve_idempotence(self):
+        from app.security import encrypt
+
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        state = (await self.client.post(url + "/data", json={"init_data": token})).json()
+        body = {
+            "init_data": token,
+            "task_id": self.task,
+            "expected_revision": state["revision"],
+            "request_id": "postpone-1",
+            "not_before": "2029-01-01T10:00:00+05:00",
+        }
+        moved = await self.client.post(url + "/task/postpone", json=body)
+        self.assertEqual(moved.status_code, 200, moved.text)
+        self.assertEqual(
+            (await self.client.post(url + "/task/postpone", json=body)).json()["action_id"],
+            moved.json()["action_id"],
+        )
+        self.assertEqual(
+            (
+                await self.client.post(
+                    url + "/task/complete",
+                    json={k: v for k, v in body.items() if k != "not_before"},
+                )
+            ).status_code,
+            409,
+        )
+        complete = await self.client.post(
+            url + "/task/complete",
+            json={
+                "init_data": token,
+                "task_id": self.task,
+                "expected_revision": moved.json()["revision"],
+                "request_id": "complete-1",
+            },
+        )
+        self.assertEqual(complete.status_code, 200, complete.text)
+        restore = await self.client.post(
+            url + "/task/restore",
+            json={
+                "init_data": token,
+                "task_id": self.task,
+                "expected_revision": complete.json()["revision"],
+                "request_id": "restore-1",
+            },
+        )
+        self.assertEqual(restore.status_code, 200, restore.text)
+        with db(read_only=True) as c:
+            row = c.execute(
+                "SELECT status,not_before FROM task_details WHERE user_id=? AND task_id=?",
+                (self.user, self.task),
+            ).fetchone()
+        self.assertEqual(row["status"], "scheduled")
+        self.assertTrue(row["not_before"].startswith("2029-01-01"))
+
+    async def test_edit_one_field_keeps_other_uncertainty_until_confirmed(self):
+        from uuid import uuid4
+
+        from app.db import revision
+        from app.security import encrypt
+
+        ident = str(uuid4())
+        action = {
+            "tool": "create_task",
+            "task": {
+                "title": "Geometry",
+                "duration_minutes": None,
+                "deadline": "2030-01-12T12:00:00Z",
+            },
+            "uncertain_fields": ["duration_minutes", "deadline"],
+        }
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            c.execute(
+                "INSERT INTO proposals VALUES(?,?,?,?,?)",
+                (
+                    ident,
+                    self.user,
+                    revision(c, self.user),
+                    json.dumps(
+                        {"actions": [action], "context_documents": [], "context_origins": []}
+                    ),
+                    "pending",
+                ),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        edit = await self.client.post(
+            url + "/proposal/edit",
+            json={
+                "init_data": token,
+                "proposal_id": ident,
+                "expected_version": 0,
+                "index": 0,
+                "duration_minutes": 25,
+            },
+        )
+        self.assertEqual(edit.status_code, 200, edit.text)
+        self.assertEqual(edit.json()["issues"][0], ["deadline"])
+        apply = {
+            "init_data": token,
+            "proposal_id": ident,
+            "expected_version": 1,
+            "indices": [0],
+            "review_token": edit.json()["review_tokens"][0],
+        }
+        self.assertEqual(
+            (await self.client.post(url + "/proposal/apply", json=apply)).status_code, 422
+        )
+        confirmed = await self.client.post(
+            url + "/proposal/edit",
+            json={
+                "init_data": token,
+                "proposal_id": ident,
+                "expected_version": 1,
+                "index": 0,
+                "deadline": "2030-01-12T12:00:00Z",
+            },
+        )
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        self.assertEqual(confirmed.json()["issues"][0], [])
+        apply.update(expected_version=2, review_token=confirmed.json()["review_tokens"][0])
+        self.assertEqual(
+            (await self.client.post(url + "/proposal/apply", json=apply)).status_code, 200
+        )
+
     async def test_week_plan_reports_unplaced_work_with_owned_title(self):
         from app.models import Schedule
         from app.security import encrypt
