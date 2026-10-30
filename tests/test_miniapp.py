@@ -41,6 +41,87 @@ class MiniSignatures(unittest.TestCase):
 
 
 class MiniAccount(CalendarFixture):
+    async def test_study_sessions_are_private_idempotent_and_reversible(self):
+        from uuid import uuid4
+
+        from app.security import encrypt
+
+        other_bot = str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            c.execute(
+                "INSERT INTO sources VALUES(?,?,?,?)",
+                (other_bot, self.other, "telegram", '["77"]'),
+            )
+            c.execute(
+                "INSERT INTO source_options VALUES(?,?,?,1)", (other_bot, self.other, '["77"]')
+            )
+            c.execute(
+                "INSERT INTO source_secrets VALUES(?,?,?)",
+                (other_bot, self.other, encrypt(json.dumps({"bot_token": "456:other"}))),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        snapshot = (await self.client.post(url + "/data", json={"init_data": token})).json()
+        body = {
+            "init_data": token,
+            "task_id": self.task,
+            "minutes": 25,
+            "expected_revision": snapshot["revision"],
+            "request_id": "session-test",
+        }
+        result = await self.client.post(url + "/study/record", json=body)
+        self.assertEqual(result.status_code, 201, result.text)
+        receipt = result.json()
+        self.assertEqual(receipt["progress"]["remaining_minutes"], 65)
+        self.assertEqual(
+            (await self.client.post(url + "/study/record", json=body)).json()["session_id"],
+            receipt["session_id"],
+        )
+        self.assertEqual(
+            (
+                await self.client.post(url + "/study/record", json={**body, "minutes": 26})
+            ).status_code,
+            409,
+        )
+        history = (
+            await self.client.post(
+                url + "/study/history", json={"init_data": token, "task_id": self.task}
+            )
+        ).json()
+        self.assertEqual(len(history["sessions"]), 1)
+        self.assertTrue(history["sessions"][0]["void_available"])
+        foreign = {"init_data": signed("456:other"), "task_id": self.task}
+        self.assertEqual(
+            (
+                await self.client.post("/mini/" + other_bot + "/study/history", json=foreign)
+            ).status_code,
+            404,
+        )
+        foreign_void = {
+            "init_data": foreign["init_data"],
+            "session_id": receipt["session_id"],
+            "expected_revision": history["revision"],
+        }
+        self.assertEqual(
+            (
+                await self.client.post("/mini/" + other_bot + "/study/void", json=foreign_void)
+            ).status_code,
+            404,
+        )
+        undone = await self.client.post(
+            url + "/study/void",
+            json={
+                "init_data": token,
+                "session_id": receipt["session_id"],
+                "expected_revision": history["revision"],
+            },
+        )
+        self.assertEqual(undone.status_code, 200, undone.text)
+        self.assertEqual(undone.json()["progress"]["remaining_minutes"], 90)
+
     async def test_calendar_controls_use_versions_and_revoke_monitoring(self):
         from app.security import encrypt
 

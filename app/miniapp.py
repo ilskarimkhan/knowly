@@ -42,6 +42,19 @@ class TaskPostpone(TaskAction):
     not_before: str = Field(min_length=1, max_length=100)
 
 
+class StudyHistory(RequestData):
+    task_id: UUID
+
+
+class StudyRecord(TaskAction):
+    minutes: int = Field(strict=True, ge=1, le=480)
+
+
+class StudyVoid(RequestData):
+    session_id: UUID
+    expected_revision: int = Field(strict=True, ge=0)
+
+
 class CardAction(RequestData):
     card_id: UUID
     expected_version: int = Field(strict=True, ge=1)
@@ -321,6 +334,62 @@ async def restore_task(source_id: UUID, body: TaskAction):
 @router.post("/mini/{source_id}/task/postpone")
 async def postpone_task(source_id: UUID, body: TaskPostpone):
     return await task_action(source_id, body, "postpone", body.not_before)
+
+
+@router.post("/mini/{source_id}/study/history")
+async def study_history(source_id: UUID, body: StudyHistory):
+    def work():
+        from app.study_sessions import list_sessions
+
+        with db(read_only=True) as c:
+            user, _ = authenticate(c, str(source_id), body.init_data)
+            return list_sessions(c, user, str(body.task_id), body.page)
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/study/record", status_code=201)
+async def study_record(source_id: UUID, body: StudyRecord):
+    def work():
+        from app.limits import paired
+        from app.study_sessions import record
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            return record(
+                c,
+                user,
+                str(body.task_id),
+                body.minutes,
+                body.expected_revision,
+                body.request_id,
+                binding=(str(source_id), channel),
+            )
+
+    return JSONResponse(
+        await run(work), status_code=201, headers={"Cache-Control": "private, no-store"}
+    )
+
+
+@router.post("/mini/{source_id}/study/void")
+async def study_void(source_id: UUID, body: StudyVoid):
+    def work():
+        from app.limits import paired
+        from app.study_sessions import void
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            return void(
+                c,
+                user,
+                str(body.session_id),
+                body.expected_revision,
+                binding=(str(source_id), channel),
+            )
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/mini/{source_id}/card")
