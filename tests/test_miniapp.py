@@ -41,6 +41,143 @@ class MiniSignatures(unittest.TestCase):
 
 
 class MiniAccount(CalendarFixture):
+    async def test_document_extract_stops_before_send_if_binding_revoked(self):
+        from unittest.mock import patch
+        from uuid import uuid4
+
+        from app.ai import check_pre_wire_guards
+        from app.blocking import run
+        from app.security import encrypt
+
+        ident = str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (
+                    ident,
+                    self.user,
+                    "study.txt",
+                    "txt",
+                    json.dumps({"pages": [], "partial": False}),
+                    "Задание.",
+                ),
+            )
+            c.execute(
+                "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,1)",
+                (self.user, ident),
+            )
+            c.execute(
+                "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                (self.user, "cloud", "adult", "KZ"),
+            )
+            c.execute(
+                "INSERT INTO cloud_grants VALUES(?,?,?,?)",
+                (self.user, "groq", "extraction", time.time() + 3600),
+            )
+        sent = []
+
+        async def revoked(*args, **kwargs):
+            with db(write=True) as c:
+                c.execute(
+                    "UPDATE source_options SET enabled=0 WHERE user_id=? AND source_id=?",
+                    (self.user, self.bot),
+                )
+            await run(check_pre_wire_guards)
+            sent.append(True)
+
+        with patch("app.continuation_agent.ai.generate", side_effect=revoked):
+            response = await self.client.post(
+                "/mini/" + self.bot + "/document/extract",
+                json={
+                    "init_data": signed("123:synthetic"),
+                    "document_id": ident,
+                    "request_id": "revoked",
+                },
+            )
+        self.assertEqual(response.status_code, 403, response.text)
+        self.assertEqual(sent, [])
+        with db(read_only=True) as c:
+            self.assertFalse(
+                c.execute("SELECT 1 FROM proposals WHERE user_id=?", (self.user,)).fetchone()
+            )
+
+    async def test_extract_from_document_requires_consent_and_produces_reviewable_proposal(self):
+        from unittest.mock import AsyncMock, patch
+        from uuid import uuid4
+
+        from app.models import AgentReply
+        from app.security import encrypt
+
+        ident, quote = str(uuid4()), "Решить задачи 1–5."
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (
+                    ident,
+                    self.user,
+                    "study.txt",
+                    "txt",
+                    json.dumps({"pages": [], "partial": False}),
+                    quote,
+                ),
+            )
+            c.execute(
+                "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,1)",
+                (self.user, ident),
+            )
+            c.execute(
+                "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                (self.user, "cloud", "adult", "KZ"),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        body = {"init_data": token, "document_id": ident, "request_id": "extract-one"}
+        reply = AgentReply(
+            reply="Проверьте",
+            actions=[
+                {
+                    "tool": "create_task",
+                    "task": {
+                        "title": "Задачи 1–5",
+                        "duration_minutes": 30,
+                        "deadline": "2030-01-01T18:00:00Z",
+                    },
+                    "evidence": quote,
+                }
+            ],
+        )
+        with patch("app.continuation_agent.ai.generate", AsyncMock(return_value=reply)) as model:
+            denied = await self.client.post(url + "/document/extract", json=body)
+            self.assertEqual(denied.status_code, 403, denied.text)
+            model.assert_not_awaited()
+            with db(write=True) as c:
+                c.execute(
+                    "INSERT INTO cloud_grants VALUES(?,?,?,?)",
+                    (self.user, "groq", "extraction", time.time() + 3600),
+                )
+            result = await self.client.post(url + "/document/extract", json=body)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertIsNotNone(result.json()["proposal_id"])
+            self.assertFalse(result.json()["recall_verified"])
+            replay = await self.client.post(url + "/document/extract", json=body)
+            self.assertEqual(replay.json(), result.json())
+            model.assert_awaited_once()
+            with db(write=True) as c:
+                c.execute(
+                    "UPDATE source_options SET enabled=0 WHERE user_id=? AND source_id=?",
+                    (self.user, self.bot),
+                )
+            self.assertEqual(
+                (await self.client.post(url + "/document/extract", json=body)).status_code, 403
+            )
+
     async def test_postpone_and_restore_use_revision_and_preserve_idempotence(self):
         from app.security import encrypt
 

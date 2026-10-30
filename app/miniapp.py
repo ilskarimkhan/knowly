@@ -105,6 +105,10 @@ class DocumentRead(RequestData):
     document_id: UUID
 
 
+class DocumentExtract(DocumentRead):
+    request_id: str = Field(min_length=1, max_length=180)
+
+
 class DocumentMutation(DocumentRead):
     expected_revision: int = Field(strict=True, ge=0)
 
@@ -635,6 +639,37 @@ async def document(source_id: UUID, body: DocumentRead):
             return {"name": row["name"], "preview": json.loads(row["preview"])}
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/document/extract")
+async def document_extract(source_id: UUID, body: DocumentExtract):
+    from app.continuation_agent import extract_next, require_binding, source
+    from app.models import Chat
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    result = await extract_next(
+        user,
+        str(body.document_id),
+        Chat(text="Извлечь задания", request_id="mini-extract:" + body.request_id),
+        binding=binding,
+    )
+
+    def check():
+        with db(read_only=True) as c:
+            authenticated, channel = authenticate(c, str(source_id), body.init_data)
+            if authenticated != user or (str(source_id), channel) != binding:
+                raise HTTPException(403, "Telegram chat is not linked")
+            require_binding(c, user, str(body.document_id), binding)
+            source(c, user, str(body.document_id))
+
+    await run(check)
+    return JSONResponse(
+        {
+            key: result.get(key)
+            for key in ("status", "proposal_id", "progress", "coverage", "recall_verified")
+        },
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 def document_write(c, source_id, body):

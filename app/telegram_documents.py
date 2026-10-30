@@ -126,7 +126,10 @@ async def run(user, source_id, channel, document_id, request_id):
         revision(c, user)
         context(c, user, source_id, channel, document_id)
     result = await extract_next(
-        user, document_id, Chat(text="Продолжить чтение", request_id=request_id)
+        user,
+        document_id,
+        Chat(text="Продолжить чтение", request_id=request_id),
+        binding=(source_id, channel),
     )
     with db(write=True) as c:
         revision(c, user)

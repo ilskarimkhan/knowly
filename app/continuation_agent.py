@@ -65,8 +65,28 @@ def _reply(c, user, request_id, result):
     )
 
 
-async def extract_next(user, document_id, body):
+def require_binding(c, user, document_id, binding):
+    if binding is None:
+        return
+    from app.telegram_navigation import access
+
+    if not access(c, user, *binding):
+        raise HTTPException(403, "Telegram chat is not linked")
+    policy = c.execute(
+        "SELECT source_id,channel_id FROM document_policy WHERE user_id=? AND document_id=?",
+        (user, document_id),
+    ).fetchone()
+    if not policy or (
+        policy["source_id"] is not None
+        and (policy["source_id"], policy["channel_id"]) != tuple(binding)
+    ):
+        raise HTTPException(403, "Document is not available in this chat")
+
+
+async def extract_next(user, document_id, body, *, binding=None):
     with db(write=True) as c:
+        base = revision(c, user)
+        require_binding(c, user, document_id, binding)
         document, coverage = source(c, user, document_id)
         fingerprint = request_fingerprint(document_id, document, coverage, body.provider)
         existing = c.execute(
@@ -75,7 +95,6 @@ async def extract_next(user, document_id, body):
         ).fetchone()
         if existing:
             return _cached(c, user, existing["response"], fingerprint)
-        base = revision(c, user)
         pending = c.execute(
             "SELECT p.id FROM extraction_receipts r JOIN extraction_sessions s ON s.user_id=r.user_id AND s.document_id=r.document_id AND s.digest=r.digest JOIN proposals p ON p.id=r.proposal_id AND p.user_id=r.user_id WHERE r.user_id=? AND r.document_id=? AND r.digest=? AND p.status='pending' ORDER BY r.start_offset LIMIT 1",
             (user, document_id, digest(document["text"])),
@@ -111,6 +130,7 @@ async def extract_next(user, document_id, body):
 
             with db() as c:
                 active(c, user)
+                require_binding(c, user, document_id, binding)
                 current_document, current_coverage = source(c, user, document_id)
                 current = c.execute(
                     "SELECT revision FROM user_state WHERE user_id=?", (user,)
@@ -158,6 +178,7 @@ async def extract_next(user, document_id, body):
 
         with db(write=True) as c:
             current = revision(c, user)
+            require_binding(c, user, document_id, binding)
             if profile is not None:
                 current_profile = c.execute(
                     "SELECT * FROM runtime_preferences WHERE user_id=?", (user,)

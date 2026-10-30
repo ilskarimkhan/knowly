@@ -150,7 +150,7 @@ class TelegramDocumentFlow(unittest.IsolatedAsyncioTestCase):
     async def test_unbind_during_inference_prevents_rendered_reply(self):
         source = self.source()
 
-        async def unbind(*args):
+        async def unbind(*args, **kwargs):
             with db(write=True) as c:
                 c.execute("UPDATE source_options SET enabled=0 WHERE source_id=?", (source,))
             return {"status": "completed", "actions": [], "reply": "private"}

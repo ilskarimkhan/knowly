@@ -7716,6 +7716,57 @@
         }
       }
     },
+    "/mini/{source_id}/document/extract": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Document Extract",
+        "operationId": "document_extract_mini__source_id__document_extract_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentExtract"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/mini/{source_id}/document/permission": {
       "post": {
         "tags": [
@@ -8917,6 +8968,42 @@
         "additionalProperties": false,
         "type": "object",
         "title": "Credentials"
+      },
+      "DocumentExtract": {
+        "properties": {
+          "init_data": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Init Data"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "default": 0
+          },
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "request_id": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Request Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "init_data",
+          "document_id",
+          "request_id"
+        ],
+        "title": "DocumentExtract"
       },
       "DocumentExtractionRequest": {
         "properties": {
