@@ -1101,6 +1101,10 @@ async def source_toggle(source_id: UUID, body: MiniSourceToggle):
                     "UPDATE source_options SET enabled=? WHERE source_id=? AND user_id=?",
                     (int(body.enabled), str(body.target_source_id), user),
                 )
+                c.execute(
+                    "DELETE FROM link_codes WHERE user_id=? AND platform=?",
+                    (user, str(body.target_source_id)),
+                )
                 current = changed(c, user, "source.updated", str(body.target_source_id))
             return {"enabled": body.enabled, "revision": current}
 

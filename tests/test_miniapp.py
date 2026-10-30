@@ -171,6 +171,11 @@ class MiniAccount(CalendarFixture):
             (await self.client.post(url + "/settings/source", json=toggle)).status_code, 404
         )
         toggle["target_source_id"] = target
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO link_codes VALUES(?,?,?,?)",
+                ("synthetic-code", self.user, target, time.time() + 300),
+            )
         self.assertEqual(
             (await self.client.post(url + "/settings/source", json=toggle)).status_code, 200
         )
@@ -181,6 +186,11 @@ class MiniAccount(CalendarFixture):
                     (self.user, target),
                 ).fetchone()["enabled"],
                 0,
+            )
+            self.assertFalse(
+                c.execute(
+                    "SELECT 1 FROM link_codes WHERE user_id=? AND platform=?", (self.user, target)
+                ).fetchone()
             )
 
     async def test_message_drafts_do_not_hide_task_proposals(self):
