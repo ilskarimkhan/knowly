@@ -138,10 +138,23 @@ def _home(c, user, task_id):
         "SELECT count(DISTINCT question_id) AS n FROM attempts WHERE user_id=? AND resource_id=?",
         (user, ident),
     ).fetchone()["n"]
+    names = [
+        " ".join(source["name"].split())[:80]
+        for source in data["sources"]
+        if source["kind"] == "document"
+    ]
+    if names:
+        source_note = "\nДокументы среди источников: " + ", ".join(names[:3])
+        if len(names) > 3:
+            source_note += f" и ещё {len(names) - 3}"
+    else:
+        source_note = "\nДокументы среди записанных источников отсутствуют."
     return _screen(
         data,
         data["pack"].title
-        + f"\n\nВопросов с ответом: {answered} из {len(data['pack'].drills)}. Это история тренировки, а не оценка освоения темы.\nПроверяйте факты по исходным материалам.",
+        + f"\n\nВопросов с ответом: {answered} из {len(data['pack'].drills)}. Это история тренировки, а не оценка освоения темы."
+        + source_note
+        + "\nИсточники набора не подтверждают каждое утверждение; проверяйте факты по исходным материалам.",
         [
             [button("📖 Конспект", f"s:m:0:{ident}"), button("🖼 Слайды", f"s:l:0:{ident}")],
             [button("🌿 Карта темы", f"sm:0:0:{ident}")],

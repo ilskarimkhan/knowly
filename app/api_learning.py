@@ -289,9 +289,13 @@ async def station(task_id: str, user=Depends(owner)):
             "resource_id": result["resource_id"],
             "content": content,
             "stale": result["stale"],
+            "sources": result["sources"],
+            "claim_citations_available": False,
         }
 
-    return await asyncio.to_thread(read)
+    return JSONResponse(
+        await asyncio.to_thread(read), headers={"Cache-Control": "private, no-store"}
+    )
 
 
 @router.get("/api/study-station/{task_id}/mindmap")

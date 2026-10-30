@@ -70,11 +70,30 @@ class StudyStation(unittest.IsolatedAsyncioTestCase):
         with db() as c:
             station = load(c, self.user, self.task, self.resource)
         self.assertEqual(station["pack"], self.pack)
+        self.assertIn(
+            {"kind": "document", "id": self.document, "name": "study.txt"}, station["sources"]
+        )
         fixture.Stage1Privacy.revoke(self)
         for operation in (lambda: load_in_db(self.user, self.task), self.answer):
             with self.assertRaises(HTTPException) as caught:
                 operation()
             self.assertEqual(caught.exception.status_code, 403)
+
+    async def test_api_exposes_recorded_sources_without_claiming_citations(self):
+        import json
+
+        from app.api_learning import station
+
+        response = await station(self.task, self.user)
+        body = json.loads(response.body)
+        self.assertEqual(response.headers["cache-control"], "private, no-store")
+        self.assertFalse(body["claim_citations_available"])
+        self.assertIn(
+            {"kind": "document", "id": self.document, "name": "study.txt"}, body["sources"]
+        )
+        fixture.Stage1Privacy.revoke(self)
+        with self.assertRaises(HTTPException):
+            await station(self.task, self.user)
 
     async def test_mindmap_uses_current_authorized_materials(self):
         import json
@@ -338,6 +357,146 @@ class StudyStation(unittest.IsolatedAsyncioTestCase):
         fixture.Stage1Privacy.revoke(self)
         with self.assertRaises(HTTPException):
             load_in_db(self.user, self.task)
+
+    async def test_generation_separates_verified_assignment_from_retrieval(self):
+        import json
+
+        with db(write=True) as c:
+            c.execute("DELETE FROM resources WHERE id=? AND user_id=?", (self.resource, self.user))
+            c.execute(
+                "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                (self.user, "cloud", "adult", "KZ"),
+            )
+            c.execute(
+                "INSERT INTO cloud_grants VALUES(?,?,?,?)", (self.user, "groq", "study", 9999999999)
+            )
+            c.execute(
+                "INSERT INTO task_lineage VALUES(?,?,?)", (self.task, self.user, self.document)
+            )
+            c.execute(
+                "INSERT INTO task_evidence VALUES(?,?,?,?,?,?,?)",
+                (
+                    self.task,
+                    self.user,
+                    self.document,
+                    str(uuid4()),
+                    self.quote,
+                    "Страница 1",
+                    json.dumps(["deadline"]),
+                ),
+            )
+        with (
+            patch("app.knowledge.retrieve", AsyncMock(return_value={"items": []})),
+            patch("app.service.ai.generate", AsyncMock(return_value=self.pack)) as model,
+        ):
+            await study_pack(self.user, self.task, "groq")
+        prompt, payload = model.await_args.args[3:5]
+        self.assertIn("Primary evidence", prompt)
+        self.assertEqual(payload["primary_evidence"]["quote"], self.quote)
+        self.assertEqual(payload["primary_evidence"]["locator"], "Страница 1")
+        self.assertEqual(payload["primary_evidence"]["corrected_fields"], ["deadline"])
+        self.assertEqual(payload["supplementary_sources"], [])
+        self.assertNotIn("text", payload["primary_evidence"])
+
+    async def test_generation_rejects_changed_assignment_evidence_before_save(self):
+        import json
+
+        with db(write=True) as c:
+            c.execute("DELETE FROM resources WHERE id=? AND user_id=?", (self.resource, self.user))
+            c.execute(
+                "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                (self.user, "cloud", "adult", "KZ"),
+            )
+            c.execute(
+                "INSERT INTO cloud_grants VALUES(?,?,?,?)", (self.user, "groq", "study", 9999999999)
+            )
+            c.execute(
+                "INSERT INTO task_lineage VALUES(?,?,?)", (self.task, self.user, self.document)
+            )
+            c.execute(
+                "INSERT INTO task_evidence VALUES(?,?,?,?,?,?,?)",
+                (
+                    self.task,
+                    self.user,
+                    self.document,
+                    str(uuid4()),
+                    self.quote,
+                    "Страница 1",
+                    json.dumps([]),
+                ),
+            )
+
+        async def change_evidence(*args, **kwargs):
+            with db(write=True) as c:
+                c.execute(
+                    "UPDATE task_evidence SET locator=? WHERE user_id=? AND task_id=?",
+                    ("Страница 2", self.user, self.task),
+                )
+            return self.pack
+
+        with (
+            patch("app.knowledge.retrieve", AsyncMock(return_value={"items": []})),
+            patch("app.service.ai.generate", side_effect=change_evidence),
+            self.assertRaises(HTTPException) as error,
+        ):
+            await study_pack(self.user, self.task, "groq")
+        self.assertEqual(error.exception.status_code, 409)
+        with db(read_only=True) as c:
+            self.assertIsNone(
+                c.execute(
+                    "SELECT id FROM resources WHERE user_id=? AND task_id=?", (self.user, self.task)
+                ).fetchone()
+            )
+
+    async def test_generation_uses_only_verified_message_excerpt(self):
+        import json
+
+        from app.source_evidence import save
+
+        message = str(uuid4())
+        with db(write=True) as c:
+            c.execute("DELETE FROM resources WHERE id=? AND user_id=?", (self.resource, self.user))
+            c.execute(
+                "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                (self.user, "cloud", "adult", "KZ"),
+            )
+            c.execute(
+                "INSERT INTO cloud_grants VALUES(?,?,?,?)", (self.user, "groq", "study", 9999999999)
+            )
+            source = c.execute(
+                "SELECT source_id FROM document_policy WHERE user_id=? AND document_id=?",
+                (self.user, self.document),
+            ).fetchone()["source_id"]
+            c.execute(
+                "INSERT INTO messages VALUES(?,?,?,?,?)",
+                (
+                    message,
+                    self.user,
+                    source,
+                    "event-study",
+                    self.quote + " Private unrelated text.",
+                ),
+            )
+            c.execute(
+                "INSERT INTO message_details VALUES(?,?,?,?,?,?)",
+                (message, self.user, "77", "event-study", "2030-01-01", "agent"),
+            )
+            c.execute(
+                "UPDATE tasks SET message_id=? WHERE user_id=? AND id=?",
+                (message, self.user, self.task),
+            )
+            save(c, self.user, self.task, message, self.quote, corrected_fields=("title",))
+        with (
+            patch("app.knowledge.retrieve", AsyncMock(return_value={"items": []})),
+            patch("app.service.ai.generate", AsyncMock(return_value=self.pack)) as model,
+        ):
+            await study_pack(self.user, self.task, "groq")
+        payload = model.await_args.args[4]
+        self.assertEqual(
+            payload["primary_evidence"],
+            {"kind": "message", "quote": self.quote, "corrected_fields": ["title"]},
+        )
+        self.assertNotIn("Private unrelated text", json.dumps(payload, ensure_ascii=False))
 
     async def test_manual_task_cannot_generate_after_chat_binding_is_revoked(self):
         with db(write=True) as c:

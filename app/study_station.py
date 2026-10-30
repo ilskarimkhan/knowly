@@ -28,18 +28,40 @@ def load(c, user, task_id, expected_resource=None):
         (user, row["id"]),
     ).fetchone():
         raise HTTPException(409, "Study materials retired; open Study Station again")
-    origins = origins_for(c, user, "resource", row["id"])
+    generation_origins = origins_for(c, user, "resource", row["id"])
     # Older resources did not retain retrieved context. Task lineage alone cannot
     # prove that unrelated, now-revoked documents were absent from generation.
-    if not origins:
+    if not generation_origins:
         raise HTTPException(403, {"code": "STUDY_PROVENANCE_REQUIRED"})
-    origins = normalize(origins + origins_for(c, user, "task", task_id))
+    origins = normalize(generation_origins + origins_for(c, user, "task", task_id))
     require(c, user, origins)
+    document_ids = sorted({item["id"] for item in generation_origins if item["kind"] == "document"})
+    documents = []
+    if document_ids:
+        placeholders = ",".join("?" for _ in document_ids)
+        documents = [
+            {"kind": "document", "id": item["id"], "name": item["name"]}
+            for item in c.execute(
+                "SELECT id,name FROM documents WHERE user_id=? AND id IN ("
+                + placeholders
+                + ") ORDER BY id",
+                (user, *document_ids),
+            ).fetchall()
+        ]
+    sources = documents + [
+        {
+            "kind": kind,
+            "count": len({item["id"] for item in generation_origins if item["kind"] == kind}),
+        }
+        for kind in ("message", "user")
+        if any(item["kind"] == kind for item in generation_origins)
+    ]
     return {
         "task": task,
         "resource_id": row["id"],
         "pack": StudyPack.model_validate_json(row["content"]),
         "origins": origins,
+        "sources": sources,
         "stale": task["study_materials_may_be_outdated"],
     }
 
