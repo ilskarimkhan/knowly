@@ -570,7 +570,10 @@ class StudyStation(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 json.loads((await study_versions(self.task, 0, self.user)).body)["items"], []
             )
-        with self.assertRaises(HTTPException) as device:
+        with (
+            patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "device"}),
+            self.assertRaises(HTTPException) as device,
+        ):
             await study_version(self.task, self.resource, 0, self.user)
         self.assertEqual(device.exception.detail["code"], "STUDY_HISTORY_SERVER_ONLY")
 
