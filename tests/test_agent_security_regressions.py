@@ -630,7 +630,7 @@ class StudyPackSecurity(unittest.IsolatedAsyncioTestCase):
             result = await study_pack(self.user, self.task, "groq")
             self.assertEqual(result, {"task_id": self.task})
             self.assertEqual(model.call_args.args[1], "groq")
-            self.assertEqual(model.call_args.args[4]["sources"], [chunk])
+            self.assertEqual(model.call_args.args[4]["supplementary_sources"], [chunk])
             with db(write=True) as c:
                 c.execute("DELETE FROM cloud_grants WHERE user_id=?", (self.user,))
             self.assertEqual(

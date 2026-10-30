@@ -474,7 +474,9 @@ async def extract_message(user, message_id, provider=None):
     return {"task_id": ident, "status": "needs_review", "confidence": candidate.confidence}
 
 
-async def study_pack(user, task_id, provider, binding=None):
+async def study_pack(
+    user, task_id, provider, binding=None, expected_resource=None, regeneration_id=None
+):
     from app.agent import document_context
     from app.ai import pre_wire_guard
     from app.blocking import run
@@ -482,8 +484,44 @@ async def study_pack(user, task_id, provider, binding=None):
     from app.privacy import active
     from app.provenance import add_origins, document_origin, normalize, origins_for
     from app.provenance import require as require_origins
-    from app.runtime import CLOUD_PROVIDERS, choose_provider, preferences, require_cloud_grant
+    from app.runtime import (
+        CLOUD_PROVIDERS,
+        choose_provider,
+        node_role,
+        preferences,
+        require_cloud_grant,
+    )
     from app.tasks import view
+
+    if (expected_resource is None) != (regeneration_id is None):
+        raise HTTPException(422, "A regeneration requires a resource and request ID")
+    if regeneration_id is not None and (
+        not isinstance(regeneration_id, str) or not 1 <= len(regeneration_id) <= 200
+    ):
+        raise HTTPException(422, "Invalid regeneration request ID")
+    if expected_resource is not None and node_role() != "server":
+        raise HTTPException(409, {"code": "STUDY_HISTORY_SERVER_ONLY"})
+
+    def receipt(c):
+        if regeneration_id is None:
+            return None
+        row = c.execute(
+            "SELECT task_id,old_resource_id,provider,new_resource_id FROM study_pack_regenerations WHERE user_id=? AND request_id=?",
+            (user, regeneration_id),
+        ).fetchone()
+        if not row:
+            return None
+        if (row["task_id"], row["old_resource_id"], row["provider"]) != (
+            task_id,
+            expected_resource,
+            provider,
+        ):
+            raise HTTPException(409, "Regeneration request ID already used for another request")
+        return {
+            "task_id": task_id,
+            "resource_id": row["new_resource_id"],
+            "status": "already_regenerated",
+        }
 
     def snapshot(task):
         return {
@@ -561,9 +599,17 @@ async def study_pack(user, task_id, provider, binding=None):
             active(c, user)
             validate_binding(c)
             task = view(c, user, task_id)
-            if c.execute(
-                "SELECT 1 FROM resources WHERE user_id=? AND task_id=?", (user, task_id)
-            ).fetchone():
+            previous = receipt(c)
+            if previous is not None:
+                return task, None, None, previous
+            resource = c.execute(
+                "SELECT id FROM resources WHERE user_id=? AND task_id=?", (user, task_id)
+            ).fetchone()
+            if expected_resource is not None and (
+                not resource or resource["id"] != expected_resource
+            ):
+                raise HTTPException(409, "Study materials changed; open Study Station again")
+            if resource and expected_resource is None:
                 return task, None, None, ready(task)
             task_origins = origins_for(c, user, "task", task_id)
             require_origins(c, user, task_origins)
@@ -582,6 +628,12 @@ async def study_pack(user, task_id, provider, binding=None):
         if origins_for(c, user, "task", task_id) != task_origins:
             raise HTTPException(409, "Task source changed; request study materials again")
         current = view(c, user, task_id)
+        if expected_resource is not None:
+            row = c.execute(
+                "SELECT id FROM resources WHERE user_id=? AND task_id=?", (user, task_id)
+            ).fetchone()
+            if not row or row["id"] != expected_resource:
+                raise HTTPException(409, "Study materials changed; open Study Station again")
         if snapshot(current) != task_snapshot:
             raise HTTPException(409, "Task changed; request study materials again")
         if origin_for(c) != origin:
@@ -647,6 +699,12 @@ async def study_pack(user, task_id, provider, binding=None):
     def save_pack():
         with db(write=True) as c:
             revision(c, user)
+            active(c, user)
+            validate_binding(c)
+            previous = receipt(c)
+            if previous is not None:
+                view(c, user, task_id)
+                return previous
             current = validate_inputs(c)
             if policy is not None:
                 # Reuse the locked connection: a nested runtime DB lookup can exhaust
@@ -665,10 +723,18 @@ async def study_pack(user, task_id, provider, binding=None):
                     or grant["expires_at"] <= time.time()
                 ):
                     raise HTTPException(403, {"code": "CLOUD_CONSENT_REQUIRED"})
-            if c.execute(
-                "SELECT 1 FROM resources WHERE user_id=? AND task_id=?", (user, task_id)
-            ).fetchone():
+            if (
+                expected_resource is None
+                and c.execute(
+                    "SELECT 1 FROM resources WHERE user_id=? AND task_id=?", (user, task_id)
+                ).fetchone()
+            ):
                 return ready(current)
+            if expected_resource is not None:
+                from app.study_versions import archive_current
+
+                if archive_current(c, user, task_id) != expected_resource:
+                    raise HTTPException(409, "Study materials changed; open Study Station again")
             ident = str(uuid4())
             inserted = c.execute(
                 "INSERT INTO resources VALUES(?,?,?,?) ON CONFLICT(user_id,task_id) DO NOTHING",
@@ -685,9 +751,18 @@ async def study_pack(user, task_id, provider, binding=None):
                     ),
                 )
                 changed(c, user, "resources.ready", task_id)
+                if expected_resource is not None:
+                    c.execute(
+                        "INSERT INTO study_pack_regenerations VALUES(?,?,?,?,?,?)",
+                        (user, regeneration_id, task_id, expected_resource, provider, ident),
+                    )
             else:
                 return ready(view(c, user, task_id))
-        return {"task_id": task_id}
+        return (
+            {"task_id": task_id, "resource_id": ident, "status": "regenerated"}
+            if expected_resource
+            else {"task_id": task_id}
+        )
 
     return await run(save_pack)
 

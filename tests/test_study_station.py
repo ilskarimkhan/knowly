@@ -498,6 +498,210 @@ class StudyStation(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("Private unrelated text", json.dumps(payload, ensure_ascii=False))
 
+    async def test_regeneration_archives_attempts_and_rechecks_permissions(self):
+        import json
+
+        from app.api_learning import study_version, study_versions
+
+        self.answer(index=0)
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                (self.user, "cloud", "adult", "KZ"),
+            )
+            c.execute(
+                "INSERT INTO cloud_grants VALUES(?,?,?,?)", (self.user, "groq", "study", 9999999999)
+            )
+        with (
+            patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}),
+            patch("app.knowledge.retrieve", AsyncMock(return_value={"items": []})),
+            patch("app.service.ai.generate", AsyncMock(return_value=self.pack)) as model,
+        ):
+            result = await study_pack(
+                self.user,
+                self.task,
+                "groq",
+                expected_resource=self.resource,
+                regeneration_id="regen-1",
+            )
+            self.assertNotEqual(result["resource_id"], self.resource)
+            with self.assertRaises(HTTPException) as reused:
+                with db(write=True) as c:
+                    submit(c, self.user, self.task, "q", 1, "answer", result["resource_id"])
+            self.assertEqual(reused.exception.status_code, 409)
+            self.assertEqual(
+                (
+                    await study_pack(
+                        self.user,
+                        self.task,
+                        "groq",
+                        expected_resource=self.resource,
+                        regeneration_id="regen-1",
+                    )
+                )["status"],
+                "already_regenerated",
+            )
+            self.assertEqual(model.await_count, 1)
+            with self.assertRaises(HTTPException) as stale:
+                await study_pack(
+                    self.user,
+                    self.task,
+                    "groq",
+                    expected_resource=self.resource,
+                    regeneration_id="regen-2",
+                )
+            self.assertEqual(stale.exception.status_code, 409)
+            response = await study_version(self.task, self.resource, 0, self.user)
+            body = json.loads(response.body)
+            self.assertEqual(len(body["attempts"]), 1)
+            self.assertFalse(body["attempts"][0]["correct"])
+            self.assertNotIn("answer_index", body["content"]["drills"][0])
+            self.assertEqual(response.headers["cache-control"], "private, no-store")
+            self.assertEqual(
+                len(json.loads((await study_versions(self.task, 0, self.user)).body)["items"]), 1
+            )
+            with self.assertRaises(HTTPException) as foreign:
+                await study_version(self.task, self.resource, 0, self.other)
+            self.assertEqual(foreign.exception.status_code, 404)
+            fixture.Stage1Privacy.revoke(self)
+            with self.assertRaises(HTTPException) as revoked:
+                await study_version(self.task, self.resource, 0, self.user)
+            self.assertEqual(revoked.exception.status_code, 403)
+            self.assertEqual(
+                json.loads((await study_versions(self.task, 0, self.user)).body)["items"], []
+            )
+        with self.assertRaises(HTTPException) as device:
+            await study_version(self.task, self.resource, 0, self.user)
+        self.assertEqual(device.exception.detail["code"], "STUDY_HISTORY_SERVER_ONLY")
+
+    async def test_sync_replacement_retains_attempts_but_delete_erases_them(self):
+        from copy import deepcopy
+
+        from app.sync import apply_data, snapshot
+
+        self.answer(index=0)
+        with db(write=True) as c:
+            replacement = deepcopy(snapshot(c, self.user, "resource", self.task))
+            replacement["id"] = str(uuid4())
+            apply_data(c, self.user, "resource", self.task, replacement, False)
+            self.assertEqual(
+                c.execute(
+                    "SELECT count(*) AS n FROM study_pack_attempts WHERE user_id=? AND resource_id=?",
+                    (self.user, self.resource),
+                ).fetchone()["n"],
+                1,
+            )
+            self.assertIsNotNone(
+                c.execute(
+                    "SELECT id FROM study_pack_versions WHERE user_id=? AND id=?",
+                    (self.user, self.resource),
+                ).fetchone()
+            )
+            apply_data(c, self.user, "task", self.task, {}, True)
+            self.assertEqual(
+                c.execute(
+                    "SELECT count(*) AS n FROM study_pack_attempts WHERE user_id=? AND resource_id=?",
+                    (self.user, self.resource),
+                ).fetchone()["n"],
+                0,
+            )
+            self.assertIsNone(
+                c.execute(
+                    "SELECT id FROM study_pack_versions WHERE user_id=? AND id=?",
+                    (self.user, self.resource),
+                ).fetchone()
+            )
+
+    async def test_regeneration_job_deduplicates_and_executes_in_worker(self):
+        from app.api_learning import Regenerate, regenerate
+        from app.worker import dispatch
+
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                (self.user, "cloud", "adult", "KZ"),
+            )
+            c.execute(
+                "INSERT INTO cloud_grants VALUES(?,?,?,?)", (self.user, "groq", "study", 9999999999)
+            )
+        body = Regenerate(
+            provider="groq",
+            expected_resource=self.resource,
+            request_id="queued-1",
+            confirm_regeneration=True,
+        )
+        with (
+            patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}),
+            patch("app.knowledge.retrieve", AsyncMock(return_value={"items": []})),
+            patch("app.service.ai.generate", AsyncMock(return_value=self.pack)) as model,
+        ):
+            queued = await regenerate(self.task, body, self.user)
+            self.assertEqual(queued, await regenerate(self.task, body, self.user))
+            conflict = body.model_copy(update={"provider": "gemini"})
+            with self.assertRaises(HTTPException) as error:
+                await regenerate(self.task, conflict, self.user)
+            self.assertEqual(error.exception.status_code, 409)
+            with db(read_only=True) as c:
+                job = dict(
+                    c.execute(
+                        "SELECT * FROM jobs WHERE id=? AND user_id=?", (queued["job_id"], self.user)
+                    ).fetchone()
+                )
+            first = await dispatch(job)
+            second = await dispatch(job)
+            self.assertEqual(first["resource_id"], second["resource_id"])
+            self.assertEqual(second["status"], "already_regenerated")
+            self.assertEqual(model.await_count, 1)
+
+    async def test_failed_regeneration_rolls_back_archive_and_attempts(self):
+        self.answer(index=0)
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                (self.user, "cloud", "adult", "KZ"),
+            )
+            c.execute(
+                "INSERT INTO cloud_grants VALUES(?,?,?,?)", (self.user, "groq", "study", 9999999999)
+            )
+        with (
+            patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}),
+            patch("app.knowledge.retrieve", AsyncMock(return_value={"items": []})),
+            patch("app.service.ai.generate", AsyncMock(return_value=self.pack)),
+            patch("app.provenance.add_origins", side_effect=RuntimeError("synthetic failure")),
+            self.assertRaises(RuntimeError),
+        ):
+            await study_pack(
+                self.user,
+                self.task,
+                "groq",
+                expected_resource=self.resource,
+                regeneration_id="rollback-1",
+            )
+        with db(read_only=True) as c:
+            self.assertIsNotNone(
+                c.execute(
+                    "SELECT id FROM resources WHERE user_id=? AND id=?", (self.user, self.resource)
+                ).fetchone()
+            )
+            self.assertIsNotNone(
+                c.execute(
+                    "SELECT id FROM attempts WHERE user_id=? AND resource_id=?",
+                    (self.user, self.resource),
+                ).fetchone()
+            )
+            self.assertIsNone(
+                c.execute(
+                    "SELECT id FROM study_pack_versions WHERE user_id=? AND id=?",
+                    (self.user, self.resource),
+                ).fetchone()
+            )
+            self.assertIsNone(
+                c.execute(
+                    "SELECT id FROM study_pack_attempts WHERE user_id=? AND resource_id=?",
+                    (self.user, self.resource),
+                ).fetchone()
+            )
+
     async def test_manual_task_cannot_generate_after_chat_binding_is_revoked(self):
         with db(write=True) as c:
             c.execute("DELETE FROM resources WHERE id=? AND user_id=?", (self.resource, self.user))
@@ -567,3 +771,14 @@ class StudyStationPostgreSQL(StudyStation):
         from tests import test_postgres
 
         test_postgres.PostgreSQL.tearDownClass()
+
+    def test_version_tables_are_backend_only(self):
+        with db(read_only=True) as c:
+            rows = c.execute(
+                "SELECT c.relname,c.relrowsecurity,has_table_privilege('anon',c.oid,'SELECT') AS anon_read,has_table_privilege('authenticated',c.oid,'SELECT') AS auth_read FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname IN ('study_pack_versions','study_pack_attempts','study_pack_regenerations')"
+            ).fetchall()
+        self.assertEqual(len(rows), 3)
+        for row in rows:
+            self.assertTrue(row["relrowsecurity"])
+            self.assertFalse(row["anon_read"])
+            self.assertFalse(row["auth_read"])

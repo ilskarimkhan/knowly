@@ -1,7 +1,9 @@
 import asyncio
+import hashlib
 import json
+import time
 from typing import Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse, Response
@@ -250,6 +252,68 @@ class Generate(Model):
     provider: Provider = "auto"
 
 
+class Regenerate(Generate):
+    expected_resource: UUID
+    request_id: str = Field(min_length=1, max_length=200)
+    confirm_regeneration: Literal[True]
+
+
+def queue_regeneration(c, user, task_id, body, binding=None, mini_app=False):
+    from app.privacy import active
+    from app.provenance import origins_for, require
+    from app.runtime import node_role
+
+    if node_role() != "server":
+        raise HTTPException(409, {"code": "STUDY_HISTORY_SERVER_ONLY"})
+    expected = str(body.expected_resource)
+    payload = {
+        "task_id": task_id,
+        "provider": body.provider,
+        "expected_resource": expected,
+        "regeneration_id": body.request_id,
+    }
+    if binding is not None:
+        payload.update(source_id=binding[0], channel_id=binding[1])
+        if mini_app:
+            payload["mini_app"] = True
+    key = "study-regenerate:" + hashlib.sha256(body.request_id.encode()).hexdigest()
+    revision(c, user)
+    active(c, user)
+    if binding is not None:
+        from app.telegram_navigation import access
+
+        if not access(c, user, *binding):
+            raise HTTPException(403, "Private chat no longer bound")
+    owned_task(c, user, task_id)
+    require(c, user, origins_for(c, user, "task", task_id))
+    old = c.execute(
+        "SELECT id,payload FROM jobs WHERE user_id=? AND dedupe_key=?", (user, key)
+    ).fetchone()
+    if old:
+        original = json.loads(old["payload"])
+        original.pop("requested_at", None)
+        if original != payload:
+            raise HTTPException(409, "Regeneration request ID already used for another request")
+        return {"job_id": old["id"]}
+    current = c.execute(
+        "SELECT id FROM resources WHERE user_id=? AND task_id=?", (user, task_id)
+    ).fetchone()
+    if not current or current["id"] != expected:
+        raise HTTPException(409, "Study materials changed; open Study Station again")
+    if binding is not None:
+        payload["requested_at"] = time.time()
+    return {"job_id": enqueue(c, user, "study", payload, key)}
+
+
+@router.post("/api/study-station/{task_id}/regenerate", status_code=202)
+async def regenerate(task_id: str, body: Regenerate, user=Depends(owner)):
+    def queue():
+        with db(write=True) as c:
+            return queue_regeneration(c, user, task_id, body)
+
+    return await asyncio.to_thread(queue)
+
+
 @router.post("/api/study-station/{task_id}/generate", status_code=202)
 async def generate(task_id: str, body: Generate, user=Depends(owner)):
     def queue():
@@ -321,6 +385,39 @@ async def mindmap(task_id: str, expected_resource: str | None = None, user=Depen
                     ],
                 },
             }
+
+    return JSONResponse(
+        await asyncio.to_thread(read), headers={"Cache-Control": "private, no-store"}
+    )
+
+
+@router.get("/api/study-station/{task_id}/versions")
+async def study_versions(
+    task_id: str, page: int = Query(default=0, ge=0, le=1000), user=Depends(owner)
+):
+    def read():
+        from app.study_versions import list_archived
+
+        with db(read_only=True) as c:
+            return list_archived(c, user, task_id, page)
+
+    return JSONResponse(
+        await asyncio.to_thread(read), headers={"Cache-Control": "private, no-store"}
+    )
+
+
+@router.get("/api/study-station/{task_id}/versions/{resource_id}")
+async def study_version(
+    task_id: str,
+    resource_id: UUID,
+    page: int = Query(default=0, ge=0, le=1000),
+    user=Depends(owner),
+):
+    def read():
+        from app.study_versions import public_archive
+
+        with db(read_only=True) as c:
+            return public_archive(c, user, task_id, str(resource_id), page)
 
     return JSONResponse(
         await asyncio.to_thread(read), headers={"Cache-Control": "private, no-store"}

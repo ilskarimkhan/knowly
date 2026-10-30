@@ -450,7 +450,13 @@ async def dispatch(job):
             from app.telegram_study import run
 
             return await run(user, payload, job["id"])
-        return await study_pack(user, payload["task_id"], payload["provider"])
+        return await study_pack(
+            user,
+            payload["task_id"],
+            payload["provider"],
+            expected_resource=payload.get("expected_resource"),
+            regeneration_id=payload.get("regeneration_id"),
+        )
     if job["kind"] == "teams_fetch":
         return await fetch_teams_message(user, payload)
     if job["kind"] in ("chat", "telegram_card"):

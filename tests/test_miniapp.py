@@ -41,6 +41,153 @@ class MiniSignatures(unittest.TestCase):
 
 
 class MiniAccount(CalendarFixture):
+    async def test_mini_study_generation_versions_and_revocation(self):
+        import os
+        from unittest.mock import AsyncMock, patch
+
+        from app.models import StudyPack
+        from app.security import encrypt
+        from app.worker import dispatch
+
+        pack = StudyPack(
+            title="Math",
+            summary="Practice",
+            slides=[{"title": "Sum", "bullets": ["2+2"]}],
+            drills=[
+                {
+                    "id": "q",
+                    "question": "2+2?",
+                    "options": ["3", "4"],
+                    "answer_index": 1,
+                    "explanation": "4",
+                }
+            ],
+        )
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            c.execute(
+                "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                (self.user, "cloud", "adult", "KZ"),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        consent = {"init_data": token, "enabled": True, "confirms_data_processing": True}
+        with (
+            patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}),
+            patch("app.knowledge.retrieve", AsyncMock(return_value={"items": []})),
+            patch("app.service.ai.generate", AsyncMock(return_value=pack)) as model,
+        ):
+            generation = {
+                "init_data": token,
+                "task_id": self.task,
+                "request_id": "mini-pack-1",
+                "confirm_generation": True,
+            }
+            self.assertEqual(
+                (await self.client.post(url + "/study/pack/generate", json=generation)).status_code,
+                403,
+            )
+            self.assertEqual(
+                (await self.client.post(url + "/settings/study-consent", json=consent)).status_code,
+                200,
+            )
+            queued = await self.client.post(url + "/study/pack/generate", json=generation)
+            self.assertEqual(queued.status_code, 202, queued.text)
+            job_id = queued.json()["job_id"]
+            job_status = await self.client.post(
+                url + "/study/pack/job", json={"init_data": token, "job_id": job_id}
+            )
+            self.assertEqual(job_status.json()["status"], "pending")
+            self.assertEqual(
+                (
+                    await self.client.post(
+                        url + "/study/pack/job",
+                        json={"init_data": signed("123:synthetic", uid=88), "job_id": job_id},
+                    )
+                ).status_code,
+                403,
+            )
+            self.assertEqual(
+                (await self.client.post(url + "/study/pack/generate", json=generation)).json()[
+                    "job_id"
+                ],
+                job_id,
+            )
+            with db(read_only=True) as c:
+                job = dict(
+                    c.execute(
+                        "SELECT * FROM jobs WHERE id=? AND user_id=?", (job_id, self.user)
+                    ).fetchone()
+                )
+            await dispatch(job)
+            ready = (
+                await self.client.post(
+                    url + "/study/pack", json={"init_data": token, "task_id": self.task}
+                )
+            ).json()
+            self.assertEqual(ready["status"], "ready")
+            self.assertNotIn("answer_index", ready["content"]["drills"][0])
+            old = ready["resource_id"]
+            answer = {
+                "init_data": token,
+                "task_id": self.task,
+                "expected_resource": old,
+                "question_id": "q",
+                "answer_index": 0,
+                "request_id": "attempt-1",
+            }
+            submitted = await self.client.post(url + "/study/pack/answer", json=answer)
+            self.assertEqual(submitted.status_code, 200, submitted.text)
+            self.assertFalse(submitted.json()["correct"])
+            self.assertEqual(
+                (await self.client.post(url + "/study/pack/answer", json=answer)).json(),
+                submitted.json(),
+            )
+            regeneration = {
+                "init_data": token,
+                "task_id": self.task,
+                "request_id": "mini-pack-2",
+                "expected_resource": old,
+                "confirm_regeneration": True,
+            }
+            queued = await self.client.post(url + "/study/pack/regenerate", json=regeneration)
+            self.assertEqual(queued.status_code, 202, queued.text)
+            with db(read_only=True) as c:
+                job = dict(
+                    c.execute(
+                        "SELECT * FROM jobs WHERE id=? AND user_id=?",
+                        (queued.json()["job_id"], self.user),
+                    ).fetchone()
+                )
+            consent.update(enabled=False, confirms_data_processing=False)
+            await self.client.post(url + "/settings/study-consent", json=consent)
+            with self.assertRaises(HTTPException):
+                await dispatch(job)
+            consent.update(enabled=True, confirms_data_processing=True)
+            await self.client.post(url + "/settings/study-consent", json=consent)
+            result = await dispatch(job)
+            self.assertNotEqual(result["resource_id"], old)
+            self.assertEqual(
+                (await self.client.post(url + "/study/pack/answer", json=answer)).status_code, 409
+            )
+            history = (
+                await self.client.post(
+                    url + "/study/pack", json={"init_data": token, "task_id": self.task}
+                )
+            ).json()["history"]
+            self.assertEqual(history["items"][0]["resource_id"], old)
+            previous = (
+                await self.client.post(
+                    url + "/study/pack",
+                    json={"init_data": token, "task_id": self.task, "resource_id": old},
+                )
+            ).json()
+            self.assertEqual(len(previous["attempts"]), 1)
+            self.assertNotIn("answer_index", previous["content"]["drills"][0])
+            self.assertEqual(model.await_count, 2)
+
     async def test_study_sessions_are_private_idempotent_and_reversible(self):
         from uuid import uuid4
 

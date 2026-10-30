@@ -24,6 +24,7 @@ from app.provenance_schema import SCHEMA as PROVENANCE_SCHEMA
 from app.review_schema import SCHEMA as REVIEW_SCHEMA
 from app.source_evidence_schema import SCHEMA as SOURCE_EVIDENCE_SCHEMA
 from app.study_sessions_schema import SCHEMA as STUDY_SESSIONS_SCHEMA
+from app.study_versions_schema import SCHEMA as STUDY_VERSIONS_SCHEMA
 from app.task_actions_schema import SCHEMA as TASK_ACTIONS_SCHEMA
 
 _sqlite_ready = set()
@@ -194,6 +195,7 @@ def db(write=False, read_only=False, initialize=True):
                             + SOURCE_EVIDENCE_SCHEMA
                             + TASK_ACTIONS_SCHEMA
                             + STUDY_SESSIONS_SCHEMA
+                            + STUDY_VERSIONS_SCHEMA
                             + OPERATIONS_SCHEMA
                             + CALENDAR_SCHEMA
                             + LEARNING_SCHEMA

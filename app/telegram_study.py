@@ -456,7 +456,16 @@ async def run(user, payload, request_id):
             _bound(c, user, binding)
 
     await asyncio.to_thread(check)
-    result = await study_pack(user, payload["task_id"], payload["provider"], binding=binding)
+    result = await study_pack(
+        user,
+        payload["task_id"],
+        payload["provider"],
+        binding=binding,
+        expected_resource=payload.get("expected_resource"),
+        regeneration_id=payload.get("regeneration_id"),
+    )
+    if payload.get("mini_app"):
+        return result
 
     def notify():
         from app.telegram_ui import button, inline

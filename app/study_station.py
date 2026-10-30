@@ -91,6 +91,13 @@ def submit(c, user, task_id, question_id, answer_index, request_id, expected_res
         "SELECT id,resource_id,question_id,correct FROM attempts WHERE user_id=? AND request_id=?",
         (user, request_id),
     ).fetchone()
+    if (
+        not old
+        and c.execute(
+            "SELECT 1 FROM study_pack_attempts WHERE user_id=? AND request_id=?", (user, request_id)
+        ).fetchone()
+    ):
+        raise HTTPException(409, "Request id belongs to a previous study version")
     if old and (
         old["id"] != ident
         or old["resource_id"] != station["resource_id"]

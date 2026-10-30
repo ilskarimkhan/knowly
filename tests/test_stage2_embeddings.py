@@ -286,5 +286,5 @@ class GeminiEmbedding(unittest.IsolatedAsyncioTestCase):
             patch("app.service.ai.generate", generated),
         ):
             self.assertEqual(await study_pack(self.user, task, "groq"), {"task_id": task})
-        self.assertEqual(generated.await_args.args[4]["sources"][0]["id"], self.chunk)
+        self.assertEqual(generated.await_args.args[4]["supplementary_sources"][0]["id"], self.chunk)
         self.assertEqual(self.usages()[0]["status"], "failed")

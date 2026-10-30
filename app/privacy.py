@@ -157,6 +157,9 @@ async def erase_account(user):
             "conversation_turns",
             "document_sizes",
             "attempts",
+            "study_pack_attempts",
+            "study_pack_regenerations",
+            "study_pack_versions",
             "resources",
             "local_vectors",
         ]

@@ -55,6 +55,32 @@ class StudyVoid(RequestData):
     expected_revision: int = Field(strict=True, ge=0)
 
 
+class MiniPackRead(StudyHistory):
+    resource_id: UUID | None = None
+
+
+class MiniPackRegenerate(StudyHistory):
+    expected_resource: UUID
+    request_id: str = Field(min_length=1, max_length=200)
+    confirm_regeneration: Literal[True]
+
+
+class MiniPackGenerate(StudyHistory):
+    request_id: str = Field(min_length=1, max_length=200)
+    confirm_generation: Literal[True]
+
+
+class MiniStudyJob(RequestData):
+    job_id: UUID
+
+
+class MiniDrillAnswer(StudyHistory):
+    expected_resource: UUID
+    question_id: str = Field(max_length=10000)
+    answer_index: int = Field(strict=True, ge=0, le=5)
+    request_id: str = Field(min_length=1, max_length=200)
+
+
 class CardAction(RequestData):
     card_id: UUID
     expected_version: int = Field(strict=True, ge=1)
@@ -387,6 +413,197 @@ async def study_void(source_id: UUID, body: StudyVoid):
                 str(body.session_id),
                 body.expected_revision,
                 binding=(str(source_id), channel),
+            )
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/study/pack")
+async def mini_study_pack(source_id: UUID, body: MiniPackRead):
+    def work():
+        from app.runtime import node_role
+        from app.study_station import load
+        from app.study_versions import list_archived, public_archive, public_content
+        from app.tasks import view
+        from app.telegram_navigation import access
+
+        with db(read_only=True) as c:
+            source = str(source_id)
+            user, channel = authenticate(c, source, body.init_data)
+            task = str(body.task_id)
+            view(c, user, task)
+            if body.resource_id:
+                result = public_archive(c, user, task, str(body.resource_id), body.page)
+            else:
+                current = c.execute(
+                    "SELECT id FROM resources WHERE user_id=? AND task_id=?", (user, task)
+                ).fetchone()
+                result = {"status": "pending"}
+                if current:
+                    data = load(c, user, task)
+                    result = {
+                        "status": "ready",
+                        "resource_id": data["resource_id"],
+                        "stale": data["stale"],
+                        "content": public_content(data["pack"]),
+                        "sources": data["sources"],
+                    }
+                result["history"] = (
+                    list_archived(c, user, task, body.page) if node_role() == "server" else None
+                )
+            if not access(c, user, source, channel):
+                raise HTTPException(403, "Private chat no longer bound")
+            return result
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/study/pack/regenerate", status_code=202)
+async def mini_study_regenerate(source_id: UUID, body: MiniPackRegenerate):
+    def work():
+        from app.api_learning import Regenerate, queue_regeneration
+        from app.limits import paired
+
+        with db(write=True) as c:
+            source = str(source_id)
+            user, channel = authenticate(c, source, body.init_data)
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            from app.db import revision
+
+            revision(c, user)
+            require_study_grant(c, user)
+            request = Regenerate(
+                provider="groq",
+                expected_resource=body.expected_resource,
+                request_id=body.request_id,
+                confirm_regeneration=body.confirm_regeneration,
+            )
+            return queue_regeneration(
+                c, user, str(body.task_id), request, (source, channel), mini_app=True
+            )
+
+    return JSONResponse(
+        await run(work), status_code=202, headers={"Cache-Control": "private, no-store"}
+    )
+
+
+def require_study_grant(c, user):
+    profile = c.execute(
+        "SELECT mode,age_group,country FROM runtime_preferences WHERE user_id=?", (user,)
+    ).fetchone()
+    if (
+        not profile
+        or profile["mode"] == "local"
+        or profile["age_group"] != "adult"
+        or profile["country"] == "unknown"
+    ):
+        raise HTTPException(403, {"code": "CLOUD_PROFILE_REQUIRED"})
+    grant = c.execute(
+        "SELECT expires_at FROM cloud_grants WHERE user_id=? AND provider='groq' AND purpose='study'",
+        (user,),
+    ).fetchone()
+    if not grant or grant["expires_at"] <= time.time():
+        raise HTTPException(403, {"code": "CLOUD_CONSENT_REQUIRED"})
+
+
+@router.post("/mini/{source_id}/study/pack/generate", status_code=202)
+async def mini_study_generate(source_id: UUID, body: MiniPackGenerate):
+    def work():
+        from app.db import revision
+        from app.limits import paired
+        from app.provenance import origins_for, require
+        from app.service import enqueue, owned_task
+        from app.telegram_navigation import access
+
+        with db(write=True) as c:
+            source = str(source_id)
+            user, channel = authenticate(c, source, body.init_data)
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            revision(c, user)
+            if not access(c, user, source, channel):
+                raise HTTPException(403, "Private chat no longer bound")
+            require_study_grant(c, user)
+            task = str(body.task_id)
+            owned_task(c, user, task)
+            require(c, user, origins_for(c, user, "task", task))
+            key = "mini-study-generate:" + hashlib.sha256(body.request_id.encode()).hexdigest()
+            payload = {
+                "task_id": task,
+                "provider": "groq",
+                "source_id": source,
+                "channel_id": channel,
+                "mini_app": True,
+            }
+            old = c.execute(
+                "SELECT id,payload FROM jobs WHERE user_id=? AND dedupe_key=?", (user, key)
+            ).fetchone()
+            if old:
+                original = json.loads(old["payload"])
+                original.pop("requested_at", None)
+                if original != payload:
+                    raise HTTPException(
+                        409, "Generation request ID already used for another request"
+                    )
+                return {"job_id": old["id"]}
+            if c.execute(
+                "SELECT 1 FROM resources WHERE user_id=? AND task_id=?", (user, task)
+            ).fetchone():
+                raise HTTPException(409, "Study materials already exist")
+            payload["requested_at"] = time.time()
+            return {"job_id": enqueue(c, user, "study", payload, key)}
+
+    return JSONResponse(
+        await run(work), status_code=202, headers={"Cache-Control": "private, no-store"}
+    )
+
+
+@router.post("/mini/{source_id}/study/pack/job")
+async def mini_study_job(source_id: UUID, body: MiniStudyJob):
+    def work():
+        with db(read_only=True) as c:
+            source = str(source_id)
+            user, channel = authenticate(c, source, body.init_data)
+            row = c.execute(
+                "SELECT status,payload FROM jobs WHERE id=? AND user_id=? AND kind='study'",
+                (str(body.job_id), user),
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Study job not found")
+            payload = json.loads(row["payload"])
+            if (
+                not payload.get("mini_app")
+                or payload.get("source_id") != source
+                or payload.get("channel_id") != channel
+            ):
+                raise HTTPException(404, "Study job not found")
+            return {"status": row["status"]}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/study/pack/answer")
+async def mini_study_answer(source_id: UUID, body: MiniDrillAnswer):
+    def work():
+        from app.db import revision
+        from app.limits import paired
+        from app.study_station import submit
+        from app.telegram_navigation import access
+
+        with db(write=True) as c:
+            source = str(source_id)
+            user, channel = authenticate(c, source, body.init_data)
+            revision(c, user)
+            if not access(c, user, source, channel):
+                raise HTTPException(403, "Private chat no longer bound")
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            return submit(
+                c,
+                user,
+                str(body.task_id),
+                body.question_id,
+                body.answer_index,
+                body.request_id,
+                str(body.expected_resource),
             )
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
@@ -1139,7 +1356,7 @@ async def settings(source_id: UUID, body: RequestData):
         with db(read_only=True) as c:
             user, _ = authenticate(c, str(source_id), body.init_data)
             grants = c.execute(
-                "SELECT purpose,expires_at FROM cloud_grants WHERE user_id=? AND provider='groq' AND purpose IN ('chat','extraction')",
+                "SELECT purpose,expires_at FROM cloud_grants WHERE user_id=? AND provider='groq' AND purpose IN ('chat','extraction','study')",
                 (user,),
             ).fetchall()
             reminder = c.execute(
@@ -1299,6 +1516,50 @@ async def consent(source_id: UUID, body: ConsentAction):
                 c.execute("DELETE FROM cloud_grants WHERE user_id=? AND provider='groq'", (user,))
                 changed(c, user, "privacy.cloud-revoked")
         return {"enabled": body.enabled}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/settings/study-consent")
+async def study_consent(source_id: UUID, body: ConsentAction):
+    def work():
+        from app.db import changed, revision
+        from app.limits import paired
+        from app.telegram_navigation import access
+
+        if body.enabled and not body.confirms_data_processing:
+            raise HTTPException(422, "Explicit consent is required")
+        with db(write=True) as c:
+            source = str(source_id)
+            user, channel = authenticate(c, source, body.init_data)
+            revision(c, user)
+            if not access(c, user, source, channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            if body.enabled:
+                profile = c.execute(
+                    "SELECT mode,age_group,country FROM runtime_preferences WHERE user_id=?",
+                    (user,),
+                ).fetchone()
+                if (
+                    not profile
+                    or profile["mode"] == "local"
+                    or profile["age_group"] != "adult"
+                    or profile["country"] == "unknown"
+                ):
+                    raise HTTPException(403, {"code": "CLOUD_PROFILE_REQUIRED"})
+                c.execute(
+                    "INSERT INTO cloud_grants VALUES(?,?,?,?) ON CONFLICT(user_id,provider,purpose) DO UPDATE SET expires_at=excluded.expires_at",
+                    (user, "groq", "study", time.time() + 3600),
+                )
+                changed(c, user, "privacy.cloud-granted")
+            else:
+                c.execute(
+                    "DELETE FROM cloud_grants WHERE user_id=? AND provider='groq' AND purpose='study'",
+                    (user,),
+                )
+                changed(c, user, "privacy.cloud-revoked")
+            return {"enabled": body.enabled}
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 

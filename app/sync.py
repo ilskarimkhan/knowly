@@ -306,6 +306,9 @@ def apply_data(c, user, kind, ident, payload, deleted):
         raise HTTPException(409, "Entity identifier unavailable")
     if deleted:
         if kind in ("task", "resource"):
+            from app.study_versions import delete_history
+
+            delete_history(c, user, ident)
             resource = c.execute(
                 "SELECT id FROM resources WHERE user_id=? AND task_id=?", (user, ident)
             ).fetchone()
@@ -415,9 +418,9 @@ def apply_data(c, user, kind, ident, payload, deleted):
             "SELECT id FROM resources WHERE user_id=? AND task_id=?", (user, ident)
         ).fetchone()
         if old and old["id"] != rid:
-            retire_origin(c, user, "resource", old["id"])
-            c.execute("DELETE FROM attempts WHERE user_id=? AND resource_id=?", (user, old["id"]))
-            c.execute("DELETE FROM resources WHERE user_id=? AND task_id=?", (user, ident))
+            from app.study_versions import archive_current
+
+            archive_current(c, user, ident)
         c.execute(
             "INSERT INTO resources VALUES(?,?,?,?) ON CONFLICT(user_id,task_id) DO UPDATE SET content=excluded.content",
             (rid, user, ident, body.content.model_dump_json()),
