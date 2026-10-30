@@ -344,10 +344,13 @@ def events(user, ident, start_day, end_day):
         }
 
 
-def toggle(user, ident, enabled):
+def toggle(user, ident, enabled, *, binding=None, expected_version=None):
     with db(write=True) as c:
         revision(c, user)
+        require_binding(c, user, binding)
         row = source(c, user, ident)
+        if expected_version is not None and row["version"] != expected_version:
+            raise HTTPException(409, "Calendar changed; refresh it")
         if bool(row["enabled"]) != enabled:
             c.execute(
                 "UPDATE calendar_sources SET enabled=?,version=version+1 WHERE user_id=? AND id=?",

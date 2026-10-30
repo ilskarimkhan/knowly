@@ -127,6 +127,36 @@ class MiniCalendarApply(RequestData):
     digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class MiniCalendarToggle(RequestData):
+    calendar_id: UUID
+    expected_version: int = Field(strict=True, ge=0)
+    enabled: bool = Field(strict=True)
+
+
+class MiniWatchDisable(RequestData):
+    calendar_id: UUID
+    expected_version: int = Field(strict=True, ge=0)
+
+
+class MiniCalendarReminder(RequestData):
+    enabled: bool = Field(strict=True)
+    expected_version: int = Field(strict=True, ge=0)
+    lead_minutes: int = Field(default=15, strict=True, ge=5, le=1440)
+    notify_changes: bool = Field(default=False, strict=True)
+
+
+class MiniSourceToggle(RequestData):
+    target_source_id: UUID
+    expected_revision: int = Field(strict=True, ge=0)
+    enabled: bool = Field(strict=True)
+
+
+class MiniSourceChannels(RequestData):
+    target_source_id: UUID
+    expected_revision: int = Field(strict=True, ge=0)
+    channels: list[str] = Field(max_length=100)
+
+
 class MiniMessageCreate(RequestData):
     channel_id: str = Field(min_length=1, max_length=200)
     text: str = Field(min_length=1, max_length=4000)
@@ -458,10 +488,21 @@ async def calendars(source_id: UUID, body: RequestData):
         with db(read_only=True) as c:
             user, _ = authenticate(c, str(source_id), body.init_data)
             rows = c.execute(
-                "SELECT id,name,timezone,version,enabled FROM calendar_sources WHERE user_id=? ORDER BY created_at,id",
+                "SELECT s.id,s.name,s.timezone,s.version,s.enabled,w.enabled AS watch_enabled,"
+                "w.version AS watch_version,w.last_success_at AS watch_last_success_at,"
+                "w.last_error AS watch_last_error FROM calendar_sources s "
+                "LEFT JOIN calendar_graph_watch w ON w.user_id=s.user_id AND w.source_id=s.id "
+                "WHERE s.user_id=? ORDER BY s.created_at,s.id",
                 (user,),
             ).fetchall()
-            return {"items": [dict(row) for row in rows]}
+            reminder = c.execute(
+                "SELECT enabled,version,timezone,quiet_start,quiet_end,lead_minutes,notify_changes FROM calendar_notifications WHERE user_id=?",
+                (user,),
+            ).fetchone()
+            return {
+                "items": [dict(row) for row in rows],
+                "reminder": dict(reminder) if reminder else {"enabled": False, "version": 0},
+            }
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 
@@ -475,6 +516,63 @@ async def calendar_create(source_id: UUID, body: MiniCalendarCreate):
         create_source, user, body.calendar.name, body.calendar.timezone, binding=binding
     )
     return JSONResponse(value, status_code=201, headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/calendar/toggle")
+async def calendar_toggle(source_id: UUID, body: MiniCalendarToggle):
+    from app.calendar_sources import toggle
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    value = await run(
+        toggle,
+        user,
+        str(body.calendar_id),
+        body.enabled,
+        binding=binding,
+        expected_version=body.expected_version,
+    )
+    return JSONResponse(value, headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/calendar/watch/disable")
+async def calendar_watch_disable(source_id: UUID, body: MiniWatchDisable):
+    from app.calendar_graph_watch import disable
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    value = await run(
+        disable,
+        user,
+        str(body.calendar_id),
+        binding=binding,
+        expected_version=body.expected_version,
+    )
+    return JSONResponse(value, headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/calendar/reminders")
+async def calendar_reminders(source_id: UUID, body: MiniCalendarReminder):
+    from app.calendar_reminders import configure, disable
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    if not body.enabled:
+        value = await run(disable, user, binding=binding, expected_version=body.expected_version)
+    else:
+        from app.api_calendar import ReminderSettings
+
+        settings = ReminderSettings(
+            enabled=True,
+            source_id=binding[0],
+            channel_id=binding[1],
+            timezone="Asia/Qyzylorda",
+            quiet_start="22:00",
+            quiet_end="08:00",
+            lead_minutes=body.lead_minutes,
+            notify_changes=body.notify_changes,
+        )
+        value = await run(
+            configure, user, settings, binding=binding, expected_version=body.expected_version
+        )
+    return JSONResponse(value, headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/mini/{source_id}/calendar/preview", status_code=201)
@@ -949,6 +1047,10 @@ async def settings(source_id: UUID, body: RequestData):
             schedule = c.execute(
                 "SELECT timezone FROM schedules WHERE user_id=?", (user,)
             ).fetchone()
+            sources = c.execute(
+                "SELECT s.id,s.platform,s.channels,o.enabled,COALESCE(st.revision,0) AS snapshot_revision FROM sources s JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id LEFT JOIN user_state st ON st.user_id=s.user_id WHERE s.user_id=? ORDER BY s.id LIMIT 101",
+                (user,),
+            ).fetchall()
             return {
                 "grants": {
                     row["purpose"]: row["expires_at"]
@@ -957,7 +1059,97 @@ async def settings(source_id: UUID, body: RequestData):
                 },
                 "reminder": dict(reminder) if reminder else {"enabled": False, "version": 0},
                 "timezone": schedule["timezone"] if schedule else "Asia/Qyzylorda",
+                "revision": sources[0]["snapshot_revision"] if sources else 0,
+                "sources": [
+                    {
+                        "id": row["id"],
+                        "platform": row["platform"],
+                        "channels": json.loads(row["channels"]),
+                        "enabled": row["enabled"],
+                    }
+                    for row in sources[:100]
+                ],
+                "sources_truncated": len(sources) > 100,
             }
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/settings/source")
+async def source_toggle(source_id: UUID, body: MiniSourceToggle):
+    def work():
+        from app.db import changed, revision
+        from app.limits import paired
+        from app.telegram_navigation import access
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            current = revision(c, user)
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            if current != body.expected_revision:
+                raise HTTPException(409, "Sources changed; refresh settings")
+            target = c.execute(
+                "SELECT enabled FROM source_options WHERE source_id=? AND user_id=?",
+                (str(body.target_source_id), user),
+            ).fetchone()
+            if not target:
+                raise HTTPException(404, "Source not found")
+            if bool(target["enabled"]) != body.enabled:
+                c.execute(
+                    "UPDATE source_options SET enabled=? WHERE source_id=? AND user_id=?",
+                    (int(body.enabled), str(body.target_source_id), user),
+                )
+                current = changed(c, user, "source.updated", str(body.target_source_id))
+            return {"enabled": body.enabled, "revision": current}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/settings/source-channels")
+async def source_channels(source_id: UUID, body: MiniSourceChannels):
+    def work():
+        from app.db import changed, revision
+        from app.limits import paired
+        from app.telegram_navigation import access
+
+        if any(
+            not value.strip() or len(value) > 200 or value != value.strip()
+            for value in body.channels
+        ):
+            raise HTTPException(422, "Invalid channel ID")
+        channels = sorted(set(body.channels))
+        target_id = str(body.target_source_id)
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            current = revision(c, user)
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            if current != body.expected_revision:
+                raise HTTPException(409, "Sources changed; refresh settings")
+            row = c.execute(
+                "SELECT s.channels,o.agent_channels FROM sources s JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id WHERE s.id=? AND s.user_id=?",
+                (target_id, user),
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Source not found")
+            if sorted(set(json.loads(row["channels"]))) != channels:
+                agents = set(json.loads(row["agent_channels"])) & set(channels)
+                c.execute(
+                    "UPDATE sources SET channels=? WHERE id=? AND user_id=?",
+                    (json.dumps(channels), target_id, user),
+                )
+                c.execute(
+                    "UPDATE source_options SET agent_channels=? WHERE source_id=? AND user_id=?",
+                    (json.dumps(sorted(agents)), target_id, user),
+                )
+                c.execute(
+                    "DELETE FROM link_codes WHERE user_id=? AND platform=?", (user, target_id)
+                )
+                current = changed(c, user, "source.updated", target_id)
+            return {"revision": current}
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 

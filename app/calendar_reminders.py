@@ -33,14 +33,29 @@ def valid_destination(c, user, source_id, channel):
     )
 
 
-def configure(user, body):
+def configure(user, body, *, binding=None, expected_version=None):
     with db(write=True) as c:
         revision(c, user)
+        from app.calendar_sources import require_binding
+
+        require_binding(c, user, binding)
+        if binding is not None:
+            schedule = c.execute(
+                "SELECT timezone FROM schedules WHERE user_id=?", (user,)
+            ).fetchone()
+            body = body.model_copy(
+                update={"timezone": schedule["timezone"] if schedule else "Asia/Qyzylorda"}
+            )
         if body.enabled and not valid_destination(c, user, body.source_id, body.channel_id):
             raise HTTPException(403, "Reminder destination must be a linked private agent chat")
         current = c.execute(
             "SELECT version FROM calendar_notifications WHERE user_id=?", (user,)
         ).fetchone()
+        if (
+            expected_version is not None
+            and (current["version"] if current else 0) != expected_version
+        ):
+            raise HTTPException(409, "Calendar reminders changed; refresh settings")
         version = (current["version"] if current else 0) + 1
         c.execute(
             "INSERT INTO calendar_notifications VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET enabled=excluded.enabled,source_id=excluded.source_id,channel_id=excluded.channel_id,timezone=excluded.timezone,quiet_start=excluded.quiet_start,quiet_end=excluded.quiet_end,lead_minutes=excluded.lead_minutes,notify_changes=excluded.notify_changes,version=excluded.version",
@@ -69,9 +84,20 @@ def settings(user):
         return dict(row) if row else {"enabled": False}
 
 
-def disable(user):
+def disable(user, *, binding=None, expected_version=None):
     with db(write=True) as c:
         revision(c, user)
+        from app.calendar_sources import require_binding
+
+        require_binding(c, user, binding)
+        current = c.execute(
+            "SELECT version FROM calendar_notifications WHERE user_id=?", (user,)
+        ).fetchone()
+        if (
+            expected_version is not None
+            and (current["version"] if current else 0) != expected_version
+        ):
+            raise HTTPException(409, "Calendar reminders changed; refresh settings")
         c.execute(
             "UPDATE calendar_notifications SET enabled=0,version=version+1 WHERE user_id=? AND enabled=1",
             (user,),

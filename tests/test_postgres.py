@@ -73,6 +73,127 @@ ALTER TABLE storage.buckets ADD COLUMN IF NOT EXISTS allowed_mime_types text[];
         close_pools()
         cls.env.stop()
 
+    def test_mini_calendar_and_source_controls_postgresql(self):
+        import json
+        import time
+
+        from cryptography.fernet import Fernet
+
+        from app.calendar_sources import create_source
+        from app.db import db
+        from app.miniapp import (
+            MiniCalendarReminder,
+            MiniCalendarToggle,
+            MiniSourceChannels,
+            MiniSourceToggle,
+            MiniWatchDisable,
+            RequestData,
+            calendar_reminders,
+            calendar_toggle,
+            calendar_watch_disable,
+            calendars,
+            settings,
+            source_channels,
+            source_toggle,
+        )
+        from app.security import encrypt
+        from tests.test_miniapp import signed
+
+        user, source = str(uuid4()), str(uuid4())
+        with patch.dict(os.environ, {"KNOWLY_ENCRYPTION_KEY": Fernet.generate_key().decode()}):
+            with db(write=True) as c:
+                c.execute(
+                    "INSERT INTO sources VALUES(?,?,?,?)", (source, user, "telegram", '["77"]')
+                )
+                c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (source, user, '["77"]'))
+                c.execute(
+                    "INSERT INTO source_secrets VALUES(?,?,?)",
+                    (source, user, encrypt('{"bot_token":"123:synthetic"}')),
+                )
+            calendar = create_source(user, "Test", "Asia/Qyzylorda")
+            with db(write=True) as c:
+                c.execute(
+                    "INSERT INTO calendar_graph_watch VALUES(?,?,?,?,?,?,?,?,?)",
+                    (
+                        user,
+                        calendar["id"],
+                        1,
+                        encrypt("synthetic"),
+                        1,
+                        time.time(),
+                        15,
+                        time.time(),
+                        None,
+                    ),
+                )
+
+            async def exercise():
+                token = signed("123:synthetic")
+                value = json.loads((await calendars(source, RequestData(init_data=token))).body)
+                self.assertEqual(value["items"][0]["watch_enabled"], 1)
+                await calendar_watch_disable(
+                    source,
+                    MiniWatchDisable(
+                        init_data=token, calendar_id=calendar["id"], expected_version=1
+                    ),
+                )
+                await calendar_toggle(
+                    source,
+                    MiniCalendarToggle(
+                        init_data=token,
+                        calendar_id=calendar["id"],
+                        expected_version=0,
+                        enabled=False,
+                    ),
+                )
+                result = json.loads(
+                    (
+                        await calendar_reminders(
+                            source,
+                            MiniCalendarReminder(init_data=token, enabled=True, expected_version=0),
+                        )
+                    ).body
+                )
+                self.assertTrue(result["enabled"])
+                profile = json.loads((await settings(source, RequestData(init_data=token))).body)
+                changed_source = json.loads(
+                    (
+                        await source_channels(
+                            source,
+                            MiniSourceChannels(
+                                init_data=token,
+                                target_source_id=source,
+                                expected_revision=profile["revision"],
+                                channels=["77", "group"],
+                            ),
+                        )
+                    ).body
+                )
+                disabled = json.loads(
+                    (
+                        await source_toggle(
+                            source,
+                            MiniSourceToggle(
+                                init_data=token,
+                                target_source_id=source,
+                                expected_revision=changed_source["revision"],
+                                enabled=False,
+                            ),
+                        )
+                    ).body
+                )
+                self.assertFalse(disabled["enabled"])
+
+            asyncio.run(exercise())
+            with db(read_only=True) as c:
+                self.assertEqual(
+                    c.execute(
+                        "SELECT ciphertext FROM calendar_graph_watch WHERE user_id=? AND source_id=?",
+                        (user, calendar["id"]),
+                    ).fetchone()["ciphertext"],
+                    "",
+                )
+
     def test_mini_message_drafts_are_private_and_require_confirmation(self):
         import json
 

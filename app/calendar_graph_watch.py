@@ -67,10 +67,22 @@ def configure(user, ident, body):
         return {"enabled": True, "version": version, "interval_minutes": body.interval_minutes}
 
 
-def disable(user, ident):
+def disable(user, ident, *, binding=None, expected_version=None):
     with db(write=True) as c:
         revision(c, user)
+        from app.calendar_sources import require_binding
+
+        require_binding(c, user, binding)
         source(c, user, ident)
+        current = c.execute(
+            "SELECT version FROM calendar_graph_watch WHERE user_id=? AND source_id=?",
+            (user, ident),
+        ).fetchone()
+        if (
+            expected_version is not None
+            and (current["version"] if current else 0) != expected_version
+        ):
+            raise HTTPException(409, "Calendar monitoring changed; refresh it")
         c.execute(
             "UPDATE calendar_graph_watch SET enabled=0,ciphertext='',version=version+1,last_error=NULL WHERE user_id=? AND source_id=? AND enabled=1",
             (user, ident),

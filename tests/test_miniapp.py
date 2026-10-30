@@ -41,6 +41,148 @@ class MiniSignatures(unittest.TestCase):
 
 
 class MiniAccount(CalendarFixture):
+    async def test_calendar_controls_use_versions_and_revoke_monitoring(self):
+        from app.security import encrypt
+
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            c.execute(
+                "INSERT INTO calendar_graph_watch VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    self.user,
+                    self.calendar,
+                    1,
+                    encrypt("synthetic"),
+                    1,
+                    time.time(),
+                    15,
+                    time.time(),
+                    None,
+                ),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        calendars = (await self.client.post(url + "/calendars", json={"init_data": token})).json()
+        item = next(item for item in calendars["items"] if item["id"] == self.calendar)
+        self.assertEqual(item["watch_enabled"], 1)
+        disable = {"init_data": token, "calendar_id": self.calendar, "expected_version": 0}
+        self.assertEqual(
+            (await self.client.post(url + "/calendar/watch/disable", json=disable)).status_code, 409
+        )
+        disable["expected_version"] = 1
+        self.assertEqual(
+            (await self.client.post(url + "/calendar/watch/disable", json=disable)).status_code, 200
+        )
+        with db(read_only=True) as c:
+            row = c.execute(
+                "SELECT enabled,ciphertext,version FROM calendar_graph_watch WHERE user_id=? AND source_id=?",
+                (self.user, self.calendar),
+            ).fetchone()
+        self.assertEqual((row["enabled"], row["ciphertext"], row["version"]), (0, "", 2))
+        toggle = {
+            "init_data": token,
+            "calendar_id": self.calendar,
+            "expected_version": item["version"],
+            "enabled": False,
+        }
+        self.assertEqual(
+            (await self.client.post(url + "/calendar/toggle", json=toggle)).status_code, 200
+        )
+        self.assertEqual(
+            (await self.client.post(url + "/calendar/toggle", json=toggle)).status_code, 409
+        )
+        reminders = {
+            "init_data": token,
+            "enabled": True,
+            "expected_version": 0,
+            "lead_minutes": 15,
+            "notify_changes": True,
+        }
+        self.assertEqual(
+            (await self.client.post(url + "/calendar/reminders", json=reminders)).status_code, 200
+        )
+        self.assertEqual(
+            (await self.client.post(url + "/calendar/reminders", json=reminders)).status_code, 409
+        )
+        settings = (await self.client.post(url + "/calendars", json={"init_data": token})).json()[
+            "reminder"
+        ]
+        self.assertTrue(settings["enabled"])
+        self.assertEqual(settings["timezone"], "Asia/Qyzylorda")
+        self.assertEqual(
+            (
+                await self.client.post(
+                    url + "/calendar/reminders",
+                    json={
+                        "init_data": token,
+                        "enabled": False,
+                        "expected_version": settings["version"],
+                    },
+                )
+            ).status_code,
+            200,
+        )
+
+    async def test_source_controls_preserve_binding_and_reject_stale_or_foreign_changes(self):
+        from uuid import uuid4
+
+        from app.security import encrypt
+
+        target, foreign = str(uuid4()), str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            for ident, owner in ((target, self.user), (foreign, self.other)):
+                c.execute(
+                    "INSERT INTO sources VALUES(?,?,?,?)", (ident, owner, "telegram", '["group"]')
+                )
+                c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (ident, owner, "[]"))
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        settings = (await self.client.post(url + "/settings", json={"init_data": token})).json()
+        self.assertEqual({s["id"] for s in settings["sources"]}, {self.bot, target})
+        body = {
+            "init_data": token,
+            "target_source_id": target,
+            "expected_revision": settings["revision"],
+            "channels": ["group", "new-chat"],
+        }
+        updated = await self.client.post(url + "/settings/source-channels", json=body)
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(
+            (await self.client.post(url + "/settings/source-channels", json=body)).status_code, 409
+        )
+        with db(read_only=True) as c:
+            row = c.execute(
+                "SELECT agent_channels FROM source_options WHERE user_id=? AND source_id=?",
+                (self.user, target),
+            ).fetchone()
+        self.assertEqual(json.loads(row["agent_channels"]), [])
+        toggle = {
+            "init_data": token,
+            "target_source_id": foreign,
+            "expected_revision": updated.json()["revision"],
+            "enabled": False,
+        }
+        self.assertEqual(
+            (await self.client.post(url + "/settings/source", json=toggle)).status_code, 404
+        )
+        toggle["target_source_id"] = target
+        self.assertEqual(
+            (await self.client.post(url + "/settings/source", json=toggle)).status_code, 200
+        )
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute(
+                    "SELECT enabled FROM source_options WHERE user_id=? AND source_id=?",
+                    (self.user, target),
+                ).fetchone()["enabled"],
+                0,
+            )
+
     async def test_message_drafts_do_not_hide_task_proposals(self):
         from app.db import revision
         from app.security import encrypt
