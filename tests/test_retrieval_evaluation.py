@@ -18,3 +18,12 @@ class RetrievalEvaluation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(records["denied_only"]["retrieved"], [])
         self.assertEqual(records["en_paraphrase"]["recall"], 0)
         self.assertLess(report["mean_recall"], 1)
+
+    async def test_agent_search_path_runs_with_denied_sources(self):
+        cases = json.loads(Path("evals/retrieval_cases.json").read_text())
+        report = await evaluate(cases, path="agent")
+        self.assertIn("agent", report["method"])
+        self.assertEqual(report["denied_document_leaks"], 0)
+        self.assertEqual(
+            next(row for row in report["results"] if row["id"] == "denied_only")["retrieved"], []
+        )

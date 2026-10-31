@@ -290,6 +290,8 @@ class AgentTools(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get(url, params=params)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["text"], "алгебра примеры")
+        self.assertEqual(response.json()["excerpt_first_1200"], "алгебра примеры")
+        self.assertEqual(source["context_characters"], len("алгебра примеры"))
         self.assertFalse(response.json()["claim_attribution_verified"])
         self.assertEqual(response.headers["cache-control"], "private, no-store")
         self.assertEqual(
@@ -306,6 +308,47 @@ class AgentTools(unittest.IsolatedAsyncioTestCase):
         with db(write=True) as c:
             c.execute("UPDATE document_policy SET ai_allowed=0 WHERE document_id=?", (document,))
         self.assertEqual((await self.client.get(url, params=params)).status_code, 403)
+
+    async def test_agent_search_reaches_later_chunks_and_reports_bound(self):
+        document, _ = self.make_document()
+        denied, _ = self.make_document(allowed=False)
+        with db(write=True) as c:
+            for index in range(2001):
+                c.execute(
+                    "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                    (f"a-{index:04}", self.user, document, index + 1, "другие данные"),
+                )
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                ("z-allowed", self.user, document, 3000, "уникальныйтермин разрешён"),
+            )
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                ("z-denied", self.user, denied, 0, "уникальныйтермин секрет"),
+            )
+        with patch(
+            "app.agent.ai.generate", AsyncMock(return_value=AgentReply(reply="Найдено"))
+        ) as model:
+            result = await chat(
+                self.user,
+                Chat(text="уникальныйтермин", request_id="late-search", search_documents=True),
+            )
+        self.assertEqual([item["chunk_id"] for item in result["search_sources"]], ["z-allowed"])
+        self.assertFalse(result["search_scan_truncated"])
+        with (
+            patch("app.agent.SEARCH_SCAN_LIMIT", 2),
+            patch("app.agent.SEARCH_PAGE_SIZE", 1),
+            patch(
+                "app.agent.ai.generate",
+                AsyncMock(return_value=AgentReply(reply="Частичный результат")),
+            ) as model,
+        ):
+            result = await chat(
+                self.user,
+                Chat(text="уникальныйтермин", request_id="bounded-search", search_documents=True),
+            )
+        self.assertTrue(result["search_scan_truncated"])
+        self.assertTrue(model.await_args.args[4]["search_scan_truncated"])
 
     async def test_search_requires_encryption_before_inference(self):
         with (

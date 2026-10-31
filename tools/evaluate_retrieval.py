@@ -10,12 +10,14 @@ from unittest.mock import patch
 from uuid import uuid4
 
 
-async def evaluate(cases, limit=3):
+async def evaluate(cases, limit=3, path="knowledge"):
     from app.db import db
     from app.knowledge import retrieve
 
     if not 1 <= limit <= 20:
         raise ValueError("limit must be between 1 and 20")
+    if path not in ("knowledge", "agent") or (path == "agent" and limit > 4):
+        raise ValueError("agent path supports at most four results")
     with tempfile.TemporaryDirectory(prefix="knowly-retrieval-eval-") as directory:
         env = {
             "KNOWLY_DB": str(Path(directory) / "eval.db"),
@@ -45,7 +47,15 @@ async def evaluate(cases, limit=3):
                         )
             results = []
             for case in cases["queries"]:
-                result = await retrieve(user, case["text"], limit=limit)
+                if path == "agent":
+                    from app.agent import search_context
+                    from app.provenance import Reader
+
+                    with db(read_only=True) as c:
+                        items, truncated = search_context(c, user, case["text"], Reader(c, user))
+                    result = {"items": items[:limit], "scan_truncated": truncated}
+                else:
+                    result = await retrieve(user, case["text"], limit=limit)
                 found = [item["id"] for item in result["items"]]
                 found_documents = [item["document_id"] for item in result["items"]]
                 relevant = set(case["relevant"])
@@ -69,7 +79,9 @@ async def evaluate(cases, limit=3):
             positive = [row for row in results if row["recall"] is not None]
             denied = {doc["id"] for doc in cases["documents"] if not doc["allowed"]}
             return {
-                "method": "production lexical retrieval; synthetic fixture; no external calls",
+                "method": "production "
+                + path
+                + " lexical retrieval; synthetic fixture; no external calls",
                 "limit": limit,
                 "queries": len(results),
                 "mean_precision_at_k": sum(r["precision_at_k"] for r in results) / len(results)
@@ -93,8 +105,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", default="evals/retrieval_cases.json")
     parser.add_argument("--limit", type=int, default=3)
+    parser.add_argument("--path", choices=("knowledge", "agent"), default="knowledge")
     args = parser.parse_args()
-    report = asyncio.run(evaluate(json.loads(Path(args.cases).read_text()), args.limit))
+    report = asyncio.run(evaluate(json.loads(Path(args.cases).read_text()), args.limit, args.path))
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 

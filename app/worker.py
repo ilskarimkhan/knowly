@@ -641,6 +641,10 @@ async def dispatch(job):
                     f"{item['name'][:100]} · фрагмент {item['fragment']}"
                     for item in r["search_sources"]
                 )
+            if search_documents and r.get("search_scan_truncated"):
+                reply += (
+                    "\n\nПоиск не охватил все фрагменты. Уточните запрос или выберите документ."
+                )
             if payload.get("document_id") and r["actions"]:
                 from app.telegram_ui import local_time, user_zone
 

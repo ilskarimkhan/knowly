@@ -33,6 +33,9 @@ from app.provenance import (
 from app.security import scrub
 from app.service import add_task, owned_task, preview, set_status
 
+SEARCH_SCAN_LIMIT = 20000
+SEARCH_PAGE_SIZE = 500
+
 
 async def timed_stage(stage, operation):
     """Record elapsed time only; never log user text, IDs, or provider output."""
@@ -118,20 +121,30 @@ def search_context(c, user, query, policies):
     """Bounded lexical search; document permission is checked before exposure."""
     terms = set(re.findall(r"[^\W_]{3,}", query.casefold()))
     if not terms:
-        return []
-    rows = c.execute(
-        "SELECT ch.id,ch.document_id,ch.ordinal,ch.text,d.name FROM chunks ch "
-        "JOIN documents d ON d.id=ch.document_id AND d.user_id=ch.user_id "
-        "WHERE ch.user_id=? ORDER BY ch.id LIMIT 2000",
-        (user,),
-    ).fetchall()
-    scored = []
-    for row in rows:
-        score = sum(term in row["text"].casefold() for term in terms)
-        if score and policies.allowed([document_origin(row["document_id"])]):
-            scored.append((score, dict(row)))
-    scored.sort(key=lambda item: (-item[0], item[1]["id"]))
-    return [item for _, item in scored[:4]]
+        return [], False
+    scored, cursor, scanned, truncated = [], "", 0, False
+    while scanned < SEARCH_SCAN_LIMIT:
+        size = min(SEARCH_PAGE_SIZE, SEARCH_SCAN_LIMIT - scanned)
+        rows = c.execute(
+            "SELECT ch.id,ch.document_id,ch.ordinal,ch.text,d.name FROM chunks ch "
+            "JOIN documents d ON d.id=ch.document_id AND d.user_id=ch.user_id "
+            "WHERE ch.user_id=? AND ch.id>? ORDER BY ch.id LIMIT ?",
+            (user, cursor, size + 1),
+        ).fetchall()
+        page = rows[:size]
+        for row in page:
+            score = sum(term in row["text"].casefold() for term in terms)
+            if score and policies.allowed([document_origin(row["document_id"])]):
+                scored.append((score, dict(row)))
+        scored.sort(key=lambda item: (-item[0], item[1]["id"]))
+        del scored[4:]
+        scanned += len(page)
+        if len(rows) <= size:
+            break
+        cursor = page[-1]["id"]
+        if scanned == SEARCH_SCAN_LIMIT:
+            truncated = True
+    return [item for _, item in scored], truncated
 
 
 def require_search_snapshot(c, user, excerpts):
@@ -186,10 +199,10 @@ async def chat(user, body, document_id=None, message_id=None):
             tasks = sorted(tasks, key=lambda task: task["deadline"])[:60]
             visible = {t["id"] for t in tasks}
             context_origins = [o for t in tasks for o in origins[t["id"]]]
-            excerpts = (
+            excerpts, search_truncated = (
                 search_context(c, user, body.text, policies)
                 if body.search_documents and not document_id
-                else []
+                else ([], False)
             )
             context_origins.extend(document_origin(item["document_id"]) for item in excerpts)
             if document_id:
@@ -245,6 +258,7 @@ async def chat(user, body, document_id=None, message_id=None):
             "origins": origins,
             "context_origins": context_origins,
             "excerpts": excerpts,
+            "search_truncated": search_truncated,
             "message_snapshot": message_snapshot,
             "message_origins": message_origins,
             "history": history,
@@ -263,6 +277,7 @@ async def chat(user, body, document_id=None, message_id=None):
     origins = prepared["origins"]
     context_origins = prepared["context_origins"]
     excerpts = prepared["excerpts"]
+    search_truncated = prepared["search_truncated"]
     message_snapshot = prepared["message_snapshot"]
     message_origins = prepared["message_origins"]
     history = prepared["history"]
@@ -349,6 +364,7 @@ async def chat(user, body, document_id=None, message_id=None):
                         for item in excerpts
                     ],
                     body.search_documents,
+                    search_scan_truncated=search_truncated,
                 ),
                 purpose="extraction" if document else "chat",
             ),
@@ -397,13 +413,15 @@ async def chat(user, body, document_id=None, message_id=None):
                                 "document_id": item["document_id"],
                                 "name": item["name"],
                                 "fragment": item["ordinal"] + 1,
+                                "context_characters": len(item["text"][:1200]),
                                 "chunk_id": item["id"],
                                 "fingerprint": fragment_fingerprint(
                                     item["document_id"], item["ordinal"], item["text"]
                                 ),
                             }
                             for item in excerpts
-                        ]
+                        ],
+                        "search_scan_truncated": search_truncated,
                     }
                     if body.search_documents
                     else {}

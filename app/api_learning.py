@@ -277,6 +277,7 @@ async def knowledge_fragment(
                 "name": row["name"],
                 "fragment": row["ordinal"] + 1,
                 "text": row["text"],
+                "excerpt_first_1200": row["text"][:1200],
                 "fingerprint": actual,
                 "claim_attribution_verified": False,
             }
