@@ -21,6 +21,39 @@ from app.service import add_task, study_pack
 
 
 class GeminiEmbedding(unittest.IsolatedAsyncioTestCase):
+    async def test_e5_prefixes_and_index_are_separate_from_plain_embeddings(self):
+        config = {"KNOWLY_EMBED_PROVIDER": "ollama", "OLLAMA_EMBED_MODEL": "example"}
+        mock_embed = AsyncMock(return_value=[1, 0])
+        with patch.dict(os.environ, config), patch("app.knowledge.embed", mock_embed):
+            await index_chunk(self.user, self.chunk)
+            with patch.dict(os.environ, {"KNOWLY_EMBED_FORMAT": "e5"}):
+                await index_chunk(self.user, self.chunk)
+                result = await retrieve(self.user, "сила")
+        self.assertEqual(
+            [call.args[1] for call in mock_embed.await_args_list],
+            ["Newton force", "passage: Newton force", "query: сила"],
+        )
+        self.assertEqual([item["id"] for item in result["items"]], [self.chunk])
+        with db() as c:
+            models = {
+                row["model"]
+                for row in c.execute(
+                    "SELECT model FROM local_vectors WHERE user_id=? AND chunk_id=?",
+                    (self.user, self.chunk),
+                ).fetchall()
+            }
+        self.assertEqual(models, {"ollama:example", "e5-v1:ollama:example"})
+
+    async def test_e5_rejects_cloud_or_invalid_format(self):
+        for config in ({"KNOWLY_EMBED_FORMAT": "e5"}, {"KNOWLY_EMBED_FORMAT": "invalid"}):
+            with (
+                self.subTest(config=config),
+                patch.dict(os.environ, config),
+                self.assertRaises(HTTPException) as error,
+            ):
+                await retrieve(self.user, "question")
+            self.assertEqual(error.exception.status_code, 503)
+
     async def test_optional_similarity_threshold_filters_and_does_not_fallback(self):
         with db(write=True) as c:
             c.execute(

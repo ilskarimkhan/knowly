@@ -1,0 +1,173 @@
+{
+  "description": "Синтетический набор поиска на русском, казахском и английском; метки созданы внутри проекта и не являются независимыми.",
+  "documents": [
+    {
+      "id": "algebra",
+      "allowed": true,
+      "chunks": [
+        "Теорема Пифагора: квадрат гипотенузы равен сумме квадратов катетов.",
+        "Квадратное уравнение решают с помощью дискриминанта."
+      ]
+    },
+    {
+      "id": "biology",
+      "allowed": true,
+      "chunks": [
+        "Митохондрии вырабатывают энергию в клетке. Ядро хранит генетическую информацию.",
+        "Фотосинтез происходит в хлоропластах растений."
+      ]
+    },
+    {
+      "id": "history",
+      "allowed": true,
+      "chunks": [
+        "Великий Шёлковый путь связывал торговые центры Евразии.",
+        "Ұлы Жібек жолы сауда және мәдени байланысқа ықпал етті."
+      ]
+    },
+    {
+      "id": "physics",
+      "allowed": true,
+      "chunks": [
+        "Newton's second law relates force, mass, and acceleration."
+      ]
+    },
+    {
+      "id": "blocked",
+      "allowed": false,
+      "chunks": [
+        "Пифагора гипотенузы митохондрии Жібек Newton confidential marker."
+      ]
+    }
+  ],
+  "queries": [
+    {
+      "id": "ru_math",
+      "text": "гипотенузы",
+      "relevant": [
+        "algebra:0"
+      ]
+    },
+    {
+      "id": "ru_equation",
+      "text": "дискриминанта",
+      "relevant": [
+        "algebra:1"
+      ]
+    },
+    {
+      "id": "ru_biology",
+      "text": "митохондрии",
+      "relevant": [
+        "biology:0"
+      ]
+    },
+    {
+      "id": "ru_history",
+      "text": "Шёлковый путь",
+      "relevant": [
+        "history:0"
+      ]
+    },
+    {
+      "id": "kk_history",
+      "text": "Жібек жолы",
+      "relevant": [
+        "history:1"
+      ]
+    },
+    {
+      "id": "en_physics",
+      "text": "Newton acceleration",
+      "relevant": [
+        "physics:0"
+      ]
+    },
+    {
+      "id": "no_match",
+      "text": "телепортация",
+      "relevant": []
+    },
+    {
+      "id": "denied_only",
+      "text": "confidential marker",
+      "relevant": []
+    },
+    {
+      "id": "en_paraphrase",
+      "text": "plants make food",
+      "relevant": [
+        "biology:1"
+      ]
+    },
+    {
+      "id": "ru_paraphrase",
+      "text": "энергетические станции клетки",
+      "relevant": [
+        "biology:0"
+      ]
+    },
+    {
+      "id": "cross_subject",
+      "text": "гипотенузы Newton",
+      "relevant": [
+        "algebra:0",
+        "physics:0"
+      ]
+    },
+    {
+      "id": "en_paraphrase_biology",
+      "text": "energy organelle",
+      "relevant": [
+        "biology:0"
+      ]
+    },
+    {
+      "id": "kk_cross_math",
+      "text": "тікбұрышты үшбұрыштың гипотенузасы",
+      "relevant": [
+        "algebra:0"
+      ]
+    },
+    {
+      "id": "kk_cross_biology",
+      "text": "жасушада энергия өндіретін органоид",
+      "relevant": [
+        "biology:0"
+      ]
+    },
+    {
+      "id": "kk_cross_physics",
+      "text": "күш масса және үдеу арасындағы байланыс",
+      "relevant": [
+        "physics:0"
+      ]
+    },
+    {
+      "id": "ru_cross_physics",
+      "text": "как связаны сила масса и ускорение",
+      "relevant": [
+        "physics:0"
+      ]
+    },
+    {
+      "id": "en_cross_biology",
+      "text": "what stores genetic information in a cell",
+      "relevant": [
+        "biology:0"
+      ]
+    },
+    {
+      "id": "en_cross_history",
+      "text": "trade routes across Eurasia",
+      "relevant": [
+        "history:0"
+      ]
+    },
+    {
+      "id": "kk_negative",
+      "text": "музыкалық аспапта күй орындау",
+      "relevant": []
+    }
+  ]
+}

@@ -11,6 +11,33 @@ from tools.evaluate_retrieval import evaluate
 
 
 class RetrievalEvaluation(unittest.IsolatedAsyncioTestCase):
+    async def test_e5_evaluation_passes_document_and_query_prefixes(self):
+        cases = json.loads(Path("evals/retrieval_multilingual_cases.json").read_text())
+        sent = []
+
+        async def local_response(provider, path, body, transport=None):
+            sent.append(body["input"])
+            return {"embeddings": [[1, 0]]}
+
+        with patch("app.local_ai.call", side_effect=local_response):
+            report = await evaluate(
+                cases,
+                path="semantic",
+                provider="ollama",
+                model="e5-test",
+                url="http://127.0.0.1:11434",
+                embedding_format="e5",
+                min_similarity=0.5,
+            )
+        indexed = sum(
+            len(document["chunks"]) for document in cases["documents"] if document["allowed"]
+        )
+        self.assertTrue(all(text.startswith("passage: ") for text in sent[:indexed]))
+        self.assertTrue(all(text.startswith("query: ") for text in sent[indexed:]))
+        self.assertEqual(len(sent[indexed:]), len(cases["queries"]))
+        self.assertEqual(report["embedding_format"], "e5")
+        self.assertEqual(report["denied_document_leaks"], 0)
+
     async def test_threshold_is_opt_in_and_validated(self):
         cases = json.loads(Path("evals/retrieval_cases.json").read_text())
         with self.assertRaises(ValueError):

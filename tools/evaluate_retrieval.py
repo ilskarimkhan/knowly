@@ -12,7 +12,15 @@ from uuid import uuid4
 
 
 async def evaluate(
-    cases, limit=3, path="knowledge", *, provider=None, model=None, url=None, min_similarity=None
+    cases,
+    limit=3,
+    path="knowledge",
+    *,
+    provider=None,
+    model=None,
+    url=None,
+    min_similarity=None,
+    embedding_format="plain",
 ):
     from app.db import db
     from app.knowledge import index_chunk, retrieve
@@ -29,11 +37,13 @@ async def evaluate(
                 "semantic evaluation requires a local provider, model and loopback URL"
             )
         loopback_url(url)
+        if embedding_format not in ("plain", "e5"):
+            raise ValueError("invalid embedding format")
         if min_similarity is not None and (
             not math.isfinite(min_similarity) or not -1 <= min_similarity <= 1
         ):
             raise ValueError("minimum similarity must be finite and between -1 and 1")
-    elif provider or model or url or min_similarity is not None:
+    elif provider or model or url or min_similarity is not None or embedding_format != "plain":
         raise ValueError("provider, model and URL are only accepted for semantic evaluation")
     with tempfile.TemporaryDirectory(prefix="knowly-retrieval-eval-") as directory:
         env = {
@@ -45,10 +55,13 @@ async def evaluate(
         }
         if path == "semantic":
             env["KNOWLY_EMBED_PROVIDER"] = provider
+            env["KNOWLY_EMBED_FORMAT"] = embedding_format
             if min_similarity is not None:
                 env.update(
                     KNOWLY_SEMANTIC_MIN_SIMILARITY=str(min_similarity),
-                    KNOWLY_SEMANTIC_THRESHOLD_MODEL=provider + ":" + model,
+                    KNOWLY_SEMANTIC_THRESHOLD_MODEL=(
+                        ("e5-v1:" if embedding_format == "e5" else "") + provider + ":" + model
+                    ),
                 )
             if provider == "ollama":
                 env.update(OLLAMA_EMBED_MODEL=model, OLLAMA_URL=url)
@@ -126,6 +139,7 @@ async def evaluate(
                 + ("local model only" if path == "semantic" else "no external calls"),
                 "provider": provider if path == "semantic" else None,
                 "model": model if path == "semantic" else None,
+                "embedding_format": embedding_format if path == "semantic" else None,
                 "min_similarity": min_similarity,
                 "limit": limit,
                 "queries": len(results),
@@ -156,6 +170,7 @@ def main():
     parser.add_argument("--model")
     parser.add_argument("--url", help="Loopback URL of the local embedding server")
     parser.add_argument("--min-similarity", type=float, help="Experimental cosine threshold")
+    parser.add_argument("--embedding-format", choices=("plain", "e5"), default="plain")
     args = parser.parse_args()
     report = asyncio.run(
         evaluate(
@@ -166,6 +181,7 @@ def main():
             model=args.model,
             url=args.url,
             min_similarity=args.min_similarity,
+            embedding_format=args.embedding_format,
         )
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))

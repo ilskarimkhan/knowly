@@ -76,6 +76,8 @@ export LLAMACPP_MODEL=local
 python -m app.desktop --mode local
 ```
 
+Для локальной embedding-модели семейства E5 можно задать `KNOWLY_EMBED_FORMAT=e5` при условии, что embedding-сервер сам не добавляет префиксы. Переключение формата создаёт отдельный индекс и требует повторной индексации документов. Подробнее: [оценка поиска](RETRIEVAL_EVAL.md).
+
 Для GPU измените flags самого llama-server в соответствии со сборкой и объёмом VRAM. Для embeddings запустите отдельный compatible model/server с включённым `/v1/embeddings`, задайте `LLAMACPP_EMBED_URL=http://127.0.0.1:8081` и `LLAMACPP_EMBED_MODEL` (по умолчанию URL совпадает с chat server, если отдельный не задан). Не используйте одну несовместимую модель одновременно для chat и embeddings. Все ответы AI проверяются Pydantic; неверное предложение не становится действием агента. Действия требуют подтверждения пользователя.
 
 ## OCR, речь, документы

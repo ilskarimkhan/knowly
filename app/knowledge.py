@@ -45,7 +45,22 @@ def embedding_profile(user=None):
         }.get(provider, ""),
         "",
     )
-    return (provider, model if provider == "gemini" else provider + ":" + model) if model else None
+    if not model:
+        return None
+    embedding_format = os.getenv("KNOWLY_EMBED_FORMAT", "plain")
+    if embedding_format not in ("plain", "e5"):
+        raise HTTPException(503, "Invalid embedding format")
+    if embedding_format == "e5":
+        if provider not in ("ollama", "llamacpp"):
+            raise HTTPException(503, "E5 format requires a local embedding provider")
+        return provider, "e5-v1:" + provider + ":" + model
+    return provider, model if provider == "gemini" else provider + ":" + model
+
+
+def embedding_input(profile, text, kind):
+    if profile[0] in ("ollama", "llamacpp") and profile[1].startswith("e5-v1:" + profile[0] + ":"):
+        return ("query: " if kind == "query" else "passage: ") + text
+    return text
 
 
 def embedding_configured():
@@ -249,7 +264,7 @@ async def index_chunk(user, chunk_id):
 
     try:
         with pre_wire_guard(before_send):
-            values = await embed(user, chunk["text"])
+            values = await embed(user, embedding_input(profile, chunk["text"], "passage"))
     except DiscardedChunk:
         return {"status": "discarded"}
 
@@ -307,7 +322,7 @@ async def retrieve(user, query, limit=10):
     if profile:
         threshold = similarity_threshold(profile)
         try:
-            values = await embed(user, query)
+            values = await embed(user, embedding_input(profile, query, "query"))
         except HTTPException as error:
             if error.status_code not in (403, 429, 502, 503, 504):
                 raise
