@@ -16,6 +16,45 @@ from uuid import uuid4
     "Disposable PostgreSQL not configured",
 )
 class PostgreSQL(unittest.TestCase):
+    def test_semantic_search_filters_denied_before_candidate_limit(self):
+        from app.db import db
+        from app.knowledge import retrieve
+
+        user, allowed, denied, chunk = (str(uuid4()) for _ in range(4))
+        prefix = str(uuid4())
+        with db(write=True) as c:
+            for document, permitted in ((allowed, 1), (denied, 0)):
+                c.execute(
+                    "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                    (document, user, "test.txt", "txt", "{}", "text"),
+                )
+                c.execute(
+                    "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,?)",
+                    (user, document, permitted),
+                )
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)", (chunk, user, allowed, 0, "authorized")
+            )
+            c.execute(
+                "INSERT INTO knowledge_vectors VALUES(?,?,?,?,?::vector)",
+                (str(uuid4()), user, chunk, "model", "[0,1]"),
+            )
+            c.execute(
+                "INSERT INTO chunks SELECT ? || g::text,?,?,g,'secret' FROM generate_series(1,2001) g",
+                (prefix, user, denied),
+            )
+            c.execute(
+                "INSERT INTO knowledge_vectors SELECT ? || g::text,?,? || g::text,'model','[1,0]'::vector FROM generate_series(1,2001) g",
+                (prefix + "v", user, prefix),
+            )
+        with (
+            patch("app.knowledge.embedding_profile", return_value=("ollama", "model")),
+            patch("app.knowledge.embed", AsyncMock(return_value=[1, 0])),
+        ):
+            result = asyncio.run(retrieve(user, "question", limit=1))
+        self.assertEqual([item["id"] for item in result["items"]], [chunk])
+        self.assertFalse(result["scan_truncated"])
+
     @classmethod
     def setUpClass(cls):
         import psycopg

@@ -21,6 +21,68 @@ from app.service import add_task, study_pack
 
 
 class GeminiEmbedding(unittest.IsolatedAsyncioTestCase):
+    async def test_local_semantic_search_ranks_beyond_2000_and_filters_denied(self):
+        denied = str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (denied, self.user, "private.txt", "txt", "{}", ""),
+            )
+            c.execute(
+                "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,0)",
+                (self.user, denied),
+            )
+            for index in range(2001):
+                ident = f"semantic-{index:04}"
+                c.execute(
+                    "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                    (ident, self.user, self.document, index + 1, "other"),
+                )
+                c.execute(
+                    "INSERT INTO local_vectors VALUES(?,?,?,?)",
+                    (self.user, ident, "test-model", "[0,1]"),
+                )
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                ("semantic-z", self.user, self.document, 3000, "relevant"),
+            )
+            c.execute(
+                "INSERT INTO local_vectors VALUES(?,?,?,?)",
+                (self.user, "semantic-z", "test-model", "[1,0]"),
+            )
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                ("semantic-private", self.user, denied, 0, "secret"),
+            )
+            c.execute(
+                "INSERT INTO local_vectors VALUES(?,?,?,?)",
+                (self.user, "semantic-private", "test-model", "[1,0]"),
+            )
+        with patch("app.knowledge.embed", AsyncMock(return_value=[1, 0])):
+            result = await retrieve(self.user, "question", limit=1)
+        self.assertEqual(result["items"][0]["id"], "semantic-z")
+        self.assertFalse(result["scan_truncated"])
+
+    async def test_local_semantic_search_reports_truncated_scan(self):
+        with db(write=True) as c:
+            for index in range(3):
+                ident = f"semantic-{index}"
+                c.execute(
+                    "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                    (ident, self.user, self.document, index + 1, "other"),
+                )
+                c.execute(
+                    "INSERT INTO local_vectors VALUES(?,?,?,?)",
+                    (self.user, ident, "test-model", "[0,1]"),
+                )
+        with (
+            patch("app.knowledge.embed", AsyncMock(return_value=[1, 0])),
+            patch("app.knowledge.SEMANTIC_SCAN_LIMIT", 2),
+            patch("app.knowledge.SEMANTIC_PAGE_SIZE", 1),
+        ):
+            result = await retrieve(self.user, "question")
+        self.assertTrue(result["scan_truncated"])
+
     async def test_lexical_search_reaches_later_chunks_and_respects_permissions(self):
         denied = str(uuid4())
         with db(write=True) as c:

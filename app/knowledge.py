@@ -16,6 +16,8 @@ from app.runtime import choose_provider, mode, require_cloud_grant
 
 LEXICAL_SCAN_LIMIT = 20000
 LEXICAL_PAGE_SIZE = 500
+SEMANTIC_SCAN_LIMIT = 20000
+SEMANTIC_PAGE_SIZE = 500
 
 
 def embedding_profile(user=None):
@@ -293,32 +295,56 @@ async def retrieve(user, query, limit=10):
     def semantic_search():
         with db() as c:
             allowed = eligible_documents(c, user)
+            if not allowed:
+                return {
+                    "items": [],
+                    "method": "pgvector" if c.postgres else "local_cosine",
+                    "scan_truncated": False,
+                }
             if c.postgres:
                 rows = c.execute(
-                    "SELECT c.id,c.document_id,c.ordinal,c.text FROM knowledge_vectors v JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id WHERE v.user_id=? AND v.model=? AND vector_dims(v.embedding)=? ORDER BY v.embedding <=> ?::vector LIMIT 2000",
-                    (user, profile[1], len(values), json.dumps(values)),
+                    "SELECT c.id,c.document_id,c.ordinal,c.text FROM knowledge_vectors v JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id WHERE v.user_id=? AND v.model=? AND vector_dims(v.embedding)=? AND c.document_id=ANY(?::text[]) ORDER BY v.embedding <=> ?::vector,c.id LIMIT ?",
+                    (user, profile[1], len(values), sorted(allowed), json.dumps(values), limit),
                 ).fetchall()
                 return {
-                    "items": [dict(r) for r in rows if r["document_id"] in allowed][:limit],
+                    "items": [dict(r) for r in rows],
                     "method": "pgvector",
+                    "scan_truncated": False,
                 }
-            rows = c.execute(
-                "SELECT c.id,c.document_id,c.ordinal,c.text,v.embedding FROM local_vectors v JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id WHERE v.user_id=? AND v.model=? LIMIT 2000",
-                (user, profile[1]),
-            ).fetchall()
-        scores = [
-            (
-                cosine(values, json.loads(r["embedding"])),
-                {k: r[k] for k in ("id", "document_id", "ordinal", "text")},
-            )
-            for r in rows
-            if r["document_id"] in allowed
-        ]
+            scores, cursor, scanned, truncated = [], "", 0, False
+            authorized = json.dumps(sorted(allowed))
+            while scanned < SEMANTIC_SCAN_LIMIT:
+                size = min(SEMANTIC_PAGE_SIZE, SEMANTIC_SCAN_LIMIT - scanned)
+                rows = c.execute(
+                    "SELECT c.id,c.document_id,c.ordinal,c.text,v.embedding FROM local_vectors v JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id WHERE v.user_id=? AND v.model=? AND c.document_id IN (SELECT value FROM json_each(?)) AND c.id>? ORDER BY c.id LIMIT ?",
+                    (user, profile[1], authorized, cursor, size + 1),
+                ).fetchall()
+                page = rows[:size]
+                for row in page:
+                    vector = json.loads(row["embedding"])
+                    if len(vector) == len(values):
+                        scores.append(
+                            (
+                                cosine(values, vector),
+                                {k: row[k] for k in ("id", "document_id", "ordinal", "text")},
+                            )
+                        )
+                scores.sort(key=lambda item: (-item[0], item[1]["id"]))
+                del scores[limit:]
+                scanned += len(page)
+                if len(rows) <= size:
+                    break
+                cursor = page[-1]["id"]
+                if scanned == SEMANTIC_SCAN_LIMIT:
+                    truncated = True
         if scores:
             return {
-                "items": [r for _, r in sorted(scores, key=lambda x: -x[0])[:limit]],
+                "items": [row for _, row in scores],
                 "method": "local_cosine",
+                "scan_truncated": truncated,
             }
+        if truncated:
+            return {"items": [], "method": "local_cosine", "scan_truncated": True}
         return None
 
     if profile:
