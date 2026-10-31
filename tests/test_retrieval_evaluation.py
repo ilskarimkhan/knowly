@@ -131,3 +131,43 @@ class RetrievalEvaluation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             next(row for row in report["results"] if row["id"] == "denied_only")["retrieved"], []
         )
+
+    async def test_independent_evaluation_status_and_split(self):
+        cases = json.loads(Path("evals/retrieval_cases.json").read_text())
+        synthetic_report = await evaluate(cases)
+        self.assertFalse(synthetic_report["independent_evaluation"])
+        self.assertTrue(synthetic_report["synthetic_fixture"])
+
+        async def local_response(provider, path, body, transport=None):
+            return {"embeddings": [[1, 0]]}
+
+        with patch("app.local_ai.call", side_effect=local_response):
+            synth_thresh = await evaluate(
+                cases,
+                path="semantic",
+                provider="ollama",
+                model="test",
+                url="http://127.0.0.1:11434",
+                min_similarity=0.5,
+            )
+        self.assertFalse(synth_thresh["threshold_calibrated"])
+        self.assertIn("CANNOT be treated as calibrated", synth_thresh["threshold_warning"])
+
+        # With independent_review flag
+        indep_cases = dict(cases)
+        indep_cases["independent_review"] = True
+        indep_cases["partition"] = "held_out"
+        with patch("app.local_ai.call", side_effect=local_response):
+            indep_thresh = await evaluate(
+                indep_cases,
+                path="semantic",
+                provider="ollama",
+                model="test",
+                url="http://127.0.0.1:11434",
+                min_similarity=0.5,
+                split="held_out",
+            )
+        self.assertTrue(indep_thresh["independent_evaluation"])
+        self.assertFalse(indep_thresh["synthetic_fixture"])
+        self.assertTrue(indep_thresh["threshold_calibrated"])
+        self.assertEqual(indep_thresh["threshold_partition"], "held_out")

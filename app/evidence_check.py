@@ -1,6 +1,7 @@
-"""Verify literal references without claiming semantic entailment."""
+"""Verify literal references and analyze textual claim support without claiming semantic entailment."""
 
 import hmac
+import re
 
 from fastapi import HTTPException
 
@@ -8,6 +9,25 @@ from app.agent import check_context_documents, decode_response
 from app.knowledge import fragment_fingerprint
 from app.privacy import active
 from app.provenance import document_origin, require, response_origins
+
+
+def claim_support_metrics(claim: str, source_text: str):
+    terms = set(re.findall(r"[^\W_]{3,}", claim.casefold()))
+    source_terms = set(re.findall(r"[^\W_]{3,}", source_text.casefold()))
+    if not terms:
+        return {
+            "supported_terms": [],
+            "unsupported_terms": [],
+            "lexical_overlap": 0.0,
+        }
+    supported = sorted(terms & source_terms)
+    unsupported = sorted(terms - source_terms)
+    overlap = round(len(supported) / len(terms), 4)
+    return {
+        "supported_terms": supported,
+        "unsupported_terms": unsupported,
+        "lexical_overlap": overlap,
+    }
 
 
 def verify(c, user, request_id, chunk_id, claim, quote):
@@ -55,9 +75,11 @@ def verify(c, user, request_id, chunk_id, claim, quote):
     if not isinstance(reply, str):
         raise HTTPException(409, {"code": "SEARCH_EVIDENCE_UNAVAILABLE"})
     claim_start = reply.find(claim)
-    quote_start = fragment["text"][: source["context_characters"]].find(quote)
+    context_text = fragment["text"][: source["context_characters"]]
+    quote_start = context_text.find(quote)
     if claim_start < 0 or quote_start < 0:
         raise HTTPException(422, {"code": "LITERAL_EVIDENCE_NOT_FOUND"})
+    support = claim_support_metrics(claim, context_text)
     return {
         "request_id": request_id,
         "chunk_id": chunk_id,
@@ -69,5 +91,8 @@ def verify(c, user, request_id, chunk_id, claim, quote):
         "offset_unit": "unicode_codepoints",
         "claim_in_reply": True,
         "quote_in_model_context": True,
+        "lexical_overlap": support["lexical_overlap"],
+        "supported_terms": support["supported_terms"],
+        "unsupported_terms": support["unsupported_terms"],
         "semantic_support_verified": False,
     }

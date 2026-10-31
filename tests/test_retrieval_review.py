@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.review_retrieval import FIELDS, compare, prepare, validate
+from tools.review_retrieval import FIELDS, adjudicate, compare, prepare, split, validate
 
 
 class RetrievalReview(unittest.TestCase):
@@ -83,3 +83,64 @@ class RetrievalReview(unittest.TestCase):
         self.assertEqual(report["uncertain"], 1)
         self.assertEqual(len(report["disagreements"]), 2)
         self.assertLess(report["agreement"], 1)
+
+    def test_split_partitions_queries_and_preserves_documents(self):
+        tuning = Path(self.folder.name) / "tuning.json"
+        held_out = Path(self.folder.name) / "held_out.json"
+        result = split(self.cases, tuning, held_out, ratio=0.5, seed=2026)
+        self.assertEqual(result["total_queries"], len(self.cases["queries"]))
+        self.assertEqual(
+            result["tuning_queries"] + result["held_out_queries"], len(self.cases["queries"])
+        )
+        tuning_data = json.loads(tuning.read_text(encoding="utf-8"))
+        held_out_data = json.loads(held_out.read_text(encoding="utf-8"))
+        self.assertEqual(tuning_data["partition"], "tuning")
+        self.assertEqual(held_out_data["partition"], "held_out")
+        self.assertEqual(len(tuning_data["documents"]), len(self.cases["documents"]))
+        self.assertEqual(len(held_out_data["documents"]), len(self.cases["documents"]))
+        # No query overlap
+        tuning_ids = {q["id"] for q in tuning_data["queries"]}
+        held_out_ids = {q["id"] for q in held_out_data["queries"]}
+        self.assertEqual(len(tuning_ids & held_out_ids), 0)
+        self.assertEqual(tuning_ids | held_out_ids, {q["id"] for q in self.cases["queries"]})
+        # Fails on existing file
+        with self.assertRaises(FileExistsError):
+            split(self.cases, tuning, held_out)
+        # Fails on invalid ratio
+        with self.assertRaises(ValueError):
+            split(
+                self.cases,
+                Path(self.folder.name) / "t1.json",
+                Path(self.folder.name) / "h1.json",
+                ratio=0.05,
+            )
+
+    def test_adjudicate_combines_consensus_and_records_audit(self):
+        prepare(self.cases, self.file)
+        with self.file.open(encoding="utf-8-sig", newline="") as file:
+            rows = list(csv.DictReader(file))
+        # Reviewer 1: agrees on all except last pair
+        for row in rows:
+            row["judgment"] = "relevant" if row["chunk_id"] == "algebra:0" else "irrelevant"
+        second = Path(self.folder.name) / "rev2.csv"
+        rows_rev2 = [dict(r) for r in rows]
+        # Introduce 1 disagreement and 1 unsure
+        rows_rev2[0]["judgment"] = "unsure"
+        rows_rev2[1]["judgment"] = (
+            "relevant" if rows[1]["judgment"] == "irrelevant" else "irrelevant"
+        )
+        for path, r_data in ((self.file, rows), (second, rows_rev2)):
+            with path.open("w", encoding="utf-8-sig", newline="") as file:
+                writer = csv.DictWriter(file, fieldnames=FIELDS)
+                writer.writeheader()
+                writer.writerows(r_data)
+        out_cases = Path(self.folder.name) / "adjudicated.json"
+        res = adjudicate(self.cases, self.file, second, out_cases, adjudicator="expert-1")
+        self.assertTrue(res["independent_review"])
+        self.assertGreater(res["disagreements_count"], 0)
+        data = json.loads(out_cases.read_text(encoding="utf-8"))
+        self.assertTrue(data["independent_review"])
+        self.assertTrue(data["adjudicated"])
+        self.assertEqual(data["adjudicator"], "expert-1")
+        self.assertIn("agreement_stats", data)
+        self.assertIn("disagreements", data)

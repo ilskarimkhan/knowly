@@ -160,6 +160,77 @@ def search_context(c, user, query, policies):
     return items, truncated
 
 
+def search_context_semantic(c, user, query_vector, profile, policies, limit=4, threshold=None):
+    """Semantic search against local_vectors/knowledge_vectors, respecting permissions."""
+    from app.knowledge import cosine, eligible_documents
+
+    if not any(query_vector):
+        return [], False
+    allowed = eligible_documents(c, user)
+    if not allowed:
+        return [], False
+
+    model_ident = profile[1]
+    scores, cursor, scanned, truncated = [], "", 0, False
+
+    if getattr(c, "postgres", False):
+        query_sql = (
+            "SELECT c.id,c.document_id,c.ordinal,c.text,d.name,d.preview "
+            "FROM knowledge_vectors v "
+            "JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id "
+            "JOIN documents d ON d.id=c.document_id AND d.user_id=c.user_id "
+            "WHERE v.user_id=? AND v.model=? AND vector_dims(v.embedding)=? "
+            "AND (v.embedding <#> v.embedding) < 0 AND c.document_id=ANY(?::text[])"
+        )
+        params = (user, model_ident, len(query_vector), sorted(allowed))
+        if threshold is not None:
+            query_sql += " AND (v.embedding <=> ?::vector) <= ?"
+            params += (json.dumps(query_vector), 1 - threshold)
+        query_sql += " ORDER BY v.embedding <=> ?::vector,c.id LIMIT ?"
+        rows = c.execute(query_sql, params + (json.dumps(query_vector), limit)).fetchall()
+        items = []
+        for r in rows:
+            if policies.allowed([document_origin(r["document_id"])]):
+                item = dict(r)
+                item["coverage"] = source_coverage(item.pop("preview"))
+                items.append(item)
+        return items, False
+
+    authorized = json.dumps(sorted(allowed))
+    while scanned < SEARCH_SCAN_LIMIT:
+        size = min(SEARCH_PAGE_SIZE, SEARCH_SCAN_LIMIT - scanned)
+        rows = c.execute(
+            "SELECT c.id,c.document_id,c.ordinal,c.text,d.name,d.preview,v.embedding "
+            "FROM local_vectors v "
+            "JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id "
+            "JOIN documents d ON d.id=c.document_id AND d.user_id=c.user_id "
+            "WHERE v.user_id=? AND v.model=? AND c.document_id IN (SELECT value FROM json_each(?)) "
+            "AND c.id>? ORDER BY c.id LIMIT ?",
+            (user, model_ident, authorized, cursor, size + 1),
+        ).fetchall()
+        page = rows[:size]
+        for row in page:
+            if not policies.allowed([document_origin(row["document_id"])]):
+                continue
+            vector = json.loads(row["embedding"])
+            if len(vector) == len(query_vector) and any(vector):
+                sim = cosine(query_vector, vector)
+                if threshold is not None and sim < threshold:
+                    continue
+                item = {k: row[k] for k in ("id", "document_id", "ordinal", "text", "name")}
+                item["coverage"] = source_coverage(row["preview"])
+                scores.append((sim, item))
+        scores.sort(key=lambda item: (-item[0], item[1]["id"]))
+        del scores[limit:]
+        scanned += len(page)
+        if len(rows) <= size:
+            break
+        cursor = page[-1]["id"]
+        if scanned == SEARCH_SCAN_LIMIT:
+            truncated = True
+    return [item for _, item in scores], truncated
+
+
 def source_coverage(preview):
     from app.document_coverage import summary
 
@@ -206,6 +277,32 @@ async def chat(user, body, document_id=None, message_id=None):
             raise HTTPException(503, "Search requires a valid encryption key") from None
     fingerprint = request_fingerprint(body, document_id)
 
+    search_method = "lexical"
+    query_vector = None
+    embed_profile = None
+    semantic_threshold = None
+    if body.search_documents and not document_id:
+        from app.knowledge import embedding_input, embedding_profile, similarity_threshold
+        from app.runtime import mode
+
+        embed_profile = embedding_profile(user)
+        if embed_profile and embed_profile[0] == "gemini" and mode(user) == "local":
+            embed_profile = None
+        if embed_profile:
+            semantic_threshold = similarity_threshold(embed_profile)
+            try:
+                from app.knowledge import embed
+
+                query_vector = await embed(user, embedding_input(embed_profile, body.text, "query"))
+                search_method = "semantic"
+            except HTTPException as err:
+                if err.status_code in (403, 429, 502, 503, 504):
+                    embed_profile = None
+                    query_vector = None
+                    search_method = "lexical"
+                else:
+                    raise
+
     def prepare():
         document = None
         message_snapshot = None
@@ -228,11 +325,21 @@ async def chat(user, body, document_id=None, message_id=None):
             tasks = sorted(tasks, key=lambda task: task["deadline"])[:60]
             visible = {t["id"] for t in tasks}
             context_origins = [o for t in tasks for o in origins[t["id"]]]
-            excerpts, search_truncated = (
-                search_context(c, user, body.text, policies)
-                if body.search_documents and not document_id
-                else ([], False)
-            )
+            if body.search_documents and not document_id:
+                if query_vector is not None and embed_profile is not None:
+                    excerpts, search_truncated = search_context_semantic(
+                        c,
+                        user,
+                        query_vector,
+                        embed_profile,
+                        policies,
+                        limit=4,
+                        threshold=semantic_threshold,
+                    )
+                else:
+                    excerpts, search_truncated = search_context(c, user, body.text, policies)
+            else:
+                excerpts, search_truncated = [], False
             context_origins.extend(document_origin(item["document_id"]) for item in excerpts)
             if document_id:
                 context_origins.append(document_origin(document_id))
@@ -395,6 +502,7 @@ async def chat(user, body, document_id=None, message_id=None):
                     ],
                     body.search_documents,
                     search_scan_truncated=search_truncated,
+                    search_method=search_method if body.search_documents else None,
                 ),
                 purpose="extraction" if document else "chat",
             ),
@@ -453,6 +561,7 @@ async def chat(user, body, document_id=None, message_id=None):
                             for item in excerpts
                         ],
                         "search_scan_truncated": search_truncated,
+                        "search_method": search_method,
                         "search_status": (
                             "scan_incomplete"
                             if search_truncated

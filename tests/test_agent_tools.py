@@ -432,6 +432,9 @@ class AgentTools(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertTrue(response.json()["quote_in_model_context"])
         self.assertFalse(response.json()["semantic_support_verified"])
+        self.assertIn("lexical_overlap", response.json())
+        self.assertIn("supported_terms", response.json())
+        self.assertIn("unsupported_terms", response.json())
         self.assertEqual(response.headers["cache-control"], "private, no-store")
         self.assertEqual(
             (await self.client.post(url, json={**body, "quote": "секретнаяконцовка"})).status_code,
@@ -529,6 +532,105 @@ class AgentTools(unittest.IsolatedAsyncioTestCase):
         with patch("app.connectors.send_reply", AsyncMock()) as send:
             self.assertEqual(await dispatch(job), {"status": "discarded"})
             send.assert_not_awaited()
+
+    async def test_semantic_chat_search_with_embedding_and_fallback(self):
+        document, chunk = self.make_document()
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO local_vectors VALUES(?,?,?,?)",
+                (self.user, chunk, "ollama:test-embed", json.dumps([1.0, 0.0])),
+            )
+        env = {
+            "KNOWLY_EMBED_PROVIDER": "ollama",
+            "OLLAMA_EMBED_MODEL": "test-embed",
+            "OLLAMA_URL": "http://127.0.0.1:11434",
+        }
+        with patch.dict(os.environ, env):
+            with (
+                patch("app.knowledge.embed", AsyncMock(return_value=[1.0, 0.0])),
+                patch(
+                    "app.agent.ai.generate",
+                    AsyncMock(return_value=AgentReply(reply="Semantic answer")),
+                ),
+            ):
+                result = await chat(
+                    self.user,
+                    Chat(text="тригонометрия", request_id="semantic-chat", search_documents=True),
+                )
+                self.assertEqual(result["search_method"], "semantic")
+                self.assertEqual(result["search_status"], "matches_found")
+                self.assertEqual(result["search_sources"][0]["chunk_id"], chunk)
+                self.assertFalse(result["semantic_support_verified"])
+
+            # Fallback to lexical when embedding provider raises 503
+            with (
+                patch(
+                    "app.knowledge.embed",
+                    AsyncMock(side_effect=HTTPException(503, "Ollama down")),
+                ),
+                patch(
+                    "app.agent.ai.generate",
+                    AsyncMock(return_value=AgentReply(reply="Lexical fallback")),
+                ),
+            ):
+                result = await chat(
+                    self.user,
+                    Chat(text="алгебра", request_id="lexical-fallback", search_documents=True),
+                )
+                self.assertEqual(result["search_method"], "lexical")
+                self.assertEqual(result["search_status"], "matches_found")
+
+    async def test_semantic_chat_search_unusable_zero_vector_and_denied_policy(self):
+        document, chunk = self.make_document()
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO local_vectors VALUES(?,?,?,?)",
+                (self.user, chunk, "ollama:test-embed", json.dumps([1.0, 0.0])),
+            )
+        env = {
+            "KNOWLY_EMBED_PROVIDER": "ollama",
+            "OLLAMA_EMBED_MODEL": "test-embed",
+            "OLLAMA_URL": "http://127.0.0.1:11434",
+        }
+        with patch.dict(os.environ, env):
+            # Unusable zero vector returns no matches
+            with (
+                patch("app.knowledge.embed", AsyncMock(return_value=[0.0, 0.0])),
+                patch(
+                    "app.agent.ai.generate",
+                    AsyncMock(return_value=AgentReply(reply="Empty answer")),
+                ),
+            ):
+                result = await chat(
+                    self.user,
+                    Chat(
+                        text="неизвестныйтермин",
+                        request_id="zero-vector",
+                        search_documents=True,
+                    ),
+                )
+                self.assertEqual(result["search_method"], "semantic")
+                self.assertEqual(result["search_status"], "no_matches_found")
+                self.assertEqual(result["search_sources"], [])
+
+            # Revoked document policy filters out semantic search result
+            with db(write=True) as c:
+                c.execute(
+                    "UPDATE document_policy SET ai_allowed=0 WHERE document_id=?", (document,)
+                )
+            with (
+                patch("app.knowledge.embed", AsyncMock(return_value=[1.0, 0.0])),
+                patch(
+                    "app.agent.ai.generate",
+                    AsyncMock(return_value=AgentReply(reply="Denied answer")),
+                ),
+            ):
+                result = await chat(
+                    self.user,
+                    Chat(text="тригонометрия", request_id="denied-semantic", search_documents=True),
+                )
+                self.assertEqual(result["search_sources"], [])
+                self.assertEqual(result["search_status"], "no_matches_found")
 
 
 @unittest.skipUnless(

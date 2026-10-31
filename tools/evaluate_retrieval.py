@@ -21,12 +21,15 @@ async def evaluate(
     url=None,
     min_similarity=None,
     embedding_format="plain",
+    split="all",
 ):
     from app.db import db
     from app.knowledge import index_chunk, retrieve
 
     if not 1 <= limit <= 20:
         raise ValueError("limit must be between 1 and 20")
+    if split not in ("all", "tuning", "held_out"):
+        raise ValueError("split must be all, tuning or held_out")
     if path not in ("knowledge", "agent", "semantic") or (path == "agent" and limit > 4):
         raise ValueError("agent path supports at most four results")
     if path == "semantic":
@@ -45,6 +48,17 @@ async def evaluate(
             raise ValueError("minimum similarity must be finite and between -1 and 1")
     elif provider or model or url or min_similarity is not None or embedding_format != "plain":
         raise ValueError("provider, model and URL are only accepted for semantic evaluation")
+
+    queries = list(cases.get("queries", []))
+    if split != "all":
+        partition = cases.get("partition")
+        if partition == split:
+            pass
+        else:
+            queries = [q for q in queries if q.get("partition") == split]
+            if not queries:
+                raise ValueError(f"No queries found for partition {split}")
+
     with tempfile.TemporaryDirectory(prefix="knowly-retrieval-eval-") as directory:
         env = {
             "KNOWLY_DB": str(Path(directory) / "eval.db"),
@@ -94,7 +108,7 @@ async def evaluate(
                             if indexed.get("status") == "discarded":
                                 raise RuntimeError("An evaluation source was not indexed")
             results = []
-            for case in cases["queries"]:
+            for case in queries:
                 if path == "agent":
                     from app.agent import search_context
                     from app.provenance import Reader
@@ -110,7 +124,7 @@ async def evaluate(
                         )
                 found = [item["id"] for item in result["items"]]
                 found_documents = [item["document_id"] for item in result["items"]]
-                relevant = set(case["relevant"])
+                relevant = set(case.get("relevant", []))
                 matches = relevant.intersection(found)
                 rank = next(
                     (index + 1 for index, value in enumerate(found) if value in relevant), None
@@ -132,11 +146,17 @@ async def evaluate(
                 )
             positive = [row for row in results if row["recall"] is not None]
             denied = {doc["id"] for doc in cases["documents"] if not doc["allowed"]}
-            return {
+            independent_review = bool(cases.get("independent_review", False))
+            report = {
                 "method": "production "
                 + path
-                + " retrieval; synthetic fixture; "
+                + " retrieval; "
+                + ("independent review" if independent_review else "synthetic fixture")
+                + "; "
                 + ("local model only" if path == "semantic" else "no external calls"),
+                "independent_evaluation": independent_review,
+                "synthetic_fixture": not independent_review,
+                "split": split,
                 "provider": provider if path == "semantic" else None,
                 "model": model if path == "semantic" else None,
                 "embedding_format": embedding_format if path == "semantic" else None,
@@ -159,6 +179,17 @@ async def evaluate(
                 ),
                 "results": results,
             }
+            if min_similarity is not None:
+                if not independent_review:
+                    report["threshold_calibrated"] = False
+                    report["threshold_warning"] = (
+                        "Similarity threshold was evaluated on synthetic project data and CANNOT be treated "
+                        "as calibrated for production. Independent review validation on held-out data is required."
+                    )
+                else:
+                    report["threshold_calibrated"] = True
+                    report["threshold_partition"] = cases.get("partition", split)
+            return report
 
 
 def main():
@@ -171,10 +202,13 @@ def main():
     parser.add_argument("--url", help="Loopback URL of the local embedding server")
     parser.add_argument("--min-similarity", type=float, help="Experimental cosine threshold")
     parser.add_argument("--embedding-format", choices=("plain", "e5"), default="plain")
+    parser.add_argument(
+        "--split", choices=("all", "tuning", "held_out"), default="all", help="Dataset partition"
+    )
     args = parser.parse_args()
     report = asyncio.run(
         evaluate(
-            json.loads(Path(args.cases).read_text()),
+            json.loads(Path(args.cases).read_text(encoding="utf-8")),
             args.limit,
             args.path,
             provider=args.provider,
@@ -182,6 +216,7 @@ def main():
             url=args.url,
             min_similarity=args.min_similarity,
             embedding_format=args.embedding_format,
+            split=args.split,
         )
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))

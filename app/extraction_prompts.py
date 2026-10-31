@@ -20,6 +20,7 @@ def agent_payload(
     excerpts=None,
     search_only=False,
     search_scan_truncated=False,
+    search_method=None,
 ):
     return {
         "user_request": user_request,
@@ -31,6 +32,7 @@ def agent_payload(
         "timezone": timezone,
         **({"search_only": True} if search_only else {}),
         **({"search_scan_truncated": True} if search_scan_truncated else {}),
+        **({"search_method": search_method} if search_method else {}),
         **({"search_excerpts": excerpts} if excerpts else {}),
         **({"document": document} if document else {}),
     }
