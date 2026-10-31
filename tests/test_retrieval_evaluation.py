@@ -11,6 +11,36 @@ from tools.evaluate_retrieval import evaluate
 
 
 class RetrievalEvaluation(unittest.IsolatedAsyncioTestCase):
+    async def test_threshold_is_opt_in_and_validated(self):
+        cases = json.loads(Path("evals/retrieval_cases.json").read_text())
+        with self.assertRaises(ValueError):
+            await evaluate(cases, min_similarity=0.5)
+        for value in (float("nan"), 2):
+            with self.assertRaises(ValueError):
+                await evaluate(
+                    cases,
+                    path="semantic",
+                    provider="ollama",
+                    model="test",
+                    url="http://127.0.0.1:11434",
+                    min_similarity=value,
+                )
+
+        async def local_response(provider, path, body, transport=None):
+            return {"embeddings": [[1, 0]]}
+
+        with patch("app.local_ai.call", side_effect=local_response):
+            report = await evaluate(
+                cases,
+                path="semantic",
+                provider="ollama",
+                model="test",
+                url="http://127.0.0.1:11434",
+                min_similarity=0.5,
+            )
+        self.assertEqual(report["min_similarity"], 0.5)
+        self.assertEqual(report["denied_document_leaks"], 0)
+
     async def test_local_semantic_path_uses_real_index_and_retrieval_without_cloud(self):
         cases = json.loads(Path("evals/retrieval_cases.json").read_text())
         sent = []

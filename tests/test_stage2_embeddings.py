@@ -21,6 +21,60 @@ from app.service import add_task, study_pack
 
 
 class GeminiEmbedding(unittest.IsolatedAsyncioTestCase):
+    async def test_optional_similarity_threshold_filters_and_does_not_fallback(self):
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO local_vectors VALUES(?,?,?,?)",
+                (self.user, self.chunk, "test-model", "[0,1]"),
+            )
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                ("good-vector", self.user, self.document, 2, "relevant"),
+            )
+            c.execute(
+                "INSERT INTO local_vectors VALUES(?,?,?,?)",
+                (self.user, "good-vector", "test-model", "[1,0]"),
+            )
+        config = {
+            "KNOWLY_SEMANTIC_MIN_SIMILARITY": "0.5",
+            "KNOWLY_SEMANTIC_THRESHOLD_MODEL": "test-model",
+        }
+        with (
+            patch.dict(os.environ, config),
+            patch("app.knowledge.embed", AsyncMock(return_value=[1, 0])),
+        ):
+            result = await retrieve(self.user, "Newton")
+        self.assertEqual([item["id"] for item in result["items"]], ["good-vector"])
+        with (
+            patch.dict(os.environ, config),
+            patch("app.knowledge.embed", AsyncMock(return_value=[-1, -1])),
+        ):
+            result = await retrieve(self.user, "Newton")
+        self.assertEqual(result["items"], [])
+        self.assertEqual(result["method"], "local_cosine")
+        self.assertTrue(result["threshold_filtered"])
+
+    async def test_invalid_or_wrong_model_threshold_fails_closed(self):
+        for value, model in (
+            ("nan", "test-model"),
+            ("1.1", "test-model"),
+            ("-2", "test-model"),
+            ("0.5", "wrong-model"),
+        ):
+            with (
+                self.subTest(value=value, model=model),
+                patch.dict(
+                    os.environ,
+                    {
+                        "KNOWLY_SEMANTIC_MIN_SIMILARITY": value,
+                        "KNOWLY_SEMANTIC_THRESHOLD_MODEL": model,
+                    },
+                ),
+                self.assertRaises(HTTPException) as error,
+            ):
+                await retrieve(self.user, "question")
+            self.assertEqual(error.exception.status_code, 503)
+
     async def test_semantic_search_rejects_zero_query_vector(self):
         with patch("app.knowledge.embed", AsyncMock(return_value=[0, 0])):
             result = await retrieve(self.user, "question")
@@ -30,8 +84,10 @@ class GeminiEmbedding(unittest.IsolatedAsyncioTestCase):
 
     async def test_semantic_search_excludes_zero_document_vectors(self):
         with db(write=True) as c:
-            c.execute("INSERT INTO local_vectors VALUES(?,?,?,?)",
-                      (self.user, self.chunk, "test-model", "[0,0]"))
+            c.execute(
+                "INSERT INTO local_vectors VALUES(?,?,?,?)",
+                (self.user, self.chunk, "test-model", "[0,0]"),
+            )
         with patch("app.knowledge.embed", AsyncMock(return_value=[1, 0])):
             result = await retrieve(self.user, "question")
         self.assertEqual(result["items"], [])
@@ -39,10 +95,14 @@ class GeminiEmbedding(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["no_usable_vectors"])
 
         with db(write=True) as c:
-            c.execute("INSERT INTO chunks VALUES(?,?,?,?,?)",
-                      ("valid-vector", self.user, self.document, 2, "valid"))
-            c.execute("INSERT INTO local_vectors VALUES(?,?,?,?)",
-                      (self.user, "valid-vector", "test-model", "[1,0]"))
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                ("valid-vector", self.user, self.document, 2, "valid"),
+            )
+            c.execute(
+                "INSERT INTO local_vectors VALUES(?,?,?,?)",
+                (self.user, "valid-vector", "test-model", "[1,0]"),
+            )
         with patch("app.knowledge.embed", AsyncMock(return_value=[1, 0])):
             result = await retrieve(self.user, "question")
         self.assertEqual([item["id"] for item in result["items"]], ["valid-vector"])

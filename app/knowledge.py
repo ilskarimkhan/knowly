@@ -282,6 +282,21 @@ def cosine(a, b):
     return sum(x * y for x, y in zip(a, b, strict=True)) / length if length else -1
 
 
+def similarity_threshold(profile):
+    raw = os.getenv("KNOWLY_SEMANTIC_MIN_SIMILARITY", "").strip()
+    if not raw:
+        return None
+    try:
+        threshold = float(raw)
+    except ValueError:
+        raise HTTPException(503, "Invalid semantic similarity threshold") from None
+    if not math.isfinite(threshold) or not -1 <= threshold <= 1:
+        raise HTTPException(503, "Invalid semantic similarity threshold")
+    if os.getenv("KNOWLY_SEMANTIC_THRESHOLD_MODEL", "") != profile[1]:
+        raise HTTPException(503, "Semantic similarity threshold model mismatch")
+    return threshold
+
+
 async def retrieve(user, query, limit=10):
     profile = await run(embedding_profile, user)
     if profile:
@@ -290,6 +305,7 @@ async def retrieve(user, query, limit=10):
             profile = None
     semantic_error = None
     if profile:
+        threshold = similarity_threshold(profile)
         try:
             values = await embed(user, query)
         except HTTPException as error:
@@ -315,16 +331,19 @@ async def retrieve(user, query, limit=10):
                     "scan_truncated": False,
                 }
             if c.postgres:
-                rows = c.execute(
-                    "SELECT c.id,c.document_id,c.ordinal,c.text FROM knowledge_vectors v JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id WHERE v.user_id=? AND v.model=? AND vector_dims(v.embedding)=? AND (v.embedding <#> v.embedding) < 0 AND c.document_id=ANY(?::text[]) ORDER BY v.embedding <=> ?::vector,c.id LIMIT ?",
-                    (user, profile[1], len(values), sorted(allowed), json.dumps(values), limit),
-                ).fetchall()
+                query_sql = "SELECT c.id,c.document_id,c.ordinal,c.text FROM knowledge_vectors v JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id WHERE v.user_id=? AND v.model=? AND vector_dims(v.embedding)=? AND (v.embedding <#> v.embedding) < 0 AND c.document_id=ANY(?::text[])"
+                params = (user, profile[1], len(values), sorted(allowed))
+                if threshold is not None:
+                    query_sql += " AND (v.embedding <=> ?::vector) <= ?"
+                    params += (json.dumps(values), 1 - threshold)
+                query_sql += " ORDER BY v.embedding <=> ?::vector,c.id LIMIT ?"
+                rows = c.execute(query_sql, params + (json.dumps(values), limit)).fetchall()
                 return {
                     "items": [dict(r) for r in rows],
                     "method": "pgvector",
                     "scan_truncated": False,
                 }
-            scores, cursor, scanned, truncated = [], "", 0, False
+            scores, cursor, scanned, usable, truncated = [], "", 0, 0, False
             authorized = json.dumps(sorted(allowed))
             while scanned < SEMANTIC_SCAN_LIMIT:
                 size = min(SEMANTIC_PAGE_SIZE, SEMANTIC_SCAN_LIMIT - scanned)
@@ -336,9 +355,13 @@ async def retrieve(user, query, limit=10):
                 for row in page:
                     vector = json.loads(row["embedding"])
                     if len(vector) == len(values) and any(vector):
+                        usable += 1
+                        similarity = cosine(values, vector)
+                        if threshold is not None and similarity < threshold:
+                            continue
                         scores.append(
                             (
-                                cosine(values, vector),
+                                similarity,
                                 {k: row[k] for k in ("id", "document_id", "ordinal", "text")},
                             )
                         )
@@ -357,8 +380,13 @@ async def retrieve(user, query, limit=10):
                 "scan_truncated": truncated,
             }
         if scanned:
-            return {"items": [], "method": "local_cosine", "scan_truncated": truncated,
-                    "no_usable_vectors": True}
+            return {
+                "items": [],
+                "method": "local_cosine",
+                "scan_truncated": truncated,
+                "no_usable_vectors": not usable,
+                "threshold_filtered": bool(usable and threshold is not None),
+            }
         return None
 
     if profile:

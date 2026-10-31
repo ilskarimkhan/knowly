@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import math
 import os
 import tempfile
 from pathlib import Path
@@ -10,7 +11,9 @@ from unittest.mock import patch
 from uuid import uuid4
 
 
-async def evaluate(cases, limit=3, path="knowledge", *, provider=None, model=None, url=None):
+async def evaluate(
+    cases, limit=3, path="knowledge", *, provider=None, model=None, url=None, min_similarity=None
+):
     from app.db import db
     from app.knowledge import index_chunk, retrieve
 
@@ -26,7 +29,11 @@ async def evaluate(cases, limit=3, path="knowledge", *, provider=None, model=Non
                 "semantic evaluation requires a local provider, model and loopback URL"
             )
         loopback_url(url)
-    elif provider or model or url:
+        if min_similarity is not None and (
+            not math.isfinite(min_similarity) or not -1 <= min_similarity <= 1
+        ):
+            raise ValueError("minimum similarity must be finite and between -1 and 1")
+    elif provider or model or url or min_similarity is not None:
         raise ValueError("provider, model and URL are only accepted for semantic evaluation")
     with tempfile.TemporaryDirectory(prefix="knowly-retrieval-eval-") as directory:
         env = {
@@ -38,6 +45,11 @@ async def evaluate(cases, limit=3, path="knowledge", *, provider=None, model=Non
         }
         if path == "semantic":
             env["KNOWLY_EMBED_PROVIDER"] = provider
+            if min_similarity is not None:
+                env.update(
+                    KNOWLY_SEMANTIC_MIN_SIMILARITY=str(min_similarity),
+                    KNOWLY_SEMANTIC_THRESHOLD_MODEL=provider + ":" + model,
+                )
             if provider == "ollama":
                 env.update(OLLAMA_EMBED_MODEL=model, OLLAMA_URL=url)
             else:
@@ -114,6 +126,7 @@ async def evaluate(cases, limit=3, path="knowledge", *, provider=None, model=Non
                 + ("local model only" if path == "semantic" else "no external calls"),
                 "provider": provider if path == "semantic" else None,
                 "model": model if path == "semantic" else None,
+                "min_similarity": min_similarity,
                 "limit": limit,
                 "queries": len(results),
                 "mean_precision_at_k": sum(r["precision_at_k"] for r in results) / len(results)
@@ -142,6 +155,7 @@ def main():
     parser.add_argument("--provider", choices=("ollama", "llamacpp"))
     parser.add_argument("--model")
     parser.add_argument("--url", help="Loopback URL of the local embedding server")
+    parser.add_argument("--min-similarity", type=float, help="Experimental cosine threshold")
     args = parser.parse_args()
     report = asyncio.run(
         evaluate(
@@ -151,6 +165,7 @@ def main():
             provider=args.provider,
             model=args.model,
             url=args.url,
+            min_similarity=args.min_similarity,
         )
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
