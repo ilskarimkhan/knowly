@@ -776,8 +776,12 @@ def apply_proposal(
         for index in selected:
             raw = actions[index]
             action = Action(**raw)
-            if (document or source) and action.tool != "create_task":
+            if document and action.tool != "create_task":
                 raise HTTPException(422, "Document extraction may only propose new tasks")
+            if source and action.tool not in ("create_task", "update_task", "cancel_task"):
+                raise HTTPException(
+                    422, "Source extraction may only propose create, update, or cancel tasks"
+                )
             if action.tool == "create_task":
                 if action.task.message_id:
                     raise HTTPException(422, "Agent cannot assign source message IDs")
@@ -806,9 +810,16 @@ def apply_proposal(
                     locator = f"Текст, символ {position + 1}"
                 if source and not valid_evidence(action.evidence, source["text"]):
                     raise HTTPException(422, {"code": "INVALID_SOURCE_EVIDENCE"})
-                task = Task(
-                    **{**action.task.model_dump(), "message_id": source["id"] if source else None}
+                existing_for_msg = (
+                    c.execute(
+                        "SELECT 1 FROM tasks WHERE user_id=? AND message_id=?",
+                        (user, source["id"]),
+                    ).fetchone()
+                    if source
+                    else None
                 )
+                msg_id_for_task = source["id"] if (source and not existing_for_msg) else None
+                task = Task(**{**action.task.model_dump(), "message_id": msg_id_for_task})
                 ident = add_task(
                     c,
                     user,
@@ -886,12 +897,41 @@ def apply_proposal(
                             expected_revision=revision(c, user), not_before=action.not_before
                         ),
                     )
+                if (
+                    source
+                    and action.evidence
+                    and not valid_evidence(action.evidence, source["text"])
+                ):
+                    raise HTTPException(422, {"code": "INVALID_SOURCE_EVIDENCE"})
                 if action.tool == "complete_task":
                     from app.tasks import view
 
                     if view(c, user, action.task_id)["status"] != "scheduled":
                         raise HTTPException(409, "Task is not scheduled")
                     set_status(c, user, action.task_id, "completed")
+                if action.tool == "cancel_task":
+                    from app.tasks import view
+
+                    current_task = view(c, user, action.task_id)
+                    if current_task["status"] not in ("scheduled", "needs_review"):
+                        raise HTTPException(409, "Task is not active")
+                    set_status(c, user, action.task_id, "cancelled")
+                    changed(c, user, "task.updated", action.task_id)
+                if action.tool == "update_task":
+                    from app.tasks import TaskCorrection, correct, view
+
+                    current_task = view(c, user, action.task_id)
+                    if current_task["status"] not in ("scheduled", "needs_review"):
+                        raise HTTPException(409, "Task is not active")
+                    correction_kwargs = {"expected_revision": revision(c, user)}
+                    if action.deadline is not None:
+                        correction_kwargs["deadline"] = action.deadline
+                    if action.duration_minutes is not None:
+                        correction_kwargs["duration_minutes"] = action.duration_minutes
+                    if action.task and action.task.title:
+                        correction_kwargs["title"] = action.task.title
+                    correct(c, user, action.task_id, TaskCorrection(**correction_kwargs))
+                    changed(c, user, "task.updated", action.task_id)
                 decisions[str(index)] = {"status": "applied", "task_id": action.task_id}
         status = (
             "pending"
@@ -1038,7 +1078,7 @@ def check_proposal_context(c, user, ident, envelope):
 def action_issues(raw):
     action = Action(**raw)
     if action.tool != "create_task":
-        return []
+        return sorted(set(action.uncertain_fields))
     return sorted(
         set(action.uncertain_fields)
         | {name for name in ("deadline", "duration_minutes") if getattr(action.task, name) is None}
@@ -1186,13 +1226,30 @@ def edit_proposal(c, user, ident, index, expected_version, fields):
     if view["action_states"][index] != "pending":
         raise HTTPException(409, "Action is no longer pending")
     action = Action(**view["actions"][index])
-    if (
-        action.tool != "create_task"
-        or not fields
-        or not set(fields) <= {"title", "subject", "duration_minutes", "deadline"}
-    ):
-        raise HTTPException(422, "Only task draft fields can be corrected")
-    action.task = TaskDraft(**{**action.task.model_dump(), **fields})
+    if not fields or not set(fields) <= {"title", "subject", "duration_minutes", "deadline"}:
+        raise HTTPException(422, "Only task fields can be corrected")
+    if action.tool == "create_task":
+        action.task = TaskDraft(**{**action.task.model_dump(), **fields})
+    elif action.tool == "update_task":
+        if "deadline" in fields:
+            action.deadline = fields["deadline"]
+        if "duration_minutes" in fields:
+            action.duration_minutes = fields["duration_minutes"]
+        if "title" in fields:
+            base_draft = (
+                action.task.model_dump()
+                if action.task
+                else {
+                    "title": fields["title"],
+                    "subject": "General",
+                    "duration_minutes": action.duration_minutes or 30,
+                    "deadline": action.deadline or datetime.now(timezone.utc),
+                }
+            )
+            base_draft["title"] = fields["title"]
+            action.task = TaskDraft(**base_draft)
+    else:
+        raise HTTPException(422, "Only task draft and update actions can be corrected")
     action.uncertain_fields = [f for f in action.uncertain_fields if f not in fields]
     row = c.execute(
         "SELECT actions FROM proposals WHERE id=? AND user_id=?", (ident, user)

@@ -7,11 +7,12 @@ from fastapi import HTTPException
 
 def save(c, user, task_id, message_id, quote, proposal_id=None, corrected_fields=()):
     row = c.execute(
-        "SELECT m.text,t.message_id FROM tasks t JOIN messages m ON m.id=t.message_id AND m.user_id=t.user_id WHERE t.user_id=? AND t.id=? AND m.id=?",
+        "SELECT m.text,t.message_id FROM tasks t JOIN messages m ON m.user_id=t.user_id WHERE t.user_id=? AND t.id=? AND m.id=?",
         (user, task_id, message_id),
     ).fetchone()
     if (
         not row
+        or (row["message_id"] and row["message_id"] != message_id)
         or not isinstance(quote, str)
         or not quote.strip()
         or len(quote) > 1000

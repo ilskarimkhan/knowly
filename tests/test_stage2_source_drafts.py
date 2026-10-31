@@ -1,4 +1,8 @@
-"""Source extraction drafts preserve unknown values and permissions."""
+"""Source extraction drafts preserve unknown values and permissions.
+
+Note: Golden fixtures in this test suite are developer regression benchmarks and
+do not constitute independent human evaluations.
+"""
 
 import hashlib
 import json
@@ -12,9 +16,9 @@ from fastapi import HTTPException
 
 from app.agent import apply_proposal, edit_proposal, proposal_view
 from app.db import db
-from app.models import Extraction
+from app.models import ExtractedEdit, ExtractedTask, Extraction, Task
 from app.provenance import add_origins, document_origin
-from app.service import extract_message
+from app.service import add_task, extract_message
 
 
 class SourceDrafts(unittest.IsolatedAsyncioTestCase):
@@ -404,6 +408,241 @@ class SourceDrafts(unittest.IsolatedAsyncioTestCase):
                 ).fetchone()["n"],
                 0,
             )
+
+    async def test_multiple_assignments_single_message_creates_reviewable_proposal(self):
+        msg_id = str(uuid4())
+        text = "Задания на неделю: Физика параграф 12 к 2026-11-01 12:00:00+00:00. Химия задачи 3-5 к 2026-11-02 15:00:00+00:00."
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO messages VALUES(?,?,?,?,?)",
+                (msg_id, self.user, self.source, "2", text),
+            )
+            c.execute(
+                "INSERT INTO message_details VALUES(?,?,?,?,?,?)",
+                (
+                    msg_id,
+                    self.user,
+                    "course",
+                    "teacher-message",
+                    "2026-10-27T10:00:00+00:00",
+                    "source",
+                ),
+            )
+            add_origins(c, self.user, "message", msg_id, [document_origin(self.document, "source")])
+        result_model = Extraction(
+            tasks=[
+                ExtractedTask(
+                    title="Физика: параграф 12",
+                    deadline="2026-11-01T12:00:00Z",
+                    duration_minutes=45,
+                    confidence=0.9,
+                    evidence="Физика параграф 12 к 2026-11-01 12:00:00+00:00",
+                ),
+                ExtractedTask(
+                    title="Химия: задачи 3-5",
+                    deadline="2026-11-02T15:00:00Z",
+                    duration_minutes=60,
+                    confidence=0.9,
+                    evidence="Химия задачи 3-5 к 2026-11-02 15:00:00+00:00",
+                ),
+            ],
+            needs_clarification=False,
+        )
+        model = AsyncMock(return_value=result_model)
+        with patch("app.service.ai.generate", model):
+            value = await extract_message(self.user, msg_id, "groq")
+        self.assertEqual(value["status"], "needs_clarification")
+        self.assertEqual(value["count"], 2)
+        proposal_id = value["proposal_id"]
+        # Ensure no tasks are auto-created in db
+        with db() as c:
+            self.assertEqual(
+                c.execute(
+                    "SELECT count(*) AS n FROM tasks WHERE user_id=?", (self.user,)
+                ).fetchone()["n"],
+                0,
+            )
+        # Apply the proposal
+        apply_result = apply_proposal(self.user, proposal_id)
+        self.assertEqual(apply_result["status"], "applied")
+        with db() as c:
+            tasks = c.execute(
+                "SELECT title, deadline, minutes FROM tasks WHERE user_id=? ORDER BY deadline ASC",
+                (self.user,),
+            ).fetchall()
+            self.assertEqual(len(tasks), 2)
+            self.assertEqual(tasks[0]["title"], "Физика: параграф 12")
+            self.assertEqual(tasks[1]["title"], "Химия: задачи 3-5")
+
+    async def test_teacher_edit_deadline_shift_creates_reviewable_proposal(self):
+        # 1. Existing task
+        task_id = None
+        with db(write=True) as c:
+            task = Task(
+                title="Математика: контрольная",
+                deadline="2026-10-30T12:00:00Z",
+                duration_minutes=45,
+            )
+            task_id = add_task(c, self.user, task, "scheduled")
+        # 2. Teacher message with update
+        msg_id = str(uuid4())
+        text = "Внимание: дедлайн по математике переносится на 2026-11-05 18:00:00+00:00."
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO messages VALUES(?,?,?,?,?)",
+                (msg_id, self.user, self.source, "3", text),
+            )
+            c.execute(
+                "INSERT INTO message_details VALUES(?,?,?,?,?,?)",
+                (
+                    msg_id,
+                    self.user,
+                    "course",
+                    "teacher-message",
+                    "2026-10-27T11:00:00+00:00",
+                    "source",
+                ),
+            )
+            add_origins(c, self.user, "message", msg_id, [document_origin(self.document, "source")])
+        result_model = Extraction(
+            tasks=[],
+            edits=[
+                ExtractedEdit(
+                    action="update_task",
+                    task_id=task_id,
+                    deadline="2026-11-05T18:00:00Z",
+                    evidence="дедлайн по математике переносится на 2026-11-05 18:00:00+00:00",
+                )
+            ],
+            needs_clarification=False,
+        )
+        model = AsyncMock(return_value=result_model)
+        with patch("app.service.ai.generate", model):
+            value = await extract_message(self.user, msg_id, "groq")
+        self.assertEqual(value["status"], "needs_clarification")
+        proposal_id = value["proposal_id"]
+        # Verify task deadline is NOT mutated automatically
+        with db() as c:
+            row = c.execute(
+                "SELECT deadline FROM tasks WHERE id=? AND user_id=?", (task_id, self.user)
+            ).fetchone()
+            self.assertEqual(row["deadline"], "2026-10-30T12:00:00+00:00")
+        # Now apply the proposal
+        apply_result = apply_proposal(self.user, proposal_id)
+        self.assertEqual(apply_result["status"], "applied")
+        with db() as c:
+            row = c.execute(
+                "SELECT deadline FROM tasks WHERE id=? AND user_id=?", (task_id, self.user)
+            ).fetchone()
+            self.assertEqual(row["deadline"], "2026-11-05T18:00:00+00:00")
+
+    async def test_teacher_cancellation_creates_reviewable_proposal(self):
+        # 1. Existing task
+        task_id = None
+        with db(write=True) as c:
+            task = Task(
+                title="Биология: лабораторная",
+                deadline="2026-10-31T12:00:00Z",
+                duration_minutes=60,
+            )
+            task_id = add_task(c, self.user, task, "scheduled")
+        # 2. Teacher message with cancellation
+        msg_id = str(uuid4())
+        text = "Срочно: лабораторная по биологии отменяется."
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO messages VALUES(?,?,?,?,?)",
+                (msg_id, self.user, self.source, "4", text),
+            )
+            c.execute(
+                "INSERT INTO message_details VALUES(?,?,?,?,?,?)",
+                (
+                    msg_id,
+                    self.user,
+                    "course",
+                    "teacher-message",
+                    "2026-10-27T12:00:00+00:00",
+                    "source",
+                ),
+            )
+            add_origins(c, self.user, "message", msg_id, [document_origin(self.document, "source")])
+        result_model = Extraction(
+            tasks=[],
+            edits=[
+                ExtractedEdit(
+                    action="cancel_task",
+                    task_id=task_id,
+                    evidence="лабораторная по биологии отменяется",
+                )
+            ],
+            needs_clarification=False,
+        )
+        model = AsyncMock(return_value=result_model)
+        with patch("app.service.ai.generate", model):
+            value = await extract_message(self.user, msg_id, "groq")
+        self.assertEqual(value["status"], "needs_clarification")
+        proposal_id = value["proposal_id"]
+        # Verify task is NOT cancelled automatically
+        with db() as c:
+            row = c.execute(
+                "SELECT td.status FROM tasks t JOIN task_details td ON td.task_id=t.id AND td.user_id=t.user_id WHERE t.id=? AND t.user_id=?",
+                (task_id, self.user),
+            ).fetchone()
+            self.assertEqual(row["status"], "scheduled")
+        # Apply the proposal
+        apply_result = apply_proposal(self.user, proposal_id)
+        self.assertEqual(apply_result["status"], "applied")
+        with db() as c:
+            row = c.execute(
+                "SELECT td.status FROM tasks t JOIN task_details td ON td.task_id=t.id AND td.user_id=t.user_id WHERE t.id=? AND t.user_id=?",
+                (task_id, self.user),
+            ).fetchone()
+            self.assertEqual(row["status"], "cancelled")
+
+    async def test_teacher_edit_with_invalid_evidence_or_bad_id_rejected(self):
+        msg_id = str(uuid4())
+        text = "Переносим дедлайн на завтра."
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO messages VALUES(?,?,?,?,?)",
+                (msg_id, self.user, self.source, "5", text),
+            )
+            c.execute(
+                "INSERT INTO message_details VALUES(?,?,?,?,?,?)",
+                (
+                    msg_id,
+                    self.user,
+                    "course",
+                    "teacher-message",
+                    "2026-10-27T13:00:00+00:00",
+                    "source",
+                ),
+            )
+            add_origins(c, self.user, "message", msg_id, [document_origin(self.document, "source")])
+        # 1. Hallucinated evidence
+        fake_edit = ExtractedEdit(
+            action="update_task",
+            task_id=str(uuid4()),
+            deadline="2026-11-05T18:00:00Z",
+            evidence="полностью выдуманная цитата",
+        )
+        model = AsyncMock(return_value=Extraction(tasks=[], edits=[fake_edit]))
+        with patch("app.service.ai.generate", model):
+            with self.assertRaises(HTTPException) as err:
+                await extract_message(self.user, msg_id, "groq")
+            self.assertEqual(err.exception.status_code, 502)
+        # 2. Non-existent task id with valid evidence
+        bad_id_edit = ExtractedEdit(
+            action="update_task",
+            task_id=str(uuid4()),
+            deadline="2026-11-05T18:00:00Z",
+            evidence="Переносим дедлайн на завтра.",
+        )
+        model = AsyncMock(return_value=Extraction(tasks=[], edits=[bad_id_edit]))
+        with patch("app.service.ai.generate", model):
+            with self.assertRaises(HTTPException) as err:
+                await extract_message(self.user, msg_id, "groq")
+            self.assertEqual(err.exception.status_code, 422)
 
 
 @unittest.skipUnless(

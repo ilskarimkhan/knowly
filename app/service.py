@@ -292,9 +292,13 @@ async def extract_message(user, message_id, provider=None):
     def previous(c):
         existing = c.execute(
             "SELECT id FROM tasks WHERE user_id=? AND message_id=?", (user, message_id)
-        ).fetchone()
+        ).fetchall()
         if existing:
-            return {"task_id": existing["id"]}
+            return {
+                "task_id": existing[0]["id"],
+                "task_ids": [r["id"] for r in existing],
+                "status": "needs_review",
+            }
         draft = c.execute(
             "SELECT status FROM proposals WHERE user_id=? AND id=?", (user, proposal_id)
         ).fetchone()
@@ -338,6 +342,22 @@ async def extract_message(user, message_id, provider=None):
             zone = load_schedule(c, user).timezone
         except HTTPException:
             zone = "Asia/Qyzylorda"
+        open_tasks = [
+            {
+                "id": t["id"],
+                "title": t["title"],
+                "subject": t["subject"],
+                "deadline": t["deadline"],
+                "duration_minutes": t["minutes"],
+            }
+            for t in c.execute(
+                "SELECT t.id, t.title, t.minutes, t.deadline, td.subject "
+                "FROM tasks t JOIN task_details td ON td.task_id=t.id AND td.user_id=t.user_id "
+                "WHERE t.user_id=? AND td.status IN ('scheduled', 'needs_review') "
+                "ORDER BY t.deadline ASC LIMIT 10",
+                (user,),
+            ).fetchall()
+        ]
 
     def check_pre_wire():
         from app.privacy import active
@@ -372,11 +392,19 @@ async def extract_message(user, message_id, provider=None):
                 provider or os.getenv("KNOWLY_EXTRACT_PROVIDER", "auto"),
                 Extraction,
                 UNTRUSTED
-                + " Extract at most one concrete study task. Use occurred_at and timezone for relative dates. Preserve known fields and set missing or ambiguous deadline and duration_minutes to null; list uncertain fields and set needs_clarification=true. Never invent a deadline or duration. Evidence must be a verbatim substring supporting the task and any explicit fields. Optional deadline_spans must be short verbatim substrings of evidence containing the source's partial or conflicting deadline wording; never infer spans. Do not set message_id. Return an empty task list for a non-assignment.",
+                + " Extract concrete study tasks (up to 8) and teacher edits/cancellations for existing tasks. "
+                "Use occurred_at and timezone for relative dates. Preserve known fields and set missing or "
+                "ambiguous deadline and duration_minutes to null; list uncertain fields and set needs_clarification=true. "
+                "Never invent a deadline or duration. Evidence must be a verbatim substring supporting the task/edit "
+                "and any explicit fields. Optional deadline_spans must be short verbatim substrings of evidence "
+                "containing the source's partial or conflicting deadline wording; never infer spans. Do not set message_id. "
+                "If an existing task deadline is updated or cancelled by the teacher, report it under edits with the target task_id. "
+                "Return empty tasks and edits lists for a non-assignment.",
                 {
                     "message": message["text"],
                     "occurred_at": message["occurred_at"],
                     "timezone": zone,
+                    "open_tasks": open_tasks,
                 },
                 purpose="extraction",
             )
@@ -408,70 +436,112 @@ async def extract_message(user, message_id, provider=None):
         existing = previous(c)
         if existing:
             return existing
-        if not extracted.tasks:
+        if not extracted.tasks and not extracted.edits:
             return {
                 "status": "needs_clarification"
                 if extracted.needs_clarification
                 else "not_actionable"
             }
-        candidate = extracted.tasks[0]
-        if not candidate.evidence.strip() or candidate.evidence not in message["text"]:
-            raise HTTPException(502, "Extraction evidence is not present in source")
-        if any(span not in candidate.evidence for span in candidate.deadline_spans):
-            raise HTTPException(502, "Deadline span is not present in source evidence")
-        if candidate.message_id:
-            raise HTTPException(422, "Model cannot assign source message IDs")
-        uncertain = set(candidate.uncertain_fields)
-        uncertain.update(
-            field for field in ("deadline", "duration_minutes") if getattr(candidate, field) is None
-        )
-        if extracted.needs_clarification and not uncertain:
-            uncertain.update(("deadline", "duration_minutes"))
-        if uncertain:
-            action = Action(
-                tool="create_task",
-                task=candidate.model_dump(
-                    exclude={"confidence", "evidence", "uncertain_fields", "deadline_spans"}
-                ),
-                evidence=candidate.evidence,
-                uncertain_fields=sorted(uncertain),
-            )
-            envelope = {
-                "document_id": None,
-                "source_message_id": message_id,
-                "source_text_sha256": content_hash,
-                "context_documents": sorted({o["id"] for o in origins if o["kind"] == "document"}),
-                "context_origins": origins,
-                "actions": [action.model_dump(mode="json")],
-                "corrections": {},
-                "source_values": action.task.model_dump(mode="json"),
-                "deadline_spans": candidate.deadline_spans,
-                "confidence": candidate.confidence,
-            }
-            c.execute(
-                "INSERT INTO proposals VALUES(?,?,?,?,?)",
-                (proposal_id, user, revision(c, user), json.dumps(envelope), "pending"),
-            )
-            c.execute(
-                "INSERT INTO proposal_details(proposal_id,user_id,version) VALUES(?,?,0)",
-                (proposal_id, user),
-            )
-            return {
-                "proposal_id": proposal_id,
-                "status": "needs_clarification",
-                "confidence": candidate.confidence,
-            }
-        task = Task(
-            **candidate.model_dump(
-                exclude={"confidence", "evidence", "uncertain_fields", "deadline_spans"}
-            )
-        )
-        task.message_id = message_id
-        ident = add_task(c, user, task, "needs_review", candidate.confidence)
-        from app.source_evidence import save
+        for candidate in extracted.tasks:
+            if not candidate.evidence.strip() or candidate.evidence not in message["text"]:
+                raise HTTPException(502, "Extraction evidence is not present in source")
+            if any(span not in candidate.evidence for span in candidate.deadline_spans):
+                raise HTTPException(502, "Deadline span is not present in source evidence")
+            if candidate.message_id:
+                raise HTTPException(422, "Model cannot assign source message IDs")
+        for edit in extracted.edits:
+            if not edit.evidence.strip() or edit.evidence not in message["text"]:
+                raise HTTPException(502, "Extraction evidence is not present in source")
+            task_row = c.execute(
+                "SELECT 1 FROM tasks WHERE id=? AND user_id=?", (edit.task_id, user)
+            ).fetchone()
+            if not task_row:
+                raise HTTPException(422, "Referenced task does not exist")
 
-        save(c, user, ident, message_id, candidate.evidence)
-    return {"task_id": ident, "status": "needs_review", "confidence": candidate.confidence}
+        actions = []
+        for candidate in extracted.tasks:
+            uncertain = set(candidate.uncertain_fields)
+            uncertain.update(
+                field
+                for field in ("deadline", "duration_minutes")
+                if getattr(candidate, field) is None
+            )
+            if extracted.needs_clarification and not uncertain:
+                uncertain.update(("deadline", "duration_minutes"))
+            actions.append(
+                Action(
+                    tool="create_task",
+                    task=candidate.model_dump(
+                        exclude={"confidence", "evidence", "uncertain_fields", "deadline_spans"}
+                    ),
+                    evidence=candidate.evidence,
+                    uncertain_fields=sorted(uncertain),
+                )
+            )
+        for edit in extracted.edits:
+            actions.append(
+                Action(
+                    tool=edit.action,
+                    task_id=edit.task_id,
+                    evidence=edit.evidence,
+                    deadline=edit.deadline,
+                    duration_minutes=edit.duration_minutes,
+                    uncertain_fields=sorted(edit.uncertain_fields),
+                )
+            )
+
+        if (
+            len(extracted.tasks) == 1
+            and not extracted.edits
+            and not actions[0].uncertain_fields
+            and not extracted.needs_clarification
+        ):
+            candidate = extracted.tasks[0]
+            task = Task(
+                **candidate.model_dump(
+                    exclude={"confidence", "evidence", "uncertain_fields", "deadline_spans"}
+                )
+            )
+            task.message_id = message_id
+            ident = add_task(c, user, task, "needs_review", candidate.confidence)
+            from app.source_evidence import save
+
+            save(c, user, ident, message_id, candidate.evidence)
+            return {
+                "task_id": ident,
+                "task_ids": [ident],
+                "status": "needs_review",
+                "confidence": candidate.confidence,
+            }
+
+        envelope = {
+            "document_id": None,
+            "source_message_id": message_id,
+            "source_text_sha256": content_hash,
+            "context_documents": sorted({o["id"] for o in origins if o["kind"] == "document"}),
+            "context_origins": origins,
+            "actions": [a.model_dump(mode="json") for a in actions],
+            "corrections": {},
+            "source_values": actions[0].task.model_dump(mode="json") if actions[0].task else {},
+            "deadline_spans": extracted.tasks[0].deadline_spans if extracted.tasks else [],
+            "confidence": min(
+                [c.confidence for c in extracted.tasks] + [e.confidence for e in extracted.edits]
+            ),
+        }
+        c.execute(
+            "INSERT INTO proposals VALUES(?,?,?,?,?)",
+            (proposal_id, user, revision(c, user), json.dumps(envelope), "pending"),
+        )
+        c.execute(
+            "INSERT INTO proposal_details(proposal_id,user_id,version) VALUES(?,?,0)",
+            (proposal_id, user),
+        )
+        return {
+            "proposal_id": proposal_id,
+            "status": "needs_clarification",
+            "confidence": envelope["confidence"],
+            "count": len(actions),
+        }
 
 
 async def study_pack(
