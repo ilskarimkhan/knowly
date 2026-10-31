@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import Field, field_validator
 
 from app import connectors
@@ -364,6 +365,26 @@ async def task_status(task_id: str, body: Status, user=Depends(owner)):
 @router.post("/api/agent/chat")
 async def agent_chat(body: Chat, user=Depends(owner)):
     return await chat(user, body)
+
+
+class LiteralEvidenceRequest(Model):
+    conversation_request_id: str = Field(min_length=1, max_length=200)
+    chunk_id: str = Field(min_length=1, max_length=200)
+    claim: str = Field(min_length=1, max_length=6000)
+    quote: str = Field(min_length=1, max_length=1200)
+
+
+@router.post("/api/agent/search-evidence/verify")
+async def verify_search_evidence(body: LiteralEvidenceRequest, user=Depends(owner)):
+    from app.evidence_check import verify
+
+    def read():
+        with db(read_only=True) as c:
+            return verify(
+                c, user, body.conversation_request_id, body.chunk_id, body.claim, body.quote
+            )
+
+    return JSONResponse(await run(read), headers={"Cache-Control": "private, no-store"})
 
 
 class MessageDraft(Model):

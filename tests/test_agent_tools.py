@@ -350,6 +350,51 @@ class AgentTools(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["search_scan_truncated"])
         self.assertTrue(model.await_args.args[4]["search_scan_truncated"])
 
+    async def test_literal_evidence_is_bound_to_reply_context_and_current_permissions(self):
+        document, chunk = self.make_document()
+        text = "алгебра " + "а" * 1200 + "секретнаяконцовка"
+        with db(write=True) as c:
+            c.execute("UPDATE chunks SET text=? WHERE id=?", (text, chunk))
+        with patch(
+            "app.agent.ai.generate", AsyncMock(return_value=AgentReply(reply="Сумма равна четырём"))
+        ):
+            await chat(
+                self.user, Chat(text="алгебра", request_id="evidence-check", search_documents=True)
+            )
+        url = "/api/agent/search-evidence/verify"
+        body = {
+            "conversation_request_id": "evidence-check",
+            "chunk_id": chunk,
+            "claim": "Сумма равна четырём",
+            "quote": "алгебра",
+        }
+        response = await self.client.post(url, json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()["quote_in_model_context"])
+        self.assertFalse(response.json()["semantic_support_verified"])
+        self.assertEqual(response.headers["cache-control"], "private, no-store")
+        self.assertEqual(
+            (await self.client.post(url, json={**body, "quote": "секретнаяконцовка"})).status_code,
+            422,
+        )
+        self.assertEqual(
+            (await self.client.post(url, json={**body, "claim": "Этого нет"})).status_code, 422
+        )
+        self.assertEqual(
+            (
+                await self.client.post(
+                    url, json=body, headers={"Authorization": "Bearer " + self.other}
+                )
+            ).status_code,
+            404,
+        )
+        with db(write=True) as c:
+            c.execute("UPDATE chunks SET text=? WHERE id=?", (text + "!", chunk))
+        self.assertEqual((await self.client.post(url, json=body)).status_code, 409)
+        with db(write=True) as c:
+            c.execute("UPDATE document_policy SET ai_allowed=0 WHERE document_id=?", (document,))
+        self.assertEqual((await self.client.post(url, json=body)).status_code, 403)
+
     async def test_search_requires_encryption_before_inference(self):
         with (
             patch.dict(os.environ, {"KNOWLY_ENCRYPTION_KEY": ""}),

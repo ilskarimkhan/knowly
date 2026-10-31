@@ -909,6 +909,54 @@
         }
       }
     },
+    "/api/agent/search-evidence/verify": {
+      "post": {
+        "summary": "Verify Search Evidence",
+        "operationId": "verify_search_evidence_api_agent_search_evidence_verify_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LiteralEvidenceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/agent/message-drafts": {
       "post": {
         "summary": "Create Message Draft",
@@ -10522,6 +10570,43 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "LiteralEvidenceRequest": {
+        "properties": {
+          "conversation_request_id": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Conversation Request Id"
+          },
+          "chunk_id": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Chunk Id"
+          },
+          "claim": {
+            "type": "string",
+            "maxLength": 6000,
+            "minLength": 1,
+            "title": "Claim"
+          },
+          "quote": {
+            "type": "string",
+            "maxLength": 1200,
+            "minLength": 1,
+            "title": "Quote"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "conversation_request_id",
+          "chunk_id",
+          "claim",
+          "quote"
+        ],
+        "title": "LiteralEvidenceRequest"
       },
       "Login": {
         "properties": {

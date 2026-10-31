@@ -3,11 +3,58 @@
 import json
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from fastapi import HTTPException
 
 from tools.evaluate_retrieval import evaluate
 
 
 class RetrievalEvaluation(unittest.IsolatedAsyncioTestCase):
+    async def test_local_semantic_path_uses_real_index_and_retrieval_without_cloud(self):
+        cases = json.loads(Path("evals/retrieval_cases.json").read_text())
+        sent = []
+
+        async def local_response(provider, path, body, transport=None):
+            sent.append(body["input"])
+            return {"embeddings": [[1, 0] if "Newton" in body["input"] else [0, 1]]}
+
+        with patch("app.local_ai.call", side_effect=local_response):
+            report = await evaluate(
+                cases,
+                path="semantic",
+                provider="ollama",
+                model="test-local",
+                url="http://127.0.0.1:11434",
+            )
+        self.assertEqual(report["provider"], "ollama")
+        self.assertEqual(report["model"], "test-local")
+        self.assertEqual(report["denied_document_leaks"], 0)
+        self.assertFalse(any("confidential marker" in value for value in sent[:7]))
+        self.assertIn("local model only", report["method"])
+
+    async def test_semantic_evaluation_rejects_remote_url_and_lexical_fallback(self):
+        cases = json.loads(Path("evals/retrieval_cases.json").read_text())
+        with self.assertRaises(HTTPException):
+            await evaluate(
+                cases, path="semantic", provider="ollama", model="test", url="https://example.com"
+            )
+        with (
+            patch("app.knowledge.index_chunk", AsyncMock(return_value={})),
+            patch(
+                "app.knowledge.retrieve",
+                AsyncMock(return_value={"method": "lexical", "items": [], "scan_truncated": False}),
+            ),
+            self.assertRaisesRegex(RuntimeError, "lexical fallback"),
+        ):
+            await evaluate(
+                cases,
+                path="semantic",
+                provider="ollama",
+                model="test",
+                url="http://127.0.0.1:11434",
+            )
+
     async def test_labeled_retrieval_and_denied_sources(self):
         cases = json.loads(Path("evals/retrieval_cases.json").read_text())
         report = await evaluate(cases)

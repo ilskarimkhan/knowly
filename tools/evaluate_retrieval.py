@@ -1,4 +1,4 @@
-"""Evaluate the production lexical retrieval path on disposable synthetic data."""
+"""Evaluate production retrieval on disposable synthetic data."""
 
 import argparse
 import asyncio
@@ -10,14 +10,24 @@ from unittest.mock import patch
 from uuid import uuid4
 
 
-async def evaluate(cases, limit=3, path="knowledge"):
+async def evaluate(cases, limit=3, path="knowledge", *, provider=None, model=None, url=None):
     from app.db import db
-    from app.knowledge import retrieve
+    from app.knowledge import index_chunk, retrieve
 
     if not 1 <= limit <= 20:
         raise ValueError("limit must be between 1 and 20")
-    if path not in ("knowledge", "agent") or (path == "agent" and limit > 4):
+    if path not in ("knowledge", "agent", "semantic") or (path == "agent" and limit > 4):
         raise ValueError("agent path supports at most four results")
+    if path == "semantic":
+        from app.runtime import loopback_url
+
+        if provider not in ("ollama", "llamacpp") or not model or not url:
+            raise ValueError(
+                "semantic evaluation requires a local provider, model and loopback URL"
+            )
+        loopback_url(url)
+    elif provider or model or url:
+        raise ValueError("provider, model and URL are only accepted for semantic evaluation")
     with tempfile.TemporaryDirectory(prefix="knowly-retrieval-eval-") as directory:
         env = {
             "KNOWLY_DB": str(Path(directory) / "eval.db"),
@@ -26,6 +36,12 @@ async def evaluate(cases, limit=3, path="knowledge"):
             "KNOWLY_AUTH_MODE": "local",
             "KNOWLY_EMBED_PROVIDER": "auto",
         }
+        if path == "semantic":
+            env["KNOWLY_EMBED_PROVIDER"] = provider
+            if provider == "ollama":
+                env.update(OLLAMA_EMBED_MODEL=model, OLLAMA_URL=url)
+            else:
+                env.update(LLAMACPP_EMBED_MODEL=model, LLAMACPP_EMBED_URL=url)
         with patch.dict(os.environ, env, clear=True):
             user = str(uuid4())
             with db(write=True) as c:
@@ -45,6 +61,13 @@ async def evaluate(cases, limit=3, path="knowledge"):
                             "INSERT INTO chunks VALUES(?,?,?,?,?)",
                             (ident + ":" + str(index), user, ident, index, text),
                         )
+            if path == "semantic":
+                for document in cases["documents"]:
+                    if document["allowed"]:
+                        for index in range(len(document["chunks"])):
+                            indexed = await index_chunk(user, document["id"] + ":" + str(index))
+                            if indexed.get("status") == "discarded":
+                                raise RuntimeError("An evaluation source was not indexed")
             results = []
             for case in cases["queries"]:
                 if path == "agent":
@@ -56,6 +79,10 @@ async def evaluate(cases, limit=3, path="knowledge"):
                     result = {"items": items[:limit], "scan_truncated": truncated}
                 else:
                     result = await retrieve(user, case["text"], limit=limit)
+                    if path == "semantic" and result["method"] != "local_cosine":
+                        raise RuntimeError(
+                            "Semantic evaluation unavailable; lexical fallback is not a semantic result"
+                        )
                 found = [item["id"] for item in result["items"]]
                 found_documents = [item["document_id"] for item in result["items"]]
                 relevant = set(case["relevant"])
@@ -81,7 +108,10 @@ async def evaluate(cases, limit=3, path="knowledge"):
             return {
                 "method": "production "
                 + path
-                + " lexical retrieval; synthetic fixture; no external calls",
+                + " retrieval; synthetic fixture; "
+                + ("local model only" if path == "semantic" else "no external calls"),
+                "provider": provider if path == "semantic" else None,
+                "model": model if path == "semantic" else None,
                 "limit": limit,
                 "queries": len(results),
                 "mean_precision_at_k": sum(r["precision_at_k"] for r in results) / len(results)
@@ -105,9 +135,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", default="evals/retrieval_cases.json")
     parser.add_argument("--limit", type=int, default=3)
-    parser.add_argument("--path", choices=("knowledge", "agent"), default="knowledge")
+    parser.add_argument("--path", choices=("knowledge", "agent", "semantic"), default="knowledge")
+    parser.add_argument("--provider", choices=("ollama", "llamacpp"))
+    parser.add_argument("--model")
+    parser.add_argument("--url", help="Loopback URL of the local embedding server")
     args = parser.parse_args()
-    report = asyncio.run(evaluate(json.loads(Path(args.cases).read_text()), args.limit, args.path))
+    report = asyncio.run(
+        evaluate(
+            json.loads(Path(args.cases).read_text()),
+            args.limit,
+            args.path,
+            provider=args.provider,
+            model=args.model,
+            url=args.url,
+        )
+    )
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 

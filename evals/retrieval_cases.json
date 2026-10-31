@@ -106,6 +106,21 @@
       "relevant": [
         "biology:0"
       ]
+    },
+    {
+      "id": "cross_subject",
+      "text": "гипотенузы Newton",
+      "relevant": [
+        "algebra:0",
+        "physics:0"
+      ]
+    },
+    {
+      "id": "en_paraphrase_biology",
+      "text": "energy organelle",
+      "relevant": [
+        "biology:0"
+      ]
     }
   ]
 }
