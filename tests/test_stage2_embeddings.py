@@ -21,6 +21,50 @@ from app.service import add_task, study_pack
 
 
 class GeminiEmbedding(unittest.IsolatedAsyncioTestCase):
+    async def test_lexical_search_reaches_later_chunks_and_respects_permissions(self):
+        denied = str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (denied, self.user, "private.txt", "txt", "{}", ""),
+            )
+            c.execute(
+                "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,0)",
+                (self.user, denied),
+            )
+            for index in range(2001):
+                c.execute(
+                    "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                    (f"a-{index:04}", self.user, self.document, index + 1, "irrelevant"),
+                )
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                ("z-match", self.user, self.document, 3000, "квадрат гипотенузы"),
+            )
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                ("z-private", self.user, denied, 0, "квадрат гипотенузы секрет"),
+            )
+        with patch.dict(os.environ, {"KNOWLY_EMBED_PROVIDER": "auto", "GEMINI_EMBED_MODEL": ""}):
+            result = await retrieve(self.user, "гипотенузы")
+        self.assertEqual([item["id"] for item in result["items"]], ["z-match"])
+        self.assertFalse(result["scan_truncated"])
+
+    async def test_lexical_search_reports_scan_limit(self):
+        with db(write=True) as c:
+            for index in range(5):
+                c.execute(
+                    "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                    (f"b-{index}", self.user, self.document, index + 1, "Newton"),
+                )
+        with (
+            patch.dict(os.environ, {"KNOWLY_EMBED_PROVIDER": "auto", "GEMINI_EMBED_MODEL": ""}),
+            patch("app.knowledge.LEXICAL_SCAN_LIMIT", 2),
+            patch("app.knowledge.LEXICAL_PAGE_SIZE", 1),
+        ):
+            result = await retrieve(self.user, "Newton")
+        self.assertTrue(result["scan_truncated"])
+
     async def asyncSetUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.user, self.document, self.chunk = (str(uuid4()) for _ in range(3))

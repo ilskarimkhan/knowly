@@ -14,6 +14,9 @@ from app.db import db
 from app.http_client import http_client
 from app.runtime import choose_provider, mode, require_cloud_grant
 
+LEXICAL_SCAN_LIMIT = 20000
+LEXICAL_PAGE_SIZE = 500
+
 
 def embedding_profile(user=None):
     provider = os.getenv("KNOWLY_EMBED_PROVIDER", "auto")
@@ -324,21 +327,38 @@ async def retrieve(user, query, limit=10):
             return result
 
     def lexical_search():
-        terms = query.casefold().split()
+        terms = list(dict.fromkeys(query.casefold().split()))
+        scores = []
+        scanned = 0
+        cursor = ""
+        truncated = False
         with db() as c:
             allowed = eligible_documents(c, user)
-            rows = c.execute(
-                "SELECT id,document_id,ordinal,text FROM chunks WHERE user_id=? LIMIT 2000", (user,)
-            ).fetchall()
-        scores = [
-            (sum(t in r["text"].casefold() for t in terms), dict(r))
-            for r in rows
-            if r["document_id"] in allowed
-        ]
+            while terms and allowed and scanned < LEXICAL_SCAN_LIMIT:
+                size = min(LEXICAL_PAGE_SIZE, LEXICAL_SCAN_LIMIT - scanned)
+                rows = c.execute(
+                    "SELECT id,document_id,ordinal,text FROM chunks WHERE user_id=? AND id>? ORDER BY id LIMIT ?",
+                    (user, cursor, size + 1),
+                ).fetchall()
+                page = rows[:size]
+                for row in page:
+                    if row["document_id"] in allowed:
+                        score = sum(term in row["text"].casefold() for term in terms)
+                        if score:
+                            scores.append((score, dict(row)))
+                scores.sort(key=lambda item: (-item[0], item[1]["id"]))
+                del scores[limit:]
+                scanned += len(page)
+                if len(rows) <= size:
+                    break
+                cursor = page[-1]["id"]
+                if scanned == LEXICAL_SCAN_LIMIT:
+                    truncated = True
         return {
-            "items": [r for score, r in sorted(scores, key=lambda x: -x[0])[:limit] if score],
+            "items": [row for _, row in scores],
             "method": "lexical",
             "semantic_unavailable": semantic_error is not None,
+            "scan_truncated": truncated,
         }
 
     return await run(lexical_search)
