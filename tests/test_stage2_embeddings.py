@@ -21,6 +21,32 @@ from app.service import add_task, study_pack
 
 
 class GeminiEmbedding(unittest.IsolatedAsyncioTestCase):
+    async def test_semantic_search_rejects_zero_query_vector(self):
+        with patch("app.knowledge.embed", AsyncMock(return_value=[0, 0])):
+            result = await retrieve(self.user, "question")
+        self.assertEqual(result["items"], [])
+        self.assertEqual(result["method"], "local_cosine")
+        self.assertTrue(result["query_vector_unusable"])
+
+    async def test_semantic_search_excludes_zero_document_vectors(self):
+        with db(write=True) as c:
+            c.execute("INSERT INTO local_vectors VALUES(?,?,?,?)",
+                      (self.user, self.chunk, "test-model", "[0,0]"))
+        with patch("app.knowledge.embed", AsyncMock(return_value=[1, 0])):
+            result = await retrieve(self.user, "question")
+        self.assertEqual(result["items"], [])
+        self.assertEqual(result["method"], "local_cosine")
+        self.assertTrue(result["no_usable_vectors"])
+
+        with db(write=True) as c:
+            c.execute("INSERT INTO chunks VALUES(?,?,?,?,?)",
+                      ("valid-vector", self.user, self.document, 2, "valid"))
+            c.execute("INSERT INTO local_vectors VALUES(?,?,?,?)",
+                      (self.user, "valid-vector", "test-model", "[1,0]"))
+        with patch("app.knowledge.embed", AsyncMock(return_value=[1, 0])):
+            result = await retrieve(self.user, "question")
+        self.assertEqual([item["id"] for item in result["items"]], ["valid-vector"])
+
     async def test_local_semantic_search_ranks_beyond_2000_and_filters_denied(self):
         denied = str(uuid4())
         with db(write=True) as c:

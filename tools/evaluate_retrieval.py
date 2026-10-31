@@ -101,6 +101,8 @@ async def evaluate(cases, limit=3, path="knowledge", *, provider=None, model=Non
                         "reciprocal_rank": 1 / rank if rank else 0,
                         "unexpected_results": bool(found) if not relevant else False,
                         "scan_truncated": result["scan_truncated"],
+                        "query_vector_unusable": result.get("query_vector_unusable", False),
+                        "no_usable_vectors": result.get("no_usable_vectors", False),
                     }
                 )
             positive = [row for row in results if row["recall"] is not None]
@@ -124,6 +126,7 @@ async def evaluate(cases, limit=3, path="knowledge", *, provider=None, model=Non
                 if positive
                 else None,
                 "negative_queries_with_results": sum(r["unexpected_results"] for r in results),
+                "zero_query_vectors": sum(r["query_vector_unusable"] for r in results),
                 "denied_document_leaks": sum(
                     len(set(r["retrieved_documents"]) & denied) for r in results
                 ),

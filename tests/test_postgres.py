@@ -16,6 +16,29 @@ from uuid import uuid4
     "Disposable PostgreSQL not configured",
 )
 class PostgreSQL(unittest.TestCase):
+    def test_semantic_search_excludes_zero_vectors(self):
+        from app.db import db
+        from app.knowledge import retrieve
+
+        user, document, zero_chunk, valid_chunk = (str(uuid4()) for _ in range(4))
+        with db(write=True) as c:
+            c.execute("INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                      (document, user, "test.txt", "txt", "{}", "text"))
+            c.execute("INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,1)",
+                      (user, document))
+            for chunk, vector in ((zero_chunk, "[0,0]"), (valid_chunk, "[1,0]")):
+                c.execute("INSERT INTO chunks VALUES(?,?,?,?,?)", (chunk, user, document, 0, "text"))
+                c.execute("INSERT INTO knowledge_vectors VALUES(?,?,?,?,?::vector)",
+                          (str(uuid4()), user, chunk, "model", vector))
+        with patch("app.knowledge.embedding_profile", return_value=("ollama", "model")):
+            with patch("app.knowledge.embed", AsyncMock(return_value=[0, 0])):
+                zero_result = asyncio.run(retrieve(user, "question"))
+            with patch("app.knowledge.embed", AsyncMock(return_value=[1, 0])):
+                result = asyncio.run(retrieve(user, "question"))
+        self.assertTrue(zero_result["query_vector_unusable"])
+        self.assertEqual(zero_result["items"], [])
+        self.assertEqual([item["id"] for item in result["items"]], [valid_chunk])
+
     def test_semantic_search_filters_denied_before_candidate_limit(self):
         from app.db import db
         from app.knowledge import retrieve

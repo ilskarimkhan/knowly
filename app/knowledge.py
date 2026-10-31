@@ -301,6 +301,13 @@ async def retrieve(user, query, limit=10):
     def semantic_search():
         with db() as c:
             allowed = eligible_documents(c, user)
+            if not any(values):
+                return {
+                    "items": [],
+                    "method": "pgvector" if c.postgres else "local_cosine",
+                    "scan_truncated": False,
+                    "query_vector_unusable": True,
+                }
             if not allowed:
                 return {
                     "items": [],
@@ -309,7 +316,7 @@ async def retrieve(user, query, limit=10):
                 }
             if c.postgres:
                 rows = c.execute(
-                    "SELECT c.id,c.document_id,c.ordinal,c.text FROM knowledge_vectors v JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id WHERE v.user_id=? AND v.model=? AND vector_dims(v.embedding)=? AND c.document_id=ANY(?::text[]) ORDER BY v.embedding <=> ?::vector,c.id LIMIT ?",
+                    "SELECT c.id,c.document_id,c.ordinal,c.text FROM knowledge_vectors v JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id WHERE v.user_id=? AND v.model=? AND vector_dims(v.embedding)=? AND (v.embedding <#> v.embedding) < 0 AND c.document_id=ANY(?::text[]) ORDER BY v.embedding <=> ?::vector,c.id LIMIT ?",
                     (user, profile[1], len(values), sorted(allowed), json.dumps(values), limit),
                 ).fetchall()
                 return {
@@ -328,7 +335,7 @@ async def retrieve(user, query, limit=10):
                 page = rows[:size]
                 for row in page:
                     vector = json.loads(row["embedding"])
-                    if len(vector) == len(values):
+                    if len(vector) == len(values) and any(vector):
                         scores.append(
                             (
                                 cosine(values, vector),
@@ -349,8 +356,9 @@ async def retrieve(user, query, limit=10):
                 "method": "local_cosine",
                 "scan_truncated": truncated,
             }
-        if truncated:
-            return {"items": [], "method": "local_cosine", "scan_truncated": True}
+        if scanned:
+            return {"items": [], "method": "local_cosine", "scan_truncated": truncated,
+                    "no_usable_vectors": True}
         return None
 
     if profile:
