@@ -65,10 +65,19 @@ def tasks_for(c, user):
     return [dict(r) for r in rows if r["status"] not in ("completed", "cancelled", "needs_review")]
 
 
+def _parse_utc(value, fallback=None):
+    if not value:
+        return fallback
+    dt = datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else value
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def make_plan(
     schedule, tasks, day, now=None, max_steps=None, exclude=None, reserved=None, occupied=None
 ):
-    now = now or datetime.now(timezone.utc)
+    now = _parse_utc(now, datetime.now(timezone.utc))
     zone = ZoneInfo(schedule.timezone)
     windows = [
         (max(wall(day, s.start, zone), now), wall(day, s.end, zone))
@@ -91,8 +100,8 @@ def make_plan(
 
     def priority(t):
         # A soft exam preference must not consume capacity needed by an earlier
-        # hard deadline. Compare instants, not strings with different UTC offsets.
-        return (datetime.fromisoformat(t["deadline"]), -(t.get("exam_weight") or 0), t["id"])
+        # hard deadline. Compare UTC instants across timezones.
+        return (_parse_utc(t["deadline"]), -(t.get("exam_weight") or 0), t["id"])
 
     for task in sorted(tasks, key=priority):
         if task["id"] in (exclude or set()):
@@ -103,8 +112,8 @@ def make_plan(
         )
         if not remaining:
             continue
-        deadline = datetime.fromisoformat(task["deadline"])
-        not_before = datetime.fromisoformat(task["not_before"]) if task.get("not_before") else now
+        deadline = _parse_utc(task["deadline"])
+        not_before = _parse_utc(task.get("not_before"), now)
         scheduled = 0
         free = []
         for left, right in windows:
@@ -139,12 +148,29 @@ def make_plan(
                 free.append((left, right))
         windows = free
         if remaining:
+            if deadline <= now:
+                reason = "deadline_passed"
+                explanation = "Срок сдачи уже прошёл"
+            elif not_before >= deadline:
+                reason = "no_capacity_before_deadline_or_step_limit"
+                explanation = "Время начала (перенос) позже срока сдачи"
+            elif scheduled > 0:
+                reason = "no_capacity_before_deadline_or_step_limit"
+                explanation = f"Частично запланировано ({scheduled} мин), не хватило окон на оставшиеся {remaining} мин"
+            elif not any(w[0] < min(w[1], deadline) for w in windows):
+                reason = "no_capacity_before_deadline_or_step_limit"
+                explanation = "В этот день нет доступных учебных окон до срока сдачи"
+            else:
+                reason = "no_capacity_before_deadline_or_step_limit"
+                explanation = "Учебные окна до срока сдачи заняты другими задачами"
+
             unscheduled.append(
                 {
                     "task_id": task["id"],
-                    "reason": "deadline_passed"
-                    if deadline <= now
-                    else "no_capacity_before_deadline_or_step_limit",
+                    "title": task.get("title", ""),
+                    "deadline": deadline.isoformat(),
+                    "reason": reason,
+                    "explanation": explanation,
                     "remaining_minutes": remaining,
                     "scheduled_minutes": scheduled,
                 }

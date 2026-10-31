@@ -107,6 +107,35 @@ class PlannerInvariants(unittest.TestCase):
                         datetime.fromisoformat(a["end"]), datetime.fromisoformat(b["start"])
                     )
 
+    def test_multizone_deadlines_and_unscheduled_explanations(self):
+        day = date(2030, 1, 7)
+        schedule = Schedule(
+            timezone="Asia/Qyzylorda",
+            available_windows=[{"weekday": 0, "start": "09:00", "end": "11:00"}],
+        )
+        now = datetime(2030, 1, 7, 4, 0, tzinfo=timezone.utc)
+        tasks = [
+            task("task_kz", 60, "2030-01-07T18:00:00+05:00", title="Казахский дедлайн"),
+            task("task_ny", 60, "2030-01-07T08:00:00-05:00", title="Нью-Йорк дедлайн"),
+            task("task_passed", 30, "2030-01-07T03:00:00Z", title="Просроченная задача"),
+            task("task_overflow", 120, "2030-01-07T15:00:00Z", title="Длинная задача"),
+        ]
+        plan = make_plan(schedule, tasks, day, now=now)
+        unscheduled_dict = {u["task_id"]: u for u in plan["unscheduled"]}
+        self.assertIn("task_passed", unscheduled_dict)
+        self.assertEqual(unscheduled_dict["task_passed"]["reason"], "deadline_passed")
+        self.assertIn("Срок сдачи уже прошёл", unscheduled_dict["task_passed"]["explanation"])
+        self.assertEqual(unscheduled_dict["task_passed"]["title"], "Просроченная задача")
+        self.assertIn("task_overflow", unscheduled_dict)
+        self.assertEqual(
+            unscheduled_dict["task_overflow"]["reason"], "no_capacity_before_deadline_or_step_limit"
+        )
+        self.assertIn(
+            "нет доступных учебных окон", unscheduled_dict["task_overflow"]["explanation"]
+        )
+        self.assertEqual(len(plan["steps"]), 4)
+        self.assertEqual(sum(s["duration_minutes"] for s in plan["steps"]), 120)
+
     def test_random_fragmented_windows_conserve_duration_and_respect_bounds(self):
         rng = random.Random(382941)
         day = date(2030, 1, 7)

@@ -246,11 +246,7 @@ def history(user):
 
 
 def latest_active(c, user, source_id=None):
-    expr = (
-        "actions::jsonb->>'created_at'"
-        if c.postgres
-        else "json_extract(actions,'$.created_at')"
-    )
+    expr = "actions::jsonb->>'created_at'" if c.postgres else "json_extract(actions,'$.created_at')"
     marker = (
         "jsonb_exists(actions::jsonb,'message_draft_ciphertext')"
         if c.postgres

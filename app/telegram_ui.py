@@ -514,7 +514,11 @@ def render(user, action, connection=None):
             ).fetchall()
         text, buttons = ["📋 Ваши задачи · страница " + str(page + 1)], []
         for row in rows[:5]:
-            mark = "✅" if row["status"] == "completed" else ("❌" if row["status"] == "cancelled" else "▫️")
+            mark = (
+                "✅"
+                if row["status"] == "completed"
+                else ("❌" if row["status"] == "cancelled" else "▫️")
+            )
             duration = (
                 "Выполнено"
                 if row["status"] == "completed"
@@ -556,14 +560,33 @@ def render(user, action, connection=None):
         complete = details and details["status"] == "completed"
         cancelled = details and details["status"] == "cancelled"
         status_label = "✅ Выполнено" if complete else ("❌ Отменено" if cancelled else "📌 Задача")
+        studied = task["studied_minutes"] if "studied_minutes" in task.keys() else 0
+        remaining = task["remaining_minutes"] if "remaining_minutes" in task.keys() else 0
+        not_before = details["not_before"] if (details and "not_before" in details.keys()) else None
         progress_text = (
-            f"Исходная оценка: {task['minutes']} мин\nЗаписано занятий: {task['studied_minutes']} мин\n"
-            + (f"Осталось по оценке: {task['remaining_minutes']} мин\n" if not complete and not cancelled else "")
+            f"Оценка длительности: {task['minutes']} мин\n"
+            + (f"Записано занятий: {studied} мин\n" if studied else "")
+            + (f"Осталось по оценке: {remaining} мин\n" if not complete and not cancelled else "")
         )
+        not_before_text = ""
+        if not_before:
+            not_before_text = f"\nНачать не ранее: {local_time(not_before, user, zone)}"
         source_text = ""
+        if not evidence and not hasattr(c, "results"):
+            try:
+                from app.source_evidence import read as read_source_evidence
+
+                evidence = read_source_evidence(c, user, ident)
+            except Exception:
+                evidence = None
         if evidence:
             source_text = f"\n\nИсточник: {evidence['name'][:120]}\n{evidence['locator']}\n«{evidence['quote'][:500]}»"
-            if json.loads(evidence["corrected_fields"]):
+            corrected = (
+                evidence["corrected_fields"]
+                if isinstance(evidence["corrected_fields"], list)
+                else json.loads(evidence["corrected_fields"])
+            )
+            if corrected:
                 source_text += "\nПоля уточнены пользователем."
         if complete or cancelled:
             primary_action = [
@@ -584,7 +607,9 @@ def render(user, action, connection=None):
                 ),
             ]
         return (
-            f"{status_label}\n{task['title']}\n\n{progress_text}Дедлайн: {local_time(task['deadline'], user, zone)}\nЧасовой пояс: {zone.key}"
+            f"{status_label}\n{task['title']}\n\n{progress_text}Срок сдачи (дедлайн): {local_time(task['deadline'], user, zone)}"
+            + not_before_text
+            + f"\nЧасовой пояс: {zone.key}"
             + (
                 "\n\nОценочный объём исчерпан. Подтвердите выполнение отдельно, если задача готова."
                 if not complete and not cancelled and not task["remaining_minutes"]
@@ -593,8 +618,16 @@ def render(user, action, connection=None):
             + source_text,
             inline(
                 primary_action,
-                *([[button("Перенести занятие", "mv:" + ident)]] if not complete and not cancelled else []),
-                *([[button("⏱ Записать занятие", "lp:" + ident)]] if not complete and not cancelled else []),
+                *(
+                    [[button("Перенести занятие", "mv:" + ident)]]
+                    if not complete and not cancelled
+                    else []
+                ),
+                *(
+                    [[button("⏱ Записать занятие", "lp:" + ident)]]
+                    if not complete and not cancelled
+                    else []
+                ),
                 [button("История занятий", "lh:0:" + ident)],
                 [button("📚 Учебные материалы", "st:" + ident)],
                 [button("📋 К списку", "tasks")],
@@ -641,10 +674,17 @@ def render(user, action, connection=None):
                 text.append(f"{start}–{end} · {step['title'][:65]}")
             if not plan["steps"]:
                 text.append("Нет запланированных шагов.")
-            if action == "today" and plan["unscheduled"]:
-                text.append(
-                    f"Не размещено задач: {len(plan['unscheduled'])}. Проверьте окна и дедлайны."
-                )
+            if plan.get("unscheduled"):
+                text.append("⚠️ Не хватило времени в расписании:")
+                for item in plan["unscheduled"][:3]:
+                    title = item.get("title") or item["task_id"][:8]
+                    rem = item["remaining_minutes"]
+                    expl = item.get("explanation") or (
+                        "срок сдачи уже прошёл"
+                        if item.get("reason") == "deadline_passed"
+                        else "нет свободных окон до дедлайна"
+                    )
+                    text.append(f"• {title[:40]} ({rem} мин) — {expl}")
         return "\n".join(text), inline(
             [button("🕒 Учебные окна и часовой пояс", "schedule")],
             [

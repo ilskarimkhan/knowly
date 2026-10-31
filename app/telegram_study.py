@@ -149,6 +149,8 @@ def _home(c, user, task_id):
             source_note += f" и ещё {len(names) - 3}"
     else:
         source_note = "\nДокументы среди записанных источников отсутствуют."
+    if data.get("assignment_evidence"):
+        source_note += f"\nИсходное задание: «{data['assignment_evidence']['quote'][:250]}»"
     return _screen(
         data,
         data["pack"].title

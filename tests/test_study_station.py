@@ -79,6 +79,26 @@ class StudyStation(unittest.IsolatedAsyncioTestCase):
                 operation()
             self.assertEqual(caught.exception.status_code, 403)
 
+    def test_study_station_includes_assignment_evidence_from_source(self):
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO task_evidence VALUES(?,?,?,?,?,?,?)",
+                (
+                    self.task,
+                    self.user,
+                    self.document,
+                    str(uuid4()),
+                    "Решить примеры 1-5",
+                    "стр. 42",
+                    "[]",
+                ),
+            )
+        with db() as c:
+            station = load(c, self.user, self.task, self.resource)
+        self.assertIsNotNone(station["assignment_evidence"])
+        self.assertEqual(station["assignment_evidence"]["quote"], "Решить примеры 1-5")
+        self.assertEqual(station["assignment_evidence"]["locator"], "стр. 42")
+
     async def test_api_exposes_recorded_sources_without_claiming_citations(self):
         import json
 

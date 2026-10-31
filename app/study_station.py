@@ -56,12 +56,21 @@ def load(c, user, task_id, expected_resource=None):
         for kind in ("message", "user")
         if any(item["kind"] == kind for item in generation_origins)
     ]
+    task_evidence = c.execute(
+        "SELECT e.quote,e.locator,d.name FROM task_evidence e JOIN documents d ON d.id=e.document_id AND d.user_id=e.user_id WHERE e.task_id=? AND e.user_id=?",
+        (task_id, user),
+    ).fetchone()
+    if not task_evidence:
+        from app.source_evidence import read as read_source_evidence
+
+        task_evidence = read_source_evidence(c, user, task_id)
     return {
         "task": task,
         "resource_id": row["id"],
         "pack": StudyPack.model_validate_json(row["content"]),
         "origins": origins,
         "sources": sources,
+        "assignment_evidence": dict(task_evidence) if task_evidence else None,
         "stale": task["study_materials_may_be_outdated"],
     }
 

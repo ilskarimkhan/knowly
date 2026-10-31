@@ -7293,6 +7293,57 @@
         }
       }
     },
+    "/mini/{source_id}/task/cancel": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Cancel Task",
+        "operationId": "cancel_task_mini__source_id__task_cancel_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/mini/{source_id}/task/postpone": {
       "post": {
         "tags": [
@@ -12685,7 +12736,8 @@
             "enum": [
               "postpone",
               "complete",
-              "restore"
+              "restore",
+              "cancel"
             ],
             "title": "Kind"
           },

@@ -130,9 +130,7 @@ def handle(user, action, binding, job_id=None):
                 )
             else:
                 action_kind = (
-                    "complete"
-                    if parts[1] == "c"
-                    else ("cancel" if parts[1] == "x" else "restore")
+                    "complete" if parts[1] == "c" else ("cancel" if parts[1] == "x" else "restore")
                 )
                 receipt = perform(
                     c,
