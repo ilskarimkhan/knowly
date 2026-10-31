@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import hmac
 import json
 import time
 from typing import Literal
@@ -246,6 +247,43 @@ async def search(q: str = Query(min_length=2, max_length=200), user=Depends(owne
     from app.knowledge import retrieve
 
     return await retrieve(user, q)
+
+
+@router.get("/api/knowledge/fragments/{chunk_id}")
+async def knowledge_fragment(
+    chunk_id: str, fingerprint: str = Query(pattern=r"^[0-9a-f]{64}$"), user=Depends(owner)
+):
+    """Reopen the exact retrieved input, not a claim-level citation."""
+    from app.knowledge import fragment_fingerprint
+    from app.privacy import active
+    from app.provenance import document_origin, require
+
+    def read():
+        with db(read_only=True) as c:
+            active(c, user)
+            row = c.execute(
+                "SELECT c.id,c.document_id,c.ordinal,c.text,d.name FROM chunks c JOIN documents d ON d.id=c.document_id AND d.user_id=c.user_id WHERE c.user_id=? AND c.id=?",
+                (user, chunk_id),
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Fragment not found")
+            require(c, user, [document_origin(row["document_id"])])
+            actual = fragment_fingerprint(row["document_id"], row["ordinal"], row["text"])
+            if not hmac.compare_digest(actual, fingerprint):
+                raise HTTPException(409, {"code": "FRAGMENT_CHANGED"})
+            return {
+                "chunk_id": row["id"],
+                "document_id": row["document_id"],
+                "name": row["name"],
+                "fragment": row["ordinal"] + 1,
+                "text": row["text"],
+                "fingerprint": actual,
+                "claim_attribution_verified": False,
+            }
+
+    return JSONResponse(
+        await asyncio.to_thread(read), headers={"Cache-Control": "private, no-store"}
+    )
 
 
 class Generate(Model):

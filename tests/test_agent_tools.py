@@ -277,6 +277,36 @@ class AgentTools(unittest.IsolatedAsyncioTestCase):
                 )
             self.assertEqual(error.exception.status_code, 403)
 
+    async def test_search_fragment_requires_owner_permission_and_unchanged_content(self):
+        document, chunk = self.make_document()
+        with patch("app.agent.ai.generate", AsyncMock(return_value=AgentReply(reply="Ответ"))):
+            result = await chat(
+                self.user, Chat(text="алгебра", request_id="source-check", search_documents=True)
+            )
+        source = result["search_sources"][0]
+        self.assertEqual(source["chunk_id"], chunk)
+        url = "/api/knowledge/fragments/" + chunk
+        params = {"fingerprint": source["fingerprint"]}
+        response = await self.client.get(url, params=params)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["text"], "алгебра примеры")
+        self.assertFalse(response.json()["claim_attribution_verified"])
+        self.assertEqual(response.headers["cache-control"], "private, no-store")
+        self.assertEqual(
+            (
+                await self.client.get(
+                    url, params=params, headers={"Authorization": "Bearer " + self.other}
+                )
+            ).status_code,
+            404,
+        )
+        with db(write=True) as c:
+            c.execute("UPDATE chunks SET text=? WHERE id=?", ("изменённый текст", chunk))
+        self.assertEqual((await self.client.get(url, params=params)).status_code, 409)
+        with db(write=True) as c:
+            c.execute("UPDATE document_policy SET ai_allowed=0 WHERE document_id=?", (document,))
+        self.assertEqual((await self.client.get(url, params=params)).status_code, 403)
+
     async def test_search_requires_encryption_before_inference(self):
         with (
             patch.dict(os.environ, {"KNOWLY_ENCRYPTION_KEY": ""}),

@@ -13,6 +13,7 @@ from app.ai import ai, pre_wire_guard
 from app.blocking import run
 from app.db import changed, db, revision
 from app.extraction_prompts import AGENT_INSTRUCTION, agent_payload
+from app.knowledge import fragment_fingerprint
 from app.models import Action, AgentReply, Task, TaskDraft
 from app.planner import load_schedule, tasks_for
 from app.provenance import (
@@ -396,6 +397,10 @@ async def chat(user, body, document_id=None, message_id=None):
                                 "document_id": item["document_id"],
                                 "name": item["name"],
                                 "fragment": item["ordinal"] + 1,
+                                "chunk_id": item["id"],
+                                "fingerprint": fragment_fingerprint(
+                                    item["document_id"], item["ordinal"], item["text"]
+                                ),
                             }
                             for item in excerpts
                         ]

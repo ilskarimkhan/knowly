@@ -1,5 +1,6 @@
 """Local embeddings/cosine search, pgvector on the server, and offline lexical search."""
 
+import hashlib
 import json
 import math
 import os
@@ -18,6 +19,11 @@ LEXICAL_SCAN_LIMIT = 20000
 LEXICAL_PAGE_SIZE = 500
 SEMANTIC_SCAN_LIMIT = 20000
 SEMANTIC_PAGE_SIZE = 500
+
+
+def fragment_fingerprint(document_id, ordinal, text):
+    value = json.dumps([document_id, ordinal, text], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def embedding_profile(user=None):
