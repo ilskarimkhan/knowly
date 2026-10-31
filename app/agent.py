@@ -144,7 +144,36 @@ def search_context(c, user, query, policies):
         cursor = page[-1]["id"]
         if scanned == SEARCH_SCAN_LIMIT:
             truncated = True
-    return [item for _, item in scored], truncated
+    items = [item for _, item in scored]
+    if items:
+        document_ids = sorted({item["document_id"] for item in items})
+        marks = ",".join("?" for _ in document_ids)
+        rows = c.execute(
+            "SELECT id,preview FROM documents WHERE user_id=? AND id IN (" + marks + ")",
+            (user, *document_ids),
+        ).fetchall()
+        coverage = {row["id"]: source_coverage(row["preview"]) for row in rows}
+        for item in items:
+            if item["document_id"] not in coverage:
+                raise HTTPException(409, "Search material changed; retry request")
+            item["coverage"] = coverage[item["document_id"]]
+    return items, truncated
+
+
+def source_coverage(preview):
+    from app.document_coverage import summary
+
+    try:
+        value = json.loads(preview)
+    except (TypeError, ValueError):
+        return "unknown"
+    return summary(value)["coverage"] if isinstance(value, dict) else "unknown"
+
+
+def search_fragment(row):
+    item = dict(row)
+    item["coverage"] = source_coverage(item.pop("preview"))
+    return item
 
 
 def require_search_snapshot(c, user, excerpts):
@@ -153,12 +182,12 @@ def require_search_snapshot(c, user, excerpts):
     ids = sorted({item["id"] for item in excerpts})
     marks = ",".join("?" for _ in ids)
     rows = c.execute(
-        "SELECT ch.id,ch.document_id,ch.ordinal,ch.text,d.name FROM chunks ch "
+        "SELECT ch.id,ch.document_id,ch.ordinal,ch.text,d.name,d.preview FROM chunks ch "
         "JOIN documents d ON d.id=ch.document_id AND d.user_id=ch.user_id "
         "WHERE ch.user_id=? AND ch.id IN (" + marks + ")",
         (user, *ids),
     ).fetchall()
-    current = {row["id"]: dict(row) for row in rows}
+    current = {row["id"]: search_fragment(row) for row in rows}
     for item in excerpts:
         if current.get(item["id"]) != item:
             raise HTTPException(409, "Search material changed; retry request")
@@ -360,6 +389,7 @@ async def chat(user, body, document_id=None, message_id=None):
                             "name": item["name"],
                             "fragment": item["ordinal"] + 1,
                             "text": item["text"][:1200],
+                            "coverage": item["coverage"],
                         }
                         for item in excerpts
                     ],
@@ -414,6 +444,7 @@ async def chat(user, body, document_id=None, message_id=None):
                                 "name": item["name"],
                                 "fragment": item["ordinal"] + 1,
                                 "context_characters": len(item["text"][:1200]),
+                                "coverage": item["coverage"],
                                 "chunk_id": item["id"],
                                 "fingerprint": fragment_fingerprint(
                                     item["document_id"], item["ordinal"], item["text"]
@@ -422,6 +453,14 @@ async def chat(user, body, document_id=None, message_id=None):
                             for item in excerpts
                         ],
                         "search_scan_truncated": search_truncated,
+                        "search_status": (
+                            "scan_incomplete"
+                            if search_truncated
+                            else "matches_found"
+                            if excerpts
+                            else "no_matches_found"
+                        ),
+                        "semantic_support_verified": False,
                     }
                     if body.search_documents
                     else {}

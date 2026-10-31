@@ -641,6 +641,15 @@ async def dispatch(job):
                     f"{item['name'][:100]} · фрагмент {item['fragment']}"
                     for item in r["search_sources"]
                 )
+                coverage = {item.get("coverage") for item in r["search_sources"]}
+                if "partial" in coverage:
+                    reply += "\n\nНекоторые документы прочитаны не полностью."
+                if "unknown" in coverage:
+                    reply += "\n\nПолнота разбора некоторых документов неизвестна."
+            elif search_documents and r.get("search_status") == "no_matches_found":
+                reply += "\n\nСовпадающие фрагменты не найдены. Попробуйте уточнить запрос."
+            elif search_documents and r.get("search_status") == "scan_incomplete":
+                reply += "\n\nВ проверенной части совпадающие фрагменты не найдены."
             if search_documents and r.get("search_scan_truncated"):
                 reply += (
                     "\n\nПоиск не охватил все фрагменты. Уточните запрос или выберите документ."

@@ -309,6 +309,65 @@ class AgentTools(unittest.IsolatedAsyncioTestCase):
             c.execute("UPDATE document_policy SET ai_allowed=0 WHERE document_id=?", (document,))
         self.assertEqual((await self.client.get(url, params=params)).status_code, 403)
 
+    async def test_search_reports_document_coverage_and_empty_results(self):
+        document, _ = self.make_document()
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE documents SET preview=? WHERE id=?",
+                (json.dumps({"partial": True}), document),
+            )
+        model = AsyncMock(return_value=AgentReply(reply="Ответ"))
+        with patch("app.agent.ai.generate", model):
+            result = await chat(
+                self.user, Chat(text="алгебра", request_id="partial-search", search_documents=True)
+            )
+            self.assertEqual(model.await_args.args[4]["search_excerpts"][0]["coverage"], "partial")
+            self.assertEqual(result["search_sources"][0]["coverage"], "partial")
+            self.assertEqual(result["search_status"], "matches_found")
+            self.assertFalse(result["semantic_support_verified"])
+            result = await chat(
+                self.user,
+                Chat(text="телепортация", request_id="empty-search", search_documents=True),
+            )
+            self.assertNotIn("search_excerpts", model.await_args.args[4])
+            self.assertEqual(result["search_status"], "no_matches_found")
+            self.assertEqual(result["search_sources"], [])
+
+    async def test_missing_or_invalid_coverage_is_not_marked_complete(self):
+        from app.agent import source_coverage
+
+        for preview in ("{}", "null", "not-json", None):
+            with self.subTest(preview=preview):
+                self.assertEqual(source_coverage(preview), "unknown")
+        self.assertEqual(source_coverage('{"partial":false}'), "complete")
+
+    async def test_search_rejects_coverage_change_during_inference(self):
+        document, _ = self.make_document()
+
+        async def changed(*args, **kwargs):
+            with db(write=True) as c:
+                c.execute(
+                    "UPDATE documents SET preview=? WHERE id=?",
+                    (json.dumps({"partial": True}), document),
+                )
+            return AgentReply(reply="Устаревший ответ")
+
+        with (
+            patch("app.agent.ai.generate", side_effect=changed),
+            self.assertRaises(HTTPException) as error,
+        ):
+            await chat(
+                self.user,
+                Chat(text="алгебра", request_id="changed-coverage", search_documents=True),
+            )
+        self.assertEqual(error.exception.status_code, 409)
+        with db(read_only=True) as c:
+            self.assertIsNone(
+                c.execute(
+                    "SELECT id FROM conversations WHERE request_id=?", ("changed-coverage",)
+                ).fetchone()
+            )
+
     async def test_agent_search_reaches_later_chunks_and_reports_bound(self):
         document, _ = self.make_document()
         denied, _ = self.make_document(allowed=False)
@@ -348,6 +407,7 @@ class AgentTools(unittest.IsolatedAsyncioTestCase):
                 Chat(text="уникальныйтермин", request_id="bounded-search", search_documents=True),
             )
         self.assertTrue(result["search_scan_truncated"])
+        self.assertEqual(result["search_status"], "scan_incomplete")
         self.assertTrue(model.await_args.args[4]["search_scan_truncated"])
 
     async def test_literal_evidence_is_bound_to_reply_context_and_current_permissions(self):

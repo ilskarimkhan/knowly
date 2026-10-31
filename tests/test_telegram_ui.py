@@ -345,6 +345,30 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
             await self.drain()
         self.assertEqual(model.await_args.args[4]["search_excerpts"][0]["document_id"], document)
         self.assertIn("Учебник.txt · фрагмент 1", self.sent.call_args_list[-1].args[3])
+        self.assertIn(
+            "Полнота разбора некоторых документов неизвестна", self.sent.call_args_list[-1].args[3]
+        )
+
+    async def test_search_warns_about_partial_and_missing_sources(self):
+        from app.models import AgentReply
+
+        document, chunk = str(uuid4()), str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (document, self.user, "Часть.txt", "txt", '{"partial":true}', "алгебра"),
+            )
+            c.execute("INSERT INTO document_policy VALUES(?,?,1,NULL,NULL)", (self.user, document))
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)", (chunk, self.user, document, 0, "алгебра")
+            )
+        with patch("app.agent.ai.generate", AsyncMock(return_value=AgentReply(reply="Ответ"))):
+            await self.message("/find алгебра")
+            await self.drain()
+            self.assertIn("документы прочитаны не полностью", self.sent.call_args_list[-1].args[3])
+            await self.message("/find телепортация")
+            await self.drain()
+            self.assertIn("Совпадающие фрагменты не найдены", self.sent.call_args_list[-1].args[3])
 
     async def test_draft_last_agent_reply_obeys_document_revocation(self):
         from app.models import AgentReply
