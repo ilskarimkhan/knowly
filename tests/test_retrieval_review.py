@@ -71,6 +71,8 @@ class RetrievalReview(unittest.TestCase):
         self.assertEqual(report["agreement"], 1)
         self.assertEqual(report["cohen_kappa"], 1)
         self.assertFalse(report["independence_verified"])
+        with self.assertRaisesRegex(ValueError, "two separate"):
+            compare(self.cases, self.file, self.file)
         rows[0]["judgment"] = "unsure"
         rows[1]["judgment"] = "irrelevant"
         with second.open("w", encoding="utf-8-sig", newline="") as file:

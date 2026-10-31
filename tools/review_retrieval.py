@@ -130,6 +130,8 @@ def validate(cases, input_path, reviewer):
 
 
 def compare(cases, first, second):
+    if Path(first).samefile(second):
+        raise ValueError("Provide two separate review files")
     _, a = read_labels(cases, first)
     _, b = read_labels(cases, second)
     clear = [(a[key], b[key]) for key in a if a[key] != "unsure" and b[key] != "unsure"]
