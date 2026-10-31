@@ -85,6 +85,20 @@ class TaskActions(unittest.IsolatedAsyncioTestCase):
                 before_origins,
             )
 
+    async def test_cancel_task_and_undo(self):
+        action = self.act("cancel")
+        self.assertEqual(self.snapshot()["status"], "cancelled")
+        self.assertTrue(action["undo_available"])
+        result = self.revert(action)
+        self.assertEqual(result["status"], "undone")
+        self.assertEqual(self.snapshot()["status"], "scheduled")
+
+    async def test_cancelled_task_cannot_be_postponed_without_restore(self):
+        self.act("cancel")
+        with self.assertRaises(HTTPException) as caught:
+            self.act("postpone", "2030-01-09T10:00:00+05:00")
+        self.assertEqual(caught.exception.status_code, 422)
+
     async def test_complete_restore_and_only_latest_can_undo(self):
         complete = self.act("complete")
         self.assertEqual(self.snapshot()["status"], "completed")

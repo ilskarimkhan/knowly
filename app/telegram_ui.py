@@ -443,6 +443,8 @@ def command_action(text):
     value = text.strip()
     if value.startswith("/apply "):
         return parse_action("k:a:" + value[7:].strip())
+    if value.startswith("/cancel ") and value[7:].strip():
+        return "cancel_draft:" + value[7:].strip()
     labels = {
         "📋 Задачи": "tasks",
         "📅 План на сегодня": "today",
@@ -512,11 +514,15 @@ def render(user, action, connection=None):
             ).fetchall()
         text, buttons = ["📋 Ваши задачи · страница " + str(page + 1)], []
         for row in rows[:5]:
-            mark = "✅" if row["status"] == "completed" else "▫️"
+            mark = "✅" if row["status"] == "completed" else ("❌" if row["status"] == "cancelled" else "▫️")
             duration = (
                 "Выполнено"
                 if row["status"] == "completed"
-                else f"Осталось по оценке: {row['remaining_minutes']} мин"
+                else (
+                    "Отменено"
+                    if row["status"] == "cancelled"
+                    else f"Осталось по оценке: {row['remaining_minutes']} мин"
+                )
             )
             text.append(
                 f"\n{mark} {row['title'][:160]}\n{duration} · сдать до {local_time(row['deadline'], user, zone)}"
@@ -548,32 +554,47 @@ def render(user, action, connection=None):
                 (ident, user),
             ).fetchone()
         complete = details and details["status"] == "completed"
+        cancelled = details and details["status"] == "cancelled"
+        status_label = "✅ Выполнено" if complete else ("❌ Отменено" if cancelled else "📌 Задача")
         progress_text = (
             f"Исходная оценка: {task['minutes']} мин\nЗаписано занятий: {task['studied_minutes']} мин\n"
-            + (f"Осталось по оценке: {task['remaining_minutes']} мин\n" if not complete else "")
+            + (f"Осталось по оценке: {task['remaining_minutes']} мин\n" if not complete and not cancelled else "")
         )
         source_text = ""
         if evidence:
             source_text = f"\n\nИсточник: {evidence['name'][:120]}\n{evidence['locator']}\n«{evidence['quote'][:500]}»"
             if json.loads(evidence["corrected_fields"]):
                 source_text += "\nПоля уточнены пользователем."
+        if complete or cancelled:
+            primary_action = [
+                button(
+                    "↩️ Вернуть в работу",
+                    f"ts:r:{task['revision']}:{ident}",
+                )
+            ]
+        else:
+            primary_action = [
+                button(
+                    "✅ Завершить задачу",
+                    f"ts:c:{task['revision']}:{ident}",
+                ),
+                button(
+                    "❌ Отменить задачу",
+                    f"ts:x:{task['revision']}:{ident}",
+                ),
+            ]
         return (
-            f"{'✅ Выполнено' if complete else '📌 Задача'}\n{task['title']}\n\n{progress_text}Дедлайн: {local_time(task['deadline'], user, zone)}\nЧасовой пояс: {zone.key}"
+            f"{status_label}\n{task['title']}\n\n{progress_text}Дедлайн: {local_time(task['deadline'], user, zone)}\nЧасовой пояс: {zone.key}"
             + (
                 "\n\nОценочный объём исчерпан. Подтвердите выполнение отдельно, если задача готова."
-                if not complete and not task["remaining_minutes"]
+                if not complete and not cancelled and not task["remaining_minutes"]
                 else ""
             )
             + source_text,
             inline(
-                [
-                    button(
-                        "↩️ Вернуть в работу" if complete else "✅ Завершить задачу",
-                        f"ts:{'r' if complete else 'c'}:{task['revision']}:{ident}",
-                    )
-                ],
-                *([[button("Перенести занятие", "mv:" + ident)]] if not complete else []),
-                *([[button("⏱ Записать занятие", "lp:" + ident)]] if not complete else []),
+                primary_action,
+                *([[button("Перенести занятие", "mv:" + ident)]] if not complete and not cancelled else []),
+                *([[button("⏱ Записать занятие", "lp:" + ident)]] if not complete and not cancelled else []),
                 [button("История занятий", "lh:0:" + ident)],
                 [button("📚 Учебные материалы", "st:" + ident)],
                 [button("📋 К списку", "tasks")],
@@ -849,17 +870,32 @@ def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
         return schedule_handle(user, action, binding, job_id)
     if preset_action(action):
         return preset_handle(user, action, binding, job_id)
-    if action == "cancel_edit":
+    if action == "cancel_edit" or action.startswith("cancel_draft:"):
         with db(write=True) as c:
             revision(c, user)
             if not bound(c, user, *binding):
                 raise HTTPException(403, "Private chat no longer bound")
-            c.execute(
+            deleted = c.execute(
                 "DELETE FROM telegram_edits WHERE user_id=? AND source_id=? AND channel_id=?",
                 (user, *binding),
-            )
+            ).rowcount
             remember_effect(c, user, job_id)
-        return "Редактирование отменено.", MENU
+        if deleted and action == "cancel_edit":
+            return "Редактирование отменено.", MENU
+        from app.agent_message_tools import cancel as cancel_draft
+        from app.agent_message_tools import latest_active
+
+        ident = action.partition(":")[2] if action.startswith("cancel_draft:") else None
+        if not ident:
+            with db(read_only=True) as c:
+                ident = latest_active(c, user, binding[0] if binding else None)
+        if ident:
+            try:
+                cancel_draft(user, ident, binding=binding)
+                return "Черновик отменён.", MENU
+            except HTTPException as error:
+                return "Не удалось отменить черновик: " + str(error.detail), MENU
+        return "Нет активного черновика для отмены.", MENU
     if action.startswith(("e:", "d:", "m:")):
         from app.agent import proposal_view
 

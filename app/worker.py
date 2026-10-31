@@ -534,6 +534,35 @@ async def dispatch(job):
                 return {"status": "reply_queued"}
             if job["kind"] == "telegram_card":
                 return {"status": "discarded"}
+            if m["text"].strip() == "/cancel" or m["text"].startswith("/cancel "):
+                from app.agent_message_tools import cancel, latest_active
+
+                ident = m["text"][7:].strip()
+                binding = (source["id"], m["channel_id"])
+                if not ident:
+                    with db(read_only=True) as c:
+                        ident = latest_active(c, user, source["id"])
+                if ident:
+                    try:
+                        await asyncio.to_thread(cancel, user, ident, binding=binding)
+                        reply = "Черновик отменён."
+                    except HTTPException as error:
+                        reply = "Не удалось отменить черновик: " + str(error.detail)
+                else:
+                    reply = "Нет активного черновика для отмены."
+                with db(write=True) as c:
+                    enqueue(
+                        c,
+                        user,
+                        "reply",
+                        {
+                            "source_id": source["id"],
+                            "channel_id": m["channel_id"],
+                            "text": reply,
+                        },
+                        "reply:" + m["id"],
+                    )
+                return {"status": "reply_queued"}
             if m["text"].startswith(("/draft ", "/draftreply ")):
                 from app.agent_message_tools import create
                 from app.api_core import MessageDraft

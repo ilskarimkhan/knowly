@@ -796,6 +796,32 @@ class MiniAccount(CalendarFixture):
             },
         )
         self.assertEqual(restore.status_code, 200, restore.text)
+        cancel = await self.client.post(
+            url + "/task/cancel",
+            json={
+                "init_data": token,
+                "task_id": self.task,
+                "expected_revision": restore.json()["revision"],
+                "request_id": "cancel-1",
+            },
+        )
+        self.assertEqual(cancel.status_code, 200, cancel.text)
+        with db(read_only=True) as c:
+            cancelled_row = c.execute(
+                "SELECT status FROM task_details WHERE user_id=? AND task_id=?",
+                (self.user, self.task),
+            ).fetchone()
+        self.assertEqual(cancelled_row["status"], "cancelled")
+        restore_again = await self.client.post(
+            url + "/task/restore",
+            json={
+                "init_data": token,
+                "task_id": self.task,
+                "expected_revision": cancel.json()["revision"],
+                "request_id": "restore-2",
+            },
+        )
+        self.assertEqual(restore_again.status_code, 200, restore_again.text)
         with db(read_only=True) as c:
             row = c.execute(
                 "SELECT status,not_before FROM task_details WHERE user_id=? AND task_id=?",

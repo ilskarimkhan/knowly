@@ -357,6 +357,11 @@ async def restore_task(source_id: UUID, body: TaskAction):
     return await task_action(source_id, body, "restore")
 
 
+@router.post("/mini/{source_id}/task/cancel")
+async def cancel_task(source_id: UUID, body: TaskAction):
+    return await task_action(source_id, body, "cancel")
+
+
 @router.post("/mini/{source_id}/task/postpone")
 async def postpone_task(source_id: UUID, body: TaskPostpone):
     return await task_action(source_id, body, "postpone", body.not_before)

@@ -86,6 +86,22 @@ class PartialActionsUI(unittest.IsolatedAsyncioTestCase):
             (await self.client.get("/api/tasks/" + task)).json()["status"], "scheduled"
         )
 
+    async def test_cancel_and_undo_through_buttons(self):
+        task = await self.task()
+        await self.callback("t:" + task)
+        cancel_btn = self.control("ts:x:")
+        await self.callback(cancel_btn)
+        await self.drain()
+        self.assertEqual(
+            (await self.client.get("/api/tasks/" + task)).json()["status"], "cancelled"
+        )
+        undo = self.control("u:")
+        await self.callback(undo)
+        await self.drain()
+        self.assertEqual(
+            (await self.client.get("/api/tasks/" + task)).json()["status"], "scheduled"
+        )
+
     async def test_postpone_and_undo_preserve_hard_deadline(self):
         task = await self.task()
         before = (await self.client.get("/api/tasks/" + task)).json()

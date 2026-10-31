@@ -325,6 +325,26 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
             len([call for call in self.sent.call_args_list if call.args[2] == "-100100"]), 1
         )
 
+    async def test_cancel_draft_command_cancels_pending_draft(self):
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE sources SET channels=? WHERE id=? AND user_id=?",
+                (json.dumps(["77", "-100100"]), self.source, self.user),
+            )
+        await self.message("/draft -100100 Сообщение для отмены")
+        await self.drain()
+        preview = self.sent.call_args_list[-1]
+        self.assertIn("Сообщение для отмены", preview.args[3])
+        await self.message("/cancel")
+        await self.drain()
+        cancel_reply = self.sent.call_args_list[-1]
+        self.assertIn("Черновик отменён", cancel_reply.args[3])
+        self.assertFalse(any(call.args[2] == "-100100" for call in self.sent.call_args_list))
+        await self.message("/cancel")
+        await self.drain()
+        none_reply = self.sent.call_args_list[-1]
+        self.assertIn("Нет активного черновика для отмены", none_reply.args[3])
+
     async def test_explicit_search_command_includes_visible_citations(self):
         from app.models import AgentReply
 

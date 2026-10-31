@@ -245,6 +245,35 @@ def history(user):
         return {"items": items}
 
 
+def latest_active(c, user, source_id=None):
+    expr = (
+        "actions::jsonb->>'created_at'"
+        if c.postgres
+        else "json_extract(actions,'$.created_at')"
+    )
+    marker = (
+        "jsonb_exists(actions::jsonb,'message_draft_ciphertext')"
+        if c.postgres
+        else "json_type(actions,'$.message_draft_ciphertext') IS NOT NULL"
+    )
+    rows = c.execute(
+        "SELECT id,status FROM proposals WHERE user_id=? AND status IN ('pending', 'applied') AND "
+        + marker
+        + " ORDER BY CAST("
+        + expr
+        + " AS DOUBLE PRECISION) DESC,id DESC LIMIT 10",
+        (user,),
+    ).fetchall()
+    for row in rows:
+        try:
+            _, draft = _load(c, user, row["id"])
+            if source_id is None or draft["content"]["source_id"] == source_id:
+                return row["id"]
+        except Exception:
+            continue
+    return None
+
+
 def cancel(user, ident, *, binding=None):
     with db(write=True) as c:
         revision(c, user)

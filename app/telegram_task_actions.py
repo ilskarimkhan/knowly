@@ -23,7 +23,7 @@ def recognizes(action):
             return str(UUID(parts[1])) == parts[1]
         if len(parts) == 4 and parts[0] == "ts":
             return (
-                parts[1] in ("c", "r")
+                parts[1] in ("c", "r", "x")
                 and bool(re.fullmatch(r"0|[1-9][0-9]{0,11}", parts[2]))
                 and str(UUID(parts[3])) == parts[3]
             )
@@ -129,11 +129,16 @@ def handle(user, action, binding, job_id=None):
                     c, user, parts[3], "postpone", int(parts[1]), job_id, instant, binding
                 )
             else:
+                action_kind = (
+                    "complete"
+                    if parts[1] == "c"
+                    else ("cancel" if parts[1] == "x" else "restore")
+                )
                 receipt = perform(
                     c,
                     user,
                     parts[3],
-                    "complete" if parts[1] == "c" else "restore",
+                    action_kind,
                     int(parts[2]),
                     job_id,
                     binding=binding,

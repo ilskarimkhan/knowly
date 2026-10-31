@@ -484,7 +484,7 @@ async def reject_action(proposal_id: str, index: int, body: ProposalVersion, use
 
 
 class TaskActionRequest(Model):
-    kind: Literal["postpone", "complete", "restore"]
+    kind: Literal["postpone", "complete", "restore", "cancel"]
     expected_revision: int = Field(ge=0)
     request_id: str = Field(min_length=1, max_length=200)
     not_before: str | None = Field(default=None, max_length=100)
