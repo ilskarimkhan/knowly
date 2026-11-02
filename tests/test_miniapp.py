@@ -1708,3 +1708,106 @@ class MiniAccount(CalendarFixture):
             (await self.client.post(url, json={"init_data": signed("123:synthetic")})).status_code,
             403,
         )
+
+    async def test_mini_task_create_idempotency_and_validation(self):
+        from app.security import encrypt
+
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+        base_url = "/mini/" + self.bot
+        token = signed("123:synthetic")
+
+        # 1. Valid task creation
+        future_deadline = "2030-01-15T18:00:00+05:00"
+        create_payload = {
+            "init_data": token,
+            "title": "Практикум по физике",
+            "subject": "Физика",
+            "duration_minutes": 60,
+            "deadline": future_deadline,
+            "request_id": "task-req-1",
+        }
+        res = await self.client.post(base_url + "/task/create", json=create_payload)
+        self.assertEqual(res.status_code, 201, res.text)
+        data = res.json()
+        self.assertEqual(data["title"], "Практикум по физике")
+        self.assertEqual(data["status"], "scheduled")
+        created_id = data["id"]
+
+        # 2. Duplicate request with same request_id -> returns same id
+        res_dup = await self.client.post(base_url + "/task/create", json=create_payload)
+        self.assertEqual(res_dup.status_code, 201)
+        self.assertEqual(res_dup.json()["id"], created_id)
+
+        # 3. Duplicate request_id with differing title -> 409 Conflict
+        conflicting_payload = {**create_payload, "title": "Другая задача"}
+        res_conflict = await self.client.post(base_url + "/task/create", json=conflicting_payload)
+        self.assertEqual(res_conflict.status_code, 409)
+
+        # 4. Past deadline -> 422
+        past_payload = {
+            **create_payload,
+            "request_id": "task-req-past",
+            "deadline": "2020-01-01T12:00:00+05:00",
+        }
+        res_past = await self.client.post(base_url + "/task/create", json=past_payload)
+        self.assertEqual(res_past.status_code, 422)
+
+        # 5. Invalid duration -> 422
+        bad_duration = {
+            **create_payload,
+            "request_id": "task-req-dur",
+            "duration_minutes": 2,
+        }
+        res_dur = await self.client.post(base_url + "/task/create", json=bad_duration)
+        self.assertEqual(res_dur.status_code, 422)
+
+        # 6. Revision mismatch -> 409
+        bad_rev = {
+            **create_payload,
+            "request_id": "task-req-rev",
+            "expected_revision": 999999,
+        }
+        res_rev = await self.client.post(base_url + "/task/create", json=bad_rev)
+        self.assertEqual(res_rev.status_code, 409)
+
+        # 7. Check shell renders onboarding card and presets
+        shell_res = await self.client.get(base_url)
+        self.assertEqual(shell_res.status_code, 200)
+        self.assertIn("С чего начать", shell_res.text)
+        self.assertIn("Новая задача", shell_res.text)
+        self.assertIn("По будням 16:00–18:00", shell_res.text)
+        self.assertIn("Ежедневно 18:00–20:00", shell_res.text)
+
+    async def test_telegram_token_validation_and_menu_configuration(self):
+        from unittest.mock import patch
+
+        from app.connectors import configure_telegram_menu, validate_telegram_bot_token
+
+        # Validation checks
+        self.assertEqual(
+            validate_telegram_bot_token("  123456789:ABCdefGHIjklMNOpqrSTUvwxYZ_1234567  "),
+            "123456789:ABCdefGHIjklMNOpqrSTUvwxYZ_1234567",
+        )
+        with self.assertRaises(HTTPException) as ctx:
+            validate_telegram_bot_token("not-a-token")
+        self.assertEqual(ctx.exception.status_code, 422)
+
+        # Menu configuration with miniapp_url
+        calls = []
+
+        async def mock_request(method, url, **kwargs):
+            calls.append((method, url, kwargs))
+            return {"ok": True}
+
+        with patch("app.connectors.request_json", mock_request):
+            await configure_telegram_menu(
+                {"bot_token": "123456:secret"},
+                miniapp_url="https://example.com/mini/source-1",
+            )
+            methods_called = [c[1].split("/")[-1] for c in calls]
+            self.assertIn("setMyCommands", methods_called)
+            self.assertIn("setChatMenuButton", methods_called)

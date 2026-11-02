@@ -95,8 +95,9 @@ async def register(source, credentials, public_base):
                 ],
             },
         )
-        await configure_telegram_menu(credentials)
-        return {"status": "registered", "callback": callback}
+        miniapp_url = public_base.rstrip("/") + "/mini/" + source["id"]
+        await configure_telegram_menu(credentials, miniapp_url=miniapp_url)
+        return {"status": "registered", "callback": callback, "menu_button": "configured"}
     if source["platform"] == "whatsapp":
         return {
             "status": "manual_setup_required",
@@ -170,12 +171,35 @@ TELEGRAM_COMMANDS = [
 ]
 
 
-async def configure_telegram_menu(credentials):
-    return await request_json(
+def validate_telegram_bot_token(token: str) -> str:
+    cleaned = (token or "").strip()
+    if not re.match(r"^\d+:[A-Za-z0-9_-]{8,}$", cleaned):
+        raise HTTPException(
+            422,
+            "Некорректный формат токена Telegram-бота. Токен должен быть получен у @BotFather и иметь вид '123456789:ABCdef...'",
+        )
+    return cleaned
+
+
+async def configure_telegram_menu(credentials, miniapp_url=None):
+    await request_json(
         "POST",
         f"https://api.telegram.org/bot{credentials['bot_token']}/setMyCommands",
         json={"commands": TELEGRAM_COMMANDS},
     )
+    if miniapp_url:
+        await request_json(
+            "POST",
+            f"https://api.telegram.org/bot{credentials['bot_token']}/setChatMenuButton",
+            json={
+                "menu_button": {
+                    "type": "web_app",
+                    "text": "Knowly",
+                    "web_app": {"url": miniapp_url},
+                }
+            },
+        )
+    return True
 
 
 @limited_output

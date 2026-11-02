@@ -215,6 +215,8 @@ async def credentials(source_id: str, body: Credentials, user=Depends(owner)):
             data = body.model_dump(exclude_none=True)
             if any(not data.get(k) for k in required):
                 raise HTTPException(422, "Required fields: " + ", ".join(required))
+            if source["platform"] == "telegram" and "bot_token" in data:
+                data["bot_token"] = connectors.validate_telegram_bot_token(data["bot_token"])
             ciphertext = encrypt(json.dumps(data))
             c.execute(
                 "INSERT INTO source_secrets VALUES(?,?,?) ON CONFLICT(source_id) DO UPDATE SET ciphertext=excluded.ciphertext",

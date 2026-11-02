@@ -533,7 +533,10 @@ def render(user, action, connection=None):
             )
             buttons.append([button(mark + " " + row["title"][:45], "t:" + row["id"])])
         if not rows:
-            text.append("\nЗадач пока нет. Напишите агенту или пришлите документ.")
+            text.append(
+                "\nЗадач пока нет. Напишите агенту задание, пришлите документ с заданиями или задайте учебное время."
+            )
+            buttons.append([button("🕒 Учебные окна", "schedule")])
         paging = ([button("← Назад", f"tasks:{page - 1}")] if page else []) + (
             [button("Далее →", f"tasks:{page + 1}")] if len(rows) > 5 else []
         )

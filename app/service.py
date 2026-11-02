@@ -171,7 +171,7 @@ def ingest_message(source_id, body, user):
         return {"id": ident, "status": "accepted", "job_id": job}
 
 
-def add_task(c, user, task, status="scheduled", confidence=1):
+def add_task(c, user, task, status="scheduled", confidence=1, task_id=None):
     revision(c, user)
     if (
         task.message_id
@@ -187,7 +187,7 @@ def add_task(c, user, task, status="scheduled", confidence=1):
         ).fetchone()
     ):
         raise HTTPException(409, "Task already exists for message")
-    ident = str(uuid4())
+    ident = task_id or str(uuid4())
     c.execute(
         "INSERT INTO tasks VALUES(?,?,?,?,?,?)",
         (

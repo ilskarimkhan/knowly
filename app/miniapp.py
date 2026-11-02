@@ -9,7 +9,7 @@ import re
 import secrets
 import time
 from contextlib import nullcontext
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Annotated, Literal
 from urllib.parse import parse_qsl
 from uuid import UUID, uuid4
@@ -35,6 +35,16 @@ class RequestData(Model):
 class TaskAction(RequestData):
     task_id: UUID
     expected_revision: int = Field(strict=True, ge=0)
+    request_id: str = Field(min_length=1, max_length=200)
+
+
+class TaskCreate(RequestData):
+    title: str = Field(min_length=1, max_length=300)
+    duration_minutes: int = Field(ge=5, le=480)
+    deadline: str = Field(min_length=1, max_length=100)
+    subject: str = Field(default="Общее", max_length=100)
+    exam_weight: float = Field(default=0.0, ge=0.0, le=1.0)
+    expected_revision: int | None = Field(default=None, ge=0)
     request_id: str = Field(min_length=1, max_length=200)
 
 
@@ -360,6 +370,87 @@ async def restore_task(source_id: UUID, body: TaskAction):
 @router.post("/mini/{source_id}/task/cancel")
 async def cancel_task(source_id: UUID, body: TaskAction):
     return await task_action(source_id, body, "cancel")
+
+
+@router.post("/mini/{source_id}/task/create", status_code=201)
+async def create_mini_task(source_id: UUID, body: TaskCreate):
+    def work():
+        from uuid import NAMESPACE_URL, uuid5
+        from zoneinfo import ZoneInfo
+
+        from app.db import revision
+        from app.limits import paired
+        from app.models import Task
+        from app.service import add_task
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            current = revision(c, user)
+            if body.expected_revision is not None and body.expected_revision != current:
+                raise HTTPException(409, {"code": "TASK_REVISION_CONFLICT", "revision": current})
+
+            schedule_row = c.execute(
+                "SELECT timezone FROM schedules WHERE user_id=?", (user,)
+            ).fetchone()
+            user_tz = (
+                schedule_row["timezone"]
+                if schedule_row and schedule_row["timezone"]
+                else "Asia/Qyzylorda"
+            )
+            raw_deadline = body.deadline.strip().replace("Z", "+00:00")
+            try:
+                dt = datetime.fromisoformat(raw_deadline)
+            except (ValueError, TypeError):
+                raise HTTPException(422, "Неверный формат срока сдачи задачи") from None
+            if dt.tzinfo is None:
+                try:
+                    zone = ZoneInfo(user_tz)
+                except Exception:
+                    zone = timezone.utc
+                dt = dt.replace(tzinfo=zone)
+            deadline_utc = dt.astimezone(timezone.utc)
+            if deadline_utc <= datetime.now(timezone.utc):
+                raise HTTPException(422, "Срок сдачи задачи должен быть в будущем")
+
+            deterministic_id = str(
+                uuid5(NAMESPACE_URL, f"knowly:mini-task:{user}:{body.request_id}")
+            )
+            prior = c.execute(
+                "SELECT t.id, t.title, t.minutes, d.status FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.id=? AND t.user_id=?",
+                (deterministic_id, user),
+            ).fetchone()
+            if prior:
+                if (
+                    prior["title"] == body.title.strip()
+                    and prior["minutes"] == body.duration_minutes
+                ):
+                    return {
+                        "id": deterministic_id,
+                        "title": prior["title"],
+                        "status": prior["status"],
+                        "revision": revision(c, user),
+                    }
+                raise HTTPException(409, "Action request ID already used for different input")
+
+            task_model = Task(
+                title=body.title.strip(),
+                duration_minutes=body.duration_minutes,
+                deadline=deadline_utc,
+                subject=body.subject.strip() or "Общее",
+                exam_weight=body.exam_weight,
+            )
+            ident = add_task(c, user, task_model, status="scheduled", task_id=deterministic_id)
+            return {
+                "id": ident,
+                "title": task_model.title,
+                "status": "scheduled",
+                "revision": revision(c, user),
+            }
+
+    return JSONResponse(
+        await run(work), status_code=201, headers={"Cache-Control": "private, no-store"}
+    )
 
 
 @router.post("/mini/{source_id}/task/postpone")
