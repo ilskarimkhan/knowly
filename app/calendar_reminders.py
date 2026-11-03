@@ -116,8 +116,8 @@ def due(c, now=None):
     now = time.time() if now is None else now
     current = datetime.fromtimestamp(now, timezone.utc)
     rows = c.execute(
-        "SELECT e.id,e.user_id,e.title,e.start_at,e.fingerprint,e.source_id AS calendar_id,n.source_id,n.channel_id,n.timezone,n.quiet_start,n.quiet_end,n.lead_minutes,n.version FROM calendar_events e JOIN calendar_sources s ON s.id=e.source_id AND s.user_id=e.user_id JOIN calendar_notifications n ON n.user_id=e.user_id LEFT JOIN runtime_preferences r ON r.user_id=e.user_id WHERE s.enabled=1 AND n.enabled=1 AND (r.mode IS NULL OR r.mode<>'local') AND e.start_at>? AND e.start_at<=? AND e.start_at - n.lead_minutes*60<=? AND NOT EXISTS(SELECT 1 FROM account_erasure a WHERE a.user_id=e.user_id) AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.user_id=e.user_id AND j.dedupe_key='calendar-reminder:' || e.id || ':' || e.fingerprint || ':' || CAST(n.version AS TEXT)) ORDER BY e.start_at,e.id LIMIT 10000",
-        (now, now + 86400, now),
+        "SELECT e.id,e.user_id,e.title,e.start_at,e.fingerprint,e.source_id AS calendar_id,n.source_id,n.channel_id,n.timezone,n.quiet_start,n.quiet_end,n.lead_minutes,n.version FROM calendar_events e JOIN calendar_sources s ON s.id=e.source_id AND s.user_id=e.user_id JOIN calendar_notifications n ON n.user_id=e.user_id LEFT JOIN runtime_preferences r ON r.user_id=e.user_id LEFT JOIN calendar_graph_watch w ON w.user_id=e.user_id AND w.source_id=e.source_id WHERE s.enabled=1 AND n.enabled=1 AND (r.mode IS NULL OR r.mode<>'local') AND (w.source_id IS NULL OR (w.last_error IS NULL AND (w.enabled=0 OR w.last_success_at>=?-CASE WHEN w.interval_minutes*120>3600 THEN w.interval_minutes*120 ELSE 3600 END))) AND e.start_at>? AND e.start_at<=? AND e.start_at - n.lead_minutes*60<=? AND NOT EXISTS(SELECT 1 FROM account_erasure a WHERE a.user_id=e.user_id) AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.user_id=e.user_id AND j.dedupe_key='calendar-reminder:' || e.id || ':' || e.fingerprint || ':' || CAST(n.version AS TEXT)) ORDER BY e.start_at,e.id LIMIT 10000",
+        (now, now, now + 86400, now),
     ).fetchall()
     queued = 0
     for row in rows:
@@ -256,13 +256,23 @@ def allowed(c, user, payload, now=None):
         return False
     now = time.time() if now is None else now
     row = c.execute(
-        "SELECT e.start_at,e.fingerprint,s.enabled AS calendar_enabled,n.enabled,n.source_id,n.channel_id,n.timezone,n.quiet_start,n.quiet_end,n.version FROM calendar_events e JOIN calendar_sources s ON s.id=e.source_id AND s.user_id=e.user_id JOIN calendar_notifications n ON n.user_id=e.user_id WHERE e.user_id=? AND e.id=? AND s.id=?",
+        "SELECT e.start_at,e.fingerprint,s.enabled AS calendar_enabled,n.enabled,n.source_id,n.channel_id,n.timezone,n.quiet_start,n.quiet_end,n.version,w.enabled AS watch_enabled,w.last_error,w.last_success_at,w.interval_minutes FROM calendar_events e JOIN calendar_sources s ON s.id=e.source_id AND s.user_id=e.user_id JOIN calendar_notifications n ON n.user_id=e.user_id LEFT JOIN calendar_graph_watch w ON w.user_id=e.user_id AND w.source_id=e.source_id WHERE e.user_id=? AND e.id=? AND s.id=?",
         (user, marker["event_id"], marker["calendar_id"]),
     ).fetchone()
     return bool(
         row
         and row["enabled"]
         and row["calendar_enabled"]
+        and (
+            row["watch_enabled"] is None
+            or (
+                row["last_error"] is None
+                and (
+                    not row["watch_enabled"]
+                    or row["last_success_at"] >= now - max(3600, row["interval_minutes"] * 120)
+                )
+            )
+        )
         and row["version"] == marker["settings_version"]
         and row["fingerprint"] == marker["fingerprint"]
         and row["start_at"] > now

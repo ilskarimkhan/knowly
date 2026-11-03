@@ -412,6 +412,81 @@ class GraphCalendarTests(CalendarFixture):
 
 
 class GraphWatchTests(CalendarFixture):
+    async def test_stale_graph_suppresses_new_and_queued_reminders(self):
+        from app.calendar_reminders import allowed, due
+
+        await self.setup_graph()
+        await self.enable_watch()
+        response = await self.client.put(
+            "/api/calendar/notifications",
+            json={
+                "enabled": True,
+                "source_id": self.bot,
+                "channel_id": "77",
+                "timezone": "UTC",
+                "lead_minutes": 30,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        now = time.time()
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE calendar_events SET start_at=?,end_at=? WHERE user_id=? AND source_id=?",
+                (now + 600, now + 1800, self.user, self.calendar),
+            )
+            c.execute(
+                "UPDATE calendar_graph_watch SET last_success_at=? WHERE user_id=? AND source_id=?",
+                (now - 3601, self.user, self.calendar),
+            )
+            self.assertEqual(due(c, now), 0)
+            c.execute(
+                "UPDATE calendar_graph_watch SET last_success_at=? WHERE user_id=? AND source_id=?",
+                (now, self.user, self.calendar),
+            )
+            self.assertEqual(due(c, now), 1)
+        job = claim("fast")
+        payload = json.loads(job["payload"])
+        with db(write=True) as c:
+            self.assertTrue(allowed(c, self.user, payload, now))
+            c.execute(
+                "UPDATE calendar_graph_watch SET last_success_at=? WHERE user_id=? AND source_id=?",
+                (now - 3601, self.user, self.calendar),
+            )
+            self.assertFalse(allowed(c, self.user, payload, now))
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE calendar_graph_watch SET last_error='reauthorization_required',enabled=0 WHERE user_id=? AND source_id=?",
+                (self.user, self.calendar),
+            )
+        with patch("app.connectors.send_reply", AsyncMock()) as send:
+            self.assertEqual(await dispatch(job), {"status": "discarded"})
+            send.assert_not_awaited()
+
+    async def test_intentionally_paused_watch_keeps_confirmed_snapshot_reminders(self):
+        from app.calendar_reminders import due
+
+        await self.setup_graph()
+        await self.enable_watch()
+        await self.client.delete("/api/calendar/sources/" + self.calendar + "/graph-watch")
+        response = await self.client.put(
+            "/api/calendar/notifications",
+            json={
+                "enabled": True,
+                "source_id": self.bot,
+                "channel_id": "77",
+                "timezone": "UTC",
+                "lead_minutes": 30,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        now = time.time()
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE calendar_events SET start_at=?,end_at=? WHERE user_id=? AND source_id=?",
+                (now + 600, now + 1800, self.user, self.calendar),
+            )
+            self.assertEqual(due(c, now), 1)
+
     async def setup_graph(self):
         from contextlib import asynccontextmanager
 
@@ -614,6 +689,50 @@ class CalendarPostgreSQL(unittest.TestCase):
         from tests.test_postgres import PostgreSQL
 
         PostgreSQL.tearDownClass()
+
+    def test_graph_freshness_filters_reminders_on_postgres(self):
+        from app.calendar_reminders import allowed
+        from app.calendar_sources import create_source
+
+        user, bot, event_id = (str(uuid4()) for _ in range(3))
+        now = 2200000000.0  # Keep unrelated disposable-fixture events outside this window.
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO users VALUES(?,?)", (user, hashlib.sha256(user.encode()).hexdigest())
+            )
+            c.execute("INSERT INTO sources VALUES(?,?,?,?)", (bot, user, "telegram", '["77"]'))
+            c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (bot, user, '["77"]'))
+            c.execute(
+                "INSERT INTO calendar_notifications VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (user, 1, bot, "77", "UTC", None, None, 30, 0, 1),
+            )
+        calendar_id = create_source(user, "Calendar", "UTC")["id"]
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO calendar_events VALUES(?,?,?,?,?,?,?)",
+                (event_id, user, calendar_id, now + 600, now + 1800, "Event", "a" * 64),
+            )
+            c.execute(
+                "INSERT INTO calendar_graph_watch VALUES(?,?,?,?,?,?,?,?,?)",
+                (user, calendar_id, 1, "encrypted", 1, now, 15, now - 3601, None),
+            )
+            self.assertEqual(due(c, now), 0)
+            c.execute(
+                "UPDATE calendar_graph_watch SET last_success_at=? WHERE user_id=? AND source_id=?",
+                (now, user, calendar_id),
+            )
+            self.assertEqual(due(c, now), 1)
+            payload = json.loads(
+                c.execute(
+                    "SELECT payload FROM jobs WHERE user_id=? AND kind='reply'", (user,)
+                ).fetchone()["payload"]
+            )
+            self.assertTrue(allowed(c, user, payload, now))
+            c.execute(
+                "UPDATE calendar_graph_watch SET last_success_at=? WHERE user_id=? AND source_id=?",
+                (now - 3601, user, calendar_id),
+            )
+            self.assertFalse(allowed(c, user, payload, now))
 
     def test_backend_only_tables_and_account_isolation(self):
         from app.calendar_sources import create_source, source
