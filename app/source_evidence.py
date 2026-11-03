@@ -35,6 +35,9 @@ def read(c, user, task_id):
     ).fetchone()
     if not row:
         return None
+    from app.provenance import origins_for, require
+
+    require(c, user, origins_for(c, user, "message", row["message_id"]))
     result = dict(row)
     result["corrected_fields"] = json.loads(result["corrected_fields"])
     result.update(source_type="message", name="Сообщение источника", locator="Сообщение источника")

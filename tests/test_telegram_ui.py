@@ -27,13 +27,24 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
         from app.service import add_task
         from app.source_evidence import save
         from app.telegram_navigation import screen
-        from app.telegram_ui import render
+        from app.telegram_ui import delivery_allowed, render
 
         message_id = str(uuid4())
         with db(write=True) as c:
             c.execute(
                 "INSERT INTO messages VALUES(?,?,?,?,?)",
                 (message_id, self.user, self.source, "evidence-test", "Решить задачи 1–5"),
+            )
+            c.execute(
+                "INSERT INTO message_details VALUES(?,?,?,?,?,?)",
+                (
+                    message_id,
+                    self.user,
+                    "77",
+                    "evidence-test",
+                    "2026-10-27T10:00:00+00:00",
+                    "agent",
+                ),
             )
             task_id = add_task(
                 c,
@@ -47,6 +58,13 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(batched)
         self.assertIn("Решить задачи 1–5", direct[0])
         self.assertNotIn("Решить задачи 1–5", batched[0])
+        self.assertTrue(delivery_allowed(self.user, direct))
+        with db(write=True) as c:
+            c.execute("UPDATE source_options SET enabled=0 WHERE source_id=?", (self.source,))
+        self.assertFalse(delivery_allowed(self.user, direct))
+        with self.assertRaises(HTTPException) as error:
+            render(self.user, action)
+        self.assertEqual(error.exception.status_code, 403)
 
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()

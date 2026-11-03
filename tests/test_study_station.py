@@ -99,6 +99,21 @@ class StudyStation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(station["assignment_evidence"]["quote"], "Решить примеры 1-5")
         self.assertEqual(station["assignment_evidence"]["locator"], "стр. 42")
 
+    def test_assignment_evidence_requires_its_own_document_permission(self):
+        evidence_document = self.make_document(self.user)
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO task_evidence VALUES(?,?,?,?,?,?,?)",
+                (self.task, self.user, evidence_document, str(uuid4()), "Quote", "стр. 1", "[]"),
+            )
+        with db() as c:
+            station = load(c, self.user, self.task, self.resource)
+        self.assertIn(document_origin(evidence_document), station["origins"])
+        fixture.Stage1Privacy.revoke(self, evidence_document)
+        with self.assertRaises(HTTPException) as error:
+            load_in_db(self.user, self.task)
+        self.assertEqual(error.exception.status_code, 403)
+
     async def test_api_exposes_recorded_sources_without_claiming_citations(self):
         import json
 

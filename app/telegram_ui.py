@@ -560,10 +560,23 @@ def render(user, action, connection=None):
                 reads.EVIDENCE,
                 (ident, user),
             ).fetchone()
+            evidence_origins = []
+            if isinstance(c, reads.ReadFrame):
+                # The batched renderer cannot authorize source provenance here.
+                evidence = None
+            elif evidence:
+                from app.provenance import document_origin, require
+
+                evidence_origins = [document_origin(evidence["document_id"])]
+                require(c, user, evidence_origins)
             if not evidence and not isinstance(c, reads.ReadFrame):
                 from app.source_evidence import read as read_source_evidence
 
                 evidence = read_source_evidence(c, user, ident)
+                if evidence:
+                    from app.provenance import origins_for
+
+                    evidence_origins = origins_for(c, user, "message", evidence["message_id"])
         complete = details and details["status"] == "completed"
         cancelled = details and details["status"] == "cancelled"
         status_label = "✅ Выполнено" if complete else ("❌ Отменено" if cancelled else "📌 Задача")
@@ -606,7 +619,7 @@ def render(user, action, connection=None):
                     f"ts:x:{task['revision']}:{ident}",
                 ),
             ]
-        return (
+        text_and_buttons = (
             f"{status_label}\n{task['title']}\n\n{progress_text}Срок сдачи (дедлайн): {local_time(task['deadline'], user, zone)}"
             + not_before_text
             + f"\nЧасовой пояс: {zone.key}"
@@ -632,6 +645,11 @@ def render(user, action, connection=None):
                 [button("📚 Учебные материалы", "st:" + ident)],
                 [button("📋 К списку", "tasks")],
             ),
+        )
+        return (
+            DraftScreen(*text_and_buttons, evidence_origins)
+            if evidence_origins
+            else text_and_buttons
         )
     if action in ("today", "week"):
         with store(write=True) as c:

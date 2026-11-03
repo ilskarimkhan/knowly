@@ -653,6 +653,9 @@ async def task_evidence(task_id: str, user=Depends(owner)):
                     raise HTTPException(404, "Source evidence is unavailable")
                 return result
             result = dict(row)
+            from app.provenance import document_origin, require
+
+            require(c, user, [document_origin(result["document_id"])])
             result["corrected_fields"] = json.loads(result["corrected_fields"])
             return result
 

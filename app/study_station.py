@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from app.db import changed, revision
 from app.models import StudyPack
 from app.privacy import active
-from app.provenance import normalize, origins_for, require
+from app.provenance import document_origin, normalize, origins_for, require
 from app.tasks import view
 
 
@@ -57,13 +57,22 @@ def load(c, user, task_id, expected_resource=None):
         if any(item["kind"] == kind for item in generation_origins)
     ]
     task_evidence = c.execute(
-        "SELECT e.quote,e.locator,d.name FROM task_evidence e JOIN documents d ON d.id=e.document_id AND d.user_id=e.user_id WHERE e.task_id=? AND e.user_id=?",
+        "SELECT e.quote,e.locator,e.document_id,d.name FROM task_evidence e JOIN documents d ON d.id=e.document_id AND d.user_id=e.user_id WHERE e.task_id=? AND e.user_id=?",
         (task_id, user),
     ).fetchone()
     if not task_evidence:
         from app.source_evidence import read as read_source_evidence
 
         task_evidence = read_source_evidence(c, user, task_id)
+    if task_evidence:
+        task_evidence = dict(task_evidence)
+        evidence_origins = (
+            [document_origin(task_evidence["document_id"])]
+            if "document_id" in task_evidence
+            else origins_for(c, user, "message", task_evidence["message_id"])
+        )
+        require(c, user, evidence_origins)
+        origins = normalize(origins + evidence_origins)
     return {
         "task": task,
         "resource_id": row["id"],

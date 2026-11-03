@@ -255,6 +255,19 @@ class SourceDrafts(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(HTTPException):
                     save(c, user, value["task_id"], message_id, quote)
 
+    async def test_source_evidence_cannot_be_read_after_source_revoked(self):
+        from app.source_evidence import read
+
+        result = self.result(duration_minutes=30).model_copy(update={"needs_clarification": False})
+        value, _ = await self.extract(result)
+        with db() as c:
+            self.assertEqual(read(c, self.user, value["task_id"])["quote"], self.text)
+        with db(write=True) as c:
+            c.execute("UPDATE source_options SET enabled=0 WHERE source_id=?", (self.source,))
+        with db() as c, self.assertRaises(HTTPException) as error:
+            read(c, self.user, value["task_id"])
+        self.assertEqual(error.exception.status_code, 403)
+
     async def test_invalid_evidence_or_model_supplied_message_id_never_persist(self):
         for candidate in (
             self.result(evidence="Not in source"),

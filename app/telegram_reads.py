@@ -19,7 +19,7 @@ TASK_SNAPSHOT = (
     + ",COALESCE(s.revision,0) AS revision FROM tasks t LEFT JOIN user_state s ON s.user_id=t.user_id WHERE t.id=? AND t.user_id=?"
 )
 STATUS = "SELECT status,not_before FROM task_details WHERE task_id=? AND user_id=?"
-EVIDENCE = "SELECT e.quote,e.locator,e.corrected_fields,d.name FROM task_evidence e JOIN documents d ON d.id=e.document_id AND d.user_id=e.user_id WHERE e.task_id=? AND e.user_id=?"
+EVIDENCE = "SELECT e.quote,e.locator,e.corrected_fields,e.document_id,d.name FROM task_evidence e JOIN documents d ON d.id=e.document_id AND d.user_id=e.user_id WHERE e.task_id=? AND e.user_id=?"
 DOCUMENTS = "SELECT name,kind FROM documents WHERE user_id=? ORDER BY id LIMIT 5"
 DOCUMENT_COUNT = "SELECT count(*) AS n FROM documents WHERE user_id=?"
 GRANTS = "SELECT purpose,expires_at FROM cloud_grants WHERE user_id=? AND provider='groq' AND expires_at>?"
