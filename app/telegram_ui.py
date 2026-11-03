@@ -562,8 +562,7 @@ def render(user, action, connection=None):
             ).fetchone()
             evidence_origins = []
             if isinstance(c, reads.ReadFrame):
-                # The batched renderer cannot authorize source provenance here.
-                evidence = None
+                evidence, evidence_origins = c.evidence, c.evidence_origins
             elif evidence:
                 from app.provenance import document_origin, require
 

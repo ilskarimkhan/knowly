@@ -32,6 +32,10 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
         message_id = str(uuid4())
         with db(write=True) as c:
             c.execute(
+                "UPDATE sources SET channels=? WHERE id=? AND user_id=?",
+                (json.dumps(["77", "88"]), self.source, self.user),
+            )
+            c.execute(
                 "INSERT INTO messages VALUES(?,?,?,?,?)",
                 (message_id, self.user, self.source, "evidence-test", "Решить задачи 1–5"),
             )
@@ -40,10 +44,10 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
                 (
                     message_id,
                     self.user,
-                    "77",
+                    "88",
                     "evidence-test",
                     "2026-10-27T10:00:00+00:00",
-                    "agent",
+                    "source",
                 ),
             )
             task_id = add_task(
@@ -57,14 +61,55 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
         batched = screen(self.user, self.source, "77", action)
         self.assertIsNotNone(batched)
         self.assertIn("Решить задачи 1–5", direct[0])
-        self.assertNotIn("Решить задачи 1–5", batched[0])
+        self.assertIn("Решить задачи 1–5", batched[0])
         self.assertTrue(delivery_allowed(self.user, direct))
+        self.assertTrue(delivery_allowed(self.user, batched))
         with db(write=True) as c:
-            c.execute("UPDATE source_options SET enabled=0 WHERE source_id=?", (self.source,))
+            c.execute("UPDATE sources SET channels=? WHERE id=?", (json.dumps(["77"]), self.source))
         self.assertFalse(delivery_allowed(self.user, direct))
+        self.assertFalse(delivery_allowed(self.user, batched))
+        fresh = screen(self.user, self.source, "77", action)
+        self.assertNotIn("Решить задачи 1–5", fresh[0])
         with self.assertRaises(HTTPException) as error:
             render(self.user, action)
         self.assertEqual(error.exception.status_code, 403)
+
+    async def test_fast_task_document_evidence_obeys_revocation(self):
+        from app.models import Task
+        from app.service import add_task
+        from app.telegram_navigation import screen
+        from app.telegram_ui import delivery_allowed
+
+        document, proposal = str(uuid4()), str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (document, self.user, "Учебник.txt", "txt", "{}", "Цитата задания"),
+            )
+            c.execute(
+                "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,1)",
+                (self.user, document),
+            )
+            c.execute(
+                "INSERT INTO proposals VALUES(?,?,?,?,?)", (proposal, self.user, 0, "[]", "applied")
+            )
+            task_id = add_task(
+                c,
+                self.user,
+                Task(title="Задача", duration_minutes=30, deadline="2030-01-01T12:00:00Z"),
+            )
+            c.execute(
+                "INSERT INTO task_evidence VALUES(?,?,?,?,?,?,?)",
+                (task_id, self.user, document, proposal, "Цитата задания", "стр. 1", "[]"),
+            )
+        view = screen(self.user, self.source, "77", "t:" + task_id)
+        self.assertIn("Цитата задания", view[0])
+        self.assertTrue(delivery_allowed(self.user, view))
+        with db(write=True) as c:
+            c.execute("UPDATE document_policy SET ai_allowed=0 WHERE document_id=?", (document,))
+        self.assertFalse(delivery_allowed(self.user, view))
+        fresh = screen(self.user, self.source, "77", "t:" + task_id)
+        self.assertNotIn("Цитата задания", fresh[0])
 
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()

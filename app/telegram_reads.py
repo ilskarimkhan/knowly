@@ -1,8 +1,12 @@
 """Request-local batches for independent Telegram SELECTs. No cross-click data cache."""
 
+import json
 import time
 from contextlib import nullcontext
 
+from fastapi import HTTPException
+
+from app.source_evidence import READ_QUERY
 from app.study_progress import SELECT_FIELDS as PROGRESS_FIELDS
 
 ACCESS = "SELECT s.channels,o.agent_channels,o.enabled,r.mode,e.user_id AS erasing FROM sources s JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id LEFT JOIN runtime_preferences r ON r.user_id=s.user_id LEFT JOIN account_erasure e ON e.user_id=s.user_id WHERE s.id=? AND s.user_id=? AND s.platform='telegram'"
@@ -36,6 +40,7 @@ def statements(user, source, action, now):
     elif action.startswith("t:"):
         ident = action[2:]
         queries.extend((sql, (ident, user)) for sql in (TASK_SNAPSHOT, STATUS, EVIDENCE))
+        queries.append((READ_QUERY, (user, ident)))
     elif action == "documents":
         queries.extend((sql, (user,)) for sql in (DOCUMENTS, DOCUMENT_COUNT))
     elif action == "settings":
@@ -86,6 +91,31 @@ class ReadFrame:
             failed = False
         finally:
             record("telegram_read_batch", started, failed)
+        self.evidence, self.evidence_origins = None, []
+        if action.startswith("t:"):
+            from app.provenance import document_origin, origins_for, require
+
+            ident = action[2:]
+            document = self.execute(EVIDENCE, (ident, user)).fetchone()
+            message = self.execute(READ_QUERY, (user, ident)).fetchone()
+            try:
+                if document:
+                    origins = [document_origin(document["document_id"])]
+                    require(connection, user, origins)
+                    self.evidence, self.evidence_origins = document, origins
+                elif message:
+                    origins = origins_for(connection, user, "message", message["message_id"])
+                    require(connection, user, origins)
+                    message["corrected_fields"] = json.loads(message["corrected_fields"])
+                    message.update(
+                        source_type="message",
+                        name="Сообщение источника",
+                        locator="Сообщение источника",
+                    )
+                    self.evidence, self.evidence_origins = message, origins
+            except HTTPException as error:
+                if error.status_code != 403:
+                    raise
 
     def execute(self, sql, args=()):
         return Rows(self.results[(sql, tuple(args))])
