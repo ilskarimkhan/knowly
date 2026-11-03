@@ -149,6 +149,10 @@ class TaskCorrections(unittest.IsolatedAsyncioTestCase):
                 (document, self.user, "source.txt", "txt", "{}", "Алгебра: 30 минут"),
             )
             c.execute(
+                "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,1)",
+                (self.user, document),
+            )
+            c.execute(
                 "INSERT INTO proposals VALUES(?,?,?,?,?)", (proposal, self.user, 0, "[]", "applied")
             )
             c.execute(
@@ -182,6 +186,11 @@ class TaskCorrections(unittest.IsolatedAsyncioTestCase):
         evidence = (await self.client.get(f"/api/tasks/{self.task}/evidence")).json()
         self.assertEqual(set(evidence["corrected_fields"]), {"title", "duration_minutes"})
         self.assertEqual(evidence["quote"], "Алгебра: 30 минут")
+        with db(write=True) as c:
+            c.execute("UPDATE document_policy SET ai_allowed=0 WHERE document_id=?", (document,))
+        self.assertEqual(
+            (await self.client.get(f"/api/tasks/{self.task}/evidence")).status_code, 403
+        )
         with db() as c:
             self.assertEqual(
                 c.execute(
