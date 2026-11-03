@@ -661,6 +661,77 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
                 await task
         self.assertNotIn(self.user, self.manager.closing)
 
+    async def test_cancelled_qr_refresh_disconnects_and_cancels_old_waiter(self):
+        first = await self.login()
+        client = self.clients[-1]
+        entered = asyncio.Event()
+
+        async def blocking_qr():
+            entered.set()
+            await asyncio.Event().wait()
+
+        with patch.object(client, "qr_login", side_effect=blocking_qr):
+            task = asyncio.create_task(self.manager.refresh(self.user))
+            await asyncio.wait_for(entered.wait(), 2)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertTrue(first.result.cancelled())
+        self.assertTrue(client.disconnected)
+        self.assertNotIn(self.user, self.manager.sessions)
+        self.assertTrue((await self.login()).started.is_set())
+
+    async def test_cancelled_two_factor_disconnects_and_allows_fresh_login(self):
+        qr = await self.login()
+        with patch("app.personal_telegram.password_needed", return_value=True):
+            qr.result.set_exception(RuntimeError("2fa"))
+            await self.manager.sessions[self.user].task
+        client = self.clients[-1]
+        entered = asyncio.Event()
+
+        async def blocking_sign_in(**kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+
+        with patch.object(client, "sign_in", side_effect=blocking_sign_in):
+            task = asyncio.create_task(self.manager.password(self.user, "test-password"))
+            await asyncio.wait_for(entered.wait(), 2)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertTrue(client.disconnected)
+        self.assertNotIn(self.user, self.manager.sessions)
+        self.assertTrue((await self.login()).started.is_set())
+
+    async def test_cancelled_two_factor_vault_write_can_only_restore_paused(self):
+        qr = await self.login()
+        with patch("app.personal_telegram.password_needed", return_value=True):
+            qr.result.set_exception(RuntimeError("2fa"))
+            await self.manager.sessions[self.user].task
+        session = self.manager.sessions[self.user]
+        entered, release = threading.Event(), threading.Event()
+        original = session.vault.save
+
+        def slow_save(data):
+            entered.set()
+            if not release.wait(3):
+                raise TimeoutError("fixture")
+            original(data)
+
+        with patch.object(session.vault, "save", side_effect=slow_save):
+            task = asyncio.create_task(self.manager.password(self.user, "test-password"))
+            self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+            task.cancel()
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertNotIn(self.user, self.manager.sessions)
+        self.assertTrue(session.client.disconnected)
+        self.assertIn(self.user, FakeVault.data)
+        restored = await self.manager.restore(self.user)
+        self.assertEqual(restored["state"], "ready")
+        self.assertFalse(restored["monitoring"])
+
     async def test_cancelled_restore_disconnects_and_preserves_saved_session(self):
         await self.authorized()
         await self.manager.close()

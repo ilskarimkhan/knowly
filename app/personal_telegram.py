@@ -266,9 +266,9 @@ class PersonalTelegram:
             session.uri = None
             session.expires = None
             session.task = asyncio.current_task()
-        if old_task:
-            await asyncio.gather(old_task, return_exceptions=True)
         try:
+            if old_task:
+                await asyncio.gather(old_task, return_exceptions=True)
             qr = await session.client.qr_login()
             async with self.lock:
                 if self.sessions.get(user) is not session:
@@ -281,6 +281,9 @@ class PersonalTelegram:
                 session.task = asyncio.create_task(self._wait(user, session, qr))
             await asyncio.sleep(0)
             return self.qr(user)
+        except asyncio.CancelledError:
+            await self._stop_failed(user, session)
+            raise
         except Exception as error:
             async with self.lock:
                 if self.sessions.get(user) is session:
@@ -313,21 +316,32 @@ class PersonalTelegram:
                         )
 
     async def password(self, user, password):
-        async with self.lock:
-            await asyncio.to_thread(check_network, user)
-            session = self._get(user)
-            if session.state != "password_required":
-                raise HTTPException(409, "Password is not requested")
-            session.state = "authorizing"
-            try:
-                identity = await asyncio.wait_for(
-                    session.client.sign_in(password=password), timeout=15
-                )
-            except Exception:
-                session.state = "password_required"
-                raise HTTPException(403, "Telegram password was not accepted") from None
-        await self._activate(user, session, identity)
-        return self.status(user)
+        session = None
+        try:
+            async with self.lock:
+                await asyncio.to_thread(check_network, user)
+                session = self._get(user)
+                if session.state != "password_required":
+                    raise HTTPException(409, "Password is not requested")
+                session.state = "authorizing"
+                session.task = asyncio.current_task()
+                try:
+                    identity = await asyncio.wait_for(
+                        session.client.sign_in(password=password), timeout=15
+                    )
+                except Exception:
+                    session.state = "password_required"
+                    session.task = None
+                    raise HTTPException(403, "Telegram password was not accepted") from None
+            await self._activate(user, session, identity)
+            async with self.lock:
+                if self.sessions.get(user) is session:
+                    session.task = None
+            return self.status(user)
+        except asyncio.CancelledError:
+            if session is not None:
+                await self._stop_failed(user, session)
+            raise
 
     async def _activate(self, user, session, identity):
         if not identity or type(getattr(identity, "id", None)) is not int or identity.id <= 0:
