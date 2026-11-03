@@ -133,7 +133,6 @@ async def monitoring(body: Monitoring, user=Depends(local_owner)):
     if body.enabled:
         if not body.acknowledges_rights_and_platform_terms:
             raise HTTPException(422, "Confirm permission and applicable platform terms")
-        await asyncio.to_thread(require_network, user)
     return private(await manager.monitoring(user, body.enabled))
 
 

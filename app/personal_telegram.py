@@ -188,6 +188,19 @@ class PersonalTelegram:
             session.events.clear()
             session.error = "connection_lost"
 
+    @staticmethod
+    def _pause_for_policy(session):
+        session.monitoring = False
+        session.events.clear()
+        session.error = "policy_unavailable"
+
+    async def _require_policy(self, user, session):
+        try:
+            await asyncio.to_thread(check_network, user)
+        except Exception:
+            self._pause_for_policy(session)
+            raise
+
     def status(self, user):
         session = self.sessions.get(user)
         if session is None:
@@ -212,6 +225,10 @@ class PersonalTelegram:
                     return
                 self._pause_disconnected(session)
                 if not session.monitoring:
+                    return
+                try:
+                    await self._require_policy(user, session)
+                except Exception:
                     return
 
     async def begin(self, user, api_id, api_hash):
@@ -481,7 +498,9 @@ class PersonalTelegram:
                 self.closing.discard(user)
 
     async def dialogs(self, user):
-        session = self._ready(user)
+        async with self.lock:
+            session = self._ready(user)
+            await self._require_policy(user, session)
         found = []
         try:
             async for item in session.client.iter_dialogs(limit=100):
@@ -494,6 +513,7 @@ class PersonalTelegram:
         async with self.lock:
             if self.sessions.get(user) is not session or session.state != "ready":
                 raise HTTPException(409, "Session changed")
+            await self._require_policy(user, session)
             session.dialogs = {item["id"] for item in found}
         return {"items": found, "limit": 100, "more_possible": len(found) == 100}
 
@@ -527,16 +547,16 @@ class PersonalTelegram:
 
     async def monitoring(self, user, enabled):
         async with self.lock:
-            if enabled:
-                await asyncio.to_thread(check_network, user)
             session = self._ready(user)
+            if enabled:
+                await self._require_policy(user, session)
             self._pause_disconnected(session)
             if enabled and not session.selected:
                 raise HTTPException(409, "Select at least one chat first")
             if enabled and not session.client.is_connected():
                 raise HTTPException(409, "Telegram connection is unavailable")
             session.monitoring = enabled
-            if enabled and session.error == "connection_lost":
+            if enabled and session.error in ("connection_lost", "policy_unavailable"):
                 session.error = None
             if not enabled:
                 session.events.clear()
@@ -560,8 +580,8 @@ class PersonalTelegram:
             if chat_id not in session.selected:
                 return
             try:
-                await asyncio.to_thread(check_network, user)
-            except HTTPException:
+                await self._require_policy(user, session)
+            except Exception:
                 return
             msg = getattr(event, "message", None)
             ident = getattr(msg, "id", None) if msg else None
@@ -632,6 +652,7 @@ class PersonalTelegram:
         async with self.lock:
             session = self._ready(user)
             self._pause_disconnected(session)
+            await self._require_policy(user, session)
             return {
                 "items": list(session.events),
                 "dropped": session.dropped,
@@ -672,8 +693,15 @@ class PersonalTelegram:
                 raise HTTPException(409, "Personal session removal is already in progress")
             self.closing.add(user)
             session = self.detach_locked(user)
+        operation = asyncio.create_task(
+            self.finish_disconnect(user, session, allow_network=allow_network)
+        )
         try:
-            return await self.finish_disconnect(user, session, allow_network=allow_network)
+            try:
+                return await asyncio.shield(operation)
+            except asyncio.CancelledError:
+                await operation
+                raise
         finally:
             async with self.lock:
                 self.closing.discard(user)

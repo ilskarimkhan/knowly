@@ -448,6 +448,121 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.manager._event(self.user, session, event, False)
         self.assertEqual(len((await self.client.get(self.path + "/events")).json()["items"]), 1)
 
+    async def test_policy_revocation_clears_buffer_before_read_and_requires_resume(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        event = SimpleNamespace(
+            chat_id=123,
+            message=SimpleNamespace(
+                id=1, message="private", media=None, ttl_period=None, fwd_from=None
+            ),
+        )
+        await self.manager._event(self.user, session, event, False)
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE runtime_preferences SET age_group='minor' WHERE user_id=?", (self.user,)
+            )
+        response = await self.client.get(self.path + "/events")
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn("private", response.text)
+        self.assertFalse(session.monitoring)
+        self.assertEqual(list(session.events), [])
+        self.assertEqual(session.error, "policy_unavailable")
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE runtime_preferences SET age_group='adult' WHERE user_id=?", (self.user,)
+            )
+        await self.manager._event(self.user, session, event, False)
+        self.assertEqual(list(session.events), [])
+        await self.manager.monitoring(self.user, True)
+        await self.manager._event(self.user, session, event, False)
+        self.assertEqual(len(session.events), 1)
+
+    async def test_background_policy_failure_pauses_without_an_event(self):
+        self.manager.monitor_interval = 0.01
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE runtime_preferences SET age_group='minor' WHERE user_id=?", (self.user,)
+            )
+        await asyncio.wait_for(session.health_task, timeout=2)
+        self.assertFalse(session.monitoring)
+        self.assertEqual(session.error, "policy_unavailable")
+
+    async def test_policy_failure_during_event_clears_earlier_messages(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        event = SimpleNamespace(
+            chat_id=123,
+            message=SimpleNamespace(
+                id=1, message="private", media=None, ttl_period=None, fwd_from=None
+            ),
+        )
+        await self.manager._event(self.user, session, event, False)
+        with patch("app.personal_telegram.check_network", side_effect=HTTPException(403)):
+            await self.manager._event(self.user, session, event, False)
+        self.assertFalse(session.monitoring)
+        self.assertEqual(list(session.events), [])
+        self.assertEqual(session.error, "policy_unavailable")
+
+    async def test_enabling_with_revoked_policy_clears_active_buffer(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        event = SimpleNamespace(
+            chat_id=123,
+            message=SimpleNamespace(
+                id=1, message="private", media=None, ttl_period=None, fwd_from=None
+            ),
+        )
+        await self.manager._event(self.user, session, event, False)
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE runtime_preferences SET age_group='minor' WHERE user_id=?", (self.user,)
+            )
+        response = await self.client.put(
+            self.path + "/monitoring",
+            json={"enabled": True, "acknowledges_rights_and_platform_terms": True},
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(session.monitoring)
+        self.assertEqual(list(session.events), [])
+        self.assertEqual(session.error, "policy_unavailable")
+
+    async def test_dialogs_recheck_policy_after_slow_provider_read(self):
+        await self.authorized()
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_dialogs(limit):
+            yield SimpleNamespace(id=123, name="Private class")
+            entered.set()
+            await release.wait()
+
+        with patch.object(self.clients[-1], "iter_dialogs", side_effect=slow_dialogs):
+            task = asyncio.create_task(self.manager.dialogs(self.user))
+            await asyncio.wait_for(entered.wait(), 2)
+            with db(write=True) as c:
+                c.execute(
+                    "UPDATE runtime_preferences SET age_group='minor' WHERE user_id=?", (self.user,)
+                )
+            release.set()
+            with self.assertRaises(HTTPException) as error:
+                await task
+        self.assertEqual(error.exception.status_code, 403)
+        self.assertEqual(self.manager.sessions[self.user].dialogs, set())
+
     async def test_background_connection_watch_and_resume(self):
         self.manager.monitor_interval = 0.01
         await self.authorized()
@@ -555,6 +670,32 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(selection, return_exceptions=True)
             self.assertTrue((await removal)["local_removed"])
         self.assertNotIn(self.user, FakeVault.data)
+
+    async def test_cancelled_disconnect_finishes_vault_cleanup_before_unlocking(self):
+        await self.authorized()
+        session = self.manager.sessions[self.user]
+        entered, release = threading.Event(), threading.Event()
+        original = session.vault.delete
+
+        def slow_delete():
+            entered.set()
+            if not release.wait(3):
+                raise TimeoutError("fixture")
+            return original()
+
+        with patch.object(session.vault, "delete", side_effect=slow_delete):
+            removal = asyncio.create_task(self.manager.disconnect(self.user))
+            self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+            removal.cancel()
+            with self.assertRaises(HTTPException) as error:
+                await self.manager.begin(self.user, 123, "a" * 32)
+            self.assertEqual(error.exception.status_code, 409)
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await removal
+        self.assertNotIn(self.user, FakeVault.data)
+        self.assertTrue(session.client.disconnected)
+        self.assertNotIn(self.user, self.manager.closing)
 
     async def test_selection_save_failure_pauses_and_clears_previous_chat(self):
         await self.authorized()
