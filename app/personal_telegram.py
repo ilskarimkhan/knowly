@@ -480,6 +480,15 @@ class PersonalTelegram:
             selected = set(selected)
             if len(selected) > 30 or not selected <= session.dialogs:
                 raise HTTPException(422, "Select chats from the current list")
+            # A cancelled or uncertain vault write must not leave the old chat
+            # selection actively collecting while the durable selection may differ.
+            session.monitoring = False
+            session.events.clear()
+            session.selected.clear()
+            session.error = "selection_unconfirmed"
+            if session.health_task and not session.health_task.done():
+                session.health_task.cancel()
+            session.health_task = None
             data = {
                 "api_id": session.api_id,
                 "api_hash": session.api_hash,
@@ -489,11 +498,7 @@ class PersonalTelegram:
             }
             await vault_call(session.vault.save, data)
             session.selected = selected
-            session.monitoring = False
-            session.events.clear()
-            if session.health_task and not session.health_task.done():
-                session.health_task.cancel()
-                session.health_task = None
+            session.error = None
             return self.status(user)
 
     async def monitoring(self, user, enabled):

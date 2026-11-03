@@ -555,3 +555,61 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(selection, return_exceptions=True)
             self.assertTrue((await removal)["local_removed"])
         self.assertNotIn(self.user, FakeVault.data)
+
+    async def test_selection_save_failure_pauses_and_clears_previous_chat(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        event = SimpleNamespace(
+            chat_id=123,
+            message=SimpleNamespace(
+                id=1, message="private", media=None, ttl_period=None, fwd_from=None
+            ),
+        )
+        await self.manager._event(self.user, session, event, False)
+        self.assertEqual(len(session.events), 1)
+        with patch.object(session.vault, "save", side_effect=RuntimeError("unavailable")):
+            with self.assertRaises(RuntimeError):
+                await self.manager.select(self.user, ["-456"])
+        self.assertFalse(session.monitoring)
+        self.assertEqual(list(session.events), [])
+        self.assertEqual(session.selected, set())
+        self.assertEqual(session.error, "selection_unconfirmed")
+        with self.assertRaises(HTTPException):
+            await self.manager.monitoring(self.user, True)
+        await self.manager._event(self.user, session, event, False)
+        self.assertEqual(list(session.events), [])
+        await self.manager.select(self.user, ["-456"])
+        self.assertEqual(session.selected, {"-456"})
+        self.assertIsNone(session.error)
+
+    async def test_cancelled_selection_save_leaves_monitoring_paused(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        entered, release = threading.Event(), threading.Event()
+        original = session.vault.save
+
+        def slow_save(data):
+            entered.set()
+            if not release.wait(3):
+                raise TimeoutError("fixture")
+            original(data)
+
+        with patch.object(session.vault, "save", side_effect=slow_save):
+            task = asyncio.create_task(self.manager.select(self.user, ["-456"]))
+            self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+            task.cancel()
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertFalse(session.monitoring)
+        self.assertEqual(session.selected, set())
+        self.assertEqual(session.error, "selection_unconfirmed")
+        self.assertEqual(FakeVault.data[self.user]["selected"], ["-456"])
+        with self.assertRaises(HTTPException):
+            await self.manager.monitoring(self.user, True)
