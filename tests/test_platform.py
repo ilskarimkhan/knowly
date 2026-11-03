@@ -172,7 +172,7 @@ class Platform(unittest.IsolatedAsyncioTestCase):
 
     async def test_webhook_binding_and_signature(self):
         source = await self.source()
-        cred = {"bot_token": "123:abc", "webhook_secret": "s" * 32}
+        cred = {"bot_token": "123:abc12345", "webhook_secret": "s" * 32}
         r = await self.client.put(f"/api/sources/{source}/credentials", json=cred)
         self.assertEqual(r.status_code, 200, r.text)
         code = (await self.client.post(f"/api/sources/{source}/link-code")).json()["code"]
@@ -201,7 +201,7 @@ class Platform(unittest.IsolatedAsyncioTestCase):
         with db() as c:
             self.assertIsNotNone(c.execute("SELECT id FROM jobs WHERE kind='chat'").fetchone())
             self.assertNotIn(
-                "123:abc",
+                "123:abc12345",
                 c.execute("SELECT ciphertext FROM source_secrets").fetchone()["ciphertext"],
             )
         whatsapp = await self.source("whatsapp")
@@ -363,7 +363,7 @@ class Platform(unittest.IsolatedAsyncioTestCase):
         from app.service import ingest_message, process_attachment
 
         source = await self.source()
-        cred = {"bot_token": "123:abc", "webhook_secret": "s" * 32}
+        cred = {"bot_token": "123:abc12345", "webhook_secret": "s" * 32}
         await self.client.put(f"/api/sources/{source}/credentials", json=cred)
         body = Message(
             event_id="file1",

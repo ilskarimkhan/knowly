@@ -560,6 +560,10 @@ def render(user, action, connection=None):
                 reads.EVIDENCE,
                 (ident, user),
             ).fetchone()
+            if not evidence:
+                from app.source_evidence import read as read_source_evidence
+
+                evidence = read_source_evidence(c, user, ident)
         complete = details and details["status"] == "completed"
         cancelled = details and details["status"] == "cancelled"
         status_label = "✅ Выполнено" if complete else ("❌ Отменено" if cancelled else "📌 Задача")
@@ -575,13 +579,6 @@ def render(user, action, connection=None):
         if not_before:
             not_before_text = f"\nНачать не ранее: {local_time(not_before, user, zone)}"
         source_text = ""
-        if not evidence and not hasattr(c, "results"):
-            try:
-                from app.source_evidence import read as read_source_evidence
-
-                evidence = read_source_evidence(c, user, ident)
-            except Exception:
-                evidence = None
         if evidence:
             source_text = f"\n\nИсточник: {evidence['name'][:120]}\n{evidence['locator']}\n«{evidence['quote'][:500]}»"
             corrected = (

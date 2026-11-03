@@ -70,7 +70,7 @@ class ConnectorRegressions(unittest.IsolatedAsyncioTestCase):
                     (json.dumps(list(channels)), source),
                 )
         credentials = {
-            "telegram": {"bot_token": "123:test", "webhook_secret": "s" * 32},
+            "telegram": {"bot_token": "123:test-token", "webhook_secret": "s" * 32},
             "whatsapp": {
                 "access_token": "private-meta-token",
                 "phone_number_id": "business-123",

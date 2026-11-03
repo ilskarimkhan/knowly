@@ -22,6 +22,32 @@ from app.worker import run_once
 
 
 class TelegramUI(unittest.IsolatedAsyncioTestCase):
+    async def test_task_source_evidence_is_available_in_batched_and_direct_screens(self):
+        from app.models import Task
+        from app.service import add_task
+        from app.source_evidence import save
+        from app.telegram_navigation import screen
+        from app.telegram_ui import render
+
+        message_id = str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO messages VALUES(?,?,?,?,?)",
+                (message_id, self.user, self.source, "evidence-test", "Решить задачи 1–5"),
+            )
+            task_id = add_task(
+                c,
+                self.user,
+                Task(title="Алгебра", deadline="2030-01-01T12:00:00Z", duration_minutes=30),
+            )
+            save(c, self.user, task_id, message_id, "Решить задачи 1–5")
+        action = "t:" + task_id
+        direct = render(self.user, action)
+        batched = screen(self.user, self.source, "77", action)
+        self.assertIsNotNone(batched)
+        self.assertEqual(batched, direct)
+        self.assertIn("Решить задачи 1–5", batched[0])
+
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.user, self.other = str(uuid4()), str(uuid4())
