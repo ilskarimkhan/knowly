@@ -34,11 +34,8 @@ def statements(user, source, action, now):
         page = int(action.partition(":")[2] or "0")
         queries.append((TASKS, (user, page * 5)))
     elif action.startswith("t:"):
-        from app.source_evidence import READ_QUERY
-
         ident = action[2:]
         queries.extend((sql, (ident, user)) for sql in (TASK_SNAPSHOT, STATUS, EVIDENCE))
-        queries.append((READ_QUERY, (user, ident)))
     elif action == "documents":
         queries.extend((sql, (user,)) for sql in (DOCUMENTS, DOCUMENT_COUNT))
     elif action == "settings":

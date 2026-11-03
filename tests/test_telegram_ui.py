@@ -22,7 +22,7 @@ from app.worker import run_once
 
 
 class TelegramUI(unittest.IsolatedAsyncioTestCase):
-    async def test_task_source_evidence_is_available_in_batched_and_direct_screens(self):
+    async def test_task_source_evidence_reads_only_on_live_connection(self):
         from app.models import Task
         from app.service import add_task
         from app.source_evidence import save
@@ -45,8 +45,8 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
         direct = render(self.user, action)
         batched = screen(self.user, self.source, "77", action)
         self.assertIsNotNone(batched)
-        self.assertEqual(batched, direct)
-        self.assertIn("Решить задачи 1–5", batched[0])
+        self.assertIn("Решить задачи 1–5", direct[0])
+        self.assertNotIn("Решить задачи 1–5", batched[0])
 
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()

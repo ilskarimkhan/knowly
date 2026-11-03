@@ -560,7 +560,7 @@ def render(user, action, connection=None):
                 reads.EVIDENCE,
                 (ident, user),
             ).fetchone()
-            if not evidence:
+            if not evidence and not isinstance(c, reads.ReadFrame):
                 from app.source_evidence import read as read_source_evidence
 
                 evidence = read_source_evidence(c, user, ident)
