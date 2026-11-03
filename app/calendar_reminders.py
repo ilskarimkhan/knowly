@@ -106,7 +106,7 @@ def disable(user, *, binding=None, expected_version=None):
 
 
 def due(c, now=None):
-    """Schedule once; a delayed or ambiguous outbound result never retries automatically."""
+    """Schedule once; an ambiguous outbound result never retries automatically."""
     from app.runtime import deployment_mode
     from app.service import enqueue
 
@@ -243,6 +243,10 @@ def change_allowed(c, user, payload, now=None):
 
 
 def allowed(c, user, payload, now=None):
+    return decision(c, user, payload, now) == "allow"
+
+
+def decision(c, user, payload, now=None):
     from app.privacy import active
 
     active(c, user)
@@ -253,26 +257,16 @@ def allowed(c, user, payload, now=None):
         "fingerprint",
         "settings_version",
     }:
-        return False
+        return "discard"
     now = time.time() if now is None else now
     row = c.execute(
         "SELECT e.start_at,e.fingerprint,s.enabled AS calendar_enabled,n.enabled,n.source_id,n.channel_id,n.timezone,n.quiet_start,n.quiet_end,n.version,w.enabled AS watch_enabled,w.last_error,w.last_success_at,w.interval_minutes FROM calendar_events e JOIN calendar_sources s ON s.id=e.source_id AND s.user_id=e.user_id JOIN calendar_notifications n ON n.user_id=e.user_id LEFT JOIN calendar_graph_watch w ON w.user_id=e.user_id AND w.source_id=e.source_id WHERE e.user_id=? AND e.id=? AND s.id=?",
         (user, marker["event_id"], marker["calendar_id"]),
     ).fetchone()
-    return bool(
+    valid = bool(
         row
         and row["enabled"]
         and row["calendar_enabled"]
-        and (
-            row["watch_enabled"] is None
-            or (
-                row["last_error"] is None
-                and (
-                    not row["watch_enabled"]
-                    or row["last_success_at"] >= now - max(3600, row["interval_minutes"] * 120)
-                )
-            )
-        )
         and row["version"] == marker["settings_version"]
         and row["fingerprint"] == marker["fingerprint"]
         and row["start_at"] > now
@@ -286,3 +280,14 @@ def allowed(c, user, payload, now=None):
         )
         and valid_destination(c, user, row["source_id"], row["channel_id"])
     )
+    if not valid:
+        return "discard"
+    if row["watch_enabled"] is not None and (
+        row["last_error"] is not None
+        or (
+            row["watch_enabled"]
+            and row["last_success_at"] < now - max(3600, row["interval_minutes"] * 120)
+        )
+    ):
+        return "defer"
+    return "allow"

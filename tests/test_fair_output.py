@@ -194,6 +194,30 @@ class FairOutput(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [])
         self.assertEqual(json.loads(self.row(ident)["result"])["status"], "discarded")
 
+    async def test_guard_deferral_before_request_preserves_pending_job(self):
+        from app.outbound import output_guard
+
+        def defer():
+            raise OutboundDeferred(60)
+
+        calls = []
+        with (
+            output_guard(defer),
+            self.transport(
+                lambda request: calls.append(request) or httpx.Response(200, json={"ok": True})
+            ),
+        ):
+            with self.assertRaises(OutboundDeferred) as caught:
+                await connectors.send_reply(
+                    {"user_id": self.user, "platform": "telegram"},
+                    {"bot_token": "test"},
+                    "77",
+                    "reminder",
+                )
+        self.assertEqual(calls, [])
+        self.assertEqual(caught.exception.retry_after, 60)
+        self.assertFalse(caught.exception.charge_attempt)
+
     async def test_partial_legacy_keyboard_delivery_remains_unknown(self):
         ident = self.job(
             "reply",

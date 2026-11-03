@@ -136,6 +136,8 @@ async def preflight():
 
     try:
         await run(check)
+    except OutboundDeferred:
+        raise
     except HTTPException as error:
         if error.status_code == 403:
             raise OutputDiscarded() from None

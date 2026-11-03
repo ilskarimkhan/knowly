@@ -52,9 +52,12 @@ def reply_context(user, payload):
         if not allowed(c, user, payload.get("context_origins", [])):
             return None
         if "calendar_reminder" in payload:
-            from app.calendar_reminders import allowed as calendar_allowed
+            from app.calendar_reminders import decision as calendar_decision
 
-            if not calendar_allowed(c, user, payload):
+            decision = calendar_decision(c, user, payload)
+            if decision == "defer":
+                raise OutboundDeferred(60)
+            if decision != "allow":
                 return None
         if "calendar_change" in payload:
             from app.calendar_reminders import change_allowed

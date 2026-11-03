@@ -413,7 +413,9 @@ class GraphCalendarTests(CalendarFixture):
 
 class GraphWatchTests(CalendarFixture):
     async def test_stale_graph_suppresses_new_and_queued_reminders(self):
-        from app.calendar_reminders import allowed, due
+        from app.calendar_reminders import allowed, decision, due
+        from app.outbound import OutboundDeferred
+        from app.worker import fail, run_once
 
         await self.setup_graph()
         await self.enable_watch()
@@ -458,9 +460,35 @@ class GraphWatchTests(CalendarFixture):
                 "UPDATE calendar_graph_watch SET last_error='reauthorization_required',enabled=0 WHERE user_id=? AND source_id=?",
                 (self.user, self.calendar),
             )
+            self.assertEqual(decision(c, self.user, payload, now), "defer")
+            self.assertEqual(decision(c, self.user, payload, now + 601), "discard")
         with patch("app.connectors.send_reply", AsyncMock()) as send:
-            self.assertEqual(await dispatch(job), {"status": "discarded"})
+            with self.assertRaises(OutboundDeferred) as deferred:
+                await dispatch(job)
             send.assert_not_awaited()
+            self.assertFalse(deferred.exception.charge_attempt)
+            fail(job, deferred.exception)
+            with db(write=True) as c:
+                queued = c.execute(
+                    "SELECT status,attempts FROM jobs WHERE id=?", (job["id"],)
+                ).fetchone()
+                self.assertEqual((queued["status"], queued["attempts"]), ("pending", 0))
+                c.execute(
+                    "UPDATE calendar_graph_watch SET last_error=NULL,enabled=1,last_success_at=? WHERE user_id=? AND source_id=?",
+                    (now, self.user, self.calendar),
+                )
+                c.execute("UPDATE jobs SET available_at=0 WHERE id=?", (job["id"],))
+                self.assertEqual(due(c, now), 0)
+            send.return_value = {"status": "sent"}
+            self.assertTrue(await run_once("fast"))
+            send.assert_awaited_once()
+            with db(read_only=True) as c:
+                result = c.execute(
+                    "SELECT status,result FROM jobs WHERE id=?", (job["id"],)
+                ).fetchone()
+                self.assertEqual(result["status"], "completed")
+                self.assertEqual(json.loads(result["result"])["status"], "sent")
+            self.assertIsNone(claim("fast"))
 
     async def test_intentionally_paused_watch_keeps_confirmed_snapshot_reminders(self):
         from app.calendar_reminders import due
