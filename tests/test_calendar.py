@@ -935,8 +935,8 @@ class CalendarPostgreSQL(unittest.TestCase):
             self.assertEqual(flush_changes(c, user=user, calendar_id=calendar), 0)
             self.assertEqual(
                 c.execute(
-                    "SELECT count(*) AS n FROM jobs WHERE user_id=? AND dedupe_key LIKE 'calendar-change:%'",
-                    (user,),
+                    "SELECT count(*) AS n FROM jobs WHERE user_id=? AND dedupe_key LIKE ?",
+                    (user, "calendar-change:%"),
                 ).fetchone()["n"],
                 1,
             )
