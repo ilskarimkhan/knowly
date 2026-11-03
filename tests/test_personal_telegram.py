@@ -613,3 +613,73 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(FakeVault.data[self.user]["selected"], ["-456"])
         with self.assertRaises(HTTPException):
             await self.manager.monitoring(self.user, True)
+
+    async def test_cancelled_login_disconnects_and_allows_retry(self):
+        entered = asyncio.Event()
+
+        async def blocking_connect(client):
+            entered.set()
+            await asyncio.Event().wait()
+
+        with patch.object(FakeClient, "connect", blocking_connect):
+            task = asyncio.create_task(self.manager.begin(self.user, 123, "a" * 32))
+            await asyncio.wait_for(entered.wait(), 2)
+            client = self.clients[-1]
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertTrue(client.disconnected)
+        self.assertNotIn(self.user, self.manager.sessions)
+        qr = await self.login()
+        self.assertTrue(qr.started.is_set())
+
+    async def test_cancelled_login_blocks_new_login_until_cleanup_finishes(self):
+        entered, disconnecting, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def blocking_connect(client):
+            entered.set()
+            await asyncio.Event().wait()
+
+        async def blocking_disconnect(client):
+            disconnecting.set()
+            await release.wait()
+            client.disconnected = True
+
+        with (
+            patch.object(FakeClient, "connect", blocking_connect),
+            patch.object(FakeClient, "disconnect", blocking_disconnect),
+        ):
+            task = asyncio.create_task(self.manager.begin(self.user, 123, "a" * 32))
+            await asyncio.wait_for(entered.wait(), 2)
+            task.cancel()
+            await asyncio.wait_for(disconnecting.wait(), 2)
+            with self.assertRaises(HTTPException) as error:
+                await self.manager.begin(self.user, 123, "a" * 32)
+            self.assertEqual(error.exception.status_code, 409)
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertNotIn(self.user, self.manager.closing)
+
+    async def test_cancelled_restore_disconnects_and_preserves_saved_session(self):
+        await self.authorized()
+        await self.manager.close()
+        entered = asyncio.Event()
+
+        async def blocking_connect(client):
+            entered.set()
+            await asyncio.Event().wait()
+
+        with patch.object(FakeClient, "connect", blocking_connect):
+            task = asyncio.create_task(self.manager.restore(self.user))
+            await asyncio.wait_for(entered.wait(), 2)
+            client = self.clients[-1]
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertTrue(client.disconnected)
+        self.assertNotIn(self.user, self.manager.sessions)
+        self.assertIn(self.user, FakeVault.data)
+        restored = await self.manager.restore(self.user)
+        self.assertEqual(restored["state"], "ready")
+        self.assertFalse(restored["monitoring"])

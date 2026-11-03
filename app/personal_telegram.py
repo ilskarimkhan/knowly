@@ -238,6 +238,9 @@ class PersonalTelegram:
                 session.task = asyncio.create_task(self._wait(user, session, qr))
             await asyncio.sleep(0)  # QR wait must be running before scanning.
             return self.qr(user)
+        except asyncio.CancelledError:
+            await self._stop_failed(user, session)
+            raise
         except Exception as error:
             await self._stop_failed(user, session)
             if isinstance(error, HTTPException):
@@ -441,6 +444,9 @@ class PersonalTelegram:
                 if self.sessions.get(user) is session:
                     session.task = None
             return self.status(user)
+        except asyncio.CancelledError:
+            await self._stop_failed(user, session)
+            raise
         except Exception as error:
             await self._stop_failed(user, session)
             if isinstance(error, HTTPException):
@@ -450,11 +456,15 @@ class PersonalTelegram:
     async def _stop_failed(self, user, session):
         async with self.lock:
             if self.sessions.get(user) is session:
-                self.sessions.pop(user)
+                self.closing.add(user)
+                self.detach_locked(user)
+            else:
+                return  # A concurrent disconnect owns cleanup of this session.
         try:
-            await session.client.disconnect()
-        except Exception:
-            pass
+            await self.finish_suspend(session)
+        finally:
+            async with self.lock:
+                self.closing.discard(user)
 
     async def dialogs(self, user):
         session = self._ready(user)
