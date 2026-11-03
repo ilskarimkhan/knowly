@@ -159,51 +159,143 @@ def due(c, now=None):
 
 
 def queue_change(c, user, calendar_id, calendar_version, watch_version, counts):
-    """Queue a content-free change notice, deferred until quiet hours end."""
-    from app.service import enqueue
-
+    """Commit a bounded, content-free notice together with the Graph snapshot."""
     row = c.execute(
         "SELECT * FROM calendar_notifications WHERE user_id=? AND enabled=1 AND notify_changes=1",
         (user,),
     ).fetchone()
     if not row or not valid_destination(c, user, row["source_id"], row["channel_id"]):
         return
-    now = datetime.now(timezone.utc)
-    deliver_at = now
-    for _ in range(26 * 60 + 1):
-        if not in_quiet(deliver_at, row["timezone"], row["quiet_start"], row["quiet_end"]):
-            break
-        deliver_at += timedelta(minutes=1)
-    else:
-        return
-    stamp = now.astimezone(ZoneInfo(row["timezone"])).strftime("%d.%m %H:%M")
-    payload = {
-        "source_id": row["source_id"],
-        "channel_id": row["channel_id"],
-        "text": f"Изменения календаря ({stamp}): добавлено {counts['added']}, изменено {counts['updated']}, удалено {counts['removed']}.",
-        "context_origins": [],
-        "calendar_change": {
-            "calendar_id": calendar_id,
-            "calendar_version": calendar_version,
-            "settings_version": row["version"],
-            "watch_version": watch_version,
-            "created_at": now.timestamp(),
-        },
-    }
-    key = f"calendar-change:{calendar_id}:{calendar_version}:{row['version']}"
-    c.execute("SAVEPOINT calendar_change_notice")
-    try:
-        job = enqueue(c, user, "reply", payload, key)
-        c.execute(
-            "UPDATE jobs SET available_at=? WHERE user_id=? AND id=? AND status='pending'",
-            (deliver_at.timestamp(), user, job),
+    now = time.time()
+    # One row per calendar coalesces changes during queue congestion. Never carry
+    # counts across permission generations or a notice older than 48 hours.
+    same = "calendar_change_outbox.settings_version=excluded.settings_version AND calendar_change_outbox.watch_version=excluded.watch_version AND calendar_change_outbox.created_at>=excluded.created_at-172800"
+    c.execute(
+        "INSERT INTO calendar_change_outbox VALUES(?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(user_id,source_id) DO UPDATE SET "
+        "calendar_version=excluded.calendar_version,settings_version=excluded.settings_version,watch_version=excluded.watch_version,"
+        + ",".join(
+            name
+            + "=CASE WHEN "
+            + same
+            + " THEN calendar_change_outbox."
+            + name
+            + "+excluded."
+            + name
+            + " ELSE excluded."
+            + name
+            + " END"
+            for name in ("added", "updated", "removed")
         )
-    except HTTPException as error:
-        c.execute("ROLLBACK TO SAVEPOINT calendar_change_notice")
-        if error.status_code not in (403, 429):
-            raise
-    finally:
-        c.execute("RELEASE SAVEPOINT calendar_change_notice")
+        + ",created_at=CASE WHEN "
+        + same
+        + " THEN calendar_change_outbox.created_at ELSE excluded.created_at END,"
+        "next_attempt=excluded.next_attempt",
+        (
+            user,
+            calendar_id,
+            calendar_version,
+            row["version"],
+            watch_version,
+            counts["added"],
+            counts["updated"],
+            counts["removed"],
+            now,
+            now,
+        ),
+    )
+    flush_changes(c, now, user=user, calendar_id=calendar_id)
+
+
+def flush_changes(c, now=None, *, user=None, calendar_id=None):
+    """Admit saved notices once, without bypassing queue limits or retrying sends."""
+    from app.runtime import deployment_mode
+    from app.service import enqueue
+
+    if deployment_mode() == "local" or os.getenv("KNOWLY_OFFLINE") == "1":
+        return 0
+    now = time.time() if now is None else now
+    where, args = "o.next_attempt<=?", [now]
+    if user is not None and calendar_id is not None:
+        where += " AND o.user_id=? AND o.source_id=?"
+        args.extend((user, calendar_id))
+    rows = c.execute(
+        "SELECT o.* FROM calendar_change_outbox o WHERE "
+        + where
+        + " ORDER BY o.next_attempt,o.user_id,o.source_id LIMIT 200",
+        tuple(args),
+    ).fetchall()
+    queued = 0
+    for row in rows:
+        owner, ident = row["user_id"], row["source_id"]
+        claimed = c.execute(
+            "UPDATE calendar_change_outbox SET next_attempt=? WHERE user_id=? AND source_id=? AND next_attempt<=? AND calendar_version=?",
+            (now + 60, owner, ident, now, row["calendar_version"]),
+        )
+        if not claimed.rowcount:
+            continue
+        settings_row = c.execute(
+            "SELECT * FROM calendar_notifications WHERE user_id=?", (owner,)
+        ).fetchone()
+        if not settings_row:
+            c.execute(
+                "DELETE FROM calendar_change_outbox WHERE user_id=? AND source_id=?", (owner, ident)
+            )
+            continue
+        current = datetime.fromtimestamp(now, timezone.utc)
+        deliver_at = current
+        for _ in range(26 * 60 + 1):
+            if not in_quiet(
+                deliver_at,
+                settings_row["timezone"],
+                settings_row["quiet_start"],
+                settings_row["quiet_end"],
+            ):
+                break
+            deliver_at += timedelta(minutes=1)
+        delivery_time = max(now, deliver_at.timestamp())
+        stamp = (
+            datetime.fromtimestamp(row["created_at"], timezone.utc)
+            .astimezone(ZoneInfo(settings_row["timezone"]))
+            .strftime("%d.%m %H:%M")
+        )
+        payload = {
+            "source_id": settings_row["source_id"],
+            "channel_id": settings_row["channel_id"],
+            "text": f"Изменения календаря ({stamp}): добавлено {row['added']}, изменено {row['updated']}, удалено {row['removed']}.",
+            "context_origins": [],
+            "calendar_change": {
+                "calendar_id": ident,
+                "calendar_version": row["calendar_version"],
+                "settings_version": row["settings_version"],
+                "watch_version": row["watch_version"],
+                "created_at": row["created_at"],
+            },
+        }
+        if not change_allowed(c, owner, payload, delivery_time):
+            c.execute(
+                "DELETE FROM calendar_change_outbox WHERE user_id=? AND source_id=?", (owner, ident)
+            )
+            continue
+        key = f"calendar-change:{ident}:{row['calendar_version']}:{row['settings_version']}"
+        c.execute("SAVEPOINT calendar_change_notice")
+        try:
+            job = enqueue(c, owner, "reply", payload, key)
+            c.execute(
+                "UPDATE jobs SET available_at=? WHERE user_id=? AND id=? AND status='pending'",
+                (delivery_time, owner, job),
+            )
+            c.execute(
+                "DELETE FROM calendar_change_outbox WHERE user_id=? AND source_id=?", (owner, ident)
+            )
+            queued += 1
+        except HTTPException as error:
+            c.execute("ROLLBACK TO SAVEPOINT calendar_change_notice")
+            if error.status_code not in (403, 429):
+                raise
+        finally:
+            c.execute("RELEASE SAVEPOINT calendar_change_notice")
+    return queued
 
 
 def change_allowed(c, user, payload, now=None):

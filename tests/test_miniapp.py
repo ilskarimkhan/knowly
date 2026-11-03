@@ -316,6 +316,33 @@ class MiniAccount(CalendarFixture):
         self.assertEqual(item["graph_window"], {"start_at": 1894000000, "end_at": 1895000000})
         self.assertNotIn("secret-link", json.dumps(calendars))
         self.assertNotIn("graph_state", item)
+        self.assertFalse(item["change_notice_pending"])
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO calendar_notifications VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (self.user, 1, self.bot, "77", "UTC", None, None, 30, 1, 1),
+            )
+            c.execute(
+                "INSERT INTO calendar_change_outbox VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (
+                    self.user,
+                    self.calendar,
+                    item["version"],
+                    1,
+                    1,
+                    1,
+                    0,
+                    0,
+                    time.time(),
+                    time.time() + 60,
+                ),
+            )
+        pending = (await self.client.post(url + "/calendars", json={"init_data": token})).json()
+        self.assertTrue(pending["items"][0]["change_notice_pending"])
+        self.assertNotIn("notice_settings_version", pending["items"][0])
+        with db(write=True) as c:
+            c.execute("DELETE FROM calendar_notifications WHERE user_id=?", (self.user,))
+            c.execute("DELETE FROM calendar_change_outbox WHERE user_id=?", (self.user,))
         with db(write=True) as c:
             c.execute(
                 "UPDATE calendar_graph_watch SET last_success_at=? WHERE user_id=? AND source_id=?",

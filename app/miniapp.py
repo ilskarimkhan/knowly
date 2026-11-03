@@ -874,9 +874,12 @@ async def calendars(source_id: UUID, body: RequestData):
                 "SELECT s.id,s.name,s.timezone,s.version,s.enabled,w.enabled AS watch_enabled,"
                 "w.version AS watch_version,w.last_success_at AS watch_last_success_at,"
                 "w.interval_minutes AS watch_interval_minutes,"
-                "w.last_error AS watch_last_error,g.ciphertext AS graph_state FROM calendar_sources s "
+                "w.last_error AS watch_last_error,g.ciphertext AS graph_state,"
+                "x.settings_version AS notice_settings_version,x.watch_version AS notice_watch_version,"
+                "x.created_at AS notice_created_at FROM calendar_sources s "
                 "LEFT JOIN calendar_graph_watch w ON w.user_id=s.user_id AND w.source_id=s.id "
                 "LEFT JOIN calendar_graph_state g ON g.user_id=s.user_id AND g.source_id=s.id "
+                "LEFT JOIN calendar_change_outbox x ON x.user_id=s.user_id AND x.source_id=s.id "
                 "WHERE s.user_id=? ORDER BY s.created_at,s.id",
                 (user,),
             ).fetchall()
@@ -892,6 +895,19 @@ async def calendars(source_id: UUID, body: RequestData):
                     item["watch_enabled"]
                     and item["watch_last_success_at"]
                     < now - max(item["watch_interval_minutes"] * 120, 3600)
+                )
+                notice_settings = item.pop("notice_settings_version")
+                notice_watch = item.pop("notice_watch_version")
+                notice_created = item.pop("notice_created_at")
+                item["change_notice_pending"] = bool(
+                    reminder
+                    and reminder["enabled"]
+                    and reminder["notify_changes"]
+                    and reminder["version"] == notice_settings
+                    and item["watch_enabled"]
+                    and item["watch_version"] == notice_watch
+                    and notice_created is not None
+                    and 0 <= now - notice_created <= 48 * 3600
                 )
                 encrypted = item.pop("graph_state")
                 item["graph_connected"] = encrypted is not None

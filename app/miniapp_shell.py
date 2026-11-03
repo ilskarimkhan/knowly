@@ -108,6 +108,7 @@ async function showCalendars(ticket){
     const card=base(calendar.name),row=element('div','','actions'),enabled=!!calendar.enabled,watch=!!calendar.watch_enabled;
     card.append(element('div',(enabled?'Учитывается в плане':'Не учитывается в плане')+' · '+calendar.timezone,'meta'));
     if(calendar.watch_last_error)card.append(element('div',watch?'Наблюдение включено, но есть ошибка синхронизации. Напоминания по этому календарю приостановлены.':'Наблюдение остановлено из-за ошибки. Напоминания приостановлены; проверьте подключение календаря.','meta'));else if(calendar.watch_stale)card.append(element('div','Синхронизация просрочена: планирование и напоминания остановятся до обновления календаря или отключения источника.','meta'));else if(watch)card.append(element('div','Наблюдение Graph включено.','meta'));
+    if(calendar.change_notice_pending)card.append(element('div','Изменения календаря сохранены. Уведомление ожидает обработки очереди или обновления лимита отправки.','meta'));
     if(calendar.graph_connected){
       const fmt=value=>new Date(value*1000).toLocaleString('ru-RU',{timeZone:calendar.timezone});
       if(calendar.watch_last_success_at)card.append(element('div','Последняя успешная синхронизация: '+fmt(calendar.watch_last_success_at)+' ('+calendar.timezone+').','meta'));

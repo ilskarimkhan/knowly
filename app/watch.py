@@ -107,9 +107,10 @@ def tick():
                 f"renew:{row['id']}:{row['expires_at']}",
             )
         from app.calendar_graph_watch import enqueue_due
-        from app.calendar_reminders import due
+        from app.calendar_reminders import due, flush_changes
         from app.learning_reminders import schedule_due
 
         due(c)
+        flush_changes(c)
         enqueue_due(c)
         schedule_due(c)
