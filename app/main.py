@@ -36,6 +36,10 @@ class BodyLimit:
         if scope["type"] != "http" or scope.get("method") in ("GET", "OPTIONS"):
             return await self.app(scope, receive, send)
         limit = 1024 * 1024 if scope["path"].startswith("/hooks/") else MAX_BYTES + 1024 * 1024
+        if scope["path"] == "/api/calendar/microsoft/callback" or scope["path"].startswith(
+            "/api/calendar/microsoft/launch/"
+        ):
+            limit = 16384
         if scope["path"] == "/api/sync/push":
             limit = 20 * 1024 * 1024
         chunks = []

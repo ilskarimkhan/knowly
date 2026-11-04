@@ -32,6 +32,29 @@ class RequestData(Model):
     page: int = Field(default=0, strict=True, ge=0, le=1000)
 
 
+class MiniMicrosoftStart(RequestData):
+    calendar_id: UUID
+    start: date
+    end_exclusive: date
+    acknowledges_calendar_access: Literal[True]
+    background: bool = Field(strict=True)
+    acknowledges_background_access: bool = Field(default=False, strict=True)
+    interval_minutes: int = Field(default=15, strict=True, ge=15, le=1440)
+    reset_cursor: bool = Field(default=False, strict=True)
+
+
+class MiniMicrosoftCalendar(RequestData):
+    calendar_id: UUID
+
+
+class MiniMicrosoftSession(RequestData):
+    session_id: UUID
+
+
+class MiniMicrosoftApply(MiniMicrosoftSession):
+    confirm_import: Literal[True]
+
+
 class TaskAction(RequestData):
     task_id: UUID
     expected_revision: int = Field(strict=True, ge=0)
@@ -947,6 +970,79 @@ async def calendar_create(source_id: UUID, body: MiniCalendarCreate):
         create_source, user, body.calendar.name, body.calendar.timezone, binding=binding
     )
     return JSONResponse(value, status_code=201, headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/calendar/microsoft/start", status_code=201)
+async def mini_microsoft_start(source_id: UUID, body: MiniMicrosoftStart):
+    from app.api_calendar import MicrosoftStart
+    from app.calendar_oauth import start
+
+    checked = MicrosoftStart(
+        start=body.start,
+        end_exclusive=body.end_exclusive,
+        acknowledges_calendar_access=body.acknowledges_calendar_access,
+        background=body.background,
+        acknowledges_background_access=body.acknowledges_background_access,
+        interval_minutes=body.interval_minutes,
+        reset_cursor=body.reset_cursor,
+    )
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    value = await run(
+        start,
+        user,
+        str(body.calendar_id),
+        checked.start,
+        checked.end_exclusive,
+        checked.background,
+        checked.interval_minutes,
+        binding,
+        checked.reset_cursor,
+    )
+    return JSONResponse(value, status_code=201, headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/calendar/microsoft/current")
+async def mini_microsoft_current(source_id: UUID, body: MiniMicrosoftCalendar):
+    from app.calendar_oauth import current
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data)
+    return JSONResponse(
+        await run(current, user, str(body.calendar_id), binding),
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@router.post("/mini/{source_id}/calendar/microsoft/preview")
+async def mini_microsoft_preview(source_id: UUID, body: MiniMicrosoftSession):
+    from app.calendar_oauth import preview
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    return JSONResponse(
+        await preview(user, str(body.session_id), binding),
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@router.post("/mini/{source_id}/calendar/microsoft/apply")
+async def mini_microsoft_apply(source_id: UUID, body: MiniMicrosoftApply):
+    from app.calendar_oauth import apply
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    return JSONResponse(
+        await run(apply, user, str(body.session_id), binding),
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@router.post("/mini/{source_id}/calendar/microsoft/cancel")
+async def mini_microsoft_cancel(source_id: UUID, body: MiniMicrosoftSession):
+    from app.calendar_oauth import cancel
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    return JSONResponse(
+        await run(cancel, user, str(body.session_id), binding),
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @router.post("/mini/{source_id}/calendar/toggle")

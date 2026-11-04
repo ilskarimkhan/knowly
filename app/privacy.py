@@ -131,6 +131,7 @@ async def erase_account(user):
             "learning_cards",
             "learning_topics",
             "learning_subjects",
+            "calendar_oauth_sessions",
             "calendar_change_outbox",
             "calendar_notifications",
             "calendar_graph_watch",

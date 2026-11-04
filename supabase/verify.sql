@@ -50,7 +50,8 @@ BEGIN
     'users','jobs','resources','source_secrets','link_codes','bot_routes','subscriptions',
     'runtime_preferences','cloud_grants','document_policy','local_vectors','sync_entities',
     'sync_outbox','sync_receipts','sync_settings','sync_inbox','sync_conflicts','knowly_migrations',
-    'study_pack_versions','study_pack_attempts','study_pack_regenerations','calendar_change_outbox'
+    'study_pack_versions','study_pack_attempts','study_pack_regenerations','calendar_change_outbox',
+    'calendar_oauth_sessions'
   ] LOOP
     denied := false;
     BEGIN
@@ -92,7 +93,7 @@ END $$;
 ROLLBACK;
 SELECT jsonb_build_object(
   'rls_enabled',true,'owner_a_isolation',true,'owner_b_isolation',true,
-  'browser_writes_denied',true,'backend_tables_denied',22,'anonymous_denied',true,
+  'browser_writes_denied',true,'backend_tables_denied',23,'anonymous_denied',true,
   'cross_tenant_fk_denied',true,'private_storage_path_check',true,
   'private_bucket',true,'pgvector_distance',true,'synthetic_rows_rolled_back',true
 ) AS verification;

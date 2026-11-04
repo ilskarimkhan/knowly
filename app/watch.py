@@ -62,6 +62,7 @@ def invalidate_legacy_plans():
     # Run once at new-worker startup. An old worker may have recomputed a plan
     # between the additive DB migration and deployment of the new application.
     with db(write=True) as c:
+        c.execute("DELETE FROM calendar_oauth_sessions WHERE expires_at<=?", (time.time(),))
         for row in c.execute(
             "SELECT id,user_id,plan_date,content FROM plans WHERE base_revision<>-1"
         ).fetchall():

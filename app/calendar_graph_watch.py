@@ -29,42 +29,52 @@ def require_watch(c, user, ident, version):
 
 def configure(user, ident, body):
     with db(write=True) as c:
-        revision(c, user)
-        parent = source(c, user, ident)
-        state = c.execute(
-            "SELECT ciphertext FROM calendar_graph_state WHERE user_id=? AND source_id=?",
-            (user, ident),
-        ).fetchone()
-        if not parent["enabled"] or not state:
-            raise HTTPException(409, "Connect and confirm a Graph calendar first")
-        graph = json.loads(decrypt(state["ciphertext"]))
-        if type(graph.get("synced_at")) not in (int, float):
-            raise HTTPException(409, "Graph synchronization time is unavailable")
-        old = c.execute(
-            "SELECT version FROM calendar_graph_watch WHERE user_id=? AND source_id=?",
-            (user, ident),
-        ).fetchone()
-        version = (old["version"] if old else 0) + 1
-        credentials = {
-            "client_id": str(body.client_id),
-            "tenant": body.tenant,
-            "refresh_token": body.refresh_token.get_secret_value(),
-            "client_secret": body.client_secret.get_secret_value() if body.client_secret else None,
-        }
-        c.execute(
-            "INSERT INTO calendar_graph_watch VALUES(?,?,?,?,?,?,?,?,NULL) ON CONFLICT(user_id,source_id) DO UPDATE SET enabled=1,ciphertext=excluded.ciphertext,version=excluded.version,next_poll=excluded.next_poll,interval_minutes=excluded.interval_minutes,last_success_at=excluded.last_success_at,last_error=NULL",
-            (
-                user,
-                ident,
-                1,
-                encrypt(json.dumps(credentials)),
-                version,
-                time.time(),
-                body.interval_minutes,
-                graph["synced_at"],
-            ),
-        )
-        return {"enabled": True, "version": version, "interval_minutes": body.interval_minutes}
+        return configure_in_transaction(c, user, ident, body)
+
+
+def configure_in_transaction(c, user, ident, body, *, binding=None, expected_version=None):
+    revision(c, user)
+    from app.calendar_sources import require_binding
+
+    require_binding(c, user, binding)
+    parent = source(c, user, ident)
+    state = c.execute(
+        "SELECT ciphertext FROM calendar_graph_state WHERE user_id=? AND source_id=?",
+        (user, ident),
+    ).fetchone()
+    if not parent["enabled"] or not state:
+        raise HTTPException(409, "Connect and confirm a Graph calendar first")
+    graph = json.loads(decrypt(state["ciphertext"]))
+    if type(graph.get("synced_at")) not in (int, float):
+        raise HTTPException(409, "Graph synchronization time is unavailable")
+    old = c.execute(
+        "SELECT version FROM calendar_graph_watch WHERE user_id=? AND source_id=?",
+        (user, ident),
+    ).fetchone()
+    old_version = old["version"] if old else 0
+    if expected_version is not None and old_version != expected_version:
+        raise HTTPException(409, "Calendar monitoring changed; restart connection")
+    version = old_version + 1
+    credentials = {
+        "client_id": str(body.client_id),
+        "tenant": body.tenant,
+        "refresh_token": body.refresh_token.get_secret_value(),
+        "client_secret": body.client_secret.get_secret_value() if body.client_secret else None,
+    }
+    c.execute(
+        "INSERT INTO calendar_graph_watch VALUES(?,?,?,?,?,?,?,?,NULL) ON CONFLICT(user_id,source_id) DO UPDATE SET enabled=1,ciphertext=excluded.ciphertext,version=excluded.version,next_poll=excluded.next_poll,interval_minutes=excluded.interval_minutes,last_success_at=excluded.last_success_at,last_error=NULL",
+        (
+            user,
+            ident,
+            1,
+            encrypt(json.dumps(credentials)),
+            version,
+            time.time(),
+            body.interval_minutes,
+            graph["synced_at"],
+        ),
+    )
+    return {"enabled": True, "version": version, "interval_minutes": body.interval_minutes}
 
 
 def disable(user, ident, *, binding=None, expected_version=None):
@@ -84,7 +94,11 @@ def disable(user, ident, *, binding=None, expected_version=None):
         ):
             raise HTTPException(409, "Calendar monitoring changed; refresh it")
         c.execute(
-            "UPDATE calendar_graph_watch SET enabled=0,ciphertext='',version=version+1,last_error=NULL WHERE user_id=? AND source_id=? AND enabled=1",
+            "UPDATE calendar_graph_watch SET enabled=0,ciphertext='',version=version+1,last_error=NULL WHERE user_id=? AND source_id=? AND (enabled=1 OR last_error IS NOT NULL)",
+            (user, ident),
+        )
+        c.execute(
+            "DELETE FROM calendar_oauth_sessions WHERE user_id=? AND source_id=? AND status<>'applied'",
             (user, ident),
         )
     return {"enabled": False}

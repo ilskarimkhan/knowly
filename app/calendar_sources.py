@@ -237,112 +237,116 @@ async def prepare(user, ident, data, start_day, end_day, mode, binding=None):
 
 def apply(user, ident, preview_id, digest, watch_version=None, binding=None):
     with db(write=True) as c:
-        revision(c, user)
-        require_binding(c, user, binding)
-        parent = source(c, user, ident)
-        if watch_version is not None:
-            from app.calendar_graph_watch import require_watch
+        return apply_in_transaction(c, user, ident, preview_id, digest, watch_version, binding)
 
-            require_watch(c, user, ident, watch_version)
-            if not parent["enabled"]:
-                raise HTTPException(409, "Calendar is disabled")
-        row = c.execute(
-            "SELECT * FROM calendar_imports WHERE id=? AND source_id=? AND user_id=?",
-            (preview_id, ident, user),
+
+def apply_in_transaction(c, user, ident, preview_id, digest, watch_version=None, binding=None):
+    revision(c, user)
+    require_binding(c, user, binding)
+    parent = source(c, user, ident)
+    if watch_version is not None:
+        from app.calendar_graph_watch import require_watch
+
+        require_watch(c, user, ident, watch_version)
+        if not parent["enabled"]:
+            raise HTTPException(409, "Calendar is disabled")
+    row = c.execute(
+        "SELECT * FROM calendar_imports WHERE id=? AND source_id=? AND user_id=?",
+        (preview_id, ident, user),
+    ).fetchone()
+    if not row:
+        raise HTTPException(404, "Calendar preview not found")
+    if row["digest"] != digest:
+        raise HTTPException(409, "Calendar preview changed")
+    if row["status"] == "applied":
+        return {"status": "already_applied", "calendar_version": parent["version"]}
+    if (
+        row["status"] != "pending"
+        or row["expires_at"] <= time.time()
+        or row["base_version"] != parent["version"]
+    ):
+        raise HTTPException(409, "Calendar preview expired or changed; upload again")
+    raw = decrypt(row["ciphertext"])
+    if hashlib.sha256(raw.encode()).hexdigest() != row["digest"]:
+        raise HTTPException(409, "Calendar preview integrity check failed")
+    payload = json.loads(raw)
+    events = payload["events"]
+    graph = payload.get("graph")
+    if watch_version is not None and row["mode"] != "graph_delta":
+        raise HTTPException(409, "Background sync requires Graph preview")
+    if row["mode"] == "graph_delta":
+        if not isinstance(graph, dict) or not isinstance(graph.get("removed"), list):
+            raise HTTPException(409, "Graph preview is invalid")
+        for event_id in graph["removed"]:
+            c.execute(
+                "DELETE FROM calendar_events WHERE user_id=? AND source_id=? AND id=?",
+                (user, ident, event_id),
+            )
+    elif (
+        graph is not None
+        or c.execute(
+            "SELECT 1 FROM calendar_graph_state WHERE user_id=? AND source_id=?", (user, ident)
         ).fetchone()
-        if not row:
-            raise HTTPException(404, "Calendar preview not found")
-        if row["digest"] != digest:
-            raise HTTPException(409, "Calendar preview changed")
-        if row["status"] == "applied":
-            return {"status": "already_applied", "calendar_version": parent["version"]}
-        if (
-            row["status"] != "pending"
-            or row["expires_at"] <= time.time()
-            or row["base_version"] != parent["version"]
-        ):
-            raise HTTPException(409, "Calendar preview expired or changed; upload again")
-        raw = decrypt(row["ciphertext"])
-        if hashlib.sha256(raw.encode()).hexdigest() != row["digest"]:
-            raise HTTPException(409, "Calendar preview integrity check failed")
-        payload = json.loads(raw)
-        events = payload["events"]
-        graph = payload.get("graph")
-        if watch_version is not None and row["mode"] != "graph_delta":
-            raise HTTPException(409, "Background sync requires Graph preview")
-        if row["mode"] == "graph_delta":
-            if not isinstance(graph, dict) or not isinstance(graph.get("removed"), list):
-                raise HTTPException(409, "Graph preview is invalid")
-            for event_id in graph["removed"]:
+    ):
+        raise HTTPException(409, "Calendar provider changed; upload again")
+    if row["mode"] == "replace_range":
+        keep = {event["id"] for event in events}
+        old = c.execute(
+            "SELECT id FROM calendar_events WHERE user_id=? AND source_id=? AND end_at>? AND start_at<?",
+            (user, ident, row["starts_at"], row["ends_at"]),
+        ).fetchall()
+        for item in old:
+            if item["id"] not in keep:
                 c.execute(
                     "DELETE FROM calendar_events WHERE user_id=? AND source_id=? AND id=?",
-                    (user, ident, event_id),
+                    (user, ident, item["id"]),
                 )
-        elif (
-            graph is not None
-            or c.execute(
-                "SELECT 1 FROM calendar_graph_state WHERE user_id=? AND source_id=?", (user, ident)
-            ).fetchone()
-        ):
-            raise HTTPException(409, "Calendar provider changed; upload again")
-        if row["mode"] == "replace_range":
-            keep = {event["id"] for event in events}
-            old = c.execute(
-                "SELECT id FROM calendar_events WHERE user_id=? AND source_id=? AND end_at>? AND start_at<?",
-                (user, ident, row["starts_at"], row["ends_at"]),
-            ).fetchall()
-            for item in old:
-                if item["id"] not in keep:
-                    c.execute(
-                        "DELETE FROM calendar_events WHERE user_id=? AND source_id=? AND id=?",
-                        (user, ident, item["id"]),
-                    )
-        for event in events:
-            c.execute(
-                "INSERT INTO calendar_events VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET start_at=excluded.start_at,end_at=excluded.end_at,title=excluded.title,fingerprint=excluded.fingerprint WHERE calendar_events.user_id=excluded.user_id AND calendar_events.source_id=excluded.source_id",
-                (
-                    event["id"],
-                    user,
-                    ident,
-                    event["start_at"],
-                    event["end_at"],
-                    event["title"],
-                    event["fingerprint"],
-                ),
-            )
-        modified = payload["added"] + payload["updated"] + payload["removed"] > 0
-        if graph is not None:
-            c.execute(
-                "INSERT INTO calendar_graph_state VALUES(?,?,?) ON CONFLICT(user_id,source_id) DO UPDATE SET ciphertext=excluded.ciphertext",
-                (user, ident, encrypt(json.dumps(graph["state"], separators=(",", ":")))),
-            )
-            if watch_version is not None:
-                c.execute(
-                    "UPDATE calendar_graph_watch SET last_success_at=?,last_error=NULL WHERE user_id=? AND source_id=? AND enabled=1 AND version=?",
-                    (time.time(), user, ident, watch_version),
-                )
-        if modified or graph is not None:
-            c.execute(
-                "UPDATE calendar_sources SET version=version+1 WHERE user_id=? AND id=?",
-                (user, ident),
-            )
-        if modified:
-            changed(c, user, "calendar.updated", ident)
-            if watch_version is not None:
-                from app.calendar_reminders import queue_change
-
-                queue_change(c, user, ident, parent["version"] + 1, watch_version, payload)
+    for event in events:
         c.execute(
-            "UPDATE calendar_imports SET status='applied' WHERE id=? AND user_id=?",
-            (preview_id, user),
+            "INSERT INTO calendar_events VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET start_at=excluded.start_at,end_at=excluded.end_at,title=excluded.title,fingerprint=excluded.fingerprint WHERE calendar_events.user_id=excluded.user_id AND calendar_events.source_id=excluded.source_id",
+            (
+                event["id"],
+                user,
+                ident,
+                event["start_at"],
+                event["end_at"],
+                event["title"],
+                event["fingerprint"],
+            ),
         )
-        return {
-            "status": "applied",
-            "calendar_version": parent["version"] + int(modified or graph is not None),
-            "added": payload["added"],
-            "updated": payload["updated"],
-            "removed": payload["removed"],
-        }
+    modified = payload["added"] + payload["updated"] + payload["removed"] > 0
+    if graph is not None:
+        c.execute(
+            "INSERT INTO calendar_graph_state VALUES(?,?,?) ON CONFLICT(user_id,source_id) DO UPDATE SET ciphertext=excluded.ciphertext",
+            (user, ident, encrypt(json.dumps(graph["state"], separators=(",", ":")))),
+        )
+        if watch_version is not None:
+            c.execute(
+                "UPDATE calendar_graph_watch SET last_success_at=?,last_error=NULL WHERE user_id=? AND source_id=? AND enabled=1 AND version=?",
+                (time.time(), user, ident, watch_version),
+            )
+    if modified or graph is not None:
+        c.execute(
+            "UPDATE calendar_sources SET version=version+1 WHERE user_id=? AND id=?",
+            (user, ident),
+        )
+    if modified:
+        changed(c, user, "calendar.updated", ident)
+        if watch_version is not None:
+            from app.calendar_reminders import queue_change
+
+            queue_change(c, user, ident, parent["version"] + 1, watch_version, payload)
+    c.execute(
+        "UPDATE calendar_imports SET status='applied' WHERE id=? AND user_id=?",
+        (preview_id, user),
+    )
+    return {
+        "status": "applied",
+        "calendar_version": parent["version"] + int(modified or graph is not None),
+        "added": payload["added"],
+        "updated": payload["updated"],
+        "removed": payload["removed"],
+    }
 
 
 def events(user, ident, start_day, end_day):
