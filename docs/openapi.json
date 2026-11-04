@@ -7104,6 +7104,67 @@
         }
       }
     },
+    "/api/calendar/sources/{source_id}/graph-window": {
+      "put": {
+        "tags": [
+          "calendar"
+        ],
+        "summary": "Graph Window",
+        "operationId": "graph_window_api_calendar_sources__source_id__graph_window_put",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GraphWindow"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/calendar/sources/{source_id}/events": {
       "get": {
         "tags": [
@@ -8866,6 +8927,57 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/MiniWatchDisable"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mini/{source_id}/calendar/watch/window": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Mini Graph Window",
+        "operationId": "mini_graph_window_mini__source_id__calendar_watch_window_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MiniGraphWindow"
               }
             }
           }
@@ -11188,6 +11300,58 @@
         ],
         "title": "GraphWatch"
       },
+      "GraphWindow": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "expected_watch_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Watch Version"
+          },
+          "expected_policy_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Policy Version"
+          },
+          "acknowledges_expanded_access": {
+            "type": "boolean",
+            "title": "Acknowledges Expanded Access",
+            "default": false
+          },
+          "lookback_days": {
+            "type": "integer",
+            "maximum": 30.0,
+            "minimum": 0.0,
+            "title": "Lookback Days",
+            "default": 7
+          },
+          "ahead_days": {
+            "type": "integer",
+            "maximum": 90.0,
+            "minimum": 14.0,
+            "title": "Ahead Days",
+            "default": 84
+          },
+          "trigger_days": {
+            "type": "integer",
+            "maximum": 30.0,
+            "minimum": 1.0,
+            "title": "Trigger Days",
+            "default": 21
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "enabled",
+          "expected_watch_version",
+          "expected_policy_version"
+        ],
+        "title": "GraphWindow"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -11665,6 +11829,57 @@
           "request_id"
         ],
         "title": "MiniDrillAnswer"
+      },
+      "MiniGraphWindow": {
+        "properties": {
+          "init_data": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Init Data"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "default": 0
+          },
+          "calendar_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Calendar Id"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "expected_watch_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Watch Version"
+          },
+          "expected_policy_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Policy Version"
+          },
+          "acknowledges_expanded_access": {
+            "type": "boolean",
+            "title": "Acknowledges Expanded Access",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "init_data",
+          "calendar_id",
+          "enabled",
+          "expected_watch_version",
+          "expected_policy_version"
+        ],
+        "title": "MiniGraphWindow"
       },
       "MiniMessageConfirm": {
         "properties": {

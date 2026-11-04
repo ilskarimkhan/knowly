@@ -262,7 +262,7 @@ def flush_changes(c, now=None, *, user=None, calendar_id=None):
         payload = {
             "source_id": settings_row["source_id"],
             "channel_id": settings_row["channel_id"],
-            "text": f"Изменения календаря ({stamp}): добавлено {row['added']}, изменено {row['updated']}, удалено {row['removed']}.",
+            "text": f"Обновление календаря в Knowly ({stamp}): добавлено {row['added']}, изменено {row['updated']}, удалено {row['removed']}.",
             "context_origins": [],
             "calendar_change": {
                 "calendar_id": ident,

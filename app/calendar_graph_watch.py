@@ -108,12 +108,18 @@ def status(user, ident):
     with db(read_only=True) as c:
         source(c, user, ident)
         row = c.execute(
-            "SELECT enabled,version,next_poll,interval_minutes,last_success_at,last_error FROM calendar_graph_watch WHERE user_id=? AND source_id=?",
+            "SELECT enabled,version,next_poll,interval_minutes,last_success_at,last_error,ciphertext FROM calendar_graph_watch WHERE user_id=? AND source_id=?",
             (user, ident),
         ).fetchone()
         if not row:
             return {"enabled": False}
         result = dict(row)
+        credentials = result.pop("ciphertext")
+        from app.calendar_window import get_policy, policy_version
+
+        settings = json.loads(decrypt(credentials)) if row["enabled"] else {}
+        result["window_policy"] = get_policy(settings)
+        result["window_policy_version"] = policy_version(settings)
         state = c.execute(
             "SELECT ciphertext FROM calendar_graph_state WHERE user_id=? AND source_id=?",
             (user, ident),
@@ -275,16 +281,49 @@ async def _read_refresh_response(response, user, ident, version):
 async def execute(user, payload):
     from app.calendar_graph import prepare
     from app.calendar_sources import apply
+    from app.calendar_window import next_window, policy_version, require_policy
 
     ident, version = payload["source_id"], payload["watch_version"]
     try:
         credentials, state, zone = await run(snapshot, user, ident, version)
+        rolling = next_window(state, zone, credentials)
+        policy_revision = policy_version(credentials)
         token = await refresh(user, ident, version, credentials)
         local = ZoneInfo(zone)
         start = datetime.fromtimestamp(state["start_at"], timezone.utc).astimezone(local).date()
         end = datetime.fromtimestamp(state["end_at"], timezone.utc).astimezone(local).date()
-        draft = await prepare(user, ident, token, start, end, watch_version=version)
-        return await run(apply, user, ident, draft["id"], draft["digest"], version)
+        if rolling:
+            start, end = rolling
+
+        def guard(c):
+            require_policy(c, user, ident, version, policy_revision)
+
+        draft = await prepare(
+            user,
+            ident,
+            token,
+            start,
+            end,
+            watch_version=version,
+            extra_guard=guard if rolling else None,
+            reset_cursor=bool(rolling),
+            replace_window=bool(rolling),
+        )
+        result = await run(
+            apply,
+            user,
+            ident,
+            draft["id"],
+            draft["digest"],
+            version,
+            None,
+            guard if rolling else None,
+        )
+        if rolling:
+            result["window_advanced"] = True
+            result["coverage_start"] = start.isoformat()
+            result["coverage_end_exclusive"] = end.isoformat()
+        return result
     except TimeoutError:
         raise HTTPException(504, "Graph calendar request timed out") from None
     except HTTPException as error:

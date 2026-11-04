@@ -99,6 +99,24 @@ class GraphWatch(Model):
         return value
 
 
+class GraphWindow(Model):
+    enabled: bool = Field(strict=True)
+    expected_watch_version: int = Field(strict=True, ge=1)
+    expected_policy_version: int = Field(strict=True, ge=0)
+    acknowledges_expanded_access: bool = Field(default=False, strict=True)
+    lookback_days: int = Field(default=7, strict=True, ge=0, le=30)
+    ahead_days: int = Field(default=84, strict=True, ge=14, le=90)
+    trigger_days: int = Field(default=21, strict=True, ge=1, le=30)
+
+    @model_validator(mode="after")
+    def policy_valid(self):
+        if self.enabled and not self.acknowledges_expanded_access:
+            raise ValueError("Expanded calendar access requires separate consent")
+        if self.lookback_days + self.ahead_days > 93 or self.trigger_days >= self.ahead_days:
+            raise ValueError("Invalid rolling calendar window")
+        return self
+
+
 class Enabled(Model):
     enabled: bool = Field(strict=True)
 
@@ -363,6 +381,24 @@ async def graph_watch_disable(source_id: str, user=Depends(owner)):
     from app.calendar_graph_watch import disable
 
     return await run(disable, user, source_id)
+
+
+@router.put("/sources/{source_id}/graph-window")
+async def graph_window(source_id: UUID, body: GraphWindow, response: Response, user=Depends(owner)):
+    from app.calendar_window import set_policy
+
+    response.headers["Cache-Control"] = "no-store"
+    return await run(
+        set_policy,
+        user,
+        str(source_id),
+        body.enabled,
+        body.expected_watch_version,
+        body.expected_policy_version,
+        body.lookback_days,
+        body.ahead_days,
+        body.trigger_days,
+    )
 
 
 @router.get("/sources/{source_id}/events")

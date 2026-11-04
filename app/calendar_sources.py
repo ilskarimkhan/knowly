@@ -235,14 +235,20 @@ async def prepare(user, ident, data, start_day, end_day, mode, binding=None):
     return await blocking(save)
 
 
-def apply(user, ident, preview_id, digest, watch_version=None, binding=None):
+def apply(user, ident, preview_id, digest, watch_version=None, binding=None, extra_guard=None):
     with db(write=True) as c:
-        return apply_in_transaction(c, user, ident, preview_id, digest, watch_version, binding)
+        return apply_in_transaction(
+            c, user, ident, preview_id, digest, watch_version, binding, extra_guard
+        )
 
 
-def apply_in_transaction(c, user, ident, preview_id, digest, watch_version=None, binding=None):
+def apply_in_transaction(
+    c, user, ident, preview_id, digest, watch_version=None, binding=None, extra_guard=None
+):
     revision(c, user)
     require_binding(c, user, binding)
+    if extra_guard is not None:
+        extra_guard(c)
     parent = source(c, user, ident)
     if watch_version is not None:
         from app.calendar_graph_watch import require_watch
@@ -315,7 +321,19 @@ def apply_in_transaction(c, user, ident, preview_id, digest, watch_version=None,
             ),
         )
     modified = payload["added"] + payload["updated"] + payload["removed"] > 0
+    window_changed = False
     if graph is not None:
+        prior = c.execute(
+            "SELECT ciphertext FROM calendar_graph_state WHERE user_id=? AND source_id=?",
+            (user, ident),
+        ).fetchone()
+        if prior is None:
+            window_changed = True
+        else:
+            old_state = json.loads(decrypt(prior["ciphertext"]))
+            window_changed = any(
+                old_state.get(key) != graph["state"].get(key) for key in ("start_at", "end_at")
+            )
         c.execute(
             "INSERT INTO calendar_graph_state VALUES(?,?,?) ON CONFLICT(user_id,source_id) DO UPDATE SET ciphertext=excluded.ciphertext",
             (user, ident, encrypt(json.dumps(graph["state"], separators=(",", ":")))),
@@ -330,9 +348,9 @@ def apply_in_transaction(c, user, ident, preview_id, digest, watch_version=None,
             "UPDATE calendar_sources SET version=version+1 WHERE user_id=? AND id=?",
             (user, ident),
         )
-    if modified:
+    if modified or window_changed:
         changed(c, user, "calendar.updated", ident)
-        if watch_version is not None:
+        if modified and watch_version is not None:
             from app.calendar_reminders import queue_change
 
             queue_change(c, user, ident, parent["version"] + 1, watch_version, payload)

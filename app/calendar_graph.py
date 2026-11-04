@@ -115,7 +115,7 @@ async def read_json(
         raise HTTPException(502, "Graph calendar is unavailable") from None
 
 
-def snapshot(user, ident, start_day, end_day):
+def snapshot(user, ident, start_day, end_day, replace_window=False):
     with db(read_only=True) as c:
         info = dict(source(c, user, ident))
         start, end = bounds(start_day, end_day, info["timezone"])
@@ -124,12 +124,18 @@ def snapshot(user, ident, start_day, end_day):
             (user, ident),
         ).fetchone()
         state = json.loads(decrypt(row["ciphertext"])) if row else None
-        if state and (
-            state.get("start_at") != start.timestamp() or state.get("end_at") != end.timestamp()
+        if (
+            state
+            and not replace_window
+            and (
+                state.get("start_at") != start.timestamp() or state.get("end_at") != end.timestamp()
+            )
         ):
             raise HTTPException(
                 409, "Graph delta is tied to its original window; create a new calendar"
             )
+        if replace_window and not state:
+            raise HTTPException(409, "A connected Graph calendar is required")
         if (
             not state
             and c.execute(
@@ -151,8 +157,11 @@ async def prepare(
     binding=None,
     extra_guard=None,
     reset_cursor=False,
+    replace_window=False,
 ):
-    info, state, start, end = await run(snapshot, user, ident, start_day, end_day)
+    if replace_window and (watch_version is None or not reset_cursor or extra_guard is None):
+        raise HTTPException(403, "Window replacement requires an authorized watch")
+    info, state, start, end = await run(snapshot, user, ident, start_day, end_day, replace_window)
     headers = {
         "Authorization": "Bearer " + token,
         "Prefer": 'outlook.timezone="UTC", IdType="ImmutableId"',
@@ -324,7 +333,12 @@ def save_preview(
         removed = [v["id"] for v in normalized if v.get("removed") and v["id"] in old]
         if reset_cursor:
             returned = {value["id"] for value in events}
-            removed = sorted(set(removed) | (set(old) - returned))
+            covered = {
+                ident
+                for ident, value in old.items()
+                if value["end_at"] > state["start_at"] and value["start_at"] < state["end_at"]
+            }
+            removed = sorted(covered - returned)
         added = sum(v["id"] not in old for v in events)
         updated = sum(
             v["id"] in old and old[v["id"]]["fingerprint"] != v["fingerprint"] for v in events

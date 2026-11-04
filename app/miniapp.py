@@ -55,6 +55,14 @@ class MiniMicrosoftApply(MiniMicrosoftSession):
     confirm_import: Literal[True]
 
 
+class MiniGraphWindow(RequestData):
+    calendar_id: UUID
+    enabled: bool = Field(strict=True)
+    expected_watch_version: int = Field(strict=True, ge=1)
+    expected_policy_version: int = Field(strict=True, ge=0)
+    acknowledges_expanded_access: bool = Field(default=False, strict=True)
+
+
 class TaskAction(RequestData):
     task_id: UUID
     expected_revision: int = Field(strict=True, ge=0)
@@ -897,7 +905,7 @@ async def calendars(source_id: UUID, body: RequestData):
                 "SELECT s.id,s.name,s.timezone,s.version,s.enabled,w.enabled AS watch_enabled,"
                 "w.version AS watch_version,w.last_success_at AS watch_last_success_at,"
                 "w.interval_minutes AS watch_interval_minutes,"
-                "w.last_error AS watch_last_error,g.ciphertext AS graph_state,"
+                "w.last_error AS watch_last_error,w.ciphertext AS watch_credentials,g.ciphertext AS graph_state,"
                 "x.settings_version AS notice_settings_version,x.watch_version AS notice_watch_version,"
                 "x.created_at AS notice_created_at FROM calendar_sources s "
                 "LEFT JOIN calendar_graph_watch w ON w.user_id=s.user_id AND w.source_id=s.id "
@@ -914,6 +922,19 @@ async def calendars(source_id: UUID, body: RequestData):
             now = time.time()
             for row in rows:
                 item = dict(row)
+                from app.calendar_window import get_policy, policy_version
+
+                watch_credentials = item.pop("watch_credentials")
+                item["window_policy"] = None
+                item["window_policy_version"] = 0
+                item["window_policy_error"] = False
+                if item["watch_enabled"]:
+                    try:
+                        credentials = json.loads(decrypt(watch_credentials))
+                        item["window_policy"] = get_policy(credentials)
+                        item["window_policy_version"] = policy_version(credentials)
+                    except (HTTPException, TypeError, ValueError):
+                        item["window_policy_error"] = True
                 item["watch_stale"] = bool(
                     item["watch_enabled"]
                     and item["watch_last_success_at"]
@@ -1072,6 +1093,33 @@ async def calendar_watch_disable(source_id: UUID, body: MiniWatchDisable):
         str(body.calendar_id),
         binding=binding,
         expected_version=body.expected_version,
+    )
+    return JSONResponse(value, headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/calendar/watch/window")
+async def mini_graph_window(source_id: UUID, body: MiniGraphWindow):
+    from app.api_calendar import GraphWindow
+    from app.calendar_window import set_policy
+
+    checked = GraphWindow(
+        enabled=body.enabled,
+        expected_watch_version=body.expected_watch_version,
+        expected_policy_version=body.expected_policy_version,
+        acknowledges_expanded_access=body.acknowledges_expanded_access,
+    )
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    value = await run(
+        set_policy,
+        user,
+        str(body.calendar_id),
+        checked.enabled,
+        checked.expected_watch_version,
+        checked.expected_policy_version,
+        checked.lookback_days,
+        checked.ahead_days,
+        checked.trigger_days,
+        binding,
     )
     return JSONResponse(value, headers={"Cache-Control": "private, no-store"})
 
