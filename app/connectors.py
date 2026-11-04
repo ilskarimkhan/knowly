@@ -8,6 +8,7 @@ import json
 import os
 import re
 import time
+from contextvars import Context
 from datetime import datetime, timezone
 from urllib.parse import quote
 
@@ -487,29 +488,94 @@ async def fetch_teams_message(user, payload):
 
 # Teams personal agent chat uses the Bot Connector, independently of Graph ingestion.
 _BOT_KEYS = {"expires": 0, "keys": []}
+_BOT_REFRESH_COOLDOWN = 60
+
+
+async def _refresh_bot_keys():
+    metadata = await request_json(
+        "GET", "https://login.botframework.com/v1/.well-known/openidconfiguration"
+    )
+    if metadata.get("jwks_uri") != "https://login.botframework.com/v1/.well-known/keys":
+        raise HTTPException(502, "Unexpected Bot Connector keys endpoint")
+    result = await request_json("GET", metadata["jwks_uri"])
+    keys = result.get("keys")
+    if (
+        not isinstance(keys, list)
+        or not 1 <= len(keys) <= 64
+        or any(
+            not isinstance(k, dict)
+            or not isinstance(k.get("kid"), str)
+            or not 1 <= len(k["kid"]) <= 256
+            for k in keys
+        )
+        or len({k["kid"] for k in keys}) != len(keys)
+    ):
+        raise HTTPException(502, "Invalid Bot Connector keys")
+    _BOT_KEYS.update(keys=keys, expires=time.time() + 3600)
+
+
+async def _bot_key(kid):
+    if (
+        not isinstance(kid, str)
+        or not 1 <= len(kid) <= 256
+        or not kid.isascii()
+        or not kid.isprintable()
+    ):
+        raise ValueError("Invalid key identifier")
+
+    def cached():
+        if time.time() >= _BOT_KEYS["expires"]:
+            return None
+        return next((key for key in _BOT_KEYS["keys"] if key.get("kid") == kid), None)
+
+    key = cached()
+    if key is not None:
+        return key
+    loop = asyncio.get_running_loop()
+    state = getattr(loop, "_knowly_teams_keys", None)
+    if state is None:
+        state = {"task": None, "next_refresh": 0.0}
+        loop._knowly_teams_keys = state
+    task = state["task"]
+    if task is None or task.done():
+        if time.monotonic() < state["next_refresh"]:
+            if time.time() >= _BOT_KEYS["expires"]:
+                raise HTTPException(503, "Bot Connector keys temporarily unavailable")
+            raise ValueError("Unknown key identifier")
+        state["next_refresh"] = time.monotonic() + _BOT_REFRESH_COOLDOWN
+        # The shared discovery task must not inherit one caller's per-user
+        # outbound context or be cancelled when that caller disconnects.
+        task = asyncio.create_task(_refresh_bot_keys(), context=Context())
+        state["task"] = task
+
+        def completed(work):
+            # A disconnected caller must not leave an unobserved task failure.
+            if not work.cancelled():
+                work.exception()
+
+        task.add_done_callback(completed)
+    await asyncio.shield(task)
+    key = cached()
+    if key is None:
+        raise ValueError("Unknown key identifier")
+    return key
 
 
 async def verify_bot_activity(authorization, activity, credentials):
     import jwt
 
-    if not authorization.startswith("Bearer ") or activity.get("channelId") != "msteams":
+    if (
+        not authorization.startswith("Bearer ")
+        or len(authorization) > 16384
+        or activity.get("channelId") != "msteams"
+    ):
         raise HTTPException(401, "Bot authorization required")
     token = authorization[7:]
     try:
         header = jwt.get_unverified_header(token)
         if header.get("alg") != "RS256":
             raise ValueError("algorithm")
-        if time.time() > _BOT_KEYS["expires"] or not any(
-            k["kid"] == header.get("kid") for k in _BOT_KEYS["keys"]
-        ):
-            metadata = await request_json(
-                "GET", "https://login.botframework.com/v1/.well-known/openidconfiguration"
-            )
-            if metadata.get("jwks_uri") != "https://login.botframework.com/v1/.well-known/keys":
-                raise ValueError("Unexpected keys endpoint")
-            result = await request_json("GET", metadata["jwks_uri"])
-            _BOT_KEYS.update(keys=result["keys"], expires=time.time() + 3600)
-        key = next(k for k in _BOT_KEYS["keys"] if k["kid"] == header.get("kid"))
+        key = await _bot_key(header.get("kid"))
         if "msteams" not in key.get("endorsements", []):
             raise ValueError("Missing channel endorsement")
         claims = jwt.decode(

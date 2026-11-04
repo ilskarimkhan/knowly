@@ -16,6 +16,36 @@ from uuid import uuid4
     "Disposable PostgreSQL not configured",
 )
 class PostgreSQL(unittest.TestCase):
+    def test_sync_seed_batches_on_postgresql(self):
+        from app.db import db
+        from app.sync import seed
+
+        user = str(uuid4())
+        with db(write=True) as c:
+            c.execute("SAVEPOINT sync_seed_test")
+            for _ in range(105):
+                ident = str(uuid4())
+                c.execute(
+                    "INSERT INTO tasks VALUES(?,?,NULL,?,?,?)",
+                    (ident, user, "Synthetic task", 30, "2030-01-01T10:00:00Z"),
+                )
+                c.execute(
+                    "INSERT INTO task_details VALUES(?,?,?,?,?,?,?)",
+                    (ident, user, "scheduled", "", 0, 1, None),
+                )
+            seed(c, user)
+            before = c.execute(
+                "SELECT count(*) AS n, max(seq) AS seq FROM sync_entities WHERE user_id=?", (user,)
+            ).fetchone()
+            seed(c, user)
+            after = c.execute(
+                "SELECT count(*) AS n, max(seq) AS seq FROM sync_entities WHERE user_id=?", (user,)
+            ).fetchone()
+            self.assertEqual(before["n"], 105)
+            self.assertEqual(dict(before), dict(after))
+            c.execute("ROLLBACK TO SAVEPOINT sync_seed_test")
+            c.execute("RELEASE SAVEPOINT sync_seed_test")
+
     def test_erasure_blocks_owner_reads_and_storage_but_not_other_accounts(self):
         from app.db import db
 

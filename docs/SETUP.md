@@ -141,6 +141,12 @@ Telegram-чате обновите код, перезапустите API и wor
 
 Настройте Azure Bot с тем же App ID и разрешите Teams channel. Messaging endpoint: `https://your-backend.example/hooks/teams-bot/{source_id}`. Установите bot Teams app в personal scope. Получите link-code Knowly и отправьте `/link <code>` боту. Поддерживается single-tenant personal conversation.
 
+Подпись сообщений проверяется по ключам Microsoft. Неизвестные идентификаторы
+не вызывают отдельную загрузку ключей для каждого запроса: одновременные проверки
+используют одну загрузку, повторная попытка ограничена минутой. При настоящей
+смене ключа сообщение с новым идентификатором может временно отклоняться до
+следующей проверки. Просроченный ключ не используется при недоступности Microsoft.
+
 Проверяются подпись RS256, issuer, audience, exp/nbf, endorsement msteams, tenant и совпадение service URL с подписанным claim. Только после привязки сохраняется маршрут ответа. Эмулятор без авторизации не поддерживается. Microsoft sovereign clouds требуют других endpoints и пока не поддерживаются.
 
 Справка: [Bot Connector authentication](https://learn.microsoft.com/en-us/azure/bot-service/rest-api/bot-framework-rest-connector-authentication?view=azure-bot-service-4.0).

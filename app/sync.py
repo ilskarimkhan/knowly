@@ -188,50 +188,73 @@ def seed(c, user):
         ("resource", "resources", "task_id"),
         ("timetable", "schedules", "user_id"),
     ):
+        ids = [
+            "default" if kind == "timetable" else row["ident"]
+            for row in c.execute(
+                f"SELECT {column} AS ident FROM {table} WHERE user_id=?", (user,)
+            ).fetchall()
+        ]
+        for offset in range(0, len(ids), 100):
+            _seed_batch(c, user, kind, ids[offset : offset + 100])
+
+
+def _seed_batch(c, user, kind, ids):
+    placeholders = ",".join("?" for _ in ids)
+    args = (user, kind, *ids)
+    existing_by_id = {
+        row["entity_id"]: row
         for row in c.execute(
-            f"SELECT {column} AS ident FROM {table} WHERE user_id=?", (user,)
-        ).fetchall():
-            ident = "default" if kind == "timetable" else row["ident"]
-            args = (user, kind, ident)
-            existing = c.execute(
-                "SELECT payload,deleted FROM sync_entities WHERE user_id=? AND entity_type=? AND entity_id=?",
-                args,
-            ).fetchone()
-            local = c.execute(
-                "SELECT * FROM sync_outbox WHERE user_id=? AND entity_type=? AND entity_id=?", args
-            ).fetchone()
-            payload = snapshot(c, user, kind, ident)
+            "SELECT entity_id,payload,deleted FROM sync_entities WHERE user_id=? AND entity_type=? AND entity_id IN ("
+            + placeholders
+            + ")",
+            args,
+        ).fetchall()
+    }
+    local_by_id = {
+        row["entity_id"]: row
+        for row in c.execute(
+            "SELECT entity_id,payload,deleted FROM sync_outbox WHERE user_id=? AND entity_type=? AND entity_id IN ("
+            + placeholders
+            + ")",
+            args,
+        ).fetchall()
+    }
+    for ident in ids:
+        args = (user, kind, ident)
+        existing = existing_by_id.get(ident)
+        local = local_by_id.get(ident)
+        payload = snapshot(c, user, kind, ident)
+        if (
+            local
+            and node_role() == "device"
+            and kind in ("task", "document")
+            and not local["deleted"]
+        ):
+            old_payload = json.loads(local["payload"])
             if (
-                local
-                and node_role() == "device"
-                and kind in ("task", "document")
-                and not local["deleted"]
+                not isinstance(old_payload.get("provenance"), dict)
+                or old_payload["provenance"].get("version") != 1
             ):
-                old_payload = json.loads(local["payload"])
-                if (
-                    not isinstance(old_payload.get("provenance"), dict)
-                    or old_payload["provenance"].get("version") != 1
-                ):
-                    # New operation identity avoids reusing a pre-upgrade receipt
-                    # fingerprint. Unknown legacy origins remain fail-closed.
-                    c.execute(
-                        "UPDATE sync_outbox SET id=?,payload=? WHERE user_id=? AND entity_type=? AND entity_id=?",
-                        (str(uuid4()), dumps(payload), *args),
-                    )
-            # Upgrade legacy snapshots and publish effective revocations, including
-            # source changes. Ignore the envelope's observation revision when the
-            # content/policy itself is unchanged, avoiding a self-induced loop.
-            refresh = (
-                existing
-                and node_role() == "server"
-                and (
-                    existing["deleted"]
-                    or policy_content(json.loads(existing["payload"])) != policy_content(payload)
+                # New operation identity avoids reusing a pre-upgrade receipt
+                # fingerprint. Unknown legacy origins remain fail-closed.
+                c.execute(
+                    "UPDATE sync_outbox SET id=?,payload=? WHERE user_id=? AND entity_type=? AND entity_id=?",
+                    (str(uuid4()), dumps(payload), *args),
                 )
+        # Upgrade legacy snapshots and publish effective revocations, including
+        # source changes. Ignore the envelope's observation revision when the
+        # content/policy itself is unchanged, avoiding a self-induced loop.
+        refresh = (
+            existing
+            and node_role() == "server"
+            and (
+                existing["deleted"]
+                or policy_content(json.loads(existing["payload"])) != policy_content(payload)
             )
-            if (not existing and not local) or refresh:
-                seq = changed(c, user, "sync.seed", ident)
-                record(c, user, kind, ident, seq, payload)
+        )
+        if (not existing and not local) or refresh:
+            seq = changed(c, user, "sync.seed", ident)
+            record(c, user, kind, ident, seq, payload)
 
 
 def policy_content(payload):
@@ -687,6 +710,16 @@ async def run(user, access_token, transport=None):
     settings, pending = await run_blocking(prepare)
     base = remote_url()
     pushed = pulled = 0
+
+    def require_current_settings(c):
+        active = c.execute("SELECT * FROM sync_settings WHERE user_id=?", (user,)).fetchone()
+        if (
+            not active
+            or not active["enabled"]
+            or active["remote_user_id"] != settings["remote_user_id"]
+        ):
+            raise HTTPException(403, "Synchronization permission changed")
+
     try:
         async with httpx.AsyncClient(
             timeout=60, transport=transport, follow_redirects=False
@@ -740,36 +773,48 @@ async def run(user, access_token, transport=None):
                     ).decode()
                 result = (await request("POST", "/api/sync/push", json=body)).json()
                 remote = result["current"]
-                with db(write=True) as c:
-                    revision(c, user)
-                    apply_remote_policy(c, user, remote)
-                    if result["status"] == "conflict" and not (
-                        row["deleted"] and remote["deleted"]
-                    ):
-                        conflict(c, user, remote)
-                        continue
-                    remember(c, user, remote)
-                    c.execute("DELETE FROM sync_outbox WHERE user_id=? AND id=?", (user, row["id"]))
-                    # An edit made during upload stays pending, now based on the accepted revision.
-                    c.execute(
-                        "UPDATE sync_outbox SET base_version=CASE WHEN base_version>? THEN base_version ELSE ? END WHERE user_id=? AND entity_type=? AND entity_id=?",
-                        (
-                            remote["version"],
-                            remote["version"],
-                            user,
-                            row["entity_type"],
-                            row["entity_id"],
-                        ),
-                    )
+
+                def commit_push(row=row, remote=remote, result=result):
+                    with db(write=True) as c:
+                        revision(c, user)
+                        require_current_settings(c)
+                        apply_remote_policy(c, user, remote)
+                        if result["status"] == "conflict" and not (
+                            row["deleted"] and remote["deleted"]
+                        ):
+                            conflict(c, user, remote)
+                            return False
+                        remember(c, user, remote)
+                        c.execute(
+                            "DELETE FROM sync_outbox WHERE user_id=? AND id=?", (user, row["id"])
+                        )
+                        # An edit made during upload stays pending, now based on the accepted revision.
+                        c.execute(
+                            "UPDATE sync_outbox SET base_version=CASE WHEN base_version>? THEN base_version ELSE ? END WHERE user_id=? AND entity_type=? AND entity_id=?",
+                            (
+                                remote["version"],
+                                remote["version"],
+                                user,
+                                row["entity_type"],
+                                row["entity_id"],
+                            ),
+                        )
+                    return True
+
+                if await run_blocking(commit_push):
                     pushed += 1
             page = (await request("GET", f"/api/sync/pull?after={settings['cursor']}")).json()
-            with db() as c:
-                deferred = [
-                    json.loads(r["remote"])
-                    for r in c.execute(
-                        "SELECT remote FROM sync_inbox WHERE user_id=?", (user,)
-                    ).fetchall()
-                ]
+
+            def load_deferred():
+                with db() as c:
+                    return [
+                        json.loads(r["remote"])
+                        for r in c.execute(
+                            "SELECT remote FROM sync_inbox WHERE user_id=?", (user,)
+                        ).fetchall()
+                    ]
+
+            deferred = await run_blocking(load_deferred)
             incoming = {}
             for item in deferred + page["items"]:
                 key = (item["entity_type"], item["entity_id"])
@@ -779,40 +824,46 @@ async def run(user, access_token, transport=None):
                 incoming.values(), key=lambda r: (r["entity_type"] == "resource", r["seq"])
             ):
                 kind, ident = remote["entity_type"], remote["entity_id"]
-                with db(write=True) as c:
-                    revision(c, user)
-                    apply_remote_policy(c, user, remote)
-                    pending_row = c.execute(
-                        "SELECT 1 FROM sync_outbox WHERE user_id=? AND entity_type=? AND entity_id=?",
-                        (user, kind, ident),
-                    ).fetchone()
-                    known = state(c, user, kind, ident)
-                    missing_parent = (
-                        kind == "resource"
-                        and not remote["deleted"]
-                        and not c.execute(
-                            "SELECT 1 FROM tasks WHERE user_id=? AND id=?", (user, ident)
-                        ).fetchone()
-                    )
-                if remote["version"] <= known["version"]:
-                    continue
-                if missing_parent:
+
+                def classify(remote=remote, kind=kind, ident=ident):
                     with db(write=True) as c:
                         revision(c, user)
-                        saved = c.execute(
-                            "SELECT remote FROM sync_inbox WHERE user_id=? AND entity_type=? AND entity_id=?",
+                        require_current_settings(c)
+                        apply_remote_policy(c, user, remote)
+                        pending_row = c.execute(
+                            "SELECT 1 FROM sync_outbox WHERE user_id=? AND entity_type=? AND entity_id=?",
                             (user, kind, ident),
                         ).fetchone()
-                        if saved and json.loads(saved["remote"])["version"] >= remote["version"]:
-                            continue
-                        c.execute(
-                            "INSERT INTO sync_inbox VALUES(?,?,?,?) ON CONFLICT(user_id,entity_type,entity_id) DO UPDATE SET remote=excluded.remote",
-                            (user, kind, ident, dumps(remote)),
+                        known = state(c, user, kind, ident)
+                        missing_parent = (
+                            kind == "resource"
+                            and not remote["deleted"]
+                            and not c.execute(
+                                "SELECT 1 FROM tasks WHERE user_id=? AND id=?", (user, ident)
+                            ).fetchone()
                         )
-                    continue
-                if pending_row:
-                    with db(write=True) as c:
-                        conflict(c, user, remote)
+                        if remote["version"] <= known["version"]:
+                            return False
+                        if missing_parent:
+                            saved = c.execute(
+                                "SELECT remote FROM sync_inbox WHERE user_id=? AND entity_type=? AND entity_id=?",
+                                (user, kind, ident),
+                            ).fetchone()
+                            if (
+                                not saved
+                                or json.loads(saved["remote"])["version"] < remote["version"]
+                            ):
+                                c.execute(
+                                    "INSERT INTO sync_inbox VALUES(?,?,?,?) ON CONFLICT(user_id,entity_type,entity_id) DO UPDATE SET remote=excluded.remote",
+                                    (user, kind, ident, dumps(remote)),
+                                )
+                            return False
+                        if pending_row:
+                            conflict(c, user, remote)
+                            return False
+                        return True
+
+                if not await run_blocking(classify):
                     continue
                 generation = None
                 activated = False
@@ -829,45 +880,65 @@ async def run(user, access_token, transport=None):
                             response.content,
                             generation=generation,
                         )
-                    with db(write=True) as c:
-                        revision(c, user)
-                        active = c.execute(
-                            "SELECT * FROM sync_settings WHERE user_id=?", (user,)
-                        ).fetchone()
-                        if (
-                            not active
-                            or not active["enabled"]
-                            or active["remote_user_id"] != settings["remote_user_id"]
-                        ):
-                            raise HTTPException(403, "Synchronization permission changed")
-                        # Both entity version and local edits may have changed at
-                        # either network boundary. Never roll back a newer pull.
-                        known = state(c, user, kind, ident)
-                        if remote["version"] <= known["version"]:
-                            continue
-                        if c.execute(
-                            "SELECT 1 FROM sync_outbox WHERE user_id=? AND entity_type=? AND entity_id=?",
-                            (user, kind, ident),
-                        ).fetchone():
-                            conflict(c, user, remote)
-                            continue
-                        if kind == "document":
-                            old_generation = original_generation(c, user, ident)
-                            old_kind = known["payload"].get("kind")
-                        apply_data(c, user, kind, ident, remote["payload"], remote["deleted"])
-                        from app.study_progress_sync import apply_progress
 
-                        apply_progress(c, user, remote)
-                        if generation:
-                            activate_original(c, user, ident, remote["payload"]["kind"], generation)
-                        remember(c, user, remote)
-                        changed(c, user, "sync.pulled", ident)
-                        c.execute(
-                            "DELETE FROM sync_inbox WHERE user_id=? AND entity_type=? AND entity_id=?",
-                            (user, kind, ident),
-                        )
-                        pulled += 1
-                    activated = bool(generation)
+                    def commit_pull(remote=remote, kind=kind, ident=ident, generation=generation):
+                        with db(write=True) as c:
+                            revision(c, user)
+                            require_current_settings(c)
+                            # Recheck local edits and versions after every network boundary.
+                            known = state(c, user, kind, ident)
+                            if remote["version"] <= known["version"]:
+                                return False, None, None
+                            if c.execute(
+                                "SELECT 1 FROM sync_outbox WHERE user_id=? AND entity_type=? AND entity_id=?",
+                                (user, kind, ident),
+                            ).fetchone():
+                                conflict(c, user, remote)
+                                return False, None, None
+                            previous_generation = (
+                                original_generation(c, user, ident) if kind == "document" else None
+                            )
+                            previous_kind = (
+                                known["payload"].get("kind") if kind == "document" else None
+                            )
+                            apply_data(c, user, kind, ident, remote["payload"], remote["deleted"])
+                            from app.study_progress_sync import apply_progress
+
+                            apply_progress(c, user, remote)
+                            if generation:
+                                activate_original(
+                                    c, user, ident, remote["payload"]["kind"], generation
+                                )
+                            remember(c, user, remote)
+                            changed(c, user, "sync.pulled", ident)
+                            c.execute(
+                                "DELETE FROM sync_inbox WHERE user_id=? AND entity_type=? AND entity_id=?",
+                                (user, kind, ident),
+                            )
+                        return True, previous_generation, previous_kind
+
+                    committing = asyncio.create_task(run_blocking(commit_pull))
+                    try:
+                        applied, old_generation, old_kind = await asyncio.shield(committing)
+                    except asyncio.CancelledError:
+                        while not committing.done():
+                            try:
+                                await asyncio.shield(committing)
+                            except asyncio.CancelledError:
+                                continue
+                            except Exception:
+                                break
+                        if not committing.cancelled():
+                            try:
+                                applied, _, _ = committing.result()
+                                activated = bool(generation and applied)
+                            except Exception:
+                                pass
+                        raise
+                    activated = bool(generation and applied)
+                    if not applied:
+                        continue
+                    pulled += 1
                 finally:
                     if generation and not activated:
                         await delete_original(
@@ -876,11 +947,21 @@ async def run(user, access_token, transport=None):
                 if kind == "document" and old_kind and (remote["deleted"] or generation):
                     await delete_original(user, ident, old_kind, generation=old_generation)
 
-            with db(write=True) as c:
-                c.execute(
-                    "UPDATE sync_settings SET cursor=CASE WHEN cursor>? THEN cursor ELSE ? END WHERE user_id=? AND remote_user_id=?",
-                    (page["next_cursor"], page["next_cursor"], user, settings["remote_user_id"]),
-                )
+            def save_cursor():
+                with db(write=True) as c:
+                    revision(c, user)
+                    require_current_settings(c)
+                    c.execute(
+                        "UPDATE sync_settings SET cursor=CASE WHEN cursor>? THEN cursor ELSE ? END WHERE user_id=? AND remote_user_id=?",
+                        (
+                            page["next_cursor"],
+                            page["next_cursor"],
+                            user,
+                            settings["remote_user_id"],
+                        ),
+                    )
+
+            await run_blocking(save_cursor)
         return {"pushed": pushed, "pulled": pulled, "has_more": page["has_more"]}
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         raise HTTPException(
