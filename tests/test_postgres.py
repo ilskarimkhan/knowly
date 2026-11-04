@@ -16,6 +16,24 @@ from uuid import uuid4
     "Disposable PostgreSQL not configured",
 )
 class PostgreSQL(unittest.TestCase):
+    def test_erasure_schema_guard_checks_real_postgresql(self):
+        import psycopg
+
+        from app.db import db
+        from app.schema_guard import check_erasure_schema
+
+        # This test suite is restricted to a disposable database. Roll back the
+        # DDL so that other integration tests retain the complete schema.
+        with db(write=True) as c:
+            check_erasure_schema(c)
+            c.execute("SAVEPOINT guard_test")
+            c.execute("DROP TABLE calendar_oauth_sessions")
+            with self.assertRaises(psycopg.errors.UndefinedTable):
+                check_erasure_schema(c)
+            c.execute("ROLLBACK TO SAVEPOINT guard_test")
+            check_erasure_schema(c)
+            c.execute("RELEASE SAVEPOINT guard_test")
+
     def test_semantic_search_excludes_zero_vectors(self):
         from app.db import db
         from app.knowledge import retrieve
