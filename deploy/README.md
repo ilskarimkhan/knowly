@@ -48,6 +48,19 @@ docker compose --env-file deploy/.env -f deploy/compose.yaml up -d
 
 Не используйте `docker compose config` без `--quiet` в публичных логах: resolved config может содержать секреты. `/health` — только liveness, он не доказывает готовность БД/AI. Preflight не проверяет платежи, права провайдеров и сценарий целиком. При Supabase Auth backend отказывается от SQLite fallback.
 
+Caddy ограничивает время чтения заголовков и тела; приложение дополнительно
+ограничивает число одновременных загрузок, их время и общую память. По умолчанию
+тело обычного запроса должно поступить за 30 секунд, multipart-загрузка и sync —
+за 90 секунд. Для очень медленной сети можно настроить
+`KNOWLY_HTTP_BODY_TIMEOUT_SECONDS` и `KNOWLY_HTTP_UPLOAD_TIMEOUT_SECONDS` в
+диапазоне 0,05–300 секунд; внешний Caddy также ограничивает чтение тела двумя минутами.
+`KNOWLY_MAX_BODY_INFLIGHT`, `KNOWLY_MAX_BODY_PER_PEER` и
+`KNOWLY_HTTP_BODY_BUDGET_BYTES` задают лимиты на процесс. Caddy соединяется с API
+через отдельную сеть; Uvicorn доверяет forwarded-заголовкам только с его IP. Если
+подсеть Docker пересекается с существующей, вместе измените `KNOWLY_EDGE_SUBNET`
+и `KNOWLY_EDGE_IP` в настройках Compose. Доверие произвольным прокси через `*`
+позволит подменять адрес клиента и ослабит лимиты.
+
 API и worker на сервере откажутся запускаться, если в `public.knowly_migrations`
 не отмечены все миграции сборки или отсутствуют таблицы удаления аккаунта.
 Docker healthcheck использует `/ready` и ожидает работающий worker. Это не запуск

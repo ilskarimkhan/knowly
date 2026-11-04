@@ -16,6 +16,102 @@ from uuid import uuid4
     "Disposable PostgreSQL not configured",
 )
 class PostgreSQL(unittest.TestCase):
+    def test_erasure_blocks_owner_reads_and_storage_but_not_other_accounts(self):
+        from app.db import db
+
+        first, other, first_task, other_task = (str(uuid4()) for _ in range(4))
+        first_object, other_object, unrelated_object = (str(uuid4()) for _ in range(3))
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO tasks VALUES(?,?,NULL,?,?,?)",
+                (first_task, first, "A", 30, "2030-01-10T12:00:00Z"),
+            )
+            c.execute(
+                "INSERT INTO tasks VALUES(?,?,NULL,?,?,?)",
+                (other_task, other, "B", 30, "2030-01-10T12:00:00Z"),
+            )
+            c.execute(
+                "INSERT INTO storage.objects VALUES(?,?,?)",
+                (first_object, "knowly-private", first + "/document/file.txt"),
+            )
+            c.execute(
+                "INSERT INTO storage.objects VALUES(?,?,?)",
+                (other_object, "knowly-private", other + "/document/file.txt"),
+            )
+            c.execute(
+                "INSERT INTO storage.objects VALUES(?,?,?)",
+                (unrelated_object, "unrelated-test-bucket", first + "/file.txt"),
+            )
+            c.execute(
+                "CREATE POLICY test_unrelated_bucket ON storage.objects FOR SELECT TO authenticated "
+                "USING (bucket_id='unrelated-test-bucket')"
+            )
+            # The managed Storage service normally grants this; the disposable
+            # fixture provides a deliberately minimal Storage schema instead.
+            c.execute("GRANT SELECT ON storage.objects TO authenticated")
+            self.assertFalse(
+                c.execute(
+                    "SELECT has_function_privilege('anon','knowly_private.account_active()','EXECUTE') AS allowed"
+                ).fetchone()["allowed"]
+            )
+            self.assertFalse(
+                c.execute(
+                    "SELECT has_table_privilege('authenticated','public.account_erasure','SELECT') AS allowed"
+                ).fetchone()["allowed"]
+            )
+
+        def visible(user):
+            with db() as c:
+                c.execute("SET LOCAL ROLE authenticated")
+                c.execute("SELECT set_config('request.jwt.claim.sub',?,true)", (user,))
+                return (
+                    [
+                        row["id"]
+                        for row in c.execute(
+                            "SELECT id FROM tasks WHERE id IN (?,?) ORDER BY id",
+                            (first_task, other_task),
+                        ).fetchall()
+                    ],
+                    [
+                        row["id"]
+                        for row in c.execute(
+                            "SELECT id FROM storage.objects WHERE id IN (?,?) ORDER BY id",
+                            (first_object, other_object),
+                        ).fetchall()
+                    ],
+                )
+
+        try:
+            self.assertEqual(visible(first), ([first_task], [first_object]))
+            self.assertEqual(visible(other), ([other_task], [other_object]))
+            with db(write=True) as c:
+                c.execute(
+                    "INSERT INTO account_erasure VALUES(?,?,?,NULL)",
+                    (first, "pending", "2030-01-01"),
+                )
+            self.assertEqual(visible(first), ([], []))
+            self.assertEqual(visible(other), ([other_task], [other_object]))
+            with db() as c:
+                c.execute("SET LOCAL ROLE authenticated")
+                c.execute("SELECT set_config('request.jwt.claim.sub',?,true)", (first,))
+                self.assertIsNotNone(
+                    c.execute(
+                        "SELECT id FROM storage.objects WHERE id=?", (unrelated_object,)
+                    ).fetchone()
+                )
+            with db(write=True) as c:
+                c.execute("UPDATE account_erasure SET status='completed' WHERE user_id=?", (first,))
+            self.assertEqual(visible(first), ([], []))
+        finally:
+            with db(write=True) as c:
+                c.execute("DELETE FROM account_erasure WHERE user_id=?", (first,))
+                c.execute("DELETE FROM tasks WHERE id IN (?,?)", (first_task, other_task))
+                c.execute(
+                    "DELETE FROM storage.objects WHERE id IN (?,?,?)",
+                    (first_object, other_object, unrelated_object),
+                )
+                c.execute("DROP POLICY test_unrelated_bucket ON storage.objects")
+
     def test_erasure_schema_guard_checks_real_postgresql(self):
         import psycopg
 
