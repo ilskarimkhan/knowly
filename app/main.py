@@ -71,6 +71,9 @@ class BodyLimit:
 @asynccontextmanager
 async def lifespan(app):
     try:
+        from app.schema_guard import check_server_schema
+
+        await asyncio.to_thread(check_server_schema)
         yield
     finally:
         await api_personal.manager.close()

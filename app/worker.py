@@ -1012,9 +1012,11 @@ async def loop(once=False):
     from app.db_pool import close_pools
     from app.http_client import close_http_client
     from app.queue_wake import Wake
+    from app.schema_guard import check_server_schema
     from app.telegram_activity import typing_loop
     from app.watch import invalidate_legacy_plans, tick
 
+    await asyncio.to_thread(check_server_schema)
     await asyncio.to_thread(invalidate_legacy_plans)
 
     wake_signals = {"fast": [], "service": [], "compute": []}
