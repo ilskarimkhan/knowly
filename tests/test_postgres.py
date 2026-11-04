@@ -172,6 +172,14 @@ ALTER TABLE storage.buckets ADD COLUMN IF NOT EXISTS allowed_mime_types text[];
                 ).fetchone():
                     c.executescript(file.read_text())
                     c.execute("INSERT INTO test_migrated VALUES(?)", (file.name,))
+            # This disposable fixture applies the real files above, but tracks
+            # them separately for repeatable tests. The server startup guard
+            # reads the production ledger, so populate it only after success.
+            for file in sorted(Path("supabase/migrations").glob("*.sql")):
+                c.execute(
+                    "INSERT INTO knowly_migrations VALUES(?) ON CONFLICT(name) DO NOTHING",
+                    (file.name,),
+                )
 
     @classmethod
     def tearDownClass(cls):

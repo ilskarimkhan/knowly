@@ -92,6 +92,13 @@ ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
 """)
             for file in sorted((ROOT / "supabase/migrations").glob("*.sql")):
                 c.execute(file.read_text())
+            # The freshly created disposable database now has all migration
+            # contents, so record them for the same startup check as production.
+            for file in sorted((ROOT / "supabase/migrations").glob("*.sql")):
+                c.execute(
+                    "INSERT INTO knowly_migrations VALUES(%s) ON CONFLICT(name) DO NOTHING",
+                    (file.name,),
+                )
         yield
     finally:
         close_pools()
