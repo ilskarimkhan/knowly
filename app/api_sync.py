@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import Field
 
+from app.blocking import run as run_blocking
 from app.db import changed, db, revision
 from app.models import Model
 from app.runtime import node_role, require_network
@@ -24,7 +25,7 @@ def server(user, protocol=None, negotiate=False):
 
 @router.get("/identity")
 async def identity(user=Depends(owner)):
-    server(user, negotiate=True)
+    await run_blocking(server, user, negotiate=True)
     return {"user_id": user, "protocol": PROTOCOL}
 
 
@@ -32,7 +33,7 @@ async def identity(user=Depends(owner)):
 async def push(
     body: Operation, user=Depends(owner), x_knowly_sync_protocol: str | None = Header(default=None)
 ):
-    server(user, x_knowly_sync_protocol)
+    await run_blocking(server, user, x_knowly_sync_protocol)
     return await receive(user, body)
 
 
@@ -42,6 +43,10 @@ async def pull(
     user=Depends(owner),
     x_knowly_sync_protocol: str | None = Header(default=None),
 ):
+    return await run_blocking(_pull, user, after, x_knowly_sync_protocol)
+
+
+def _pull(user, after, x_knowly_sync_protocol):
     server(user, x_knowly_sync_protocol)
     with db(write=True) as c:
         revision(c, user)
@@ -72,6 +77,10 @@ class Settings(Model):
 
 @router.put("/settings")
 async def settings(body: Settings, user=Depends(owner)):
+    return await run_blocking(_settings, body, user)
+
+
+def _settings(body, user):
     if node_role() != "device":
         raise HTTPException(409, "Settings belong to a device")
     with db(write=True) as c:
@@ -94,6 +103,10 @@ async def settings(body: Settings, user=Depends(owner)):
 
 @router.get("/status")
 async def status(user=Depends(owner)):
+    return await run_blocking(_status, user)
+
+
+def _status(user):
     with db() as c:
         settings_row = c.execute("SELECT * FROM sync_settings WHERE user_id=?", (user,)).fetchone()
         deferred = c.execute(
@@ -130,6 +143,10 @@ class Resolution(Model):
 
 @router.post("/resolve")
 async def resolve(body: Resolution, user=Depends(owner)):
+    return await run_blocking(_resolve, body, user)
+
+
+def _resolve(body, user):
     with db(write=True) as c:
         revision(c, user)
         args = (user, body.entity_type, body.entity_id)

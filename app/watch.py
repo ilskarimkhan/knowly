@@ -58,11 +58,20 @@ def schedule(c, user, kind, payload, key):
         c.execute("RELEASE SAVEPOINT watch_job")
 
 
+def purge_expired_oauth(c, now=None):
+    # Bound each pass on both databases; the expiry index supports the scan.
+    return c.execute(
+        "DELETE FROM calendar_oauth_sessions WHERE id IN "
+        "(SELECT id FROM calendar_oauth_sessions WHERE expires_at<=? ORDER BY expires_at,id LIMIT 100)",
+        (time.time() if now is None else now,),
+    ).rowcount
+
+
 def invalidate_legacy_plans():
     # Run once at new-worker startup. An old worker may have recomputed a plan
     # between the additive DB migration and deployment of the new application.
     with db(write=True) as c:
-        c.execute("DELETE FROM calendar_oauth_sessions WHERE expires_at<=?", (time.time(),))
+        purge_expired_oauth(c)
         for row in c.execute(
             "SELECT id,user_id,plan_date,content FROM plans WHERE base_revision<>-1"
         ).fetchall():
@@ -77,6 +86,7 @@ def tick():
     with db(write=True) as c:
         from app.worker_health import clock
 
+        purge_expired_oauth(c)
         c.execute(
             "DELETE FROM outbound_limits WHERE updated_at<"
             + clock(c)

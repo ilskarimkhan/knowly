@@ -870,6 +870,157 @@ class GraphWatchTests(CalendarFixture):
             plan_period(c, self.user, date(2030, 1, 7), now=datetime.now(timezone.utc))
         self.assertEqual(error.exception.detail["code"], "CALENDAR_STALE")
 
+    async def test_pausing_calendar_preserves_credentials_for_queued_poll(self):
+        from app.calendar_graph_watch import enqueue_due
+
+        state, client = await self.setup_graph()
+        await self.enable_watch()
+        with db(write=True) as c:
+            enqueue_due(c)
+        job = claim("compute")
+        before = len(state["calls"])
+        self.assertEqual(
+            (
+                await self.client.put(
+                    "/api/calendar/sources/" + self.calendar + "/enabled", json={"enabled": False}
+                )
+            ).status_code,
+            200,
+        )
+        with (
+            patch("app.calendar_graph_watch.http_client", client),
+            self.assertRaises(HTTPException),
+        ):
+            await dispatch(job)
+        self.assertEqual(len(state["calls"]), before)
+        with db(read_only=True) as c:
+            watch = c.execute(
+                "SELECT * FROM calendar_graph_watch WHERE user_id=?", (self.user,)
+            ).fetchone()
+            self.assertTrue(watch["enabled"])
+            self.assertTrue(watch["ciphertext"])
+            self.assertIsNone(watch["last_error"])
+
+    async def test_stale_provider_failure_cannot_clear_reenabled_calendar(self):
+        from contextlib import asynccontextmanager
+
+        from app.calendar_graph_watch import enqueue_due
+        from app.calendar_sources import toggle
+
+        await self.setup_graph()
+        await self.enable_watch()
+        with db(write=True) as c:
+            enqueue_due(c)
+        job = claim("compute")
+
+        async def respond(request):
+            toggle(self.user, self.calendar, False)
+            toggle(self.user, self.calendar, True)
+            return httpx.Response(400, json={"error": "invalid_grant"})
+
+        @asynccontextmanager
+        async def client():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as instance:
+                yield instance
+
+        with (
+            patch("app.calendar_graph_watch.http_client", client),
+            self.assertRaises(HTTPException),
+        ):
+            await dispatch(job)
+        with db(read_only=True) as c:
+            watch = c.execute(
+                "SELECT * FROM calendar_graph_watch WHERE user_id=?", (self.user,)
+            ).fetchone()
+            self.assertTrue(watch["enabled"])
+            self.assertTrue(watch["ciphertext"])
+            self.assertIsNone(watch["last_error"])
+
+    async def test_unrelated_internal_forbidden_does_not_remove_credentials(self):
+        from app.calendar_graph_watch import enqueue_due
+
+        _, client = await self.setup_graph()
+        await self.enable_watch()
+        with db(write=True) as c:
+            enqueue_due(c)
+        job = claim("compute")
+        with (
+            patch("app.calendar_graph_watch.http_client", client),
+            patch(
+                "app.calendar_graph.prepare",
+                AsyncMock(side_effect=HTTPException(403, "Internal restriction")),
+            ),
+            self.assertRaises(HTTPException),
+        ):
+            await dispatch(job)
+        with db(read_only=True) as c:
+            watch = c.execute(
+                "SELECT * FROM calendar_graph_watch WHERE user_id=?", (self.user,)
+            ).fetchone()
+            self.assertTrue(watch["enabled"])
+            self.assertTrue(watch["ciphertext"])
+            self.assertIsNone(watch["last_error"])
+
+    async def test_worker_tick_cleans_expired_oauth_in_bounded_batches(self):
+        from app.watch import tick
+
+        now = time.time()
+        with db(write=True) as c:
+            for _ in range(105):
+                c.execute(
+                    "INSERT INTO calendar_oauth_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        str(uuid4()),
+                        self.user,
+                        self.calendar,
+                        str(uuid4()),
+                        "encrypted",
+                        "review",
+                        now - 10,
+                        1,
+                        0,
+                        "2030-01-01",
+                        "2030-01-02",
+                        0,
+                        None,
+                        None,
+                        None,
+                    ),
+                )
+            c.execute(
+                "INSERT INTO calendar_oauth_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    str(uuid4()),
+                    self.user,
+                    self.calendar,
+                    str(uuid4()),
+                    "encrypted",
+                    "review",
+                    now + 100,
+                    1,
+                    0,
+                    "2030-01-01",
+                    "2030-01-02",
+                    0,
+                    None,
+                    None,
+                    None,
+                ),
+            )
+        tick()
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute(
+                    "SELECT count(*) AS n FROM calendar_oauth_sessions WHERE expires_at<=?", (now,)
+                ).fetchone()["n"],
+                5,
+            )
+        tick()
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute("SELECT count(*) AS n FROM calendar_oauth_sessions").fetchone()["n"], 1
+            )
+
     async def test_planner_refuses_dates_outside_graph_snapshot(self):
         await self.setup_graph()
         with db(write=True) as c, self.assertRaises(HTTPException) as error:
@@ -893,6 +1044,48 @@ class CalendarPostgreSQL(unittest.TestCase):
         from tests.test_postgres import PostgreSQL
 
         PostgreSQL.tearDownClass()
+
+    def test_oauth_expiry_cleanup_on_postgres(self):
+        from app.watch import purge_expired_oauth
+
+        user, calendar, expired, current = (str(uuid4()) for _ in range(4))
+        now = 1.0
+        with db(write=True) as c:
+            c.execute("SAVEPOINT oauth_cleanup_test")
+            c.execute(
+                "INSERT INTO calendar_sources VALUES(?,?,?,?,?,?,?)",
+                (calendar, user, "Calendar", "UTC", 0, 1, now),
+            )
+            for ident, expires in ((expired, 0.0), (current, 100.0)):
+                c.execute(
+                    "INSERT INTO calendar_oauth_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        ident,
+                        user,
+                        calendar,
+                        str(uuid4()),
+                        "encrypted",
+                        "review",
+                        expires,
+                        0,
+                        0,
+                        "2030-01-01",
+                        "2030-01-02",
+                        0,
+                        None,
+                        None,
+                        None,
+                    ),
+                )
+            purge_expired_oauth(c, now)
+            self.assertIsNone(
+                c.execute("SELECT 1 FROM calendar_oauth_sessions WHERE id=?", (expired,)).fetchone()
+            )
+            self.assertIsNotNone(
+                c.execute("SELECT 1 FROM calendar_oauth_sessions WHERE id=?", (current,)).fetchone()
+            )
+            c.execute("ROLLBACK TO SAVEPOINT oauth_cleanup_test")
+            c.execute("RELEASE SAVEPOINT oauth_cleanup_test")
 
     def test_change_outbox_survives_backpressure_and_respects_queue_admission(self):
         from app.calendar_reminders import flush_changes, queue_change

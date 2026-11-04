@@ -4,6 +4,7 @@ Devices never receive a DB DSN/service-role key. Entity CAS and durable receipts
 prevent silent overwrites and duplicate delivery; tombstones prevent resurrection.
 """
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -440,6 +441,7 @@ def apply_data(c, user, kind, ident, payload, deleted):
 
 
 async def receive(user, op):
+    from app.blocking import run as run_blocking
     from app.documents import (
         activate_original,
         delete_original,
@@ -450,7 +452,6 @@ async def receive(user, op):
 
     encoded = op.model_dump(mode="json")
     fingerprint = hashlib.sha256(dumps(encoded).encode()).hexdigest()
-    generation = None
     activated = False
 
     def current_or_receipt(c):
@@ -468,36 +469,40 @@ async def receive(user, op):
             return None, {"status": "conflict", "current": current}
         return current, None
 
-    with db(write=True) as c:
-        current, receipt = current_or_receipt(c)
-        if receipt:
-            return receipt
-        if op.entity_type == "document" and not op.deleted:
-            body = DocumentData.model_validate(op.payload)
-            if (
-                current["version"]
-                and not current["deleted"]
-                and current["payload"]["kind"] != body.kind
-            ):
-                raise HTTPException(409, "Document type is immutable")
-            if not current["version"] or current["deleted"]:
-                if not op.original_b64:
-                    raise HTTPException(422, "New document requires its original")
-                try:
-                    data = base64.b64decode(op.original_b64, validate=True)
-                except ValueError:
-                    raise HTTPException(422, "Invalid original encoding") from None
-                inspect_file("original." + body.kind, data)
-                generation = str(uuid4())
-    try:
-        if generation:
-            # No transaction or user lock spans storage I/O. A losing CAS can
-            # erase only its own staged immutable key, never another revision.
-            await store_original(user, op.entity_id, body.kind, data, generation=generation)
+    def prepare():
+        generation, body, data = None, None, None
         with db(write=True) as c:
             current, receipt = current_or_receipt(c)
             if receipt:
-                return receipt
+                return generation, body, data, receipt
+            if op.entity_type == "document" and not op.deleted:
+                body = DocumentData.model_validate(op.payload)
+                if (
+                    current["version"]
+                    and not current["deleted"]
+                    and current["payload"]["kind"] != body.kind
+                ):
+                    raise HTTPException(409, "Document type is immutable")
+                if not current["version"] or current["deleted"]:
+                    if not op.original_b64:
+                        raise HTTPException(422, "New document requires its original")
+                    try:
+                        data = base64.b64decode(op.original_b64, validate=True)
+                    except ValueError:
+                        raise HTTPException(422, "Invalid original encoding") from None
+                    inspect_file("original." + body.kind, data)
+                    generation = str(uuid4())
+        return generation, body, data, None
+
+    generation, body, data, receipt = await run_blocking(prepare)
+    if receipt:
+        return receipt
+
+    def commit():
+        with db(write=True) as c:
+            current, receipt = current_or_receipt(c)
+            if receipt:
+                return receipt, False
             old_generation = (
                 original_generation(c, user, op.entity_id) if op.entity_type == "document" else None
             )
@@ -529,7 +534,32 @@ async def receive(user, op):
                 "INSERT INTO sync_receipts VALUES(?,?,?,?)",
                 (user, str(op.id), fingerprint, dumps(result)),
             )
-        activated = bool(generation)
+        return result, bool(generation)
+
+    try:
+        if generation:
+            # No transaction or user lock spans storage I/O. A losing CAS can
+            # erase only its own staged immutable key, never another revision.
+            await store_original(user, op.entity_id, body.kind, data, generation=generation)
+        # A cancelled request must wait for the physical transaction before
+        # deciding whether its staged original can safely be removed.
+        committing = asyncio.create_task(run_blocking(commit))
+        try:
+            result, activated = await asyncio.shield(committing)
+        except asyncio.CancelledError:
+            while not committing.done():
+                try:
+                    await asyncio.shield(committing)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not committing.cancelled():
+                try:
+                    _, activated = committing.result()
+                except Exception:
+                    pass
+            raise
         return result
     finally:
         if generation and not activated:
@@ -625,6 +655,7 @@ def remote_url():
 
 async def run(user, access_token, transport=None):
     """One explicit bounded pass. Credentials are in memory only, never jobs/outbox."""
+    from app.blocking import run as run_blocking
     from app.documents import (
         activate_original,
         delete_original,
@@ -633,21 +664,27 @@ async def run(user, access_token, transport=None):
         store_original,
     )
 
-    require_network(user)
-    if node_role() != "device":
-        raise HTTPException(409, "Sync client requires the device role")
-    with db(write=True) as c:
-        settings = c.execute("SELECT * FROM sync_settings WHERE user_id=?", (user,)).fetchone()
-        if not settings or not settings["enabled"]:
-            raise HTTPException(403, "Enable synchronization and confirm the remote account first")
-        seed(c, user)
-        pending = [
-            dict(r)
-            for r in c.execute(
-                "SELECT o.* FROM sync_outbox o WHERE user_id=? AND NOT EXISTS(SELECT 1 FROM sync_conflicts x WHERE x.user_id=o.user_id AND x.entity_type=o.entity_type AND x.entity_id=o.entity_id) ORDER BY CASE entity_type WHEN 'task' THEN 0 WHEN 'timetable' THEN 1 WHEN 'document' THEN 2 ELSE 3 END LIMIT 50",
-                (user,),
-            ).fetchall()
-        ]
+    def prepare():
+        require_network(user)
+        if node_role() != "device":
+            raise HTTPException(409, "Sync client requires the device role")
+        with db(write=True) as c:
+            settings = c.execute("SELECT * FROM sync_settings WHERE user_id=?", (user,)).fetchone()
+            if not settings or not settings["enabled"]:
+                raise HTTPException(
+                    403, "Enable synchronization and confirm the remote account first"
+                )
+            seed(c, user)
+            pending = [
+                dict(r)
+                for r in c.execute(
+                    "SELECT o.* FROM sync_outbox o WHERE user_id=? AND NOT EXISTS(SELECT 1 FROM sync_conflicts x WHERE x.user_id=o.user_id AND x.entity_type=o.entity_type AND x.entity_id=o.entity_id) ORDER BY CASE entity_type WHEN 'task' THEN 0 WHEN 'timetable' THEN 1 WHEN 'document' THEN 2 ELSE 3 END LIMIT 50",
+                    (user,),
+                ).fetchall()
+            ]
+            return dict(settings), pending
+
+    settings, pending = await run_blocking(prepare)
     base = remote_url()
     pushed = pulled = 0
     try:
@@ -656,17 +693,20 @@ async def run(user, access_token, transport=None):
         ) as client:
 
             async def request(method, path, **kwargs):
-                require_network(user)
-                with db() as c:
-                    active = c.execute(
-                        "SELECT * FROM sync_settings WHERE user_id=?", (user,)
-                    ).fetchone()
-                    if (
-                        not active
-                        or not active["enabled"]
-                        or active["remote_user_id"] != settings["remote_user_id"]
-                    ):
-                        raise HTTPException(403, "Synchronization permission changed")
+                def guard():
+                    require_network(user)
+                    with db() as c:
+                        active = c.execute(
+                            "SELECT * FROM sync_settings WHERE user_id=?", (user,)
+                        ).fetchone()
+                        if (
+                            not active
+                            or not active["enabled"]
+                            or active["remote_user_id"] != settings["remote_user_id"]
+                        ):
+                            raise HTTPException(403, "Synchronization permission changed")
+
+                await run_blocking(guard)
                 response = await client.request(
                     method,
                     base + path,

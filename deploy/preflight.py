@@ -81,8 +81,15 @@ def main():
                     for r in c.execute("SELECT name FROM public.knowly_migrations").fetchall()
                 }
                 expected = {p.name for p in Path("supabase/migrations").glob("*.sql")}
-                if not expected or not expected <= installed:
-                    print("Database is missing project migrations.", file=sys.stderr)
+                if not expected:
+                    print("This build has no project migration files.", file=sys.stderr)
+                    return 1
+                missing = sorted(expected - installed)
+                if missing:
+                    print(
+                        "Database is missing project migrations: " + ", ".join(missing),
+                        file=sys.stderr,
+                    )
                     return 1
                 check_erasure_schema(c)
                 if c.execute(

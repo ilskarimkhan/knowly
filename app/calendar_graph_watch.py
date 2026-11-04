@@ -206,6 +206,7 @@ def snapshot(user, ident, version):
             json.loads(decrypt(row["ciphertext"])),
             json.loads(decrypt(state["ciphertext"])),
             parent["timezone"],
+            parent["version"],
         )
 
 
@@ -221,9 +222,14 @@ def rotate(user, ident, version, new_refresh):
         )
 
 
-def stop_for_reauthorization(user, ident, version, reason):
+def stop_for_reauthorization(user, ident, version, reason, source_version):
     with db(write=True) as c:
         revision(c, user)
+        parent = source(c, user, ident)
+        # A queued request must not erase credentials after the user paused or
+        # changed the calendar, even if it was enabled again in the meantime.
+        if not parent["enabled"] or parent["version"] != source_version:
+            return
         c.execute(
             "UPDATE calendar_graph_watch SET enabled=0,ciphertext='',version=version+1,last_error=? WHERE user_id=? AND source_id=? AND enabled=1 AND version=?",
             (reason, user, ident, version),
@@ -255,7 +261,13 @@ async def refresh(user, ident, version, credentials):
 
 async def _read_refresh_response(response, user, ident, version):
     if response.status_code in (400, 401, 403):
-        raise HTTPException(403, "Microsoft authorization expired; reconnect the calendar")
+        raise HTTPException(
+            403,
+            {
+                "code": "MICROSOFT_AUTH_INVALID",
+                "detail": "Microsoft authorization expired; reconnect the calendar",
+            },
+        )
     if response.status_code != 200:
         raise HTTPException(502, "Microsoft authorization is unavailable")
     data, size = [], 0
@@ -284,8 +296,9 @@ async def execute(user, payload):
     from app.calendar_window import next_window, policy_version, require_policy
 
     ident, version = payload["source_id"], payload["watch_version"]
+    source_version = None
     try:
-        credentials, state, zone = await run(snapshot, user, ident, version)
+        credentials, state, zone, source_version = await run(snapshot, user, ident, version)
         rolling = next_window(state, zone, credentials)
         policy_revision = policy_version(credentials)
         token = await refresh(user, ident, version, credentials)
@@ -328,9 +341,11 @@ async def execute(user, payload):
         raise HTTPException(504, "Graph calendar request timed out") from None
     except HTTPException as error:
         code = error.detail.get("code") if isinstance(error.detail, dict) else None
-        if (
-            error.status_code == 403 and code not in ("OFFLINE_MODE", "ACCOUNT_ERASURE_REQUESTED")
-        ) or code == "GRAPH_CURSOR_EXPIRED":
+        if source_version is not None and code in (
+            "GRAPH_AUTH_INVALID",
+            "MICROSOFT_AUTH_INVALID",
+            "GRAPH_CURSOR_EXPIRED",
+        ):
             try:
                 await run(
                     stop_for_reauthorization,
@@ -340,6 +355,7 @@ async def execute(user, payload):
                     "cursor_expired"
                     if code == "GRAPH_CURSOR_EXPIRED"
                     else "reauthorization_required",
+                    source_version,
                 )
             except HTTPException:
                 pass

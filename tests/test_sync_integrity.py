@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -65,6 +66,105 @@ class SyncIntegrity(unittest.IsolatedAsyncioTestCase):
                 "policies": [{"kind": "document", "id": ident, "scope": "agent", "allowed": allow}],
             },
         }
+
+    async def test_server_pull_does_not_block_event_loop_during_database_work(self):
+        from app import api_sync
+
+        original_seed = api_sync.seed
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), threading.Event()
+
+        def slow(c, user):
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(2):
+                raise AssertionError("event loop did not release database work")
+            return original_seed(c, user)
+
+        with (
+            patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}),
+            patch("app.api_sync.seed", slow),
+        ):
+            task = asyncio.create_task(
+                api_sync.pull(after=0, user=self.user, x_knowly_sync_protocol=str(PROTOCOL))
+            )
+            try:
+                await asyncio.wait_for(started.wait(), 1)
+                await asyncio.wait_for(asyncio.sleep(0.01), 0.5)
+                self.assertFalse(task.done())
+            finally:
+                release.set()
+            self.assertIn("items", await task)
+
+    async def test_device_initial_snapshot_does_not_block_event_loop(self):
+        from app import sync
+
+        original_seed = sync.seed
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), threading.Event()
+
+        def slow(c, user):
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(2):
+                raise AssertionError("event loop did not release device snapshot")
+            return original_seed(c, user)
+
+        def remote(request):
+            if request.url.path == "/api/sync/identity":
+                return httpx.Response(200, json={"user_id": self.remote_user, "protocol": PROTOCOL})
+            if request.url.path == "/api/sync/pull":
+                return httpx.Response(200, json={"items": [], "next_cursor": 0, "has_more": False})
+            raise AssertionError("Unexpected request")
+
+        with patch("app.sync.seed", slow):
+            task = asyncio.create_task(run(self.user, "token", httpx.MockTransport(remote)))
+            try:
+                await asyncio.wait_for(started.wait(), 1)
+                await asyncio.wait_for(asyncio.sleep(0.01), 0.5)
+                self.assertFalse(task.done())
+            finally:
+                release.set()
+            self.assertEqual((await task)["pulled"], 0)
+
+    async def test_cancelled_push_waits_for_commit_before_cleaning_original(self):
+        from app import sync
+        from app.documents import original_generation
+
+        document = str(uuid4())
+        operation = Operation(
+            id=uuid4(),
+            entity_type="document",
+            entity_id=document,
+            base_version=0,
+            payload=self.document_payload(document, "private study text"),
+            original_b64=base64.b64encode(b"private study text").decode(),
+        )
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), threading.Event()
+        apply = sync.apply_data
+
+        def slow(*args, **kwargs):
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(2):
+                raise AssertionError("commit was not released")
+            return apply(*args, **kwargs)
+
+        with (
+            patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}),
+            patch("app.sync.apply_data", slow),
+        ):
+            task = asyncio.create_task(receive(self.user, operation))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                task.cancel()
+                await asyncio.sleep(0)
+                task.cancel()
+            finally:
+                release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            with db(read_only=True) as c:
+                self.assertIsNotNone(original_generation(c, self.user, document))
+            self.assertEqual(await original(self.user, document, "txt"), b"private study text")
 
     def cached_document(self, document):
         from app.sync import apply_data, remember

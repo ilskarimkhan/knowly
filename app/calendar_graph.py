@@ -98,7 +98,13 @@ async def read_json(
                     },
                 )
             if response.status_code in (401, 403):
-                raise HTTPException(403, "Graph authorization is invalid or expired")
+                raise HTTPException(
+                    403,
+                    {
+                        "code": "GRAPH_AUTH_INVALID",
+                        "detail": "Graph authorization is invalid or expired",
+                    },
+                )
             if response.status_code != 200:
                 raise HTTPException(502, "Graph calendar is unavailable")
             chunks, size = [], 0
