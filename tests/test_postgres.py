@@ -16,6 +16,63 @@ from uuid import uuid4
     "Disposable PostgreSQL not configured",
 )
 class PostgreSQL(unittest.TestCase):
+    def test_storage_observation_reads_disposable_postgresql_metadata(self):
+        from datetime import datetime, timezone
+
+        from app.db import db
+        from app.documents import activate_original, object_path
+        from app.service import enqueue
+        from app.storage_audit import audit
+
+        user, other, document, generation, pending_doc, pending_gen, old_doc, old_gen = (
+            str(uuid4()) for _ in range(8)
+        )
+        with db(write=True) as c:
+            c.execute("SAVEPOINT storage_audit_test")
+            c.execute("ALTER TABLE storage.objects ADD COLUMN IF NOT EXISTS created_at timestamptz")
+            c.execute("ALTER TABLE storage.objects ADD COLUMN IF NOT EXISTS updated_at timestamptz")
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (document, user, "private", "txt", "{}", "private"),
+            )
+            activate_original(c, user, document, "txt", generation)
+            enqueue(
+                c,
+                user,
+                "delete_original",
+                {"document_id": pending_doc, "kind": "txt", "generation": pending_gen},
+                "pending-test",
+            )
+            for owner, doc, gen in (
+                (user, document, generation),
+                (user, pending_doc, pending_gen),
+                (user, old_doc, old_gen),
+                (other, str(uuid4()), str(uuid4())),
+            ):
+                created = datetime(2020, 1, 1, tzinfo=timezone.utc)
+                c.execute(
+                    "INSERT INTO storage.objects(id,bucket_id,name,created_at,updated_at) VALUES(?,?,?,?,?)",
+                    (
+                        str(uuid4()),
+                        "knowly-private",
+                        object_path(owner, doc, "txt", gen),
+                        created,
+                        created,
+                    ),
+                )
+            c.read_only = True
+            try:
+                result = audit(c, user, "supabase", now=2000000000)
+            finally:
+                c.read_only = False
+            self.assertEqual(result["storage_objects_seen"], 3)
+            self.assertEqual(result["counts"]["active"], 1)
+            self.assertEqual(result["counts"]["pending_cleanup"], 1)
+            self.assertEqual(result["counts"]["potential_unreferenced"], 1)
+            self.assertNotIn(user, str(result))
+            c.execute("ROLLBACK TO SAVEPOINT storage_audit_test")
+            c.execute("RELEASE SAVEPOINT storage_audit_test")
+
     def test_staged_cleanup_scenarios_on_postgresql(self):
         from tests.test_staged_cleanup import StagedCleanupPostgreSQL
 
