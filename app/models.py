@@ -119,6 +119,12 @@ class Extraction(Model):
     edits: list[ExtractedEdit] = Field(default_factory=list, max_length=8)
     needs_clarification: bool = False
 
+    @model_validator(mode="after")
+    def bounded_total(self):
+        if len(self.tasks) + len(self.edits) > 8:
+            raise ValueError("At most eight task candidates and edits in total")
+        return self
+
 
 class Slot(Model):
     weekday: int = Field(ge=0, le=6, description="Monday=0")
