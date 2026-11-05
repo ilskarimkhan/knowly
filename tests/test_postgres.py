@@ -16,6 +16,26 @@ from uuid import uuid4
     "Disposable PostgreSQL not configured",
 )
 class PostgreSQL(unittest.TestCase):
+    def test_staged_cleanup_scenarios_on_postgresql(self):
+        from tests.test_staged_cleanup import StagedCleanupPostgreSQL
+
+        cases = (
+            "test_crash_after_upload_is_recovered_by_worker",
+            "test_activation_and_cleanup_claim_cannot_both_win",
+            "test_claimed_cleanup_prevents_late_activation",
+            "test_failed_cleanup_resumes_after_exhaustion_and_capacity",
+            "test_expired_last_lease_is_requeued_and_cleanup_retried",
+            "test_retry_does_not_revive_other_jobs_or_erased_accounts",
+            "test_periodic_worker_requeues_exhausted_cleanup",
+            "test_rolled_back_activation_keeps_cleanup_pending",
+        )
+        for name in cases:
+            with self.subTest(case=name):
+                result = unittest.TestResult()
+                StagedCleanupPostgreSQL(name).run(result)
+                self.assertFalse(result.skipped, result.skipped)
+                self.assertTrue(result.wasSuccessful(), result.failures + result.errors)
+
     def test_attachment_race_scenarios_on_postgresql(self):
         # Reuse the same race scenarios as SQLite inside this already-migrated
         # disposable database fixture; TestCase.run leaves this fixture intact.
@@ -26,6 +46,7 @@ class PostgreSQL(unittest.TestCase):
             "test_delayed_retry_cannot_recreate_deleted_document",
             "test_revoking_binding_during_staging_discards_and_cleans_original",
             "test_cancelled_attempt_cleans_only_its_staged_generation",
+            "test_failed_immediate_cleanup_is_retried_durably",
         )
         for name in cases:
             with self.subTest(case=name):

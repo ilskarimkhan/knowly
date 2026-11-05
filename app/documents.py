@@ -2,9 +2,11 @@
 
 import io
 import json
+import logging
 import os
 import stat
 import subprocess
+import time
 import zipfile
 from pathlib import Path
 from uuid import UUID
@@ -23,6 +25,9 @@ MIMES = {
     "jpeg": "image/jpeg",
 }
 MAX_BYTES = 10 * 1024 * 1024
+STAGED_CLEANUP_PREFIX = "staged-original:"
+STAGED_CLEANUP_DELAY = 3600
+_log = logging.getLogger("knowly.documents")
 
 
 def inspect_file(name, data):
@@ -499,6 +504,45 @@ def activate_original(c, user, document, ext, generation):
         "ON CONFLICT(user_id,document_id) DO UPDATE SET generation=excluded.generation,kind=excluded.kind",
         (user, document, generation, ext),
     )
+
+
+def reserve_staged_cleanup(c, user, document, ext, generation):
+    """Persist cleanup before uploading; the caller owns the surrounding transaction."""
+    from app.service import enqueue
+
+    object_path(user, document, ext, generation)
+    job = enqueue(
+        c,
+        user,
+        "delete_original",
+        {"document_id": document, "kind": ext, "generation": generation},
+        STAGED_CLEANUP_PREFIX + generation,
+    )
+    c.execute(
+        "UPDATE jobs SET available_at=? WHERE id=? AND user_id=? AND status='pending'",
+        (time.time() + STAGED_CLEANUP_DELAY, job, user),
+    )
+    return job
+
+
+def activate_staged_original(c, user, document, ext, generation, cleanup_job):
+    """Claim the staging record and activate its object in the same transaction."""
+    updated = c.execute(
+        "UPDATE jobs SET status='cancelled',payload='{}' WHERE id=? AND user_id=? "
+        "AND kind='delete_original' AND dedupe_key=? AND status='pending'",
+        (cleanup_job, user, STAGED_CLEANUP_PREFIX + generation),
+    )
+    if updated.rowcount != 1:
+        raise HTTPException(409, "Staged original expired; retry the operation")
+    activate_original(c, user, document, ext, generation)
+
+
+async def discard_staged_original(user, document, ext, generation):
+    """Best effort now; a durable cleanup job remains if this fails or is interrupted."""
+    try:
+        await delete_original(user, document, ext, generation=generation)
+    except Exception as error:
+        _log.warning("staged_original_cleanup_failed type=%s", type(error).__name__)
 
 
 async def store_original(user, document, ext, data, generation=None):

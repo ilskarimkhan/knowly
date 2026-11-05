@@ -9,7 +9,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
@@ -66,6 +66,49 @@ class SyncIntegrity(unittest.IsolatedAsyncioTestCase):
                 "policies": [{"kind": "document", "id": ident, "scope": "agent", "allowed": allow}],
             },
         }
+
+    async def test_failed_sync_staging_cleanup_is_retried_by_worker(self):
+        from app.worker import claim, complete, dispatch
+
+        document = str(uuid4())
+        op = Operation(
+            id=uuid4(),
+            entity_type="document",
+            entity_id=document,
+            base_version=0,
+            payload=self.document_payload(document, "study"),
+            deleted=False,
+            original_b64=base64.b64encode(b"study").decode(),
+        )
+
+        async def interrupted_upload(user, ident, kind, data, generation=None):
+            await store_original(user, ident, kind, data, generation=generation)
+            raise RuntimeError("synthetic upload failure")
+
+        with (
+            patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}),
+            patch("app.documents.store_original", interrupted_upload),
+            patch(
+                "app.documents.delete_original",
+                AsyncMock(side_effect=RuntimeError("synthetic cleanup failure")),
+            ),
+            self.assertRaisesRegex(RuntimeError, "synthetic upload failure"),
+        ):
+            await receive(self.user, op)
+        files = list(Path(self.tmp.name + "/device-files").rglob("original-*"))
+        self.assertEqual(len(files), 1)
+        with db(write=True) as c:
+            job = c.execute(
+                "SELECT id,status FROM jobs WHERE user_id=? AND kind='delete_original'",
+                (self.user,),
+            ).fetchone()
+            self.assertEqual(job["status"], "pending")
+            c.execute("UPDATE jobs SET available_at=0 WHERE id=?", (job["id"],))
+        with patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}):
+            taken = claim("service")
+            self.assertEqual(taken["id"], job["id"])
+            self.assertTrue(complete(taken, await dispatch(taken)))
+        self.assertEqual(list(Path(self.tmp.name + "/device-files").rglob("original-*")), [])
 
     async def test_server_pull_does_not_block_event_loop_during_database_work(self):
         from app import api_sync
@@ -561,7 +604,11 @@ class SyncIntegrity(unittest.IsolatedAsyncioTestCase):
             await receive(self.user, operation(0))
             await receive(self.user, operation(1, deleted=True))
             with db() as c:
-                job = dict(c.execute("SELECT * FROM jobs WHERE kind='delete_original'").fetchone())
+                job = dict(
+                    c.execute(
+                        "SELECT * FROM jobs WHERE kind='delete_original' AND status='pending'"
+                    ).fetchone()
+                )
                 old_generation = json.loads(job["payload"])["generation"]
             await receive(self.user, operation(2))
             await dispatch(job)

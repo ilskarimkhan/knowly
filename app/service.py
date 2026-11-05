@@ -842,10 +842,11 @@ async def process_attachment(user, payload):
 
     from app.connectors import download_attachment, source_credentials
     from app.documents import (
-        activate_original,
-        delete_original,
+        activate_staged_original,
+        discard_staged_original,
         inspect_file,
         parse_async,
+        reserve_staged_cleanup,
         store_original,
     )
 
@@ -892,6 +893,9 @@ async def process_attachment(user, payload):
 
     require_complete(parsed)
     generation, activated = str(uuid4()), False
+    with db(write=True) as c:
+        revision(c, user)
+        cleanup_job = reserve_staged_cleanup(c, user, ident, ext, generation)
     try:
         # Each attempt writes a private generation. A stale or failed worker
         # can never overwrite or clean up another attempt's active original.
@@ -935,7 +939,7 @@ async def process_attachment(user, payload):
                 ).fetchone():
                     raise HTTPException(409, "Document identifier unavailable")
                 return {"document_id": ident}
-            activate_original(c, user, ident, ext, generation)
+            activate_staged_original(c, user, ident, ext, generation, cleanup_job)
             from app.limits import register_document
 
             register_document(c, user, ident, len(data))
@@ -980,5 +984,5 @@ async def process_attachment(user, payload):
         activated = True
     finally:
         if not activated:
-            await delete_original(user, ident, ext, generation=generation)
+            await discard_staged_original(user, ident, ext, generation)
     return {"document_id": ident, "extract_job_id": job}

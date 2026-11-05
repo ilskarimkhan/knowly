@@ -245,6 +245,50 @@ class AttachmentRaces(unittest.IsolatedAsyncioTestCase):
                 c.execute("SELECT id FROM documents WHERE id=?", (self.document,)).fetchone()
             )
 
+    async def test_failed_immediate_cleanup_is_retried_durably(self):
+        from app.worker import claim, complete, dispatch
+
+        async def download(*args):
+            return b"temporary"
+
+        async def parse(name, data):
+            return parse_bytes("txt", data)
+
+        async def broken_upload(user, document, ext, data, generation=None):
+            await store_original(user, document, ext, data, generation=generation)
+            raise RuntimeError("synthetic upload failure")
+
+        with (
+            patch("app.connectors.download_attachment", download),
+            patch("app.documents.parse_async", parse),
+            patch("app.documents.store_original", broken_upload),
+            patch(
+                "app.documents.delete_original",
+                AsyncMock(side_effect=RuntimeError("synthetic cleanup failure")),
+            ),
+            self.assertRaisesRegex(RuntimeError, "synthetic upload failure"),
+        ):
+            await process_attachment(self.user, self.payload)
+        self.assertEqual(len(self.originals()), 1)
+        with db(write=True) as c:
+            job = c.execute(
+                "SELECT id,status FROM jobs WHERE user_id=? AND kind='delete_original'",
+                (self.user,),
+            ).fetchone()
+            self.assertEqual(job["status"], "pending")
+            c.execute("UPDATE jobs SET available_at=0 WHERE id=?", (job["id"],))
+        with db(read_only=True) as c:
+            excluded = tuple(
+                row["user_id"]
+                for row in c.execute(
+                    "SELECT DISTINCT user_id FROM jobs WHERE user_id<>?", (self.user,)
+                ).fetchall()
+            )
+        taken = claim("service", exclude_users=excluded)
+        self.assertEqual(taken["id"], job["id"])
+        self.assertTrue(complete(taken, await dispatch(taken)))
+        self.assertEqual(self.originals(), [])
+
 
 @unittest.skipUnless(
     os.getenv("KNOWLY_TEST_POSTGRES") and os.getenv("KNOWLY_TEST_DISPOSABLE") == "1",

@@ -85,6 +85,42 @@ def redact_terminal_drafts(c):
     ).rowcount
 
 
+def retry_staged_cleanup(c, now=None):
+    """Requeue exhausted cleanup attempts without bypassing queue capacity."""
+    from app.documents import STAGED_CLEANUP_PREFIX
+    from app.queueing import is_capacity_error, remaining
+
+    now = time.time() if now is None else now
+    rows = c.execute(
+        "SELECT j.id,j.user_id FROM jobs j WHERE j.kind='delete_original' "
+        "AND j.status='failed' AND j.available_at<=? AND substr(j.dedupe_key,1,?)=? "
+        "AND NOT EXISTS(SELECT 1 FROM account_erasure e WHERE e.user_id=j.user_id) "
+        "ORDER BY j.available_at,j.id LIMIT 10",
+        (now, len(STAGED_CLEANUP_PREFIX), STAGED_CLEANUP_PREFIX),
+    ).fetchall()
+    count = 0
+    for row in rows:
+        try:
+            if remaining(c, row["user_id"], "delete_original") <= 0:
+                # Move a full account behind other candidates so it cannot
+                # starve their cleanup indefinitely.
+                c.execute(
+                    "UPDATE jobs SET available_at=? WHERE id=? AND user_id=? AND status='failed'",
+                    (now + 60, row["id"], row["user_id"]),
+                )
+                continue
+        except HTTPException as error:
+            if is_capacity_error(error):
+                break
+            raise
+        count += c.execute(
+            "UPDATE jobs SET status='pending',attempts=0,error=NULL,available_at=?,"
+            "lease_until=NULL,lease_token=NULL WHERE id=? AND user_id=? AND status='failed'",
+            (now, row["id"], row["user_id"]),
+        ).rowcount
+    return count
+
+
 def draft_cleanup_due():
     global _draft_cleanup_next
     now = time.monotonic()
@@ -117,6 +153,7 @@ def tick():
         purge_expired_oauth(c)
         if draft_cleanup_due():
             redact_terminal_drafts(c)
+            retry_staged_cleanup(c)
         c.execute(
             "DELETE FROM outbound_limits WHERE updated_at<"
             + clock(c)

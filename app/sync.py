@@ -466,10 +466,11 @@ def apply_data(c, user, kind, ident, payload, deleted):
 async def receive(user, op):
     from app.blocking import run as run_blocking
     from app.documents import (
-        activate_original,
-        delete_original,
+        activate_staged_original,
+        discard_staged_original,
         inspect_file,
         original_generation,
+        reserve_staged_cleanup,
         store_original,
     )
 
@@ -493,11 +494,11 @@ async def receive(user, op):
         return current, None
 
     def prepare():
-        generation, body, data = None, None, None
+        generation, body, data, cleanup_job = None, None, None, None
         with db(write=True) as c:
             current, receipt = current_or_receipt(c)
             if receipt:
-                return generation, body, data, receipt
+                return generation, body, data, cleanup_job, receipt
             if op.entity_type == "document" and not op.deleted:
                 body = DocumentData.model_validate(op.payload)
                 if (
@@ -515,9 +516,12 @@ async def receive(user, op):
                         raise HTTPException(422, "Invalid original encoding") from None
                     inspect_file("original." + body.kind, data)
                     generation = str(uuid4())
-        return generation, body, data, None
+                    cleanup_job = reserve_staged_cleanup(
+                        c, user, op.entity_id, body.kind, generation
+                    )
+        return generation, body, data, cleanup_job, None
 
-    generation, body, data, receipt = await run_blocking(prepare)
+    generation, body, data, cleanup_job, receipt = await run_blocking(prepare)
     if receipt:
         return receipt
 
@@ -531,7 +535,7 @@ async def receive(user, op):
             )
             apply_data(c, user, op.entity_type, op.entity_id, op.payload, op.deleted)
             if generation:
-                activate_original(c, user, op.entity_id, body.kind, generation)
+                activate_staged_original(c, user, op.entity_id, body.kind, generation, cleanup_job)
             if op.entity_type == "task" and op.deleted:
                 cascade = changed(c, user, "sync.cascade", op.entity_id)
                 record(c, user, "resource", op.entity_id, cascade, {}, True)
@@ -586,7 +590,7 @@ async def receive(user, op):
         return result
     finally:
         if generation and not activated:
-            await delete_original(user, op.entity_id, body.kind, generation=generation)
+            await discard_staged_original(user, op.entity_id, body.kind, generation)
 
 
 def apply_remote_policy(c, user, remote):
@@ -680,10 +684,12 @@ async def run(user, access_token, transport=None):
     """One explicit bounded pass. Credentials are in memory only, never jobs/outbox."""
     from app.blocking import run as run_blocking
     from app.documents import (
-        activate_original,
+        activate_staged_original,
         delete_original,
+        discard_staged_original,
         original,
         original_generation,
+        reserve_staged_cleanup,
         store_original,
     )
 
@@ -867,12 +873,23 @@ async def run(user, access_token, transport=None):
                     continue
                 generation = None
                 activated = False
+                cleanup_job = None
                 old_generation = None
                 old_kind = None
                 try:
                     if kind == "document" and not remote["deleted"]:
                         response = await request("GET", f"/api/documents/{ident}/download")
                         generation = str(uuid4())
+
+                        def reserve_pull(ident=ident, remote=remote, generation=generation):
+                            with db(write=True) as c:
+                                revision(c, user)
+                                require_current_settings(c)
+                                return reserve_staged_cleanup(
+                                    c, user, ident, remote["payload"]["kind"], generation
+                                )
+
+                        cleanup_job = await run_blocking(reserve_pull)
                         await store_original(
                             user,
                             ident,
@@ -881,7 +898,13 @@ async def run(user, access_token, transport=None):
                             generation=generation,
                         )
 
-                    def commit_pull(remote=remote, kind=kind, ident=ident, generation=generation):
+                    def commit_pull(
+                        remote=remote,
+                        kind=kind,
+                        ident=ident,
+                        generation=generation,
+                        cleanup_job=cleanup_job,
+                    ):
                         with db(write=True) as c:
                             revision(c, user)
                             require_current_settings(c)
@@ -906,8 +929,13 @@ async def run(user, access_token, transport=None):
 
                             apply_progress(c, user, remote)
                             if generation:
-                                activate_original(
-                                    c, user, ident, remote["payload"]["kind"], generation
+                                activate_staged_original(
+                                    c,
+                                    user,
+                                    ident,
+                                    remote["payload"]["kind"],
+                                    generation,
+                                    cleanup_job,
                                 )
                             remember(c, user, remote)
                             changed(c, user, "sync.pulled", ident)
@@ -940,9 +968,9 @@ async def run(user, access_token, transport=None):
                         continue
                     pulled += 1
                 finally:
-                    if generation and not activated:
-                        await delete_original(
-                            user, ident, remote["payload"]["kind"], generation=generation
+                    if generation and not activated and cleanup_job:
+                        await discard_staged_original(
+                            user, ident, remote["payload"]["kind"], generation
                         )
                 if kind == "document" and old_kind and (remote["deleted"] or generation):
                     await delete_original(user, ident, old_kind, generation=old_generation)
