@@ -841,7 +841,13 @@ async def process_attachment(user, payload):
     from uuid import NAMESPACE_URL, uuid5
 
     from app.connectors import download_attachment, source_credentials
-    from app.documents import delete_original, inspect_file, parse_async, store_original
+    from app.documents import (
+        activate_original,
+        delete_original,
+        inspect_file,
+        parse_async,
+        store_original,
+    )
 
     with db() as c:
         source = source_owned(c, user, payload["source_id"])
@@ -867,6 +873,11 @@ async def process_attachment(user, payload):
     agent = m["mode"] == "agent"
     ident = str(uuid5(NAMESPACE_URL, "knowly:" + user + ":" + payload["message_id"]))
     with db() as c:
+        if c.execute(
+            "SELECT 1 FROM origin_tombstones WHERE user_id=? AND origin_kind='document' AND origin_id=?",
+            (user, ident),
+        ).fetchone():
+            return {"status": "discarded"}
         if c.execute("SELECT 1 FROM documents WHERE id=? AND user_id=?", (ident, user)).fetchone():
             return {"document_id": ident}
     data = await download_attachment(source, source_credentials(user, source["id"]), attachment)
@@ -880,8 +891,11 @@ async def process_attachment(user, payload):
     from app.document_coverage import require_complete
 
     require_complete(parsed)
-    await store_original(user, ident, ext, data)
+    generation, activated = str(uuid4()), False
     try:
+        # Each attempt writes a private generation. A stale or failed worker
+        # can never overwrite or clean up another attempt's active original.
+        await store_original(user, ident, ext, data, generation=generation)
         with db(write=True) as c:
             revision(c, user)
             # Check permissions again after network and parsing.
@@ -898,9 +912,13 @@ async def process_attachment(user, payload):
                     and (not opts or m["channel_id"] not in json.loads(opts["agent_channels"]))
                 )
             ):
-                await delete_original(user, ident, ext)
                 return {"status": "discarded"}
-            c.execute(
+            if c.execute(
+                "SELECT 1 FROM origin_tombstones WHERE user_id=? AND origin_kind='document' AND origin_id=?",
+                (user, ident),
+            ).fetchone():
+                return {"status": "discarded"}
+            inserted = c.execute(
                 "INSERT INTO documents VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
                 (
                     ident,
@@ -911,6 +929,13 @@ async def process_attachment(user, payload):
                     scrub(parsed["text"]),
                 ),
             )
+            if inserted.rowcount != 1:
+                if not c.execute(
+                    "SELECT 1 FROM documents WHERE id=? AND user_id=?", (ident, user)
+                ).fetchone():
+                    raise HTTPException(409, "Document identifier unavailable")
+                return {"document_id": ident}
+            activate_original(c, user, ident, ext, generation)
             from app.limits import register_document
 
             register_document(c, user, ident, len(data))
@@ -952,7 +977,8 @@ async def process_attachment(user, payload):
             changed(c, user, "document.created", ident)
             if embedding_configured():
                 enqueue(c, user, "embed", {"document_id": ident}, "embed:" + ident)
-    except BaseException:
-        await delete_original(user, ident, ext)
-        raise
+        activated = True
+    finally:
+        if not activated:
+            await delete_original(user, ident, ext, generation=generation)
     return {"document_id": ident, "extract_job_id": job}

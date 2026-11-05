@@ -16,6 +16,24 @@ from uuid import uuid4
     "Disposable PostgreSQL not configured",
 )
 class PostgreSQL(unittest.TestCase):
+    def test_attachment_race_scenarios_on_postgresql(self):
+        # Reuse the same race scenarios as SQLite inside this already-migrated
+        # disposable database fixture; TestCase.run leaves this fixture intact.
+        from tests.test_attachment_races import AttachmentRacesPostgreSQL
+
+        cases = (
+            "test_late_retry_never_overwrites_or_deletes_winning_original",
+            "test_delayed_retry_cannot_recreate_deleted_document",
+            "test_revoking_binding_during_staging_discards_and_cleans_original",
+            "test_cancelled_attempt_cleans_only_its_staged_generation",
+        )
+        for name in cases:
+            with self.subTest(case=name):
+                result = unittest.TestResult()
+                AttachmentRacesPostgreSQL(name).run(result)
+                self.assertFalse(result.skipped, result.skipped)
+                self.assertTrue(result.wasSuccessful(), result.failures + result.errors)
+
     def test_sync_seed_batches_on_postgresql(self):
         from app.db import db
         from app.sync import seed
