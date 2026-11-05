@@ -648,6 +648,7 @@ async def send_teams_bot(source, credentials, channel, text):
 
 
 async def download_attachment(source, credentials, attachment):
+    from app.http_client import ResponseTooLarge, UnexpectedContentEncoding, read_bounded
     from app.runtime import require_network
 
     require_network(source["user_id"])
@@ -655,7 +656,7 @@ async def download_attachment(source, credentials, attachment):
 
     from app.documents import MAX_BYTES
 
-    headers = {}
+    headers = {"Accept-Encoding": "identity"}
     if source["platform"] == "telegram":
         info = await request_json(
             "POST",
@@ -672,7 +673,7 @@ async def download_attachment(source, credentials, attachment):
         version = os.getenv("META_GRAPH_VERSION", "")
         if not re.fullmatch(r"v\d+\.\d+", version):
             raise HTTPException(503, "Set META_GRAPH_VERSION")
-        headers = {"Authorization": "Bearer " + credentials["access_token"]}
+        headers["Authorization"] = "Bearer " + credentials["access_token"]
         info = await request_json(
             "GET",
             f"https://graph.facebook.com/{version}/" + quote(attachment["file_id"], safe=""),
@@ -698,11 +699,10 @@ async def download_attachment(source, credentials, attachment):
             async with client.stream("GET", url, headers=headers) as response:
                 if response.status_code != 200:
                     raise HTTPException(502, "Media download failed")
-                data = bytearray()
-                async for chunk in response.aiter_bytes():
-                    data.extend(chunk)
-                    if len(data) > MAX_BYTES:
-                        raise HTTPException(413, "File exceeds size limit")
-        return bytes(data)
+                return await read_bounded(response, MAX_BYTES)
+    except ResponseTooLarge:
+        raise HTTPException(413, "File exceeds size limit") from None
+    except UnexpectedContentEncoding:
+        raise HTTPException(502, "Unexpected media encoding") from None
     except httpx.HTTPError:
         raise HTTPException(502, "Media download unavailable") from None

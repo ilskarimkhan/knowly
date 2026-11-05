@@ -502,22 +502,25 @@ def activate_original(c, user, document, ext, generation):
 
 
 async def store_original(user, document, ext, data, generation=None):
+    if len(data) > MAX_BYTES:
+        raise HTTPException(413, "Original exceeds size limit")
     path = object_path(user, document, ext, generation)
     url = os.getenv("SUPABASE_URL", "").rstrip("/")
     if storage_mode() == "supabase":
         headers = storage_headers()
         try:
             async with httpx.AsyncClient(timeout=30) as client:
-                r = await client.post(
+                async with client.stream(
+                    "POST",
                     url + "/storage/v1/object/knowly-private/" + path,
                     content=data,
                     headers={
                         **headers,
                         "Content-Type": MIMES[ext],
                     },
-                )
-            if r.status_code not in (200, 201):
-                raise HTTPException(502, "Supabase Storage upload failed")
+                ) as response:
+                    if response.status_code not in (200, 201):
+                        raise HTTPException(502, "Supabase Storage upload failed")
         except httpx.HTTPError:
             raise HTTPException(502, "Supabase Storage unavailable") from None
     else:
@@ -539,6 +542,7 @@ async def store_original(user, document, ext, data, generation=None):
 
 async def original(user, document, ext):
     from app.db import db
+    from app.http_client import ResponseTooLarge, UnexpectedContentEncoding, read_bounded
 
     # Old documents retain original.ext until a generation is explicitly activated.
     with db() as c:
@@ -549,26 +553,36 @@ async def original(user, document, ext):
         headers = storage_headers()
         try:
             async with httpx.AsyncClient(timeout=30) as client:
-                r = await client.get(
+                async with client.stream(
+                    "GET",
                     url + "/storage/v1/object/authenticated/knowly-private/" + path,
-                    headers=headers,
-                )
-            if r.status_code != 200:
-                raise HTTPException(404, "Original not found")
-            return r.content
+                    headers={**headers, "Accept-Encoding": "identity"},
+                ) as response:
+                    if response.status_code != 200:
+                        raise HTTPException(404, "Original not found")
+                    return await read_bounded(response, MAX_BYTES)
+        except (ResponseTooLarge, UnexpectedContentEncoding):
+            raise HTTPException(502, "Invalid original from Storage") from None
         except httpx.HTTPError:
             raise HTTPException(502, "Supabase Storage unavailable") from None
     target = Path(os.getenv("KNOWLY_FILE_ROOT", "work/files")) / path
     if not target.exists():
         raise HTTPException(404, "Original not found")
-    data = target.read_bytes()
+    # Fernet adds a fixed envelope, PKCS7 padding and base64 encoding.
+    local_limit = 8 + 4 * ((MAX_BYTES + 73 + 2) // 3)
+    with target.open("rb") as stream:
+        data = stream.read(local_limit + 1)
+    if len(data) > local_limit:
+        raise HTTPException(413, "Original exceeds size limit")
     if data.startswith(b"KNOWLY1:"):
         from cryptography.fernet import Fernet, InvalidToken
 
         try:
-            return Fernet(os.environ["KNOWLY_ENCRYPTION_KEY"].encode()).decrypt(data[8:])
+            data = Fernet(os.environ["KNOWLY_ENCRYPTION_KEY"].encode()).decrypt(data[8:])
         except (KeyError, ValueError, InvalidToken):
             raise HTTPException(503, "Local original cannot be decrypted") from None
+    if len(data) > MAX_BYTES:
+        raise HTTPException(413, "Original exceeds size limit")
     return data
 
 
@@ -603,14 +617,14 @@ async def delete_original(user, document, ext, generation=None):
     if storage_mode() == "supabase":
         headers = storage_headers()
         async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.request(
+            async with client.stream(
                 "DELETE",
                 os.getenv("SUPABASE_URL", "").rstrip("/") + "/storage/v1/object/knowly-private",
                 json={"prefixes": [path]},
                 headers=headers,
-            )
-        if response.status_code not in (200, 204, 404):
-            raise HTTPException(502, "Original deletion failed")
+            ) as response:
+                if response.status_code not in (200, 204, 404):
+                    raise HTTPException(502, "Original deletion failed")
     else:
         (Path(os.getenv("KNOWLY_FILE_ROOT", "work/files")) / path).unlink(missing_ok=True)
     if generation is not None:
@@ -628,7 +642,12 @@ async def parse_async(name, data):
     ext = inspect_file(name, data)
     endpoint = os.getenv("KNOWLY_PARSER_URL")
     if endpoint:
-        from app.http_client import http_client
+        from app.http_client import (
+            ResponseTooLarge,
+            UnexpectedContentEncoding,
+            http_client,
+            read_bounded,
+        )
         from app.runtime import require_network
 
         require_network()
@@ -637,18 +656,23 @@ async def parse_async(name, data):
             raise HTTPException(503, "Parser authentication is not configured")
         try:
             async with http_client() as client:
-                response = await client.post(
+                async with client.stream(
+                    "POST",
                     endpoint.rstrip("/") + "/parse/" + ext,
                     content=data,
                     headers={
                         "X-Knowly-Parser-Token": token,
                         "Content-Type": "application/octet-stream",
+                        "Accept-Encoding": "identity",
                     },
                     timeout=30,
-                )
-            if response.status_code != 200 or len(response.content) > 4 * 1024 * 1024:
-                raise HTTPException(422, "Isolated parser could not process the file")
-            return validate_parsed(response.json())
+                ) as response:
+                    if response.status_code != 200:
+                        raise HTTPException(422, "Isolated parser could not process the file")
+                    data = await read_bounded(response, 4 * 1024 * 1024)
+            return validate_parsed(json.loads(data))
+        except (ResponseTooLarge, UnexpectedContentEncoding):
+            raise HTTPException(422, "Invalid isolated parser response") from None
         except (httpx.HTTPError, ValueError):
             raise HTTPException(503, "Isolated parser unavailable; no local fallback") from None
     try:

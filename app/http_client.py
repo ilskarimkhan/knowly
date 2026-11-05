@@ -9,6 +9,30 @@ import httpx
 _clients = {}
 
 
+class ResponseTooLarge(Exception):
+    pass
+
+
+class UnexpectedContentEncoding(Exception):
+    pass
+
+
+async def read_bounded(response, limit):
+    """Read an identity-encoded response without trusting its Content-Length."""
+    encoding = response.headers.get("content-encoding", "").strip().lower()
+    if encoding not in ("", "identity"):
+        raise UnexpectedContentEncoding()
+    length = response.headers.get("content-length", "")
+    if length.isascii() and length.isdigit() and (len(length) > 20 or int(length) > limit):
+        raise ResponseTooLarge()
+    data = bytearray()
+    async for chunk in response.aiter_bytes(chunk_size=64 * 1024):
+        if len(data) + len(chunk) > limit:
+            raise ResponseTooLarge()
+        data.extend(chunk)
+    return bytes(data)
+
+
 class NoCookies(DefaultCookiePolicy):
     def set_ok(self, cookie, request):
         return False
