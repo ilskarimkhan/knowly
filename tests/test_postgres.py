@@ -23,6 +23,7 @@ class PostgreSQL(unittest.TestCase):
         from app.documents import activate_original, object_path
         from app.service import enqueue
         from app.storage_audit import audit
+        from app.storage_audit_paged import audit_paged
 
         user, other, document, generation, pending_doc, pending_gen, old_doc, old_gen = (
             str(uuid4()) for _ in range(8)
@@ -63,6 +64,9 @@ class PostgreSQL(unittest.TestCase):
             c.read_only = True
             try:
                 result = audit(c, user, "supabase", now=2000000000)
+                paged, fingerprints = audit_paged(
+                    c, user, "supabase", page_size=1, now=2000000000, key=b"s" * 32
+                )
             finally:
                 c.read_only = False
             self.assertEqual(result["storage_objects_seen"], 3)
@@ -70,6 +74,12 @@ class PostgreSQL(unittest.TestCase):
             self.assertEqual(result["counts"]["pending_cleanup"], 1)
             self.assertEqual(result["counts"]["potential_unreferenced"], 1)
             self.assertNotIn(user, str(result))
+            self.assertTrue(paged["complete_within_limits"])
+            self.assertEqual(paged["pages_read"], 4)
+            self.assertEqual(paged["counts"]["active"], 1)
+            self.assertEqual(paged["counts"]["pending_cleanup"], 1)
+            self.assertEqual(paged["counts"]["potential_unreferenced"], 1)
+            self.assertEqual(len(fingerprints), 1)
             c.execute("ROLLBACK TO SAVEPOINT storage_audit_test")
             c.execute("RELEASE SAVEPOINT storage_audit_test")
 
