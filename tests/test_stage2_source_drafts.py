@@ -657,6 +657,288 @@ class SourceDrafts(unittest.IsolatedAsyncioTestCase):
                 await extract_message(self.user, msg_id, "groq")
             self.assertEqual(err.exception.status_code, 422)
 
+    def context_task(
+        self, title="Учебная задача", deadline="2030-01-10T10:00:00Z", *, allowed=True
+    ):
+        document = str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (document, self.user, "private.txt", "txt", "{}", "private"),
+            )
+            c.execute(
+                "INSERT INTO document_policy VALUES(?,?,?,?,?)",
+                (self.user, document, int(allowed), None, None),
+            )
+            task = add_task(
+                c, self.user, Task(title=title, deadline=deadline, duration_minutes=30), "scheduled"
+            )
+            add_origins(c, self.user, "task", task, [document_origin(document, "source")])
+        return task, document
+
+    async def test_extraction_excludes_revoked_tasks_and_marks_context_incomplete(self):
+        restricted, _ = self.context_task("Секретная задача", "2030-01-01T10:00:00Z", allowed=False)
+        permitted, _ = self.context_task("Разрешённая задача", "2030-01-02T10:00:00Z")
+        model = AsyncMock(return_value=Extraction(needs_clarification=True))
+        with patch("app.service.ai.generate", model):
+            result = await extract_message(self.user, self.message, "groq")
+        self.assertEqual(result["status"], "needs_clarification")
+        payload = model.await_args.args[4]
+        self.assertEqual([task["id"] for task in payload["open_tasks"]], [permitted])
+        self.assertTrue(payload["open_tasks_incomplete"])
+        self.assertNotIn(restricted, json.dumps(payload))
+        self.assertNotIn("Секретная задача", json.dumps(payload, ensure_ascii=False))
+
+    async def test_model_cannot_edit_unseen_owned_task(self):
+        restricted, _ = self.context_task(allowed=False)
+        model = AsyncMock(
+            return_value=Extraction(
+                edits=[ExtractedEdit(action="cancel_task", task_id=restricted, evidence=self.text)]
+            )
+        )
+        with patch("app.service.ai.generate", model), self.assertRaises(HTTPException) as caught:
+            await extract_message(self.user, self.message, "groq")
+        self.assertEqual(caught.exception.status_code, 422)
+        with db(read_only=True) as c:
+            self.assertIsNone(
+                c.execute("SELECT id FROM proposals WHERE user_id=?", (self.user,)).fetchone()
+            )
+
+    async def test_model_cannot_edit_task_omitted_by_context_limit(self):
+        ids = []
+        with db(write=True) as c:
+            for day in range(1, 12):
+                ids.append(
+                    add_task(
+                        c,
+                        self.user,
+                        Task(
+                            title=f"Задача {day}",
+                            deadline=f"2030-01-{day:02d}T10:00:00Z",
+                            duration_minutes=30,
+                        ),
+                        "scheduled",
+                    )
+                )
+        model = AsyncMock(
+            return_value=Extraction(
+                edits=[ExtractedEdit(action="cancel_task", task_id=ids[-1], evidence=self.text)]
+            )
+        )
+        with patch("app.service.ai.generate", model), self.assertRaises(HTTPException) as caught:
+            await extract_message(self.user, self.message, "groq")
+        self.assertEqual(caught.exception.status_code, 422)
+        payload = model.await_args.args[4]
+        self.assertEqual(len(payload["open_tasks"]), 10)
+        self.assertTrue(payload["open_tasks_incomplete"])
+
+    async def test_task_permission_revocation_before_wire_discards_extraction(self):
+        from app.ai import check_pre_wire_guards
+
+        _, document = self.context_task()
+        sent = []
+
+        async def model(*args, **kwargs):
+            with db(write=True) as c:
+                c.execute(
+                    "UPDATE document_policy SET ai_allowed=0 WHERE document_id=?", (document,)
+                )
+            check_pre_wire_guards()
+            sent.append(True)
+            return self.result()
+
+        with patch("app.service.ai.generate", model):
+            result = await extract_message(self.user, self.message, "groq")
+        self.assertEqual(result, {"status": "discarded"})
+        self.assertEqual(sent, [])
+
+    async def test_changed_task_or_new_task_discards_inflight_result(self):
+        task, _ = self.context_task()
+
+        async def change(*args, **kwargs):
+            with db(write=True) as c:
+                c.execute("UPDATE tasks SET title='Изменено' WHERE id=?", (task,))
+            return self.result()
+
+        with patch("app.service.ai.generate", change):
+            self.assertEqual(
+                await extract_message(self.user, self.message, "groq"), {"status": "discarded"}
+            )
+
+        async def add(*args, **kwargs):
+            with db(write=True) as c:
+                add_task(
+                    c,
+                    self.user,
+                    Task(title="Новая", deadline="2030-01-02T10:00:00Z", duration_minutes=30),
+                    "scheduled",
+                )
+            return self.result()
+
+        with patch("app.service.ai.generate", add):
+            self.assertEqual(
+                await extract_message(self.user, self.message, "groq"), {"status": "discarded"}
+            )
+        with db(read_only=True) as c:
+            self.assertIsNone(
+                c.execute("SELECT id FROM proposals WHERE user_id=?", (self.user,)).fetchone()
+            )
+
+    async def test_timezone_change_discards_relative_date_extraction(self):
+        from app.models import Schedule
+        from app.service import save_schedule
+
+        async def change_zone(*args, **kwargs):
+            with db(write=True) as c:
+                save_schedule(c, self.user, Schedule(timezone="UTC", available_windows=[]))
+            return self.result()
+
+        with patch("app.service.ai.generate", change_zone):
+            self.assertEqual(
+                await extract_message(self.user, self.message, "groq"), {"status": "discarded"}
+            )
+        with db(read_only=True) as c:
+            self.assertIsNone(
+                c.execute("SELECT id FROM proposals WHERE user_id=?", (self.user,)).fetchone()
+            )
+
+    async def test_extracted_task_inherits_all_used_task_origins(self):
+        from app.provenance import allowed, origins_for
+
+        _, document = self.context_task()
+        candidate = self.result(duration_minutes=30).tasks[0]
+        model = AsyncMock(return_value=Extraction(tasks=[candidate], needs_clarification=False))
+        with patch("app.service.ai.generate", model):
+            result = await extract_message(self.user, self.message, "groq")
+        task = result["task_id"]
+        with db(write=True) as c:
+            origins = origins_for(c, self.user, "task", task)
+            self.assertIn(document_origin(document, "source"), origins)
+            self.assertTrue(allowed(c, self.user, origins))
+            c.execute("UPDATE document_policy SET ai_allowed=0 WHERE document_id=?", (document,))
+            self.assertFalse(allowed(c, self.user, origins))
+
+    async def test_proposal_becomes_unavailable_when_task_context_permission_is_revoked(self):
+        _, document = self.context_task()
+        result, _ = await self.extract()
+        with db(write=True) as c:
+            view = proposal_view(c, self.user, result["proposal_id"])
+            self.assertEqual(view["status"], "pending")
+            c.execute("UPDATE document_policy SET ai_allowed=0 WHERE document_id=?", (document,))
+            with self.assertRaises(HTTPException) as caught:
+                proposal_view(c, self.user, result["proposal_id"])
+            self.assertEqual(caught.exception.status_code, 403)
+
+    async def test_teacher_title_edit_is_preserved_and_applied_after_confirmation(self):
+        task, _ = self.context_task("Старая тема")
+        edit = ExtractedEdit(
+            action="update_task", task_id=task, title="Новая тема", evidence=self.text
+        )
+        value, _ = await self.extract(Extraction(edits=[edit]))
+        with db(read_only=True) as c:
+            view = proposal_view(c, self.user, value["proposal_id"])
+            self.assertEqual(view["actions"][0]["task"]["title"], "Новая тема")
+            self.assertEqual(
+                c.execute("SELECT title FROM tasks WHERE id=?", (task,)).fetchone()["title"],
+                "Старая тема",
+            )
+        self.assertEqual(apply_proposal(self.user, value["proposal_id"])["status"], "applied")
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute("SELECT title FROM tasks WHERE id=?", (task,)).fetchone()["title"],
+                "Новая тема",
+            )
+
+    async def test_unknown_teacher_deadline_requires_clarification_before_apply(self):
+        from datetime import datetime, timezone
+
+        task, _ = self.context_task()
+        edit = ExtractedEdit(
+            action="update_task", task_id=task, evidence=self.text, uncertain_fields=["deadline"]
+        )
+        value, _ = await self.extract(Extraction(edits=[edit], needs_clarification=True))
+        proposal = value["proposal_id"]
+        with self.assertRaises(HTTPException) as caught:
+            apply_proposal(self.user, proposal)
+        self.assertEqual(caught.exception.status_code, 422)
+        with db(write=True) as c:
+            view = proposal_view(c, self.user, proposal)
+            self.assertEqual(view["issues"], [["deadline"]])
+            with self.assertRaises(HTTPException) as invalid:
+                edit_proposal(
+                    c, self.user, proposal, 0, view["version"], {"deadline": "not-a-date"}
+                )
+            self.assertEqual(invalid.exception.status_code, 422)
+            with self.assertRaises(HTTPException) as missing:
+                edit_proposal(c, self.user, proposal, 0, view["version"], {"deadline": None})
+            self.assertEqual(missing.exception.status_code, 422)
+            edit_proposal(
+                c,
+                self.user,
+                proposal,
+                0,
+                view["version"],
+                {"deadline": datetime(2031, 1, 2, 10, tzinfo=timezone.utc)},
+            )
+        self.assertEqual(apply_proposal(self.user, proposal)["status"], "applied")
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute("SELECT deadline FROM tasks WHERE id=?", (task,)).fetchone()["deadline"],
+                "2031-01-02T10:00:00+00:00",
+            )
+
+    async def test_unspecified_teacher_update_does_not_guess_changed_field(self):
+        task, _ = self.context_task()
+        edit = ExtractedEdit(action="update_task", task_id=task, evidence=self.text)
+        result, _ = await self.extract(Extraction(edits=[edit], needs_clarification=True))
+        self.assertEqual(
+            result, {"status": "needs_clarification", "reason": "EDIT_FIELD_UNSPECIFIED"}
+        )
+        with db(read_only=True) as c:
+            self.assertIsNone(
+                c.execute("SELECT id FROM proposals WHERE user_id=?", (self.user,)).fetchone()
+            )
+
+    async def test_teacher_edit_subject_correction_is_not_silently_dropped(self):
+        task, _ = self.context_task("Сохранить название")
+        edit = ExtractedEdit(
+            action="update_task",
+            task_id=task,
+            duration_minutes=40,
+            evidence=self.text,
+            uncertain_fields=["subject"],
+        )
+        value, _ = await self.extract(Extraction(edits=[edit]))
+        proposal = value["proposal_id"]
+        with db(write=True) as c:
+            view = proposal_view(c, self.user, proposal)
+            edit_proposal(c, self.user, proposal, 0, view["version"], {"subject": "Биология"})
+        self.assertEqual(apply_proposal(self.user, proposal)["status"], "applied")
+        with db(read_only=True) as c:
+            row = c.execute(
+                "SELECT t.title,t.minutes,d.subject FROM tasks t JOIN task_details d ON d.task_id=t.id WHERE t.id=?",
+                (task,),
+            ).fetchone()
+            self.assertEqual(
+                (row["title"], row["minutes"], row["subject"]),
+                ("Сохранить название", 40, "Биология"),
+            )
+
+    async def test_ambiguous_cancellation_is_not_applied(self):
+        task, _ = self.context_task()
+        edit = ExtractedEdit(action="cancel_task", task_id=task, evidence=self.text)
+        value, _ = await self.extract(Extraction(edits=[edit], needs_clarification=True))
+        with self.assertRaises(HTTPException) as caught:
+            apply_proposal(self.user, value["proposal_id"])
+        self.assertEqual(caught.exception.status_code, 422)
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute("SELECT status FROM task_details WHERE task_id=?", (task,)).fetchone()[
+                    "status"
+                ],
+                "scheduled",
+            )
+
 
 @unittest.skipUnless(
     os.getenv("KNOWLY_TEST_POSTGRES") and os.getenv("KNOWLY_TEST_DISPOSABLE") == "1",

@@ -8,6 +8,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from app.ai import ai, pre_wire_guard
 from app.blocking import run
@@ -930,6 +931,10 @@ def apply_proposal(
                         correction_kwargs["duration_minutes"] = action.duration_minutes
                     if action.task and action.task.title:
                         correction_kwargs["title"] = action.task.title
+                    if action.task and "subject" in envelope.get("corrections", {}).get(
+                        str(index), []
+                    ):
+                        correction_kwargs["subject"] = action.task.subject
                     correct(c, user, action.task_id, TaskCorrection(**correction_kwargs))
                     changed(c, user, "task.updated", action.task_id)
                 decisions[str(index)] = {"status": "applied", "task_id": action.task_id}
@@ -1150,6 +1155,7 @@ def proposal_view(c, user, ident, *, include_review=True):
                         for key in (
                             "id",
                             "title",
+                            "subject",
                             "minutes",
                             "deadline",
                             "status",
@@ -1228,29 +1234,35 @@ def edit_proposal(c, user, ident, index, expected_version, fields):
     action = Action(**view["actions"][index])
     if not fields or not set(fields) <= {"title", "subject", "duration_minutes", "deadline"}:
         raise HTTPException(422, "Only task fields can be corrected")
-    if action.tool == "create_task":
-        action.task = TaskDraft(**{**action.task.model_dump(), **fields})
-    elif action.tool == "update_task":
-        if "deadline" in fields:
-            action.deadline = fields["deadline"]
-        if "duration_minutes" in fields:
-            action.duration_minutes = fields["duration_minutes"]
-        if "title" in fields:
-            base_draft = (
-                action.task.model_dump()
-                if action.task
-                else {
-                    "title": fields["title"],
-                    "subject": "General",
-                    "duration_minutes": action.duration_minutes or 30,
-                    "deadline": action.deadline or datetime.now(timezone.utc),
-                }
-            )
-            base_draft["title"] = fields["title"]
-            action.task = TaskDraft(**base_draft)
-    else:
-        raise HTTPException(422, "Only task draft and update actions can be corrected")
-    action.uncertain_fields = [f for f in action.uncertain_fields if f not in fields]
+    if any(value is None for value in fields.values()):
+        raise HTTPException(422, "Corrected task fields cannot be null")
+    values = action.model_dump(mode="python")
+    try:
+        if action.tool == "create_task":
+            values["task"] = TaskDraft(**{**action.task.model_dump(), **fields})
+        elif action.tool == "update_task":
+            for field in ("deadline", "duration_minutes"):
+                if field in fields:
+                    values[field] = fields[field]
+            if "title" in fields or "subject" in fields:
+                from app.tasks import view as task_view
+
+                target = task_view(c, user, action.task_id)
+                base_draft = (
+                    action.task.model_dump()
+                    if action.task
+                    else {"title": target["title"], "subject": target["subject"]}
+                )
+                for field in ("title", "subject"):
+                    if field in fields:
+                        base_draft[field] = fields[field]
+                values["task"] = TaskDraft(**base_draft)
+        else:
+            raise HTTPException(422, "Only task draft and update actions can be corrected")
+        values["uncertain_fields"] = [f for f in action.uncertain_fields if f not in fields]
+        action = Action.model_validate(values)
+    except ValidationError:
+        raise HTTPException(422, "Invalid task correction") from None
     row = c.execute(
         "SELECT actions FROM proposals WHERE id=? AND user_id=?", (ident, user)
     ).fetchone()

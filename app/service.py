@@ -282,12 +282,20 @@ async def extract_message(user, message_id, provider=None):
     from uuid import NAMESPACE_URL, uuid5
 
     from app.ai import pre_wire_guard
-    from app.models import Action
-    from app.provenance import allowed, origins_for
+    from app.models import Action, TaskDraft
+    from app.provenance import add_origins, allowed, origins_for
+    from app.source_task_context import select as select_task_context
+    from app.source_task_context import unchanged as task_context_unchanged
 
     # One durable draft per source event and content revision, independent of
     # worker retries. An in-place change must be eligible for fresh extraction.
     proposal_id = None
+
+    def current_zone(c):
+        try:
+            return load_schedule(c, user).timezone
+        except HTTPException:
+            return "Asia/Qyzylorda"
 
     def previous(c):
         existing = c.execute(
@@ -338,26 +346,11 @@ async def extract_message(user, message_id, provider=None):
         existing = previous(c)
         if existing:
             return existing
-        try:
-            zone = load_schedule(c, user).timezone
-        except HTTPException:
-            zone = "Asia/Qyzylorda"
-        open_tasks = [
-            {
-                "id": t["id"],
-                "title": t["title"],
-                "subject": t["subject"],
-                "deadline": t["deadline"],
-                "duration_minutes": t["minutes"],
-            }
-            for t in c.execute(
-                "SELECT t.id, t.title, t.minutes, t.deadline, td.subject "
-                "FROM tasks t JOIN task_details td ON td.task_id=t.id AND td.user_id=t.user_id "
-                "WHERE t.user_id=? AND td.status IN ('scheduled', 'needs_review') "
-                "ORDER BY t.deadline ASC LIMIT 10",
-                (user,),
-            ).fetchall()
-        ]
+        zone = current_zone(c)
+        open_tasks, task_origins, context_origins, tasks_incomplete, candidate_ids = (
+            select_task_context(c, user, origins)
+        )
+        task_ids = {task["id"] for task in open_tasks}
 
     def check_pre_wire():
         from app.privacy import active
@@ -380,6 +373,8 @@ async def extract_message(user, message_id, provider=None):
                 )
                 or not allowed(c, user, origins)
                 or origins_for(c, user, "message", message_id) != origins
+                or current_zone(c) != zone
+                or not task_context_unchanged(c, user, open_tasks, task_origins, candidate_ids)
                 or message["channel_id"] not in json.loads(current_source["channels"])
                 or (current_options and not current_options["enabled"])
             ):
@@ -399,12 +394,16 @@ async def extract_message(user, message_id, provider=None):
                 "and any explicit fields. Optional deadline_spans must be short verbatim substrings of evidence "
                 "containing the source's partial or conflicting deadline wording; never infer spans. Do not set message_id. "
                 "If an existing task deadline is updated or cancelled by the teacher, report it under edits with the target task_id. "
+                "Only use task IDs in open_tasks; if a task is missing or ambiguous, never guess an ID: "
+                "set needs_clarification instead. open_tasks_incomplete means other tasks may be omitted. "
+                "For an uncertain edit, include the affected uncertain_fields. "
                 "Return empty tasks and edits lists for a non-assignment.",
                 {
                     "message": message["text"],
                     "occurred_at": message["occurred_at"],
                     "timezone": zone,
                     "open_tasks": open_tasks,
+                    "open_tasks_incomplete": tasks_incomplete,
                 },
                 purpose="extraction",
             )
@@ -415,7 +414,12 @@ async def extract_message(user, message_id, provider=None):
     with db(write=True) as c:
         revision(c, user)
         source = source_owned(c, user, message["source_id"])
-        if not allowed(c, user, origins) or origins_for(c, user, "message", message_id) != origins:
+        if (
+            not allowed(c, user, origins)
+            or origins_for(c, user, "message", message_id) != origins
+            or current_zone(c) != zone
+            or not task_context_unchanged(c, user, open_tasks, task_origins, candidate_ids)
+        ):
             return {"status": "discarded"}
         current = c.execute(
             "SELECT m.text,m.source_id,d.channel_id,d.occurred_at FROM messages m JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id WHERE m.id=? AND m.user_id=?",
@@ -452,11 +456,8 @@ async def extract_message(user, message_id, provider=None):
         for edit in extracted.edits:
             if not edit.evidence.strip() or edit.evidence not in message["text"]:
                 raise HTTPException(502, "Extraction evidence is not present in source")
-            task_row = c.execute(
-                "SELECT 1 FROM tasks WHERE id=? AND user_id=?", (edit.task_id, user)
-            ).fetchone()
-            if not task_row:
-                raise HTTPException(422, "Referenced task does not exist")
+            if edit.task_id not in task_ids:
+                raise HTTPException(422, "Referenced task was not in the permitted context")
 
         actions = []
         for candidate in extracted.tasks:
@@ -479,6 +480,24 @@ async def extract_message(user, message_id, provider=None):
                 )
             )
         for edit in extracted.edits:
+            uncertain = set(edit.uncertain_fields)
+            if (
+                edit.action == "update_task"
+                and not any(
+                    getattr(edit, field) is not None
+                    for field in ("deadline", "duration_minutes", "title")
+                )
+                and not uncertain
+            ):
+                return {"status": "needs_clarification", "reason": "EDIT_FIELD_UNSPECIFIED"}
+            if extracted.needs_clarification and not uncertain:
+                uncertain.update(
+                    field
+                    for field in ("deadline", "duration_minutes", "title")
+                    if getattr(edit, field) is not None
+                )
+                if not uncertain:
+                    uncertain.add("title")
             actions.append(
                 Action(
                     tool=edit.action,
@@ -486,7 +505,10 @@ async def extract_message(user, message_id, provider=None):
                     evidence=edit.evidence,
                     deadline=edit.deadline,
                     duration_minutes=edit.duration_minutes,
-                    uncertain_fields=sorted(edit.uncertain_fields),
+                    task=TaskDraft(title=edit.title)
+                    if edit.action == "update_task" and edit.title
+                    else None,
+                    uncertain_fields=sorted(uncertain),
                 )
             )
 
@@ -504,6 +526,7 @@ async def extract_message(user, message_id, provider=None):
             )
             task.message_id = message_id
             ident = add_task(c, user, task, "needs_review", candidate.confidence)
+            add_origins(c, user, "task", ident, context_origins)
             from app.source_evidence import save
 
             save(c, user, ident, message_id, candidate.evidence)
@@ -518,8 +541,10 @@ async def extract_message(user, message_id, provider=None):
             "document_id": None,
             "source_message_id": message_id,
             "source_text_sha256": content_hash,
-            "context_documents": sorted({o["id"] for o in origins if o["kind"] == "document"}),
-            "context_origins": origins,
+            "context_documents": sorted(
+                {o["id"] for o in context_origins if o["kind"] == "document"}
+            ),
+            "context_origins": context_origins,
             "actions": [a.model_dump(mode="json") for a in actions],
             "corrections": {},
             "source_values": actions[0].task.model_dump(mode="json") if actions[0].task else {},

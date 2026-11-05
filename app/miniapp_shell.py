@@ -201,7 +201,7 @@ async function showMessages(ticket){
 async function showProposals(ticket){
   status.textContent='Загружаем предложения…';const result=await call('/proposals');if(ticket!==navVersion)return;
   status.textContent=result.items.length?'Проверьте каждое предложение':'Нет ожидающих предложений';
-  const labels={resize_task:'Изменить длительность',move_task:'Перенести начало',complete_task:'Завершить задачу',create_task:'Добавить задачу'},states={scheduled:'запланирована',completed:'выполнена',cancelled:'отменена',needs_review:'нуждается в проверке'};
+  const labels={resize_task:'Изменить длительность',move_task:'Перенести начало',complete_task:'Завершить задачу',create_task:'Добавить задачу',update_task:'Изменить задание',cancel_task:'Отменить задание'},states={scheduled:'запланирована',completed:'выполнена',cancelled:'отменена',needs_review:'нуждается в проверке'};
   const issueLabels={title:'название',deadline:'срок',duration_minutes:'длительность',subject:'предмет'};
   function dateText(value){return new Date(value).toLocaleString('ru-RU',{timeZone:state.timezone})+' ('+state.timezone+')'}
   for(const proposal of result.items){
@@ -226,12 +226,29 @@ async function showProposals(ticket){
         if(a.tool==='resize_task')c.append(element('div','Новая длительность: '+a.duration_minutes+' мин'));
         if(a.tool==='move_task')c.append(element('div','Начать не раньше: '+dateText(a.not_before)));
         if(a.tool==='complete_task')c.append(element('div','Отметить эту задачу выполненной.'));
+        if(a.tool==='cancel_task')c.append(element('div','Предлагается отменить это задание.'));
+        if(a.tool==='update_task'){
+          const corrected=proposal.corrected_fields?.[String(i)]||[];
+          if(task.title&&task.title!==target.title)c.append(element('div','Новое название: '+task.title));
+          if(corrected.includes('subject'))c.append(element('div','Новый предмет: '+task.subject));
+          if(a.duration_minutes!=null)c.append(element('div','Новая длительность: '+a.duration_minutes+' мин'));
+          if(a.deadline)c.append(element('div','Новый срок: '+dateText(a.deadline)));
+          const edit=element('details','','edit');edit.append(element('summary','Уточнить изменение'));const form=element('div','','form'),fields={};
+          function updateField(key,label,value){const box=element('label',label),input=document.createElement('input');input.value=value;box.append(input);form.append(box);let verified=null;if(issues.includes(key)&&value){const mark=element('label',''),check=document.createElement('input');check.type='checkbox';mark.append(check,document.createTextNode('Подтверждаю это значение'));form.append(mark);verified=check}fields[key]={input,initial:String(value).trim(),verified}}
+          if(task.title||issues.includes('title'))updateField('title','Новое название',task.title||target.title||'');
+          if(corrected.includes('subject')||issues.includes('subject'))updateField('subject','Новый предмет',corrected.includes('subject')?task.subject:'');
+          if(a.duration_minutes!=null||issues.includes('duration_minutes'))updateField('duration_minutes','Новая длительность в минутах',a.duration_minutes??'');
+          if(a.deadline||issues.includes('deadline'))updateField('deadline','Новый срок с часовым поясом',a.deadline||'');
+          form.append(element('div','Проверьте значения; при необходимости уточните каждое поле отдельно.','meta'));
+          form.append(button('Сохранить уточнение',()=>action(async()=>{const changes={};for(const [key,f] of Object.entries(fields)){const value=f.input.value.trim();if(value===f.initial&&!f.verified?.checked)continue;if(!value){status.textContent='Заполните изменённое поле.';return}if(key==='duration_minutes'){const n=Number(value);if(!Number.isInteger(n)||n<5||n>480){status.textContent='Укажите от 5 до 480 минут.';return}changes[key]=n}else changes[key]=value}if(!Object.keys(changes).length){status.textContent='Измените или подтвердите хотя бы одно поле.';return}await call('/proposal/edit',{proposal_id:proposal.proposal_id,expected_version:proposal.version,index:i,...changes});await show();status.textContent='Уточнение сохранено; проверьте предложение перед применением.'}),'primary'));edit.append(form);c.append(edit);
+        }
+        if(a.tool==='cancel_task'&&issues.length)c.append(element('div','Отмена требует уточнения. Отклоните предложение и запросите уточнение.','meta'));
       }else c.append(element('div','Задача недоступна или её больше нельзя безопасно проверить.','meta'));
       if(a.evidence)c.append(element('div','Источник: «'+a.evidence+'»','meta'));
       if(issues.length)c.append(element('div','Нужно уточнить: '+issues.map(i=>issueLabels[i]||i).join(', '),'meta'));
       if(matches.length){c.append(element('div','Возможно, похожие задачи уже есть:'));for(const m of matches)c.append(element('div',m.title+' · срок '+dateText(m.deadline)+' · '+(states[m.status||'scheduled']||m.status),'meta'));c.append(element('div','Проверьте их: автоматического объединения не будет.','meta'))}
       const row=element('div','','actions');
-      if(!issues.length&&(a.tool==='create_task'||(target&&target.status==='scheduled'))){
+      if(!issues.length&&(a.tool==='create_task'||(target&&(target.status==='scheduled'||(['update_task','cancel_task'].includes(a.tool)&&target.status==='needs_review'))))){
         row.append(button(matches.length?'Создать как новую':'Подтвердить',()=>action(async()=>{
           const question=matches.length?'Несмотря на похожие задачи, создать отдельную новую задачу?':'Применить только это действие?';if(!confirm(question))return;
           await call('/proposal/apply',{proposal_id:proposal.proposal_id,expected_version:proposal.version,indices:[i],review_token:proposal.review_tokens[i],acknowledge_duplicates:matches.length>0});await refresh();status.textContent='Действие применено.';

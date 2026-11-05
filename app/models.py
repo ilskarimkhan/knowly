@@ -90,12 +90,19 @@ class ExtractedEdit(Model):
     task_id: str
     deadline: datetime | None = None
     duration_minutes: int | None = Field(default=None, ge=5, le=480)
-    title: str | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=300)
     evidence: str = Field(min_length=1, max_length=1000)
     confidence: float = Field(default=0.9, ge=0, le=1)
     uncertain_fields: list[Literal["deadline", "duration_minutes", "title", "subject"]] = Field(
         default_factory=list, max_length=4
     )
+
+    @field_validator("title")
+    @classmethod
+    def nonblank_title(cls, value):
+        if value is not None and not value.strip():
+            raise ValueError("Title cannot be blank")
+        return value
 
     @field_validator("deadline")
     @classmethod
@@ -200,6 +207,7 @@ class Action(Model):
             self.tool == "update_task"
             and not any(getattr(self, f) is not None for f in ("duration_minutes", "deadline"))
             and not self.task
+            and not self.uncertain_fields
         ):
             raise ValueError("updated field or task draft required")
         return self

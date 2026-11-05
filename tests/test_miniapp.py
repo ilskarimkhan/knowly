@@ -41,6 +41,73 @@ class MiniSignatures(unittest.TestCase):
 
 
 class MiniAccount(CalendarFixture):
+    async def test_uncertain_teacher_update_requires_correction_then_confirmation(self):
+        from uuid import uuid4
+
+        from app.db import revision
+        from app.security import encrypt
+
+        ident = str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            base = revision(c, self.user)
+            action = {
+                "tool": "update_task",
+                "task_id": self.task,
+                "evidence": "Срок перенесён",
+                "uncertain_fields": ["deadline"],
+            }
+            envelope = {
+                "actions": [action],
+                "context_documents": [],
+                "context_origins": [{"kind": "user", "id": self.task, "scope": "source"}],
+            }
+            c.execute(
+                "INSERT INTO proposals VALUES(?,?,?,?,?)",
+                (ident, self.user, base, json.dumps(envelope), "pending"),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        listed = await self.client.post(url + "/proposals", json={"init_data": token})
+        self.assertEqual(listed.status_code, 200, listed.text)
+        item = next(item for item in listed.json()["items"] if item["proposal_id"] == ident)
+        self.assertEqual(item["issues"], [["deadline"]])
+        self.assertEqual(item["action_targets"][0]["title"], "Algebra")
+        body = {
+            "init_data": token,
+            "proposal_id": ident,
+            "expected_version": item["version"],
+            "indices": [0],
+            "review_token": item["review_tokens"][0],
+        }
+        blocked = await self.client.post(url + "/proposal/apply", json=body)
+        self.assertEqual(blocked.status_code, 422, blocked.text)
+        edited = await self.client.post(
+            url + "/proposal/edit",
+            json={
+                "init_data": token,
+                "proposal_id": ident,
+                "expected_version": item["version"],
+                "index": 0,
+                "deadline": "2031-01-02T10:00:00Z",
+            },
+        )
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual(edited.json()["issues"], [[]])
+        body["expected_version"] = edited.json()["version"]
+        body["review_token"] = edited.json()["review_tokens"][0]
+        applied = await self.client.post(url + "/proposal/apply", json=body)
+        self.assertEqual(applied.status_code, 200, applied.text)
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute(
+                    "SELECT deadline FROM tasks WHERE user_id=? AND id=?", (self.user, self.task)
+                ).fetchone()["deadline"],
+                "2031-01-02T10:00:00+00:00",
+            )
+
     async def test_mini_study_generation_versions_and_revocation(self):
         import os
         from unittest.mock import AsyncMock, patch
