@@ -17,8 +17,9 @@ from app.agent import chat
 from app.db import db
 from app.main import app
 from app.models import Action, AgentReply, Chat, TaskDraft
+from app.outbound import OutboundDeferred
 from app.security import encrypt
-from app.worker import claim, complete, dispatch, fail
+from app.worker import claim, complete, dispatch, fail, interrupted
 
 
 class AgentTools(unittest.IsolatedAsyncioTestCase):
@@ -114,6 +115,13 @@ class AgentTools(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(send.await_args.args[2:4], (body["channel_id"], body["text"]))
         status = (await self.client.get(url)).json()
         self.assertEqual(status["delivery"], {"status": "completed", "result": {"status": "sent"}})
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute("SELECT payload FROM jobs WHERE id=?", (job["id"],)).fetchone()[
+                    "payload"
+                ],
+                "{}",
+            )
         history = (await self.client.get("/api/agent/message-drafts")).json()["items"]
         self.assertEqual(history[0]["id"], draft["id"])
         self.assertEqual(history[0]["delivery"]["status"], "completed")
@@ -135,6 +143,14 @@ class AgentTools(unittest.IsolatedAsyncioTestCase):
         path = "/api/agent/message-drafts/" + second["id"]
         await self.client.post(path + "/confirm", json={"digest": second["digest"]})
         self.assertEqual((await self.client.post(path + "/cancel")).json()["status"], "cancelled")
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute(
+                    "SELECT payload FROM jobs WHERE dedupe_key=?",
+                    ("agent-message:" + second["id"],),
+                ).fetchone()["payload"],
+                "{}",
+            )
         self.assertEqual(
             (
                 await self.client.post(path + "/confirm", json={"digest": second["digest"]})
@@ -155,10 +171,108 @@ class AgentTools(unittest.IsolatedAsyncioTestCase):
         ):
             await dispatch(job)
         self.assertTrue(fail(job, caught.exception))
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute("SELECT payload FROM jobs WHERE id=?", (job["id"],)).fetchone()[
+                    "payload"
+                ],
+                "{}",
+            )
         self.assertEqual(
             (await self.client.get(url)).json()["delivery"]["status"], "delivery_unknown"
         )
         self.assertIsNone(claim())
+
+    async def test_compact_delivery_uses_only_the_approved_encrypted_draft(self):
+        draft, body = await self.draft()
+        url = "/api/agent/message-drafts/" + draft["id"]
+        with patch.dict(os.environ, {"KNOWLY_COMPACT_DRAFT_JOBS": "1"}):
+            response = await self.client.post(url + "/confirm", json={"digest": draft["digest"]})
+            self.assertEqual(response.status_code, 200, response.text)
+            response = await self.client.post(url + "/confirm", json={"digest": draft["digest"]})
+            self.assertEqual(response.status_code, 200, response.text)
+        job = claim()
+        self.assertEqual(
+            json.loads(job["payload"]),
+            {"message_draft_id": draft["id"], "draft_payload_version": 2},
+        )
+        self.assertNotIn(body["text"], job["payload"])
+        self.assertNotIn(body["channel_id"], job["payload"])
+        with patch("app.connectors.send_reply", AsyncMock(return_value={"status": "sent"})) as send:
+            result = await dispatch(job)
+            self.assertEqual(send.await_args.args[2:4], (body["channel_id"], body["text"]))
+        self.assertTrue(complete(job, result))
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute("SELECT payload FROM jobs WHERE id=?", (job["id"],)).fetchone()[
+                    "payload"
+                ],
+                "{}",
+            )
+            self.assertEqual(c.execute("SELECT count(*) AS n FROM jobs").fetchone()["n"], 1)
+
+    async def test_compact_payload_tampering_is_rejected(self):
+        draft, _ = await self.draft()
+        with patch.dict(os.environ, {"KNOWLY_COMPACT_DRAFT_JOBS": "1"}):
+            await self.client.post(
+                "/api/agent/message-drafts/" + draft["id"] + "/confirm",
+                json={"digest": draft["digest"]},
+            )
+        job = claim()
+        original = json.loads(job["payload"])
+        for payload in (
+            {**original, "text": "Unapproved"},
+            {**original, "draft_payload_version": 1},
+            {**original, "draft_payload_version": 2.0},
+        ):
+            job["payload"] = json.dumps(payload)
+            with patch("app.connectors.send_reply", AsyncMock()) as send:
+                self.assertEqual(await dispatch(job), {"status": "discarded"})
+                send.assert_not_awaited()
+
+    async def test_deferred_and_stale_leases_preserve_retryable_payload(self):
+        draft, body = await self.draft()
+        await self.client.post(
+            "/api/agent/message-drafts/" + draft["id"] + "/confirm",
+            json={"digest": draft["digest"]},
+        )
+        job = claim()
+        self.assertFalse(complete({**job, "lease_token": "wrong"}, {"status": "sent"}))
+        self.assertTrue(fail(job, OutboundDeferred(1)))
+        with db(read_only=True) as c:
+            row = c.execute("SELECT status,payload FROM jobs WHERE id=?", (job["id"],)).fetchone()
+            self.assertEqual(row["status"], "pending")
+            self.assertIn(body["text"], row["payload"])
+        with db(write=True) as c:
+            c.execute("UPDATE jobs SET available_at=0,attempts=4 WHERE id=?", (job["id"],))
+        job = claim()
+        self.assertTrue(fail(job, OutboundDeferred(1, charge_attempt=True)))
+        with db(write=True) as c:
+            from app.queueing import retry
+
+            row = c.execute("SELECT status,payload FROM jobs WHERE id=?", (job["id"],)).fetchone()
+            self.assertEqual(row["status"], "failed")
+            self.assertIn(body["text"], row["payload"])
+            self.assertEqual(retry(c, self.user, job["id"])["status"], "pending")
+        job = claim()
+        interrupted(job)
+        with db(read_only=True) as c:
+            row = c.execute("SELECT status,payload FROM jobs WHERE id=?", (job["id"],)).fetchone()
+            self.assertEqual((row["status"], row["payload"]), ("delivery_unknown", "{}"))
+
+    async def test_expired_reply_lease_clears_payload_without_resending(self):
+        draft, _ = await self.draft()
+        await self.client.post(
+            "/api/agent/message-drafts/" + draft["id"] + "/confirm",
+            json={"digest": draft["digest"]},
+        )
+        job = claim()
+        with db(write=True) as c:
+            c.execute("UPDATE jobs SET lease_until=0 WHERE id=?", (job["id"],))
+        self.assertIsNone(claim())
+        with db(read_only=True) as c:
+            row = c.execute("SELECT status,payload FROM jobs WHERE id=?", (job["id"],)).fetchone()
+            self.assertEqual((row["status"], row["payload"]), ("delivery_unknown", "{}"))
 
     async def test_concurrent_confirmation_queues_only_one_delivery(self):
         draft, _ = await self.draft()
@@ -649,6 +763,31 @@ class AgentToolsPostgreSQL(unittest.TestCase):
         from tests.test_postgres import PostgreSQL
 
         PostgreSQL.tearDownClass()
+
+    def test_postgres_terminal_cleanup_preserves_deferred_jobs(self):
+        from app.service import enqueue
+        from app.watch import redact_terminal_drafts
+
+        user = str(uuid4())
+        with db(write=True) as c:
+            completed = enqueue(c, user, "reply", {"text": "private"}, "agent-message:done")
+            deferred = enqueue(c, user, "reply", {"text": "retry"}, "agent-message:deferred")
+            c.execute("UPDATE jobs SET status='completed' WHERE id=?", (completed,))
+            c.execute(
+                "UPDATE jobs SET status='failed',error='OutboundDeferred' WHERE id=?", (deferred,)
+            )
+            redact_terminal_drafts(c)
+            self.assertEqual(
+                c.execute("SELECT payload FROM jobs WHERE id=?", (completed,)).fetchone()[
+                    "payload"
+                ],
+                "{}",
+            )
+            self.assertIn(
+                "retry",
+                c.execute("SELECT payload FROM jobs WHERE id=?", (deferred,)).fetchone()["payload"],
+            )
+            c.execute("DELETE FROM jobs WHERE user_id=?", (user,))
 
     def test_draft_confirmation_history_and_private_rls(self):
         from concurrent.futures import ThreadPoolExecutor

@@ -19,6 +19,9 @@ from app.worker_health import Monitor, activity, publish, report
 LEASE_SECONDS = 420
 HEARTBEAT_SECONDS = 30
 _metrics = logging.getLogger("knowly.performance")
+_REDACT_DRAFT_PAYLOAD = (
+    "CASE WHEN kind='reply' AND substr(dedupe_key,1,14)='agent-message:' THEN '{}' ELSE payload END"
+)
 
 
 def delivery_concurrency():
@@ -170,7 +173,9 @@ def claim(lane=None, exclude_users=()):
         token = str(uuid4())
         if c.postgres:
             row = c.execute(
-                "WITH expired AS (UPDATE jobs SET status=CASE WHEN kind='reply' THEN 'delivery_unknown' ELSE 'failed' END,error='LeaseExpired' WHERE status='running' AND lease_until<? AND (attempts>=5 OR kind='reply') RETURNING user_id,kind), erasures AS (UPDATE account_erasure SET status='failed' WHERE status<>'completed' AND user_id IN (SELECT user_id FROM expired WHERE kind='erase_account')), picked AS (SELECT j.id FROM jobs j WHERE "
+                "WITH expired AS (UPDATE jobs SET status=CASE WHEN kind='reply' THEN 'delivery_unknown' ELSE 'failed' END,error='LeaseExpired',payload="
+                + _REDACT_DRAFT_PAYLOAD
+                + " WHERE status='running' AND lease_until<? AND (attempts>=5 OR kind='reply') RETURNING user_id,kind), erasures AS (UPDATE account_erasure SET status='failed' WHERE status<>'completed' AND user_id IN (SELECT user_id FROM expired WHERE kind='erase_account')), picked AS (SELECT j.id FROM jobs j WHERE "
                 + eligible
                 + " ORDER BY "
                 + priority
@@ -217,7 +222,9 @@ def claim(lane=None, exclude_users=()):
             record_turn(c, job)
             return job
         c.execute(
-            "UPDATE jobs SET status=CASE WHEN kind='reply' THEN 'delivery_unknown' ELSE 'failed' END,error='LeaseExpired' WHERE status='running' AND lease_until<? AND (attempts>=5 OR kind='reply')",
+            "UPDATE jobs SET status=CASE WHEN kind='reply' THEN 'delivery_unknown' ELSE 'failed' END,error='LeaseExpired',payload="
+            + _REDACT_DRAFT_PAYLOAD
+            + " WHERE status='running' AND lease_until<? AND (attempts>=5 OR kind='reply')",
             (now,),
         )
         c.execute(
@@ -743,6 +750,18 @@ async def dispatch(job):
         context = await asyncio.to_thread(check)
         if not context:
             return {"status": "discarded"}
+        if "message_draft_id" in payload:
+            source, credentials, approved = context
+            # The destination and body come from the reviewed encrypted draft,
+            # never from extra untrusted queue fields.
+            with output_guard(lambda: check() == context):
+                return await send_reply(
+                    source,
+                    credentials,
+                    approved["channel_id"],
+                    approved["text"],
+                    reply_markup={"inline_keyboard": []},
+                )
         source, credentials = context
         with output_guard(lambda: check() == context):
             if source["platform"] == "telegram" and payload.get("message_id"):
@@ -883,7 +902,9 @@ async def claim_async(lane, exclude_users=()):
 def complete(job, result):
     with db(write=True) as c:
         updated = c.execute(
-            "UPDATE jobs SET status='completed',result=?,error=NULL,lease_until=NULL WHERE id=? AND lease_token=? AND status='running'",
+            "UPDATE jobs SET status='completed',result=?,error=NULL,lease_until=NULL,payload="
+            + _REDACT_DRAFT_PAYLOAD
+            + " WHERE id=? AND lease_token=? AND status='running'",
             (json.dumps(result), job["id"], job["lease_token"]),
         )
 
@@ -896,7 +917,9 @@ def interrupted(job):
     status = "delivery_unknown" if job["kind"] == "reply" else "pending"
     with db(write=True) as c:
         c.execute(
-            "UPDATE jobs SET status=?,error='WorkerInterrupted',available_at=?,lease_until=NULL,lease_token=NULL,attempts=CASE WHEN kind<>'reply' AND attempts>0 THEN attempts-1 ELSE attempts END WHERE id=? AND lease_token=? AND status='running'",
+            "UPDATE jobs SET status=?,error='WorkerInterrupted',available_at=?,lease_until=NULL,lease_token=NULL,attempts=CASE WHEN kind<>'reply' AND attempts>0 THEN attempts-1 ELSE attempts END,payload="
+            + _REDACT_DRAFT_PAYLOAD
+            + " WHERE id=? AND lease_token=? AND status='running'",
             (status, time.time() + 30, job["id"], job["lease_token"]),
         )
 
@@ -935,7 +958,9 @@ def fail(job, error):
     status = "delivery_unknown" if job["kind"] == "reply" else ("failed" if terminal else "pending")
     with db(write=True) as c:
         updated = c.execute(
-            "UPDATE jobs SET status=?,error=?,available_at=?,lease_until=NULL WHERE id=? AND lease_token=? AND status='running'",
+            "UPDATE jobs SET status=?,error=?,available_at=?,lease_until=NULL,payload="
+            + _REDACT_DRAFT_PAYLOAD
+            + " WHERE id=? AND lease_token=? AND status='running'",
             (
                 status,
                 type(error).__name__,

@@ -1,6 +1,7 @@
 """Periodic reconciliation: stale plan previews and Graph subscription renewal."""
 
 import json
+import threading
 import time
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -9,6 +10,9 @@ from fastapi import HTTPException
 
 from app.db import db
 from app.service import enqueue
+
+_draft_cleanup_lock = threading.Lock()
+_draft_cleanup_next = 0.0
 
 
 def historical_plan(c, user, row, now=None):
@@ -67,6 +71,30 @@ def purge_expired_oauth(c, now=None):
     ).rowcount
 
 
+def redact_terminal_drafts(c):
+    # Older versions left the plaintext delivery payload after completion.
+    # Pending/running and failed jobs remain intact for safe retry and inspection.
+    return c.execute(
+        "UPDATE jobs SET payload='{}' WHERE kind='reply' "
+        "AND status IN ('completed','cancelled','delivery_unknown') "
+        "AND substr(dedupe_key,1,14)='agent-message:' AND id IN ("
+        "SELECT id FROM jobs WHERE kind='reply' "
+        "AND status IN ('completed','cancelled','delivery_unknown') "
+        "AND substr(dedupe_key,1,14)='agent-message:' AND payload<>'{}' "
+        "ORDER BY available_at,id LIMIT 100)"
+    ).rowcount
+
+
+def draft_cleanup_due():
+    global _draft_cleanup_next
+    now = time.monotonic()
+    with _draft_cleanup_lock:
+        if now < _draft_cleanup_next:
+            return False
+        _draft_cleanup_next = now + 60
+        return True
+
+
 def invalidate_legacy_plans():
     # Run once at new-worker startup. An old worker may have recomputed a plan
     # between the additive DB migration and deployment of the new application.
@@ -87,6 +115,8 @@ def tick():
         from app.worker_health import clock
 
         purge_expired_oauth(c)
+        if draft_cleanup_due():
+            redact_terminal_drafts(c)
         c.execute(
             "DELETE FROM outbound_limits WHERE updated_at<"
             + clock(c)

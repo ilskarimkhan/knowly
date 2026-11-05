@@ -6,6 +6,7 @@ is required; the ordinary task proposal endpoint cannot apply these drafts.
 
 import hashlib
 import json
+import os
 import time
 from uuid import NAMESPACE_URL, uuid5
 
@@ -182,18 +183,26 @@ def confirm(user, ident, expected_digest, *, binding=None):
         destination = target(c, user, content["source_id"], content["channel_id"])
         if destination["platform"] != draft["platform"]:
             raise HTTPException(409, "Destination changed; review again")
-        job = enqueue(
-            c,
-            user,
-            "reply",
-            {
+        compact = os.getenv("KNOWLY_COMPACT_DRAFT_JOBS", "0")
+        if compact not in ("0", "1"):
+            raise HTTPException(503, "Invalid draft queue configuration")
+        payload = (
+            {"message_draft_id": ident, "draft_payload_version": 2}
+            if compact == "1"
+            else {
                 "source_id": content["source_id"],
                 "channel_id": content["channel_id"],
                 "text": content["text"],
                 "context_origins": draft["origins"],
                 "message_draft_id": ident,
                 "reply_markup": {"inline_keyboard": []},
-            },
+            }
+        )
+        job = enqueue(
+            c,
+            user,
+            "reply",
+            payload,
             "agent-message:" + ident,
         )
         draft["job_id"] = job
@@ -283,7 +292,7 @@ def cancel(user, ident, *, binding=None):
             return {"status": "cancelled"}
         if row["status"] == "applied":
             updated = c.execute(
-                "UPDATE jobs SET status='cancelled' WHERE id=? AND user_id=? AND status='pending'",
+                "UPDATE jobs SET status='cancelled',payload='{}' WHERE id=? AND user_id=? AND status='pending'",
                 (draft.get("job_id"), user),
             )
             if updated.rowcount != 1:
@@ -307,15 +316,26 @@ def delivery_context(user, payload, job_id):
             active(c, user)
             row, draft = _load(c, user, payload.get("message_draft_id"))
             content = draft["content"]
+            compact = "draft_payload_version" in payload
+            if compact and (
+                type(payload["draft_payload_version"]) is not int
+                or payload["draft_payload_version"] != 2
+                or set(payload) != {"message_draft_id", "draft_payload_version"}
+            ):
+                return None
             if (
                 row["status"] != "applied"
                 or draft.get("job_id") != job_id
                 or draft["expires_at"] <= time.time()
                 or not allowed(c, user, draft["origins"])
-                or any(
-                    payload.get(key) != content[key] for key in ("source_id", "channel_id", "text")
+                or (
+                    not compact
+                    and any(
+                        payload.get(key) != content[key]
+                        for key in ("source_id", "channel_id", "text")
+                    )
                 )
-                or payload.get("context_origins") != draft["origins"]
+                or (not compact and payload.get("context_origins") != draft["origins"])
             ):
                 return None
             source = target(c, user, content["source_id"], content["channel_id"])
@@ -327,12 +347,16 @@ def delivery_context(user, payload, job_id):
             ).fetchone()
             if not secret:
                 return None
-            return {
-                "id": source["id"],
-                "user_id": user,
-                "platform": source["platform"],
-                "channels": source["channels"],
-            }, json.loads(decrypt(secret["ciphertext"]))
+            return (
+                {
+                    "id": source["id"],
+                    "user_id": user,
+                    "platform": source["platform"],
+                    "channels": source["channels"],
+                },
+                json.loads(decrypt(secret["ciphertext"])),
+                {"channel_id": content["channel_id"], "text": content["text"]},
+            )
     except HTTPException as error:
         if error.status_code in (403, 404, 409):
             return None
