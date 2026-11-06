@@ -62,6 +62,16 @@ class SchemaErasureGuard(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(raw.execute("SELECT count(*) FROM users").fetchone()[0], 1)
             self.assertEqual(raw.execute("SELECT count(*) FROM jobs").fetchone()[0], 0)
 
+    async def test_missing_linked_card_schema_blocks_account_erasure(self):
+        with sqlite3.connect(self.path) as raw:
+            raw.execute("DROP TABLE learning_linked_cards")
+        with self.assertRaises(HTTPException) as error:
+            with db(write=True) as c:
+                request_erasure(c, self.user)
+        self.assertEqual(error.exception.status_code, 503)
+        with sqlite3.connect(self.path) as raw:
+            self.assertEqual(raw.execute("SELECT count(*) FROM users").fetchone()[0], 1)
+
     async def test_schema_change_after_request_cannot_delete_external_data(self):
         with db(write=True) as c:
             request_erasure(c, self.user)

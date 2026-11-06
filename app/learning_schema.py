@@ -40,6 +40,11 @@ CREATE TABLE IF NOT EXISTS learning_creation_receipts(
  user_id TEXT NOT NULL,request_id TEXT NOT NULL,fingerprint TEXT NOT NULL,card_id TEXT NOT NULL,
  PRIMARY KEY(user_id,request_id)
 );
+CREATE TABLE IF NOT EXISTS learning_linked_cards(
+ user_id TEXT NOT NULL,card_id TEXT NOT NULL,task_id TEXT NOT NULL,resource_id TEXT NOT NULL,question_hash TEXT NOT NULL,
+ PRIMARY KEY(user_id,card_id),UNIQUE(user_id,task_id,resource_id,question_hash),
+ FOREIGN KEY(user_id,card_id) REFERENCES learning_cards(user_id,id) ON DELETE CASCADE
+);
 """
 
 REMINDER_SCHEMA = """

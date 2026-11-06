@@ -193,6 +193,10 @@ def get_task_topic(user, task):
 
 
 def create_card(user, body):
+    from app.learning_linked import LINKED_PROMPT
+
+    if body.prompt.strip() == LINKED_PROMPT:
+        raise HTTPException(422, "Reserved card prompt")
     now = time.time()
     with db(write=True) as c:
         revision(c, user)
@@ -231,6 +235,8 @@ def create_card(user, body):
 
 
 def cards(user, topic=None, due=False, limit=50, archived=False, after_due=None, after_id=None):
+    from app.learning_linked import listed
+
     with db(read_only=True) as c:
         active(c, user)
         if topic is not None:
@@ -252,13 +258,19 @@ def cards(user, topic=None, due=False, limit=50, archived=False, after_due=None,
             + " ORDER BY due_at,id LIMIT ?",
             tuple(args),
         ).fetchall()
-        return [dict(row) for row in rows]
+        result = [listed(c, user, row) for row in rows]
+        for item in result:
+            item.pop("answer", None)
+            item.pop("note", None)
+        return result
 
 
 def reveal(user, ident):
+    from app.learning_linked import resolve
+
     with db(read_only=True) as c:
         active(c, user)
-        row = owned(c, user, "learning_cards", ident)
+        row, _ = resolve(c, user, owned(c, user, "learning_cards", ident))
         return {
             k: row[k]
             for k in (
@@ -277,6 +289,8 @@ def reveal(user, ident):
 
 
 def review(user, ident, body, binding=None):
+    from app.learning_linked import resolve
+
     now = time.time()
     fingerprint = hashlib.sha256(
         json.dumps([ident, body.rating, body.expected_version], separators=(",", ":")).encode()
@@ -289,6 +303,7 @@ def review(user, ident, body, binding=None):
 
             if not access(c, user, *binding):
                 raise HTTPException(403, "Private chat no longer bound")
+        card, _ = resolve(c, user, owned(c, user, "learning_cards", ident))
         old = c.execute(
             "SELECT fingerprint,result FROM learning_reviews WHERE user_id=? AND request_id=?",
             (user, body.request_id),
@@ -297,7 +312,6 @@ def review(user, ident, body, binding=None):
             if old["fingerprint"] != fingerprint:
                 raise HTTPException(409, "Request id already used")
             return json.loads(old["result"])
-        card = owned(c, user, "learning_cards", ident)
         if card["archived"] or card["version"] != body.expected_version:
             raise HTTPException(409, "Card changed or archived; reload it")
         if body.rating == "again":
@@ -336,10 +350,15 @@ def review(user, ident, body, binding=None):
         return result
 
 
-def archive(user, ident, version, archived):
+def archive(user, ident, version, archived, binding=None):
     with db(write=True) as c:
         revision(c, user)
         active(c, user)
+        if binding is not None:
+            from app.telegram_navigation import access
+
+            if not access(c, user, *binding):
+                raise HTTPException(403, "Private chat no longer bound")
         row = owned(c, user, "learning_cards", ident)
         if row["version"] != version:
             raise HTTPException(409, "Card changed; reload it")
@@ -364,10 +383,16 @@ def delete_card(user, ident, version):
 
 
 def update_card(user, ident, body):
+    from app.learning_linked import LINKED_PROMPT
+
+    if body.prompt.strip() == LINKED_PROMPT:
+        raise HTTPException(422, "Reserved card prompt")
     with db(write=True) as c:
         revision(c, user)
         active(c, user)
         row = owned(c, user, "learning_cards", ident)
+        if row["prompt"] == LINKED_PROMPT:
+            raise HTTPException(409, "Linked cards cannot be edited; archive or delete the card")
         if row["version"] != body.expected_version:
             raise HTTPException(409, "Card changed; reload it")
         owned(c, user, "learning_topics", body.topic_id)
@@ -417,6 +442,10 @@ def create_from_telegram(user, binding, message_id, text):
     subject, subject_key = label(parts[0])
     topic, topic_key = label(parts[1])
     prompt, answer = parts[2:]
+    from app.learning_linked import LINKED_PROMPT
+
+    if prompt == LINKED_PROMPT:
+        raise HTTPException(422, "Reserved card prompt")
     if len(prompt) > 2000 or len(answer) > 4000:
         raise HTTPException(422, "Question or answer is too long")
     fingerprint = hashlib.sha256(text.encode()).hexdigest()

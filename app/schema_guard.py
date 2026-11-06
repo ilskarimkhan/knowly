@@ -8,6 +8,7 @@ from app.db import db
 # user-owned table to erasure automatically includes it in the schema check.
 ERASURE_TABLES = (
     "learning_reminders",
+    "learning_linked_cards",
     "learning_creation_receipts",
     "learning_reviews",
     "learning_task_topics",

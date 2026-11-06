@@ -221,6 +221,44 @@ class MiniAccount(CalendarFixture):
             self.assertEqual(mistakes.json()["review_question_ids"], ["q"])
             self.assertNotIn("answer_index", mistakes.json()["content"]["drills"][0])
             self.assertNotIn("explanation", mistakes.json()["content"]["drills"][0])
+            selection = {
+                "init_data": token,
+                "task_id": self.task,
+                "expected_resource": old,
+                "question_id": "q",
+            }
+            preview = await self.client.post(url + "/study/pack/mistake", json=selection)
+            self.assertEqual(preview.status_code, 200, preview.text)
+            self.assertEqual(preview.json()["answer"], "4")
+            linked = {
+                **selection,
+                "subject": "Math",
+                "topic": "Sum",
+                "request_id": "linked-1",
+                "confirm_creation": True,
+            }
+            denied = await self.client.post(
+                url + "/card/from-mistake", json={**linked, "confirm_creation": False}
+            )
+            self.assertEqual(denied.status_code, 422)
+            created = await self.client.post(url + "/card/from-mistake", json=linked)
+            self.assertEqual(created.status_code, 201, created.text)
+            card_id = created.json()["id"]
+            replay = await self.client.post(url + "/card/from-mistake", json=linked)
+            self.assertEqual(replay.json(), {"id": card_id, "replayed": True})
+            card = await self.client.post(
+                url + "/card", json={"init_data": token, "card_id": card_id}
+            )
+            self.assertEqual(card.json()["answer"], "4")
+            self.assertEqual(
+                (
+                    await self.client.post(
+                        url + "/card",
+                        json={"init_data": signed("123:synthetic", uid=88), "card_id": card_id},
+                    )
+                ).status_code,
+                403,
+            )
             corrected = {**answer, "answer_index": 1, "request_id": "attempt-corrected"}
             self.assertTrue(
                 (await self.client.post(url + "/study/pack/answer", json=corrected)).json()[
@@ -263,6 +301,28 @@ class MiniAccount(CalendarFixture):
                 url + "/study/pack", json={"init_data": token, "task_id": self.task}
             )
             self.assertEqual(new_pack.json()["review_question_ids"], [])
+            self.assertEqual(
+                (
+                    await self.client.post(
+                        url + "/card", json={"init_data": token, "card_id": card_id}
+                    )
+                ).status_code,
+                409,
+            )
+            dashboard = await self.client.post(url + "/data", json={"init_data": token})
+            unavailable = next(item for item in dashboard.json()["cards"] if item["id"] == card_id)
+            self.assertTrue(unavailable["source_unavailable"])
+            self.assertNotIn("2+2?", unavailable["prompt"])
+            archived = await self.client.post(
+                url + "/card/archive",
+                json={
+                    "init_data": token,
+                    "card_id": card_id,
+                    "expected_version": unavailable["version"],
+                },
+            )
+            self.assertEqual(archived.status_code, 200, archived.text)
+            self.assertTrue(archived.json()["archived"])
             self.assertEqual(
                 (await self.client.post(url + "/study/pack/answer", json=answer)).status_code, 409
             )

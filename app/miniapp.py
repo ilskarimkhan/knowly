@@ -122,6 +122,18 @@ class MiniDrillAnswer(StudyHistory):
     request_id: str = Field(min_length=1, max_length=200)
 
 
+class MiniMistake(StudyHistory):
+    expected_resource: UUID
+    question_id: str = Field(min_length=1, max_length=200)
+
+
+class MiniLinkedCard(MiniMistake):
+    subject: str = Field(min_length=1, max_length=120)
+    topic: str = Field(min_length=1, max_length=120)
+    request_id: str = Field(min_length=1, max_length=180)
+    confirm_creation: Literal[True]
+
+
 class CardAction(RequestData):
     card_id: UUID
     expected_version: int = Field(strict=True, ge=1)
@@ -131,6 +143,10 @@ class CardAction(RequestData):
 
 class CardRead(RequestData):
     card_id: UUID
+
+
+class CardArchive(CardRead):
+    expected_version: int = Field(strict=True, ge=1)
 
 
 class CardCreate(RequestData):
@@ -308,6 +324,7 @@ def verify(data, token, now=None):
 
 
 def snapshot(source_id, data, page=0):
+    from app.learning_linked import listed
     from app.telegram_navigation import row_allowed
     from app.telegram_reads import ACCESS, TASKS
 
@@ -341,7 +358,13 @@ def snapshot(source_id, data, page=0):
         tasks = [dict(item) for item in rows[:5]]
         version = version_rows[0] if version_rows else None
         zone = zone_rows[0] if zone_rows else None
-        cards, events = [dict(item) for item in card_rows], [dict(item) for item in event_rows]
+        cards, events = (
+            [listed(c, user, item) for item in card_rows],
+            [dict(item) for item in event_rows],
+        )
+        for card in cards:
+            card.pop("answer", None)
+            card.pop("note", None)
         latest = c.execute(ACCESS, (source_id, user)).fetchone()
         if latest and latest["erasing"]:
             raise HTTPException(403, {"code": "ACCOUNT_ERASURE_REQUESTED"})
@@ -737,14 +760,61 @@ async def mini_study_answer(source_id: UUID, body: MiniDrillAnswer):
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 
 
+@router.post("/mini/{source_id}/study/pack/mistake")
+async def mini_mistake_preview(source_id: UUID, body: MiniMistake):
+    def work():
+        from app.learning_linked import preview
+        from app.telegram_navigation import access
+
+        with db(read_only=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            result = preview(
+                c, user, str(body.task_id), str(body.expected_resource), body.question_id
+            )
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Private chat no longer bound")
+            return result
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/card/from-mistake", status_code=201)
+async def mini_card_from_mistake(source_id: UUID, body: MiniLinkedCard):
+    def work():
+        from app.learning_linked import create
+        from app.limits import paired
+        from app.telegram_navigation import access
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Private chat no longer bound")
+            return create(
+                c,
+                user,
+                str(body.task_id),
+                str(body.expected_resource),
+                body.question_id,
+                body.subject,
+                body.topic,
+                body.request_id,
+            )
+
+    return JSONResponse(
+        await run(work), status_code=201, headers={"Cache-Control": "private, no-store"}
+    )
+
+
 @router.post("/mini/{source_id}/card")
 async def card_read(source_id: UUID, body: CardRead):
     def work():
         from app.learning import owned
+        from app.learning_linked import resolve
 
         with db(read_only=True) as c:
             user, _ = authenticate(c, str(source_id), body.init_data)
-            item = owned(c, user, "learning_cards", str(body.card_id))
+            item, _ = resolve(c, user, owned(c, user, "learning_cards", str(body.card_id)))
             if item["archived"]:
                 raise HTTPException(404, "Card unavailable")
             return {key: item[key] for key in ("id", "prompt", "answer", "note", "version")}
@@ -790,6 +860,22 @@ async def card_review(source_id: UUID, body: CardAction):
                 request_id=body.request_id,
             ),
             binding=(str(source_id), channel),
+        )
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/card/archive")
+async def card_archive(source_id: UUID, body: CardArchive):
+    def work():
+        from app.learning import archive
+        from app.limits import paired
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+        return archive(
+            user, str(body.card_id), body.expected_version, True, (str(source_id), channel)
         )
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})

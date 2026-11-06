@@ -37,13 +37,23 @@ def navigation(action):
 
 
 def screen_allowed(c, user, snapshot):
+    from app.learning_linked import resolve
+
     if not isinstance(snapshot, dict) or set(snapshot) != {"id", "version"}:
         return False
     row = c.execute(
-        "SELECT version,archived FROM learning_cards WHERE user_id=? AND id=?",
+        "SELECT * FROM learning_cards WHERE user_id=? AND id=?",
         (user, snapshot["id"]),
     ).fetchone()
-    return bool(row and not row["archived"] and row["version"] == snapshot["version"])
+    if not row or row["archived"] or row["version"] != snapshot["version"]:
+        return False
+    try:
+        resolve(c, user, row)
+    except HTTPException as error:
+        if error.status_code in (403, 404, 409):
+            return False
+        raise
+    return True
 
 
 def handle(user, action, binding, job_id=None):
@@ -136,17 +146,27 @@ def handle(user, action, binding, job_id=None):
             inline([button("📖 Следующая карточка", "review")], [button("🏠 Меню", "menu")]),
         )
     with db(read_only=True) as c:
+        from app.learning_linked import resolve
+
         active(c, user)
         if not binding or not access(c, user, *binding):
             raise HTTPException(403, "Private chat no longer bound")
         if action == "review":
-            row = c.execute(
-                "SELECT * FROM learning_cards WHERE user_id=? AND archived=0 AND due_at<=? ORDER BY due_at,id LIMIT 1",
+            candidates = c.execute(
+                "SELECT * FROM learning_cards WHERE user_id=? AND archived=0 AND due_at<=? ORDER BY due_at,id LIMIT 50",
                 (user, time.time()),
-            ).fetchone()
+            ).fetchall()
+            row, origins = None, []
+            for candidate in candidates:
+                try:
+                    row, origins = resolve(c, user, candidate)
+                    break
+                except HTTPException as error:
+                    if error.status_code not in (403, 404, 409):
+                        raise
             if not row:
                 return (
-                    "📖 Повторение\n\nСейчас нет карточек к повторению. Создайте карточки в Knowly.",
+                    "📖 Повторение\n\nСейчас нет доступных карточек к повторению. Источники некоторых карточек могут быть недоступны.",
                     inline(
                         [button("➕ Новая карточка", "reviewhelp")],
                         [button("🔔 Напоминания", "rn"), button("📊 Статистика", "rs")],
@@ -160,6 +180,7 @@ def handle(user, action, binding, job_id=None):
             ).fetchone()
             if not row or row["archived"] or row["version"] != int(parts[1]):
                 raise HTTPException(409, "Card changed")
+            row, origins = resolve(c, user, row)
             reveal = parts[0] == "la"
         snapshot = {"id": row["id"], "version": row["version"]}
         text = "📖 Повторение\n\n" + row["prompt"][:1400]
@@ -187,6 +208,7 @@ def handle(user, action, binding, job_id=None):
                 [button("🔔 Напоминания", "rn"), button("📊 Статистика", "rs")],
                 [button("🏠 Меню", "menu")],
             ),
-            [],
+            origins,
+            study_resource=row.get("_study_reference"),
             learning_snapshot=snapshot,
         )

@@ -93,6 +93,7 @@ def disable(user, expected_version, binding=None):
 
 def schedule_due(c, now=None):
     """At most one notice per local day, with bounded work and fair polling."""
+    from app.learning_linked import has_due
     from app.runtime import deployment_mode
     from app.service import enqueue
 
@@ -116,6 +117,7 @@ def schedule_due(c, now=None):
             local.strftime("%H:%M") < row["reminder_time"]
             or in_quiet(local, row["timezone"], row["quiet_start"], row["quiet_end"])
             or not valid_destination(c, row["user_id"], row["source_id"], row["channel_id"])
+            or not has_due(c, row["user_id"], now)
         ):
             continue
         day = local.date().isoformat()
@@ -156,6 +158,8 @@ def schedule_due(c, now=None):
 
 
 def allowed(c, user, payload, now=None):
+    from app.learning_linked import has_due
+
     marker = payload.get("learning_reminder")
     if (
         not isinstance(marker, dict)
@@ -182,9 +186,5 @@ def allowed(c, user, payload, now=None):
     ):
         return False
     return bool(
-        valid_destination(c, user, row["source_id"], row["channel_id"])
-        and c.execute(
-            "SELECT 1 FROM learning_cards WHERE user_id=? AND archived=0 AND due_at<=? LIMIT 1",
-            (user, now),
-        ).fetchone()
+        valid_destination(c, user, row["source_id"], row["channel_id"]) and has_due(c, user, now)
     )

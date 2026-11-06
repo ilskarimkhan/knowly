@@ -5189,6 +5189,57 @@
         }
       }
     },
+    "/api/learning/linked-cards": {
+      "post": {
+        "tags": [
+          "learning-review"
+        ],
+        "summary": "Create Linked Card",
+        "operationId": "create_linked_card_api_learning_linked_cards_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkedCard"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/learning/cards/{ident}": {
       "get": {
         "tags": [
@@ -8188,6 +8239,108 @@
         }
       }
     },
+    "/mini/{source_id}/study/pack/mistake": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Mini Mistake Preview",
+        "operationId": "mini_mistake_preview_mini__source_id__study_pack_mistake_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MiniMistake"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mini/{source_id}/card/from-mistake": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Mini Card From Mistake",
+        "operationId": "mini_card_from_mistake_mini__source_id__card_from_mistake_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MiniLinkedCard"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/mini/{source_id}/card": {
       "post": {
         "tags": [
@@ -8315,6 +8468,57 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/CardAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mini/{source_id}/card/archive": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Card Archive",
+        "operationId": "card_archive_mini__source_id__card_archive_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CardArchive"
               }
             }
           }
@@ -10575,6 +10779,41 @@
         ],
         "title": "CardAction"
       },
+      "CardArchive": {
+        "properties": {
+          "init_data": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Init Data"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "default": 0
+          },
+          "card_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Card Id"
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "init_data",
+          "card_id",
+          "expected_version"
+        ],
+        "title": "CardArchive"
+      },
       "CardCreate": {
         "properties": {
           "init_data": {
@@ -11365,6 +11604,63 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "LinkedCard": {
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Task Id"
+          },
+          "expected_resource": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Expected Resource"
+          },
+          "question_id": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Question Id"
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Subject"
+          },
+          "topic": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Topic"
+          },
+          "request_id": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Request Id"
+          },
+          "confirm_creation": {
+            "type": "boolean",
+            "const": true,
+            "title": "Confirm Creation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "task_id",
+          "expected_resource",
+          "question_id",
+          "subject",
+          "topic",
+          "request_id",
+          "confirm_creation"
+        ],
+        "title": "LinkedCard"
+      },
       "LiteralEvidenceRequest": {
         "properties": {
           "conversation_request_id": {
@@ -11881,6 +12177,75 @@
         ],
         "title": "MiniGraphWindow"
       },
+      "MiniLinkedCard": {
+        "properties": {
+          "init_data": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Init Data"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "default": 0
+          },
+          "task_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Task Id"
+          },
+          "expected_resource": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Expected Resource"
+          },
+          "question_id": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Question Id"
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Subject"
+          },
+          "topic": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Topic"
+          },
+          "request_id": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Request Id"
+          },
+          "confirm_creation": {
+            "type": "boolean",
+            "const": true,
+            "title": "Confirm Creation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "init_data",
+          "task_id",
+          "expected_resource",
+          "question_id",
+          "subject",
+          "topic",
+          "request_id",
+          "confirm_creation"
+        ],
+        "title": "MiniLinkedCard"
+      },
       "MiniMessageConfirm": {
         "properties": {
           "init_data": {
@@ -12150,6 +12515,48 @@
           "background"
         ],
         "title": "MiniMicrosoftStart"
+      },
+      "MiniMistake": {
+        "properties": {
+          "init_data": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Init Data"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "default": 0
+          },
+          "task_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Task Id"
+          },
+          "expected_resource": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Expected Resource"
+          },
+          "question_id": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Question Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "init_data",
+          "task_id",
+          "expected_resource",
+          "question_id"
+        ],
+        "title": "MiniMistake"
       },
       "MiniPackGenerate": {
         "properties": {

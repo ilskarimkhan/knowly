@@ -16,6 +16,24 @@ from uuid import uuid4
     "Disposable PostgreSQL not configured",
 )
 class PostgreSQL(unittest.TestCase):
+    def test_linked_learning_card_table_is_backend_only(self):
+        from app.db import db
+
+        with db(read_only=True) as c:
+            self.assertTrue(
+                c.execute(
+                    "SELECT relrowsecurity FROM pg_class WHERE oid='public.learning_linked_cards'::regclass"
+                ).fetchone()["relrowsecurity"]
+            )
+            for role in ("anon", "authenticated"):
+                for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                    self.assertFalse(
+                        c.execute(
+                            "SELECT has_table_privilege(?, 'public.learning_linked_cards', ?) AS allowed",
+                            (role, privilege),
+                        ).fetchone()["allowed"]
+                    )
+
     def test_study_review_selects_latest_answer_for_owner(self):
         from types import SimpleNamespace
 

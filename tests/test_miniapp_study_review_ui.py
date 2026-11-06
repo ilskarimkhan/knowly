@@ -32,19 +32,27 @@ const call=async(path,body)=>{
   calls.push({path,body});
   if(path==='/study/pack') return {status:'ready',resource_id:active,stale:false,content,sources:[],review_question_ids:wrong,history:{items:[],has_more:false}};
   if(path==='/study/pack/answer'){wrong=[];return {correct:true,explanation:'Решение'}};
+  if(path==='/study/pack/mistake')return {question:'Вопрос с ошибкой',answer:'4',explanation:'Решение',stale:false};
+  if(path==='/card/from-mistake')return {id:'card-a',replayed:false};
   throw Error('Unexpected call '+path);
 };
 const action=fn=>{const p=Promise.resolve().then(fn);pending.push(p);return p};
 const run=async()=>{while(pending.length)await Promise.all(pending.splice(0))};
 const panel=new Function('document','element','button','status','state','call','action','packRequests','drillRequests','id','confirm','return '+input.source)(document,element,button,status,state,call,action,new Map(),new Map(),()=> 'request-1',()=>true);
 (async()=>{
-  const card=new Node('section');panel(card,{id:'task'});
+  const card=new Node('section');panel(card,{id:'task',subject:'Алгебра',title:'Сложение'});
   const details=card.children[0];details.open=true;details.handlers.toggle();await run();
   assert(find(card,'Повторить ошибки (1)'));
   await find(card,'Повторить ошибки (1)').onclick();
   assert(all(card).some(n=>n.textContent==='Вопрос с ошибкой'));
   assert(!all(card).some(n=>n.textContent==='Другой вопрос'));
   assert(!all(card).some(n=>n.textContent==='Решение'));
+  await find(card,'Создать карточку').onclick();
+  assert(all(card).some(n=>n.textContent==='Ответ: 4'));
+  await find(card,'Сохранить карточку').onclick();
+  const created=calls.find(c=>c.path==='/card/from-mistake');
+  assert.equal(created.body.question_id,'q1');assert.equal(created.body.confirm_creation,true);
+  assert.equal(created.body.subject,'Алгебра');assert.equal(created.body.topic,'Сложение');
   await find(card,'4').onclick();
   const answer=calls.find(c=>c.path==='/study/pack/answer');
   assert.equal(answer.body.question_id,'q1');assert.equal(answer.body.expected_resource,'resource-a');

@@ -42,6 +42,16 @@ class Card(Model):
         return value
 
 
+class LinkedCard(Model):
+    task_id: str = Field(min_length=1, max_length=100)
+    expected_resource: str = Field(min_length=1, max_length=100)
+    question_id: str = Field(min_length=1, max_length=200)
+    subject: str = Field(min_length=1, max_length=120)
+    topic: str = Field(min_length=1, max_length=120)
+    request_id: str = Field(min_length=1, max_length=180)
+    confirm_creation: Literal[True]
+
+
 class EditCard(Card):
     expected_version: int = Field(strict=True, ge=1)
 
@@ -204,6 +214,27 @@ async def set_task_topic(task: str, body: TaskTopic, user=Depends(owner)):
 @router.post("/cards", status_code=201)
 async def create_card(body: Card, user=Depends(owner)):
     return await run(learning.create_card, user, body)
+
+
+@router.post("/linked-cards", status_code=201)
+async def create_linked_card(body: LinkedCard, user=Depends(owner)):
+    def work():
+        from app.db import db
+        from app.learning_linked import create
+
+        with db(write=True) as c:
+            return create(
+                c,
+                user,
+                body.task_id,
+                body.expected_resource,
+                body.question_id,
+                body.subject,
+                body.topic,
+                body.request_id,
+            )
+
+    return await run(work)
 
 
 @router.get("/cards")
