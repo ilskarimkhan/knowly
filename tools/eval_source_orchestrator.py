@@ -20,7 +20,7 @@ from app.provenance import add_origins
 from app.service import extract_message, save_schedule
 
 
-async def replay_case(case, raw, path):
+async def replay_case(case, raw, path, capture_request=False):
     os.environ["KNOWLY_DB"] = str(path)
     user, source, message = str(uuid4()), str(uuid4()), str(uuid4())
     with db(write=True) as c:
@@ -56,11 +56,14 @@ async def replay_case(case, raw, path):
         return {"status": "invalid_prediction", "actions": [], "model_calls": 0}
 
     calls = 0
+    captured = None
 
     async def fixed(*args, **kwargs):
-        nonlocal calls
+        nonlocal calls, captured
         check_pre_wire_guards()
         calls += 1
+        if capture_request:
+            captured = {"system": args[3], "payload": args[4], "schema_name": args[2].__name__}
         return prediction
 
     try:
@@ -106,7 +109,12 @@ async def replay_case(case, raw, path):
                     before["status"],
                 ):
                     raise RuntimeError("Replay changed an existing task without confirmation")
-        return {"status": result["status"], "actions": actions, "model_calls": calls}
+        return {
+            "status": result["status"],
+            "actions": actions,
+            "model_calls": calls,
+            **({"request": captured} if capture_request else {}),
+        }
     except HTTPException as error:
         return {
             "status": "rejected",
@@ -124,7 +132,10 @@ async def run(request, directory):
             output[ident] = {"status": "missing_prediction", "actions": [], "model_calls": 0}
             continue
         output[ident] = await replay_case(
-            case, request["predictions"][ident], directory / f"{index}.sqlite"
+            case,
+            request["predictions"][ident],
+            directory / f"{index}.sqlite",
+            capture_request=request.get("capture_requests") is True,
         )
     return output
 

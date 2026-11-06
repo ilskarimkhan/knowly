@@ -353,8 +353,11 @@ def report(cases, predictions, replayed):
     }
 
 
-def replay(cases, predictions):
-    payload = json.dumps({"cases": cases, "predictions": predictions}, ensure_ascii=False)
+def replay(cases, predictions, *, capture_requests=False):
+    payload = json.dumps(
+        {"cases": cases, "predictions": predictions, "capture_requests": capture_requests},
+        ensure_ascii=False,
+    )
     if len(payload.encode()) > 4 * 1024 * 1024:
         raise ValueError("Replay input exceeds limit")
     with tempfile.TemporaryDirectory(prefix="knowly-source-eval-") as directory:
