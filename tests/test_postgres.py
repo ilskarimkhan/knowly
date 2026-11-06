@@ -16,6 +16,25 @@ from uuid import uuid4
     "Disposable PostgreSQL not configured",
 )
 class PostgreSQL(unittest.TestCase):
+    def test_linked_study_cards_scenarios_on_postgresql(self):
+        from tests.test_learning_linked import LinkedStudyCardsPostgreSQL
+
+        # Reuse the disposable database already initialized by this suite.
+        LinkedStudyCardsPostgreSQL.postgres_url = os.environ["KNOWLY_TEST_POSTGRES"]
+        cases = (
+            "test_creation_is_explicit_idempotent_and_keeps_no_source_copy",
+            "test_revocation_hides_card_blocks_rating_and_queued_screen",
+            "test_retired_or_missing_source_never_falls_back_to_stored_text",
+            "test_failed_create_rolls_back_taxonomy_and_card",
+            "test_concurrent_retries_create_only_one_card",
+        )
+        for name in cases:
+            with self.subTest(case=name):
+                result = unittest.TestResult()
+                LinkedStudyCardsPostgreSQL(name).run(result)
+                self.assertFalse(result.skipped, result.skipped)
+                self.assertTrue(result.wasSuccessful(), result.failures + result.errors)
+
     def test_linked_learning_card_table_is_backend_only(self):
         from app.db import db
 
