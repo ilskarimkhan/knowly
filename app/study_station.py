@@ -84,6 +84,19 @@ def load(c, user, task_id, expected_resource=None):
     }
 
 
+def review_question_ids(c, user, station):
+    """Questions with a wrong latest answer in the already-authorized active pack."""
+    rows = c.execute(
+        "SELECT question_id FROM (SELECT question_id,correct,ROW_NUMBER() OVER("
+        "PARTITION BY question_id ORDER BY created_at DESC,id DESC) AS row_number "
+        "FROM attempts WHERE user_id=? AND resource_id=?) recent "
+        "WHERE row_number=1 AND correct=0",
+        (user, station["resource_id"]),
+    ).fetchall()
+    wrong = {row["question_id"] for row in rows}
+    return [question.id for question in station["pack"].drills if question.id in wrong]
+
+
 def submit(c, user, task_id, question_id, answer_index, request_id, expected_resource=None):
     # Serializes request-id checks on PostgreSQL as well as SQLite.
     revision(c, user)

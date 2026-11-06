@@ -164,15 +164,32 @@ class StudyStation(unittest.IsolatedAsyncioTestCase):
         self.assertIn("могут устареть", html)
 
     async def test_mistake_history_respects_source_revocation(self):
+        import json
+
+        from app.api_learning import station
         from app.learning import drill_mistakes
 
         self.answer(index=0)
         self.assertEqual(drill_mistakes(self.user, self.task)[0]["correct_answer"], "4")
+        response = await station(self.task, self.user)
+        content = json.loads(response.body)
+        self.assertEqual(content["review_question_ids"], ["q"])
+        self.assertNotIn("answer_index", content["content"]["drills"][0])
+        self.assertNotIn("explanation", content["content"]["drills"][0])
+        with self.assertRaises(HTTPException) as denied:
+            await station(self.task, self.other)
+        self.assertEqual(denied.exception.status_code, 404)
         self.answer(index=1, request="corrected")
         self.assertEqual(drill_mistakes(self.user, self.task), [])
+        self.assertEqual(
+            json.loads((await station(self.task, self.user)).body)["review_question_ids"], []
+        )
         fixture.Stage1Privacy.revoke(self)
         with self.assertRaises(HTTPException) as error:
             drill_mistakes(self.user, self.task)
+        self.assertEqual(error.exception.status_code, 403)
+        with self.assertRaises(HTTPException) as error:
+            await station(self.task, self.user)
         self.assertEqual(error.exception.status_code, 403)
 
     async def test_legacy_resource_is_not_treated_as_manual_task_only(self):

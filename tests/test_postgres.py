@@ -16,6 +16,37 @@ from uuid import uuid4
     "Disposable PostgreSQL not configured",
 )
 class PostgreSQL(unittest.TestCase):
+    def test_study_review_selects_latest_answer_for_owner(self):
+        from types import SimpleNamespace
+
+        from app.db import db
+        from app.study_station import review_question_ids
+
+        user, other, task, resource = (str(uuid4()) for _ in range(4))
+        with db(write=True) as c:
+            c.execute("SAVEPOINT review_test")
+            c.execute(
+                "INSERT INTO tasks VALUES(?,?,NULL,?,?,?)",
+                (task, user, "Synthetic", 30, "2031-01-01T10:00:00Z"),
+            )
+            c.execute("INSERT INTO resources VALUES(?,?,?,?)", (resource, user, task, "{}"))
+            for question, correct, date in (
+                ("q1", 0, "2030-01-01T10:00:00Z"),
+                ("q1", 1, "2030-01-01T10:01:00Z"),
+                ("q2", 0, "2030-01-01T10:02:00Z"),
+            ):
+                ident = str(uuid4())
+                c.execute(
+                    "INSERT INTO attempts VALUES(?,?,?,?,?,?,?)",
+                    (ident, user, resource, question, ident, correct, date),
+                )
+            pack = SimpleNamespace(drills=[SimpleNamespace(id="q1"), SimpleNamespace(id="q2")])
+            station = {"resource_id": resource, "pack": pack}
+            self.assertEqual(review_question_ids(c, user, station), ["q2"])
+            self.assertEqual(review_question_ids(c, other, station), [])
+            c.execute("ROLLBACK TO SAVEPOINT review_test")
+            c.execute("RELEASE SAVEPOINT review_test")
+
     def test_storage_observation_reads_disposable_postgresql_metadata(self):
         from datetime import datetime, timezone
 

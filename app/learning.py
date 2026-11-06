@@ -509,15 +509,11 @@ def overview(user):
 
 def drill_mistakes(user, task_id):
     """Show only current permitted resources; do not persist derived question text."""
-    from app.study_station import load
+    from app.study_station import load, review_question_ids
 
     with db(read_only=True) as c:
         station = load(c, user, task_id)
-        rows = c.execute(
-            "SELECT question_id,correct FROM (SELECT question_id,correct,ROW_NUMBER() OVER(PARTITION BY question_id ORDER BY created_at DESC,id DESC) AS row_number FROM attempts WHERE user_id=? AND resource_id=?) recent WHERE row_number=1 AND correct=0",
-            (user, station["resource_id"]),
-        ).fetchall()
-        wrong = {row["question_id"] for row in rows}
+        wrong = set(review_question_ids(c, user, station))
         return [
             {
                 "id": q.id,

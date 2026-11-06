@@ -195,6 +195,7 @@ class MiniAccount(CalendarFixture):
                 )
             ).json()
             self.assertEqual(ready["status"], "ready")
+            self.assertEqual(ready["review_question_ids"], [])
             self.assertNotIn("answer_index", ready["content"]["drills"][0])
             old = ready["resource_id"]
             answer = {
@@ -211,6 +212,28 @@ class MiniAccount(CalendarFixture):
             self.assertEqual(
                 (await self.client.post(url + "/study/pack/answer", json=answer)).json(),
                 submitted.json(),
+            )
+            mistakes = await self.client.post(
+                url + "/study/pack", json={"init_data": token, "task_id": self.task}
+            )
+            self.assertEqual(mistakes.status_code, 200, mistakes.text)
+            self.assertEqual(mistakes.headers["cache-control"], "private, no-store")
+            self.assertEqual(mistakes.json()["review_question_ids"], ["q"])
+            self.assertNotIn("answer_index", mistakes.json()["content"]["drills"][0])
+            self.assertNotIn("explanation", mistakes.json()["content"]["drills"][0])
+            corrected = {**answer, "answer_index": 1, "request_id": "attempt-corrected"}
+            self.assertTrue(
+                (await self.client.post(url + "/study/pack/answer", json=corrected)).json()[
+                    "correct"
+                ]
+            )
+            refreshed = await self.client.post(
+                url + "/study/pack", json={"init_data": token, "task_id": self.task}
+            )
+            self.assertEqual(refreshed.json()["review_question_ids"], [])
+            again = {**answer, "request_id": "attempt-wrong-again"}
+            self.assertFalse(
+                (await self.client.post(url + "/study/pack/answer", json=again)).json()["correct"]
             )
             regeneration = {
                 "init_data": token,
@@ -236,6 +259,10 @@ class MiniAccount(CalendarFixture):
             await self.client.post(url + "/settings/study-consent", json=consent)
             result = await dispatch(job)
             self.assertNotEqual(result["resource_id"], old)
+            new_pack = await self.client.post(
+                url + "/study/pack", json={"init_data": token, "task_id": self.task}
+            )
+            self.assertEqual(new_pack.json()["review_question_ids"], [])
             self.assertEqual(
                 (await self.client.post(url + "/study/pack/answer", json=answer)).status_code, 409
             )
@@ -251,7 +278,7 @@ class MiniAccount(CalendarFixture):
                     json={"init_data": token, "task_id": self.task, "resource_id": old},
                 )
             ).json()
-            self.assertEqual(len(previous["attempts"]), 1)
+            self.assertEqual(len(previous["attempts"]), 3)
             self.assertNotIn("answer_index", previous["content"]["drills"][0])
             self.assertEqual(model.await_count, 2)
 

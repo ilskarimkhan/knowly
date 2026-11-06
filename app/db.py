@@ -59,6 +59,7 @@ CREATE INDEX IF NOT EXISTS jobs_ready ON jobs(status,available_at);
 CREATE INDEX IF NOT EXISTS tasks_owner ON tasks(user_id,deadline);
 CREATE INDEX IF NOT EXISTS changes_owner ON changes(user_id,revision);
 CREATE INDEX IF NOT EXISTS chunks_owner ON chunks(user_id,document_id);
+CREATE INDEX IF NOT EXISTS attempts_review_lookup ON attempts(user_id,resource_id,question_id,created_at DESC,id DESC);
 """
 
 

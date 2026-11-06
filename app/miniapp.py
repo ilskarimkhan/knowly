@@ -549,7 +549,7 @@ async def study_void(source_id: UUID, body: StudyVoid):
 async def mini_study_pack(source_id: UUID, body: MiniPackRead):
     def work():
         from app.runtime import node_role
-        from app.study_station import load
+        from app.study_station import load, review_question_ids
         from app.study_versions import list_archived, public_archive, public_content
         from app.tasks import view
         from app.telegram_navigation import access
@@ -574,6 +574,7 @@ async def mini_study_pack(source_id: UUID, body: MiniPackRead):
                         "stale": data["stale"],
                         "content": public_content(data["pack"]),
                         "sources": data["sources"],
+                        "review_question_ids": review_question_ids(c, user, data),
                     }
                 result["history"] = (
                     list_archived(c, user, task, body.page) if node_role() == "server" else None

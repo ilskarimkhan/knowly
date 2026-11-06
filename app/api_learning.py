@@ -372,7 +372,7 @@ async def generate(task_id: str, body: Generate, user=Depends(owner)):
 
 @router.get("/api/study-station/{task_id}")
 async def station(task_id: str, user=Depends(owner)):
-    from app.study_station import load
+    from app.study_station import load, review_question_ids
     from app.tasks import view
 
     def read():
@@ -383,6 +383,7 @@ async def station(task_id: str, user=Depends(owner)):
             ).fetchone():
                 return {"status": "pending"}
             result = load(c, user, task_id)
+            review_ids = review_question_ids(c, user, result)
         content = result["pack"].model_dump(mode="json")
         for question in content["drills"]:
             question.pop("answer_index", None)
@@ -393,6 +394,7 @@ async def station(task_id: str, user=Depends(owner)):
             "content": content,
             "stale": result["stale"],
             "sources": result["sources"],
+            "review_question_ids": review_ids,
             "claim_citations_available": False,
         }
 
