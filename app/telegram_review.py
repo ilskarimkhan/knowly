@@ -21,7 +21,7 @@ def recognizes(action):
     try:
         if len(parts) == 3 and parts[0] == "re" and parts[1] in ("on", "off"):
             return bool(re.fullmatch(r"0|[1-9][0-9]{0,11}", parts[2]))
-        if len(parts) == 3 and parts[0] in ("lq", "la"):
+        if len(parts) == 3 and parts[0] in ("lq", "la", "rv"):
             version, ident = parts[1:]
         elif len(parts) == 4 and parts[0] == "lg" and parts[1] in RATINGS:
             version, ident = parts[2:]
@@ -146,28 +146,49 @@ def handle(user, action, binding, job_id=None):
             inline([button("📖 Следующая карточка", "review")], [button("🏠 Меню", "menu")]),
         )
     with db(read_only=True) as c:
-        from app.learning_linked import resolve
+        from app.learning_linked import resolve, scan_due
 
         active(c, user)
         if not binding or not access(c, user, *binding):
             raise HTTPException(403, "Private chat no longer bound")
-        if action == "review":
-            candidates = c.execute(
-                "SELECT * FROM learning_cards WHERE user_id=? AND archived=0 AND due_at<=? ORDER BY due_at,id LIMIT 50",
-                (user, time.time()),
-            ).fetchall()
-            row, origins = None, []
-            for candidate in candidates:
-                try:
-                    row, origins = resolve(c, user, candidate)
-                    break
-                except HTTPException as error:
-                    if error.status_code not in (403, 404, 409):
-                        raise
+        if action == "review" or parts[0] == "rv":
+            now = time.time()
+            after = None
+            if parts[0] == "rv":
+                cursor = c.execute(
+                    "SELECT due_at,version FROM learning_cards WHERE user_id=? AND id=? AND archived=0 AND due_at<=?",
+                    (user, parts[2], now),
+                ).fetchone()
+                if not cursor or cursor["version"] != int(parts[1]):
+                    return (
+                        "Очередь повторения изменилась. Откройте её заново.",
+                        inline([button("📖 Повторение", "review")]),
+                    )
+                after = (cursor["due_at"], parts[2])
+            result = scan_due(c, user, now, after)
+            row, origins = result["card"], result["origins"]
             if not row:
+                if result["after"]:
+                    cursor = result["after"]
+                    return (
+                        "Проверена часть очереди; источники этих карточек сейчас недоступны. Можно проверить следующие карточки.",
+                        inline(
+                            [
+                                button(
+                                    "Проверить следующие", f"rv:{cursor['version']}:{cursor['id']}"
+                                )
+                            ],
+                            [button("📖 С начала", "review"), button("🏠 Меню", "menu")],
+                        ),
+                    )
                 return (
-                    "📖 Повторение\n\nСейчас нет доступных карточек к повторению. Источники некоторых карточек могут быть недоступны.",
+                    (
+                        "📖 Повторение\n\nДо конца текущей очереди доступных карточек не найдено. Список мог измениться; при необходимости проверьте его заново."
+                        if after
+                        else "📖 Повторение\n\nСейчас нет доступных карточек к повторению. Источники некоторых карточек могут быть недоступны."
+                    ),
                     inline(
+                        *([[button("📖 С начала", "review")]] if after else []),
                         [button("➕ Новая карточка", "reviewhelp")],
                         [button("🔔 Напоминания", "rn"), button("📊 Статистика", "rs")],
                         [button("🏠 Меню", "menu")],

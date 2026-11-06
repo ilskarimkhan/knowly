@@ -16,6 +16,144 @@ from uuid import uuid4
     "Disposable PostgreSQL not configured",
 )
 class PostgreSQL(unittest.TestCase):
+    def test_reminder_scan_concurrent_workers_resume_without_duplicate_jobs(self):
+        import json
+        from concurrent.futures import ThreadPoolExecutor
+
+        from app.db import db
+        from app.learning_linked import LINKED_PROMPT, UNAVAILABLE
+        from app.learning_reminders import allowed, schedule_due
+
+        user, source, subject, topic = (str(uuid4()) for _ in range(4))
+        ids = [str(uuid4()) for _ in range(61)]
+        try:
+            with db(write=True) as c:
+                c.execute(
+                    "INSERT INTO sources VALUES(?,?,?,?)", (source, user, "telegram", '["77"]')
+                )
+                c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (source, user, '["77"]'))
+                c.execute(
+                    "INSERT INTO learning_subjects VALUES(?,?,?,?,1,?)",
+                    (subject, user, "Test", "test", 1),
+                )
+                c.execute(
+                    "INSERT INTO learning_topics VALUES(?,?,?,?,?,1,?)",
+                    (topic, user, subject, "Topic", "topic", 1),
+                )
+                for number, ident in enumerate(ids):
+                    c.execute(
+                        "INSERT INTO learning_cards VALUES(?,?,?,?,?,?,?,?,?,0,1,0)",
+                        (
+                            ident,
+                            user,
+                            topic,
+                            "mistake",
+                            LINKED_PROMPT if number < 60 else "Available",
+                            UNAVAILABLE,
+                            "",
+                            1,
+                            100 + number,
+                        ),
+                    )
+                c.execute(
+                    "INSERT INTO learning_reminders VALUES(?,1,?,?,?,?,?,?,?,?)",
+                    (user, source, "77", "UTC", "00:00", None, None, 1, 0),
+                )
+
+            def tick(_):
+                with db(write=True) as c:
+                    return schedule_due(c, 1000)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                self.assertEqual(list(pool.map(tick, range(2))), [0, 0])
+            with db(write=True) as c:
+                cursor = c.execute(
+                    "SELECT * FROM learning_reminder_scans WHERE user_id=?", (user,)
+                ).fetchone()
+                self.assertEqual(cursor["after_id"], ids[49])
+                self.assertEqual(schedule_due(c, 1005), 1)
+                job = c.execute(
+                    "SELECT payload FROM jobs WHERE user_id=? AND dedupe_key=?",
+                    (user, "learning-reminder:1970-01-01"),
+                ).fetchone()
+                payload = json.loads(job["payload"])
+                self.assertEqual(payload["learning_reminder_card"]["id"], ids[-1])
+                self.assertTrue(allowed(c, user, payload, 1005))
+                c.execute(
+                    "UPDATE learning_cards SET archived=1,version=version+1 WHERE id=?", (ids[-1],)
+                )
+                self.assertFalse(allowed(c, user, payload, 1005))
+        finally:
+            with db(write=True) as c:
+                c.execute("DELETE FROM jobs WHERE user_id=?", (user,))
+                c.execute("DELETE FROM learning_reminder_scans WHERE user_id=?", (user,))
+                c.execute("DELETE FROM learning_reminders WHERE user_id=?", (user,))
+                c.execute("DELETE FROM learning_subjects WHERE user_id=?", (user,))
+                c.execute("DELETE FROM quota_counters WHERE subject=?", ("user:" + user,))
+                c.execute("DELETE FROM source_options WHERE user_id=?", (user,))
+                c.execute("DELETE FROM sources WHERE user_id=?", (user,))
+                c.execute("DELETE FROM user_state WHERE user_id=?", (user,))
+
+    def test_review_queue_scans_past_blocked_cards_and_cursor_table_is_private(self):
+        import time
+
+        from app.db import db
+        from app.learning_linked import LINKED_PROMPT, UNAVAILABLE, scan_due
+
+        user, subject, topic = (str(uuid4()) for _ in range(3))
+        now = time.time()
+        ids = [str(uuid4()) for _ in range(61)]
+        with db(write=True) as c:
+            c.execute("SAVEPOINT review_queue_test")
+            c.execute(
+                "INSERT INTO learning_subjects VALUES(?,?,?,?,1,?)",
+                (subject, user, "Test", "test", now),
+            )
+            c.execute(
+                "INSERT INTO learning_topics VALUES(?,?,?,?,?,1,?)",
+                (topic, user, subject, "Topic", "topic", now),
+            )
+            for number, ident in enumerate(ids):
+                c.execute(
+                    "INSERT INTO learning_cards VALUES(?,?,?,?,?,?,?,?,?,0,1,0)",
+                    (
+                        ident,
+                        user,
+                        topic,
+                        "mistake",
+                        LINKED_PROMPT if number < 60 else "Available",
+                        UNAVAILABLE,
+                        "",
+                        now,
+                        now - 500 + number,
+                    ),
+                )
+            first = scan_due(c, user, now)
+            self.assertEqual(first["after"]["id"], ids[49])
+            c.execute(
+                "INSERT INTO learning_reminder_scans VALUES(?,?,?,?,?,?)",
+                (user, 1, "2030-01-01", now, first["after"]["due_at"], first["after"]["id"]),
+            )
+            saved = c.execute(
+                "SELECT * FROM learning_reminder_scans WHERE user_id=?", (user,)
+            ).fetchone()
+            second = scan_due(c, user, now, (saved["after_due"], saved["after_id"]))
+            self.assertEqual(second["card"]["id"], ids[-1])
+            self.assertTrue(
+                c.execute(
+                    "SELECT relrowsecurity FROM pg_class WHERE oid='public.learning_reminder_scans'::regclass"
+                ).fetchone()["relrowsecurity"]
+            )
+            for role in ("anon", "authenticated"):
+                self.assertFalse(
+                    c.execute(
+                        "SELECT has_table_privilege(?, 'public.learning_reminder_scans', 'SELECT') AS allowed",
+                        (role,),
+                    ).fetchone()["allowed"]
+                )
+            c.execute("ROLLBACK TO SAVEPOINT review_queue_test")
+            c.execute("RELEASE SAVEPOINT review_queue_test")
+
     def test_linked_study_cards_scenarios_on_postgresql(self):
         from tests.test_learning_linked import LinkedStudyCardsPostgreSQL
 
@@ -27,6 +165,8 @@ class PostgreSQL(unittest.TestCase):
             "test_retired_or_missing_source_never_falls_back_to_stored_text",
             "test_failed_create_rolls_back_taxonomy_and_card",
             "test_concurrent_retries_create_only_one_card",
+            "test_queue_checks_a_revoked_shared_resource_only_once_per_page",
+            "test_queue_rechecks_permissions_after_cached_selection",
         )
         for name in cases:
             with self.subTest(case=name):

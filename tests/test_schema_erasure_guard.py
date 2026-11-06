@@ -72,6 +72,14 @@ class SchemaErasureGuard(unittest.IsolatedAsyncioTestCase):
         with sqlite3.connect(self.path) as raw:
             self.assertEqual(raw.execute("SELECT count(*) FROM users").fetchone()[0], 1)
 
+    async def test_missing_reminder_scan_schema_blocks_account_erasure(self):
+        with sqlite3.connect(self.path) as raw:
+            raw.execute("DROP TABLE learning_reminder_scans")
+        with self.assertRaises(HTTPException) as error:
+            with db(write=True) as c:
+                request_erasure(c, self.user)
+        self.assertEqual(error.exception.status_code, 503)
+
     async def test_schema_change_after_request_cannot_delete_external_data(self):
         with db(write=True) as c:
             request_erasure(c, self.user)

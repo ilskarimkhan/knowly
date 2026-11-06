@@ -16,7 +16,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from app.api_calendar import CalendarCreate
 from app.blocking import run
@@ -143,6 +143,17 @@ class CardAction(RequestData):
 
 class CardRead(RequestData):
     card_id: UUID
+
+
+class CardPage(RequestData):
+    after_due: float | None = Field(default=None, strict=True, ge=0, allow_inf_nan=False)
+    after_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def valid_cursor(self):
+        if (self.after_due is None) != (self.after_id is None):
+            raise ValueError("Both card cursor fields are required")
+        return self
 
 
 class CardArchive(CardRead):
@@ -324,7 +335,7 @@ def verify(data, token, now=None):
 
 
 def snapshot(source_id, data, page=0):
-    from app.learning_linked import listed
+    from app.learning_linked import present_due_page
     from app.telegram_navigation import row_allowed
     from app.telegram_reads import ACCESS, TASKS
 
@@ -336,7 +347,7 @@ def snapshot(source_id, data, page=0):
             ("SELECT revision FROM user_state WHERE user_id=?", (user,)),
             ("SELECT timezone FROM schedules WHERE user_id=?", (user,)),
             (
-                "SELECT id,prompt,due_at,version FROM learning_cards WHERE user_id=? AND archived=0 AND due_at<=? ORDER BY due_at,id LIMIT 5",
+                "SELECT id,prompt,due_at,version FROM learning_cards WHERE user_id=? AND archived=0 AND due_at<=? ORDER BY due_at,id LIMIT 6",
                 (user, now),
             ),
             (
@@ -358,13 +369,8 @@ def snapshot(source_id, data, page=0):
         tasks = [dict(item) for item in rows[:5]]
         version = version_rows[0] if version_rows else None
         zone = zone_rows[0] if zone_rows else None
-        cards, events = (
-            [listed(c, user, item) for item in card_rows],
-            [dict(item) for item in event_rows],
-        )
-        for card in cards:
-            card.pop("answer", None)
-            card.pop("note", None)
+        card_page = present_due_page(c, user, card_rows)
+        events = [dict(item) for item in event_rows]
         latest = c.execute(ACCESS, (source_id, user)).fetchone()
         if latest and latest["erasing"]:
             raise HTTPException(403, {"code": "ACCOUNT_ERASURE_REQUESTED"})
@@ -372,7 +378,8 @@ def snapshot(source_id, data, page=0):
             raise HTTPException(403, "Telegram chat is not linked")
         return {
             "tasks": tasks,
-            "cards": cards,
+            "cards": card_page["items"],
+            "cards_next_cursor": card_page["next_cursor"],
             "events": events,
             "revision": version["revision"] if version else 0,
             "page": page,
@@ -387,6 +394,23 @@ async def data(source_id: UUID, body: RequestData):
         await run(snapshot, str(source_id), body.init_data, body.page),
         headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
     )
+
+
+@router.post("/mini/{source_id}/cards/page")
+async def mini_card_page(source_id: UUID, body: CardPage):
+    def work():
+        from app.learning_linked import due_page
+        from app.telegram_navigation import access
+
+        with db(read_only=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            after = (body.after_due, str(body.after_id)) if body.after_id is not None else None
+            result = due_page(c, user, time.time(), after)
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Private chat no longer bound")
+            return result
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 
 
 async def task_action(source_id: UUID, body: TaskAction, kind: str, not_before=None):

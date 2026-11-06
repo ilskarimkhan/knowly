@@ -6,6 +6,7 @@ import time
 from uuid import uuid4
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from app.db import changed, revision
 from app.learning import label
@@ -30,7 +31,10 @@ def resolve(c, user, row):
     ).fetchone()
     if not link:
         raise HTTPException(403, "Linked card source unavailable")
-    station = load(c, user, link["task_id"], link["resource_id"])
+    try:
+        station = load(c, user, link["task_id"], link["resource_id"])
+    except ValidationError:
+        raise HTTPException(409, "Linked card source cannot be verified") from None
     question = next(
         (q for q in station["pack"].drills if question_hash(q.id) == link["question_hash"]), None
     )
@@ -62,20 +66,111 @@ def listed(c, user, row):
         return card
 
 
-def has_due(c, user, now):
-    """Bound work and avoid reminders for cards whose sources were revoked."""
+def present_due_page(c, user, rows, limit=5):
+    """Keep unavailable cards visible for archival and preserve the keyset cursor."""
+    selected = rows[:limit]
+    items = [listed(c, user, row) for row in selected]
+    for item in items:
+        item.pop("answer", None)
+        item.pop("note", None)
+    next_cursor = None
+    if len(rows) > limit:
+        next_cursor = {"after_due": selected[-1]["due_at"], "after_id": selected[-1]["id"]}
+    return {"items": items, "next_cursor": next_cursor}
+
+
+def due_page(c, user, now, after=None, limit=5):
+    if type(limit) is not int or not 1 <= limit <= 50:
+        raise ValueError("Invalid card page limit")
+    where = ""
+    args = [user, now]
+    if after is not None:
+        where = " AND (due_at>? OR (due_at=? AND id>?))"
+        args.extend((after[0], after[0], after[1]))
+    args.append(limit + 1)
     rows = c.execute(
-        "SELECT id,prompt FROM learning_cards WHERE user_id=? AND archived=0 AND due_at<=? ORDER BY due_at,id LIMIT 50",
-        (user, now),
+        "SELECT id,prompt,due_at,version FROM learning_cards WHERE user_id=? AND archived=0 AND due_at<=?"
+        + where
+        + " ORDER BY due_at,id LIMIT ?",
+        tuple(args),
     ).fetchall()
-    for row in rows:
+    return present_due_page(c, user, rows, limit)
+
+
+def scan_due(c, user, now, after=None, limit=50):
+    """Read one bounded page; the caller decides how to continue an incomplete scan."""
+    if type(limit) is not int or not 1 <= limit <= 50:
+        raise ValueError("Invalid review scan limit")
+    where = ""
+    args = [user, now]
+    if after is not None:
+        where = " AND (k.due_at>? OR (k.due_at=? AND k.id>?))"
+        args.extend((after[0], after[0], after[1]))
+    args.append(limit + 1)
+    rows = c.execute(
+        "SELECT k.*,l.task_id AS linked_task,l.resource_id AS linked_resource,"
+        "l.question_hash AS linked_question,r.id AS active_resource,t.origin_id AS retired_resource "
+        "FROM learning_cards k LEFT JOIN learning_linked_cards l ON l.user_id=k.user_id AND l.card_id=k.id "
+        "LEFT JOIN resources r ON r.user_id=l.user_id AND r.id=l.resource_id AND r.task_id=l.task_id "
+        "LEFT JOIN origin_tombstones t ON t.user_id=l.user_id AND t.origin_kind='resource' AND t.origin_id=l.resource_id "
+        "WHERE k.user_id=? AND k.archived=0 AND k.due_at<=?"
+        + where
+        + " ORDER BY k.due_at,k.id LIMIT ?",
+        tuple(args),
+    ).fetchall()
+    # A permission-denied resource can cover several questions in this page.
+    # Cache only inside this scan and recheck an eligible card before returning.
+    resources = {}
+    for original in rows[:limit]:
+        row = dict(original)
+        linked_task = row.pop("linked_task")
+        linked_resource = row.pop("linked_resource")
+        linked_question = row.pop("linked_question")
+        active_resource = row.pop("active_resource")
+        retired_resource = row.pop("retired_resource")
+        if row["prompt"] == LINKED_PROMPT:
+            if not linked_task or not linked_resource or not active_resource or retired_resource:
+                continue
+            key = (linked_task, linked_resource)
+            if key not in resources:
+                try:
+                    station = load(c, user, *key)
+                    resources[key] = {
+                        question_hash(question.id) for question in station["pack"].drills
+                    }
+                except (HTTPException, ValidationError) as error:
+                    if isinstance(error, HTTPException) and error.status_code not in (
+                        403,
+                        404,
+                        409,
+                    ):
+                        raise
+                    resources[key] = None
+            if resources[key] is None or linked_question not in resources[key]:
+                continue
         try:
-            resolve(c, user, row)
-            return True
+            card, origins = resolve(c, user, row)
+            return {"card": card, "origins": origins, "after": None}
         except HTTPException as error:
             if error.status_code not in (403, 404, 409):
                 raise
-    return False
+            if row["prompt"] == LINKED_PROMPT:
+                resources[(linked_task, linked_resource)] = None
+    next_row = rows[limit - 1] if len(rows) > limit else None
+    return {
+        "card": None,
+        "origins": [],
+        "after": (
+            {"due_at": next_row["due_at"], "id": next_row["id"], "version": next_row["version"]}
+            if next_row
+            else None
+        ),
+    }
+
+
+def has_due(c, user, now):
+    """Compatibility check for already-queued legacy reminder payloads."""
+    return scan_due(c, user, now)["card"] is not None
 
 
 def preview(c, user, task_id, resource_id, question_id):

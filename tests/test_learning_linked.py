@@ -122,6 +122,73 @@ class LinkedStudyCards(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException):
             reveal(self.user, ident)
 
+    async def test_corrupted_pack_is_unavailable_and_does_not_abort_queue(self):
+        from app.learning_linked import scan_due
+
+        self.answer(index=0)
+        ident = self.create_card()["id"]
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE resources SET content='{}' WHERE user_id=? AND id=?",
+                (self.user, self.resource),
+            )
+        self.assertTrue(cards(self.user)[0]["source_unavailable"])
+        with db(read_only=True) as c:
+            self.assertIsNone(scan_due(c, self.user, 9999999999)["card"])
+            self.assertFalse(screen_allowed(c, self.user, {"id": ident, "version": 1}))
+
+    async def test_queue_checks_a_revoked_shared_resource_only_once_per_page(self):
+        from uuid import uuid4
+
+        from app import learning_linked
+
+        self.answer(index=0)
+        first = self.create_card()["id"]
+        with db(write=True) as c:
+            topic = c.execute(
+                "SELECT topic_id FROM learning_cards WHERE id=?", (first,)
+            ).fetchone()["topic_id"]
+            for number in range(49):
+                ident = str(uuid4())
+                c.execute(
+                    "INSERT INTO learning_cards VALUES(?,?,?,?,?,?,?,?,?,0,1,0)",
+                    (ident, self.user, topic, "mistake", LINKED_PROMPT, UNAVAILABLE, "", 1, 1),
+                )
+                c.execute(
+                    "INSERT INTO learning_linked_cards VALUES(?,?,?,?,?)",
+                    (self.user, ident, self.task, self.resource, f"synthetic-{number}"),
+                )
+        fixture.Stage1Privacy.revoke(self)
+        with (
+            patch("app.learning_linked.load", wraps=learning_linked.load) as load,
+            db(read_only=True) as c,
+        ):
+            result = learning_linked.scan_due(c, self.user, 9999999999)
+        self.assertIsNone(result["card"])
+        self.assertEqual(load.call_count, 1)
+
+    async def test_queue_rechecks_permissions_after_cached_selection(self):
+        from app import learning_linked
+
+        self.answer(index=0)
+        self.create_card()
+        original, calls = learning_linked.load, []
+
+        def revoke_after_first_read(*args):
+            calls.append(True)
+            result = original(*args)
+            if len(calls) == 1:
+                fixture.Stage1Privacy.revoke(self)
+            return result
+
+        with (
+            patch("app.learning_linked.load", side_effect=revoke_after_first_read),
+            db(read_only=True) as c,
+        ):
+            result = learning_linked.scan_due(c, self.user, 9999999999)
+        self.assertIsNone(result["card"])
+        self.assertEqual(len(calls), 2)
+
     async def test_failed_create_rolls_back_taxonomy_and_card(self):
         self.answer(index=0)
         with patch("app.learning_linked.preview", side_effect=HTTPException(403, "revoked")):
