@@ -15,6 +15,46 @@ from app.study_station import load, review_question_ids
 LINKED_PROMPT = "⟦Knowly: связанный учебный вопрос⟧"
 UNAVAILABLE = "Источник карточки недоступен."
 
+# An inexpensive denial-only filter. Nothing here grants access: available
+# candidates still undergo the full provenance and current-version checks.
+QUEUE_FIELDS = (
+    "l.task_id AS linked_task,l.resource_id AS linked_resource,"
+    "l.question_hash AS linked_question,r.id AS active_resource,t.origin_id AS retired_resource,"
+    "EXISTS(SELECT 1 FROM artifact_origins o "
+    "LEFT JOIN origin_tombstones ot ON ot.user_id=o.user_id AND ot.origin_kind=o.origin_kind AND ot.origin_id=o.origin_id "
+    "LEFT JOIN document_policy p ON o.origin_kind='document' AND p.user_id=o.user_id AND p.document_id=o.origin_id "
+    "WHERE o.user_id=l.user_id AND o.artifact_kind='resource' AND o.artifact_id=l.resource_id "
+    "AND (o.origin_kind='unverified' OR ot.origin_id IS NOT NULL "
+    "OR (o.origin_kind='document' AND p.ai_allowed=0))) AS denied_origin "
+)
+QUEUE_FROM = (
+    "FROM learning_cards k LEFT JOIN learning_linked_cards l ON l.user_id=k.user_id AND l.card_id=k.id "
+    "LEFT JOIN resources r ON r.user_id=l.user_id AND r.id=l.resource_id AND r.task_id=l.task_id "
+    "LEFT JOIN origin_tombstones t ON t.user_id=l.user_id AND t.origin_kind='resource' AND t.origin_id=l.resource_id "
+)
+QUEUE_PAGE = "SELECT k.id,k.prompt,k.due_at,k.version," + QUEUE_FIELDS + QUEUE_FROM
+
+
+def _queue_card(original):
+    row = dict(original)
+    link = tuple(
+        row.pop(key)
+        for key in (
+            "linked_task",
+            "linked_resource",
+            "linked_question",
+            "active_resource",
+            "retired_resource",
+            "denied_origin",
+        )
+    )
+    return row, link
+
+
+def _definitely_unavailable(link):
+    task, resource, _, active_resource, retired_resource, denied_origin = link
+    return not task or not resource or not active_resource or retired_resource or denied_origin
+
 
 def question_hash(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
@@ -69,7 +109,14 @@ def listed(c, user, row):
 def present_due_page(c, user, rows, limit=5):
     """Keep unavailable cards visible for archival and preserve the keyset cursor."""
     selected = rows[:limit]
-    items = [listed(c, user, row) for row in selected]
+    items = []
+    for original in selected:
+        row, link = _queue_card(original)
+        if row["prompt"] == LINKED_PROMPT and _definitely_unavailable(link):
+            item = {**row, "prompt": UNAVAILABLE, "source_unavailable": True}
+        else:
+            item = listed(c, user, row)
+        items.append(item)
     for item in items:
         item.pop("answer", None)
         item.pop("note", None)
@@ -85,13 +132,14 @@ def due_page(c, user, now, after=None, limit=5):
     where = ""
     args = [user, now]
     if after is not None:
-        where = " AND (due_at>? OR (due_at=? AND id>?))"
+        where = " AND (k.due_at>? OR (k.due_at=? AND k.id>?))"
         args.extend((after[0], after[0], after[1]))
     args.append(limit + 1)
     rows = c.execute(
-        "SELECT id,prompt,due_at,version FROM learning_cards WHERE user_id=? AND archived=0 AND due_at<=?"
+        QUEUE_PAGE
+        + "WHERE k.user_id=? AND k.archived=0 AND k.due_at<=?"
         + where
-        + " ORDER BY due_at,id LIMIT ?",
+        + " ORDER BY k.due_at,k.id LIMIT ?",
         tuple(args),
     ).fetchall()
     return present_due_page(c, user, rows, limit)
@@ -101,35 +149,47 @@ def scan_due(c, user, now, after=None, limit=50):
     """Read one bounded page; the caller decides how to continue an incomplete scan."""
     if type(limit) is not int or not 1 <= limit <= 50:
         raise ValueError("Invalid review scan limit")
-    where = ""
-    args = [user, now]
-    if after is not None:
-        where = " AND (k.due_at>? OR (k.due_at=? AND k.id>?))"
-        args.extend((after[0], after[0], after[1]))
-    args.append(limit + 1)
-    rows = c.execute(
-        "SELECT k.*,l.task_id AS linked_task,l.resource_id AS linked_resource,"
-        "l.question_hash AS linked_question,r.id AS active_resource,t.origin_id AS retired_resource "
-        "FROM learning_cards k LEFT JOIN learning_linked_cards l ON l.user_id=k.user_id AND l.card_id=k.id "
-        "LEFT JOIN resources r ON r.user_id=l.user_id AND r.id=l.resource_id AND r.task_id=l.task_id "
-        "LEFT JOIN origin_tombstones t ON t.user_id=l.user_id AND t.origin_kind='resource' AND t.origin_id=l.resource_id "
-        "WHERE k.user_id=? AND k.archived=0 AND k.due_at<=?"
-        + where
-        + " ORDER BY k.due_at,k.id LIMIT ?",
-        tuple(args),
-    ).fetchall()
+
+    def fetch(cursor, size):
+        where, args = "", [user, now]
+        if cursor is not None:
+            where = " AND (k.due_at>? OR (k.due_at=? AND k.id>?))"
+            args.extend((cursor[0], cursor[0], cursor[1]))
+        args.append(size)
+        return c.execute(
+            "SELECT k.*,"
+            + QUEUE_FIELDS
+            + QUEUE_FROM
+            + "WHERE k.user_id=? AND k.archived=0 AND k.due_at<=?"
+            + where
+            + " ORDER BY k.due_at,k.id LIMIT ?",
+            tuple(args),
+        ).fetchall()
+
+    def known_denial(row):
+        return row["prompt"] == LINKED_PROMPT and (row["denied_origin"] or row["retired_resource"])
+
+    rows = fetch(after, limit + 1)
+    window = limit
+    # Only expand the page when the initial page consists entirely of cheap,
+    # conclusive denials. Ordinary queues retain the small initial query.
+    if len(rows) > limit and all(known_denial(row) for row in rows[:limit]):
+        last = rows[limit - 1]
+        window = 500
+        rows = rows[:limit] + fetch((last["due_at"], last["id"]), window - limit + 1)
     # A permission-denied resource can cover several questions in this page.
     # Cache only inside this scan and recheck an eligible card before returning.
-    resources = {}
-    for original in rows[:limit]:
-        row = dict(original)
-        linked_task = row.pop("linked_task")
-        linked_resource = row.pop("linked_resource")
-        linked_question = row.pop("linked_question")
-        active_resource = row.pop("active_resource")
-        retired_resource = row.pop("retired_resource")
+    resources, checked, processed = {}, 0, 0
+    for original in rows[:window]:
+        if not known_denial(original):
+            if checked >= limit:
+                break
+            checked += 1
+        processed += 1
+        row, link = _queue_card(original)
+        linked_task, linked_resource, linked_question, _, _, _ = link
         if row["prompt"] == LINKED_PROMPT:
-            if not linked_task or not linked_resource or not active_resource or retired_resource:
+            if _definitely_unavailable(link):
                 continue
             key = (linked_task, linked_resource)
             if key not in resources:
@@ -156,7 +216,7 @@ def scan_due(c, user, now, after=None, limit=50):
                 raise
             if row["prompt"] == LINKED_PROMPT:
                 resources[(linked_task, linked_resource)] = None
-    next_row = rows[limit - 1] if len(rows) > limit else None
+    next_row = rows[processed - 1] if processed and processed < len(rows) else None
     return {
         "card": None,
         "origins": [],

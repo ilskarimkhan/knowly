@@ -335,7 +335,7 @@ def verify(data, token, now=None):
 
 
 def snapshot(source_id, data, page=0):
-    from app.learning_linked import present_due_page
+    from app.learning_linked import QUEUE_PAGE, present_due_page
     from app.telegram_navigation import row_allowed
     from app.telegram_reads import ACCESS, TASKS
 
@@ -347,7 +347,8 @@ def snapshot(source_id, data, page=0):
             ("SELECT revision FROM user_state WHERE user_id=?", (user,)),
             ("SELECT timezone FROM schedules WHERE user_id=?", (user,)),
             (
-                "SELECT id,prompt,due_at,version FROM learning_cards WHERE user_id=? AND archived=0 AND due_at<=? ORDER BY due_at,id LIMIT 6",
+                QUEUE_PAGE
+                + "WHERE k.user_id=? AND k.archived=0 AND k.due_at<=? ORDER BY k.due_at,k.id LIMIT 6",
                 (user, now),
             ),
             (

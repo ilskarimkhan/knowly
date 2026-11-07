@@ -167,6 +167,8 @@ class PostgreSQL(unittest.TestCase):
             "test_concurrent_retries_create_only_one_card",
             "test_queue_checks_a_revoked_shared_resource_only_once_per_page",
             "test_queue_rechecks_permissions_after_cached_selection",
+            "test_queue_skips_many_denied_sources_and_resumes_with_live_permission",
+            "test_denial_prefilter_is_owner_scoped_and_does_not_grant_access",
         )
         for name in cases:
             with self.subTest(case=name):

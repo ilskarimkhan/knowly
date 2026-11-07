@@ -158,7 +158,12 @@ class LinkedStudyCards(unittest.IsolatedAsyncioTestCase):
                     "INSERT INTO learning_linked_cards VALUES(?,?,?,?,?)",
                     (self.user, ident, self.task, self.resource, f"synthetic-{number}"),
                 )
-        fixture.Stage1Privacy.revoke(self)
+            # Revocation through the source is not an obvious document-policy
+            # denial; all shared cards should still need only one full check.
+            c.execute(
+                "UPDATE source_options SET enabled=0 WHERE user_id=? AND source_id=(SELECT source_id FROM document_policy WHERE user_id=? AND document_id=?)",
+                (self.user, self.user, self.document),
+            )
         with (
             patch("app.learning_linked.load", wraps=learning_linked.load) as load,
             db(read_only=True) as c,
@@ -188,6 +193,157 @@ class LinkedStudyCards(unittest.IsolatedAsyncioTestCase):
             result = learning_linked.scan_due(c, self.user, 9999999999)
         self.assertIsNone(result["card"])
         self.assertEqual(len(calls), 2)
+
+    async def test_queue_skips_many_denied_sources_and_resumes_with_live_permission(self):
+        from uuid import uuid4
+
+        from app import learning_linked
+
+        self.answer(index=0)
+        available_id = self.create_card()["id"]
+        denied_cards, denied_documents, unknown_cards = [], [], []
+        with db(write=True) as c:
+            topic = c.execute(
+                "SELECT topic_id FROM learning_cards WHERE id=?", (available_id,)
+            ).fetchone()["topic_id"]
+            for number in range(51):
+                task, resource, document, card = (str(uuid4()) for _ in range(4))
+                denied_cards.append(card)
+                denied_documents.append(document)
+                c.execute(
+                    "INSERT INTO tasks VALUES(?,?,NULL,?,30,?)",
+                    (task, self.user, "Synthetic", "2030-01-01T00:00:00Z"),
+                )
+                c.execute(
+                    "INSERT INTO resources VALUES(?,?,?,?)",
+                    (resource, self.user, task, self.pack.model_dump_json()),
+                )
+                c.execute(
+                    "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                    (document, self.user, "synthetic.txt", "txt", "", ""),
+                )
+                c.execute(
+                    "INSERT INTO document_policy VALUES(?,?,0,NULL,NULL)", (self.user, document)
+                )
+                c.execute(
+                    "INSERT INTO artifact_origins VALUES(?,?,?,?,?,?)",
+                    (self.user, "resource", resource, "document", document, "agent"),
+                )
+                c.execute(
+                    "INSERT INTO artifact_origins VALUES(?,?,?,?,?,?)",
+                    (self.user, "task", task, "user", task, "source"),
+                )
+                c.execute(
+                    "INSERT INTO learning_cards VALUES(?,?,?,?,?,?,?,?,?,0,1,0)",
+                    (card, self.user, topic, "mistake", LINKED_PROMPT, UNAVAILABLE, "", 0, number),
+                )
+                c.execute(
+                    "INSERT INTO learning_linked_cards VALUES(?,?,?,?,?)",
+                    (self.user, card, task, resource, learning_linked.question_hash("q")),
+                )
+            for number in range(51):
+                card = str(uuid4())
+                unknown_cards.append(card)
+                c.execute(
+                    "INSERT INTO learning_cards VALUES(?,?,?,?,?,?,?,?,?,0,1,0)",
+                    (
+                        card,
+                        self.user,
+                        topic,
+                        "mistake",
+                        LINKED_PROMPT,
+                        UNAVAILABLE,
+                        "",
+                        0,
+                        100 + number,
+                    ),
+                )
+        with (
+            patch("app.learning_linked.load", wraps=learning_linked.load) as load,
+            db(read_only=True) as c,
+        ):
+            page = learning_linked.due_page(c, self.user, 9999999999)
+            self.assertEqual([item["id"] for item in page["items"]], denied_cards[:5])
+            self.assertTrue(all(item["source_unavailable"] for item in page["items"]))
+            self.assertTrue(all("answer" not in item for item in page["items"]))
+            first = learning_linked.scan_due(c, self.user, 9999999999)
+            self.assertIsNone(first["card"])
+            # Known denials are skipped quickly; unknown cards still consume
+            # the normal bounded review budget and are never skipped by it.
+            self.assertEqual(first["after"]["id"], unknown_cards[49])
+            load.assert_not_called()
+            after = first["after"]
+            second = learning_linked.scan_due(
+                c, self.user, 9999999999, (after["due_at"], after["id"])
+            )
+            self.assertEqual(second["card"]["id"], available_id)
+            self.assertEqual(load.call_count, 2)
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE document_policy SET ai_allowed=1 WHERE user_id=? AND document_id=?",
+                (self.user, denied_documents[0]),
+            )
+        with db(read_only=True) as c:
+            restored = learning_linked.scan_due(c, self.user, 9999999999)
+            self.assertEqual(restored["card"]["id"], denied_cards[0])
+            self.assertEqual(restored["card"]["prompt"], "2+2?")
+
+    async def test_denial_prefilter_is_owner_scoped_and_does_not_grant_access(self):
+        from app import learning_linked
+
+        self.answer(index=0)
+        ident = self.create_card()["id"]
+        with db(write=True) as c:
+            # A different account's origin must not hide this user's resource.
+            c.execute(
+                "INSERT INTO artifact_origins VALUES(?,?,?,?,?,?)",
+                (self.other, "resource", self.resource, "unverified", "other", "source"),
+            )
+            retire_origin(c, self.other, "document", self.document)
+        with db(read_only=True) as c:
+            self.assertEqual(
+                learning_linked.scan_due(c, self.user, 9999999999)["card"]["id"], ident
+            )
+        with db(write=True) as c:
+            retire_origin(c, self.user, "document", self.document)
+        with (
+            patch("app.learning_linked.load", wraps=learning_linked.load) as load,
+            db(read_only=True) as c,
+        ):
+            self.assertIsNone(learning_linked.scan_due(c, self.user, 9999999999)["card"])
+            load.assert_not_called()
+        with db(write=True) as c:
+            c.execute(
+                "DELETE FROM origin_tombstones WHERE user_id=? AND origin_kind='document' AND origin_id=?",
+                (self.user, self.document),
+            )
+            c.execute(
+                "INSERT INTO artifact_origins VALUES(?,?,?,?,?,?)",
+                (self.user, "resource", self.resource, "unverified", "unknown", "source"),
+            )
+        with (
+            patch("app.learning_linked.load", wraps=learning_linked.load) as load,
+            db(read_only=True) as c,
+        ):
+            self.assertIsNone(learning_linked.scan_due(c, self.user, 9999999999)["card"])
+            load.assert_not_called()
+        with db(write=True) as c:
+            c.execute(
+                "DELETE FROM artifact_origins WHERE user_id=? AND artifact_kind='resource' AND artifact_id=? AND origin_kind='unverified'",
+                (self.user, self.resource),
+            )
+            # The shortcut cannot see task-only provenance. Full checks must
+            # still reject it before any source text is returned.
+            c.execute(
+                "INSERT INTO artifact_origins VALUES(?,?,?,?,?,?)",
+                (self.user, "task", self.task, "unverified", "unknown", "source"),
+            )
+        with (
+            patch("app.learning_linked.load", wraps=learning_linked.load) as load,
+            db(read_only=True) as c,
+        ):
+            self.assertIsNone(learning_linked.scan_due(c, self.user, 9999999999)["card"])
+            self.assertEqual(load.call_count, 1)
 
     async def test_failed_create_rolls_back_taxonomy_and_card(self):
         self.answer(index=0)
