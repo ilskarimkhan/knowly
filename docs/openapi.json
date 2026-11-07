@@ -4188,6 +4188,47 @@
         }
       }
     },
+    "/api/learning/export": {
+      "get": {
+        "tags": [
+          "learning-review"
+        ],
+        "summary": "Export Learning",
+        "operationId": "export_learning_api_learning_export_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/learning/reminders": {
       "get": {
         "tags": [

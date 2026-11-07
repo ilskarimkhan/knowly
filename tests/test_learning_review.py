@@ -79,6 +79,47 @@ class LearningReview(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(card.status_code, 201, card.text)
         return sub, top, card.json(), body
 
+    async def test_export_is_private_and_does_not_materialize_linked_sources(self):
+        from app.learning_linked import LINKED_PROMPT
+
+        sub, top, card, body = await self.setup_card()
+        linked = str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO learning_cards VALUES(?,?,?,?,?,?,?,?,?,0,1,0)",
+                (linked, self.user, top, "mistake", LINKED_PROMPT, "secret", "secret", 0, 0),
+            )
+            c.execute(
+                "INSERT INTO learning_linked_cards VALUES(?,?,?,?,?)",
+                (self.user, linked, self.task, str(uuid4()), "hash"),
+            )
+        response = await self.client.get("/api/learning/export")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "private, no-store")
+        data = response.json()
+        self.assertEqual(data["subjects"][0]["id"], sub)
+        cards = {item["id"]: item for item in data["cards"]}
+        self.assertEqual(cards[card["id"]]["answer"], body["answer"])
+        self.assertIsNone(cards[linked]["prompt"])
+        self.assertIsNone(cards[linked]["answer"])
+        self.assertNotIn("secret", response.text)
+        other = await self.other_client.get("/api/learning/export")
+        self.assertEqual(other.status_code, 200)
+        self.assertEqual(other.json()["cards"], [])
+        self.assertEqual(other.json()["subjects"], [])
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE learning_cards SET prompt='corrupt private source' WHERE user_id=? AND id=?",
+                (self.user, linked),
+            )
+        self.assertNotIn(
+            "corrupt private source", (await self.client.get("/api/learning/export")).text
+        )
+        with patch("app.learning_export.MAX_ROWS", 1):
+            limited = await self.client.get("/api/learning/export")
+        self.assertEqual(limited.status_code, 413)
+        self.assertNotIn(body["answer"], limited.text)
+
     async def test_hierarchy_link_and_isolation(self):
         sub, top, card, _ = await self.setup_card()
         self.assertEqual(

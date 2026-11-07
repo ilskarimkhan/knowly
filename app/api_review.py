@@ -15,6 +15,21 @@ from app.security import owner
 router = APIRouter(prefix="/api/learning", tags=["learning-review"])
 
 
+@router.get("/export")
+async def export_learning(user=Depends(owner)):
+    from app.learning_export import export
+
+    data = await run(export, user)
+    return Response(
+        content=data,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": 'attachment; filename="knowly-learning.json"',
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
 class Name(Model):
     name: str = Field(min_length=1, max_length=120)
 
