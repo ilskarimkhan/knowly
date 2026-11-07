@@ -16,6 +16,65 @@ from uuid import uuid4
     "Disposable PostgreSQL not configured",
 )
 class PostgreSQL(unittest.TestCase):
+    def test_public_study_preview_respects_owner_and_revocation(self):
+        import json
+
+        from app.db import db
+        from app.models import StudyPack, Task
+        from app.provenance import add_origins, retire_origin
+        from app.service import add_task
+        from app.sync_study_preview import page
+
+        user, other, resource = str(uuid4()), str(uuid4()), str(uuid4())
+        try:
+            with db(write=True) as c:
+                task = add_task(
+                    c,
+                    user,
+                    Task(title="Test", duration_minutes=30, deadline="2030-01-01T00:00:00Z"),
+                )
+                pack = StudyPack(
+                    title="Synthetic",
+                    summary="Summary",
+                    slides=[{"title": "T", "bullets": ["B"]}],
+                    drills=[
+                        {
+                            "id": "q",
+                            "question": "Private question?",
+                            "options": ["A", "B"],
+                            "answer_index": 1,
+                            "explanation": "Private explanation",
+                        }
+                    ],
+                )
+                c.execute(
+                    "INSERT INTO resources VALUES(?,?,?,?)",
+                    (resource, user, task, pack.model_dump_json()),
+                )
+                add_origins(
+                    c, user, "resource", resource, [{"kind": "user", "id": task, "scope": "source"}]
+                )
+            value = page(user)
+            self.assertTrue(value["items"][0]["allowed"])
+            self.assertNotIn("answer_index", json.dumps(value))
+            self.assertNotIn("Private explanation", json.dumps(value))
+            self.assertEqual(page(other)["items"], [])
+            with db(write=True) as c:
+                retire_origin(c, user, "user", task)
+            denied = page(user)["items"][0]
+            self.assertFalse(denied["allowed"])
+            self.assertNotIn("Private question?", json.dumps(denied))
+        finally:
+            with db(write=True) as c:
+                c.execute("DELETE FROM origin_tombstones WHERE user_id=?", (user,))
+                c.execute("DELETE FROM artifact_origins WHERE user_id=?", (user,))
+                c.execute("DELETE FROM resources WHERE user_id=?", (user,))
+                c.execute("DELETE FROM task_details WHERE user_id=?", (user,))
+                c.execute("DELETE FROM tasks WHERE user_id=?", (user,))
+                c.execute("DELETE FROM sync_entities WHERE user_id=?", (user,))
+                c.execute("DELETE FROM changes WHERE user_id=?", (user,))
+                c.execute("DELETE FROM user_state WHERE user_id IN (?,?)", (user, other))
+
     def test_sync_pull_excludes_stored_study_material_payloads(self):
         import json
 

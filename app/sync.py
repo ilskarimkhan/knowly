@@ -707,7 +707,7 @@ async def run(user, access_token, transport=None):
             pending = [
                 dict(r)
                 for r in c.execute(
-                    "SELECT o.* FROM sync_outbox o WHERE user_id=? AND entity_type<>'resource' AND NOT EXISTS(SELECT 1 FROM sync_conflicts x WHERE x.user_id=o.user_id AND x.entity_type=o.entity_type AND x.entity_id=o.entity_id) ORDER BY CASE entity_type WHEN 'task' THEN 0 WHEN 'timetable' THEN 1 WHEN 'document' THEN 2 ELSE 3 END LIMIT 50",
+                    "SELECT o.* FROM sync_outbox o WHERE user_id=? AND entity_type IN ('task','timetable','document') AND NOT EXISTS(SELECT 1 FROM sync_conflicts x WHERE x.user_id=o.user_id AND x.entity_type=o.entity_type AND x.entity_id=o.entity_id) ORDER BY CASE entity_type WHEN 'task' THEN 0 WHEN 'timetable' THEN 1 WHEN 'document' THEN 2 ELSE 3 END LIMIT 50",
                     (user,),
                 ).fetchall()
             ]
@@ -716,6 +716,7 @@ async def run(user, access_token, transport=None):
     settings, pending = await run_blocking(prepare)
     base = remote_url()
     pushed = pulled = 0
+    preview_report = None
 
     def require_current_settings(c):
         active = c.execute("SELECT * FROM sync_settings WHERE user_id=?", (user,)).fetchone()
@@ -818,13 +819,18 @@ async def run(user, access_token, transport=None):
                 raise HTTPException(502, "Invalid sync response")
             if any(item.get("entity_type") == "resource" for item in page["items"]):
                 raise HTTPException(409, {"code": "SYNC_STUDY_MATERIAL_TRANSFER_DISABLED"})
+            if any(
+                item.get("entity_type") not in ("task", "timetable", "document")
+                for item in page["items"]
+            ):
+                raise HTTPException(409, {"code": "SYNC_UNSUPPORTED_ENTITY"})
 
             def load_deferred():
                 with db() as c:
                     return [
                         json.loads(r["remote"])
                         for r in c.execute(
-                            "SELECT remote FROM sync_inbox WHERE user_id=? AND entity_type<>'resource'",
+                            "SELECT remote FROM sync_inbox WHERE user_id=? AND entity_type IN ('task','timetable','document')",
                             (user,),
                         ).fetchall()
                     ]
@@ -999,7 +1005,67 @@ async def run(user, access_token, transport=None):
                     )
 
             await run_blocking(save_cursor)
-        return {"pushed": pushed, "pulled": pulled, "has_more": page["has_more"]}
+            capabilities = identity.get("capabilities", [])
+            if isinstance(capabilities, list) and "study_preview_v1" in capabilities:
+                from app.sync_preview_cache import commit as commit_preview
+                from app.sync_preview_cache import prepare as prepare_preview
+
+                try:
+                    preview_request = await run_blocking(
+                        prepare_preview, user, settings["remote_user_id"]
+                    )
+                    if preview_request:
+                        from urllib.parse import urlencode
+
+                        path = "/api/sync/study-previews"
+                        if preview_request["after"] is not None:
+                            path += "?" + urlencode({"after": preview_request["after"]})
+                        preview_page = (await request("GET", path)).json()
+                        committing = asyncio.create_task(
+                            run_blocking(
+                                commit_preview,
+                                user,
+                                settings["remote_user_id"],
+                                preview_request["ticket"],
+                                preview_page,
+                            )
+                        )
+                        try:
+                            preview_report = await asyncio.shield(committing)
+                        except asyncio.CancelledError:
+                            while not committing.done():
+                                try:
+                                    await asyncio.shield(committing)
+                                except asyncio.CancelledError:
+                                    continue
+                                except Exception:
+                                    break
+                            if not committing.cancelled():
+                                try:
+                                    committing.result()
+                                except Exception:
+                                    pass
+                            raise
+                except HTTPException as error:
+                    if error.status_code in (401, 403):
+                        raise
+                    preview_report = {"status": "unavailable", "has_more": False, "retryable": True}
+                except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                    preview_report = {"status": "unavailable", "has_more": False, "retryable": True}
+            else:
+                from app.sync_preview_cache import mark_server_unsupported
+
+                if await run_blocking(mark_server_unsupported, user, settings["remote_user_id"]):
+                    preview_report = {"status": "server_unsupported", "has_more": False}
+        result = {
+            "pushed": pushed,
+            "pulled": pulled,
+            "has_more": bool(page["has_more"])
+            or bool(preview_report and preview_report.get("has_more")),
+        }
+        if preview_report is not None:
+            result["study_previews"] = preview_report
+        return result
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         raise HTTPException(
             503, "Sync unavailable; local data and pending operations were retained"
