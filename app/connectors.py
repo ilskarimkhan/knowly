@@ -261,7 +261,9 @@ async def edit_telegram_message(source, credentials, channel, message_id, text, 
 
 
 @limited_output
-async def send_reply(source, credentials, channel, text, reply_markup=None, reset_keyboard=False):
+async def send_reply(
+    source, credentials, channel, text, reply_markup=None, reset_keyboard=False, entities=None
+):
     if source["platform"] == "telegram":
         if reset_keyboard and reply_markup is not None:
             # Telegram cannot remove a reply keyboard and attach inline controls in one call.
@@ -282,6 +284,7 @@ async def send_reply(source, credentials, channel, text, reply_markup=None, rese
             json={
                 "chat_id": channel,
                 "text": text[:4000],
+                **({"entities": entities} if entities else {}),
                 **(
                     {"reply_markup": reply_markup}
                     if reply_markup is not None

@@ -903,6 +903,14 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
                 reply_markup=markup,
             )
             self.assertEqual(remote.call_args.kwargs["json"]["reply_markup"], markup)
+            await send_reply(
+                {"platform": "telegram", "user_id": self.user},
+                {"bot_token": "123:test"},
+                "77",
+                "Привет",
+                entities=[{"type": "bold", "offset": 0, "length": 6}],
+            )
+            self.assertEqual(remote.call_args.kwargs["json"]["entities"][0]["type"], "bold")
         for row in markup["inline_keyboard"]:
             for button in row:
                 self.assertLessEqual(len(button["callback_data"].encode()), 64)
@@ -934,6 +942,18 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(buttons[0]), 2)
         self.assertTrue(buttons[0][0]["callback_data"].startswith("k:a:"))
         self.assertTrue(buttons[0][1]["callback_data"].startswith("k:c:"))
+
+    async def test_agent_math_is_clean_and_formatted_without_buttons(self):
+        from app.models import AgentReply
+
+        model = AgentReply(reply="⚡ **Закон Кулона**\n\\[F = k \\frac{|q_1 q_2|}{r^2}\\]")
+        with patch("app.agent.ai.generate", AsyncMock(return_value=model)):
+            await self.message("Объясни закон Кулона")
+            await self.drain()
+        reply = self.sent.call_args_list[-1]
+        self.assertEqual(reply.args[3], "⚡ Закон Кулона\nF = k (|q₁ q₂|)/(r²)")
+        self.assertNotIn("reply_markup", reply.kwargs)
+        self.assertEqual(reply.kwargs["entities"], [{"type": "bold", "offset": 2, "length": 12}])
 
     async def test_incomplete_task_cannot_be_confirmed(self):
         from app.models import Action, AgentReply, TaskDraft

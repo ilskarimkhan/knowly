@@ -659,6 +659,7 @@ async def dispatch(job):
                     "message:" + m["id"],
                     "reply:" + m["id"],
                 )
+        entities = []
         if m["text"].startswith("/apply ") and not payload.get("document_id"):
             r = await asyncio.to_thread(apply_proposal, user, m["text"][7:].strip())
             reply = "Изменения применены."
@@ -675,6 +676,10 @@ async def dispatch(job):
                 message_id=m["id"],
             )
             reply = r["reply"][:1500]
+            if source["platform"] == "telegram":
+                from app.telegram_format import format_reply
+
+                reply, entities = format_reply(reply)
             if search_documents and r.get("search_sources"):
                 reply += "\n\nНайденные источники: " + "; ".join(
                     f"{item['name'][:100]} · фрагмент {item['fragment']}"
@@ -766,6 +771,7 @@ async def dispatch(job):
                     "text": reply,
                     "ai_response": "context_origins" in r,
                     "context_origins": r.get("context_origins", []),
+                    **({"entities": entities} if entities else {}),
                     **({"reply_markup": markup} if markup else {}),
                 },
                 "reply:" + m["id"],
@@ -817,6 +823,7 @@ async def dispatch(job):
                 payload["text"],
                 **({"reply_markup": payload["reply_markup"]} if "reply_markup" in payload else {}),
                 **({"reset_keyboard": True} if payload.get("reset_keyboard") else {}),
+                **({"entities": payload["entities"]} if payload.get("entities") else {}),
             )
     raise HTTPException(422, "Unknown job kind")
 
