@@ -34,6 +34,8 @@ async def push(
     body: Operation, user=Depends(owner), x_knowly_sync_protocol: str | None = Header(default=None)
 ):
     await run_blocking(server, user, x_knowly_sync_protocol)
+    if body.entity_type == "resource":
+        raise HTTPException(409, {"code": "SYNC_STUDY_MATERIAL_TRANSFER_DISABLED"})
     return await receive(user, body)
 
 
@@ -52,7 +54,7 @@ def _pull(user, after, x_knowly_sync_protocol):
         revision(c, user)
         seed(c, user)
         rows = c.execute(
-            "SELECT * FROM sync_entities WHERE user_id=? AND seq>? ORDER BY seq LIMIT 101",
+            "SELECT * FROM sync_entities WHERE user_id=? AND seq>? AND entity_type<>'resource' ORDER BY seq LIMIT 101",
             (user, after),
         ).fetchall()
         items, size = [], 0
@@ -115,14 +117,35 @@ def _status(user):
         pending = c.execute(
             "SELECT count(*) AS n FROM sync_outbox WHERE user_id=?", (user,)
         ).fetchone()["n"]
+        blocked_resources = c.execute(
+            "SELECT count(*) AS n FROM sync_outbox WHERE user_id=? AND entity_type='resource'",
+            (user,),
+        ).fetchone()["n"]
+        blocked_deferred = c.execute(
+            "SELECT count(*) AS n FROM sync_inbox WHERE user_id=? AND entity_type='resource'",
+            (user,),
+        ).fetchone()["n"]
         conflicts = c.execute(
             "SELECT entity_type,entity_id,remote FROM sync_conflicts WHERE user_id=?", (user,)
         ).fetchall()
     return {
         "settings": dict(settings_row) if settings_row else None,
-        "pending": pending,
+        "pending": pending - blocked_resources,
+        "pending_total": pending,
         "deferred": deferred,
-        "conflicts": [{**dict(r), "remote": json.loads(r["remote"])} for r in conflicts],
+        "blocked_resource_pending": blocked_resources,
+        "blocked_resource_deferred": blocked_deferred,
+        "study_material_sync": "disabled",
+        "learning_data_sync": "not_supported",
+        "conflicts": [
+            {
+                **dict(r),
+                "remote": {"content_withheld": True}
+                if r["entity_type"] == "resource"
+                else json.loads(r["remote"]),
+            }
+            for r in conflicts
+        ],
     }
 
 
@@ -147,6 +170,8 @@ async def resolve(body: Resolution, user=Depends(owner)):
 
 
 def _resolve(body, user):
+    if body.entity_type == "resource":
+        raise HTTPException(409, {"code": "SYNC_STUDY_MATERIAL_TRANSFER_DISABLED"})
     with db(write=True) as c:
         revision(c, user)
         args = (user, body.entity_type, body.entity_id)

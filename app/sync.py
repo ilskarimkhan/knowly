@@ -20,7 +20,7 @@ from app.db import changed, db, revision
 from app.models import Model, Schedule, StudyPack, Task
 from app.runtime import node_role, require_network
 
-PROTOCOL = 3
+PROTOCOL = 4
 
 Entity = Literal["task", "timetable", "document", "resource"]
 
@@ -707,7 +707,7 @@ async def run(user, access_token, transport=None):
             pending = [
                 dict(r)
                 for r in c.execute(
-                    "SELECT o.* FROM sync_outbox o WHERE user_id=? AND NOT EXISTS(SELECT 1 FROM sync_conflicts x WHERE x.user_id=o.user_id AND x.entity_type=o.entity_type AND x.entity_id=o.entity_id) ORDER BY CASE entity_type WHEN 'task' THEN 0 WHEN 'timetable' THEN 1 WHEN 'document' THEN 2 ELSE 3 END LIMIT 50",
+                    "SELECT o.* FROM sync_outbox o WHERE user_id=? AND entity_type<>'resource' AND NOT EXISTS(SELECT 1 FROM sync_conflicts x WHERE x.user_id=o.user_id AND x.entity_type=o.entity_type AND x.entity_id=o.entity_id) ORDER BY CASE entity_type WHEN 'task' THEN 0 WHEN 'timetable' THEN 1 WHEN 'document' THEN 2 ELSE 3 END LIMIT 50",
                     (user,),
                 ).fetchall()
             ]
@@ -810,13 +810,22 @@ async def run(user, access_token, transport=None):
                 if await run_blocking(commit_push):
                     pushed += 1
             page = (await request("GET", f"/api/sync/pull?after={settings['cursor']}")).json()
+            if (
+                not isinstance(page, dict)
+                or not isinstance(page.get("items"), list)
+                or any(not isinstance(item, dict) for item in page["items"])
+            ):
+                raise HTTPException(502, "Invalid sync response")
+            if any(item.get("entity_type") == "resource" for item in page["items"]):
+                raise HTTPException(409, {"code": "SYNC_STUDY_MATERIAL_TRANSFER_DISABLED"})
 
             def load_deferred():
                 with db() as c:
                     return [
                         json.loads(r["remote"])
                         for r in c.execute(
-                            "SELECT remote FROM sync_inbox WHERE user_id=?", (user,)
+                            "SELECT remote FROM sync_inbox WHERE user_id=? AND entity_type<>'resource'",
+                            (user,),
                         ).fetchall()
                     ]
 

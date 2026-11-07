@@ -16,6 +16,41 @@ from uuid import uuid4
     "Disposable PostgreSQL not configured",
 )
 class PostgreSQL(unittest.TestCase):
+    def test_sync_pull_excludes_stored_study_material_payloads(self):
+        import json
+
+        from app.api_sync import _pull
+        from app.db import db
+        from app.sync import PROTOCOL
+
+        user, task, resource = (str(uuid4()) for _ in range(3))
+        secret = "synthetic private question and answer"
+        try:
+            with db(write=True) as c:
+                c.execute(
+                    "INSERT INTO sync_entities VALUES(?,?,?,?,?,?,?)",
+                    (
+                        user,
+                        "resource",
+                        task,
+                        1,
+                        1,
+                        json.dumps({"id": resource, "content": secret}),
+                        0,
+                    ),
+                )
+                c.execute(
+                    "INSERT INTO sync_entities VALUES(?,?,?,?,?,?,?)",
+                    (user, "task", task, 1, 2, "{}", 0),
+                )
+            result = _pull(user, 0, str(PROTOCOL))
+            self.assertNotIn(secret, json.dumps(result))
+            self.assertEqual([item["entity_type"] for item in result["items"]], ["task"])
+        finally:
+            with db(write=True) as c:
+                c.execute("DELETE FROM sync_entities WHERE user_id=?", (user,))
+                c.execute("DELETE FROM user_state WHERE user_id=?", (user,))
+
     def test_reminder_scan_concurrent_workers_resume_without_duplicate_jobs(self):
         import json
         from concurrent.futures import ThreadPoolExecutor
