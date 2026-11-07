@@ -295,6 +295,7 @@ def parse_action(data):
     if schedule_action(action) or preset_action(action):
         return action
     if action in (
+        "welcome",
         "menu",
         "today",
         "week",
@@ -454,7 +455,7 @@ def command_action(text):
         "❓ Помощь": "help",
     }
     commands = {
-        "/start": "menu",
+        "/start": "welcome",
         "/menu": "menu",
         "/tasks": "tasks",
         "/today": "today",
@@ -490,6 +491,11 @@ def render(user, action, connection=None):
     nav = inline(
         [button("📋 Задачи", "tasks"), button("📅 Сегодня", "today")], [button("🏠 Меню", "menu")]
     )
+    if action == "welcome":
+        return (
+            "Привет! Напишите мне вопрос или пришлите учебный документ. Открыть Knowly можно через кнопку меню Telegram.",
+            None,
+        )
     if action == "menu":
         return (
             "Knowly\n\nСначала настройте учебные окна: когда вам удобно заниматься. Затем напишите агенту или пришлите учебный документ. Изменения задач подтверждаются отдельно.",
@@ -1237,7 +1243,7 @@ def process(user, payload, key):
                 **({"message_id": payload["message_id"]} if payload.get("message_id") else {}),
                 **(
                     {"reset_keyboard": True}
-                    if action == "menu" and not payload.get("message_id")
+                    if action in ("menu", "welcome") and not payload.get("message_id")
                     else {}
                 ),
             },

@@ -263,9 +263,7 @@ async def edit_telegram_message(source, credentials, channel, message_id, text, 
 @limited_output
 async def send_reply(source, credentials, channel, text, reply_markup=None, reset_keyboard=False):
     if source["platform"] == "telegram":
-        from app.telegram_ui import MENU
-
-        if reset_keyboard:
+        if reset_keyboard and reply_markup is not None:
             # Telegram cannot remove a reply keyboard and attach inline controls in one call.
             await request_json(
                 "POST",
@@ -273,7 +271,7 @@ async def send_reply(source, credentials, channel, text, reply_markup=None, rese
                 _outbound=True,
                 json={
                     "chat_id": channel,
-                    "text": "Навигация теперь кнопками под сообщениями 👇",
+                    "text": "Клавиатура скрыта.",
                     "reply_markup": {"remove_keyboard": True},
                 },
             )
@@ -284,7 +282,13 @@ async def send_reply(source, credentials, channel, text, reply_markup=None, rese
             json={
                 "chat_id": channel,
                 "text": text[:4000],
-                "reply_markup": reply_markup if reply_markup is not None else MENU,
+                **(
+                    {"reply_markup": reply_markup}
+                    if reply_markup is not None
+                    else {"reply_markup": {"remove_keyboard": True}}
+                    if reset_keyboard
+                    else {}
+                ),
             },
         )
     elif source["platform"] == "whatsapp":

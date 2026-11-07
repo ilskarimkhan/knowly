@@ -221,6 +221,7 @@ def limited_output(function):
             if function.__name__ == "send_reply"
             and source["platform"] == "telegram"
             and kwargs.get("reset_keyboard")
+            and kwargs.get("reply_markup") is not None
             else 1
         )
         async with outgoing(source, channel, amount):

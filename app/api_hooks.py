@@ -70,7 +70,7 @@ def _telegram_message(source, message, private, update_id):
                     {
                         "source_id": source_id,
                         "channel_id": message.channel_id,
-                        "action": "menu",
+                        "action": "welcome",
                     },
                     "telegram-welcome:" + source_id + ":" + str(update_id),
                 )

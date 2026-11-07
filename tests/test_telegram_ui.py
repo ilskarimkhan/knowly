@@ -893,7 +893,7 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
                 "77",
                 "Menu",
             )
-            self.assertEqual(remote.call_args.kwargs["json"]["reply_markup"], MENU)
+            self.assertNotIn("reply_markup", remote.call_args.kwargs["json"])
             markup = proposal_buttons(str(uuid4()))
             await send_reply(
                 {"platform": "telegram", "user_id": self.user},
@@ -909,6 +909,23 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(parse_action(button["callback_data"]))
         for invalid in (None, "k:grant:extra", "k:a:not-uuid", "k:tasks:-1", "x" * 100):
             self.assertIsNone(parse_action(invalid))
+
+    async def test_welcome_removes_old_keyboard_without_navigation_menu(self):
+        await self.message("/start")
+        await self.drain()
+        reply = self.sent.call_args_list[-1]
+        self.assertIsNone(reply.kwargs.get("reply_markup"))
+        self.assertTrue(reply.kwargs.get("reset_keyboard"))
+        with patch("app.connectors.request_json", AsyncMock(return_value={"ok": True})) as remote:
+            await send_reply(
+                {"platform": "telegram", "user_id": self.user},
+                {"bot_token": "123:test"},
+                "77",
+                "Привет",
+                reset_keyboard=True,
+            )
+        self.assertEqual(remote.await_count, 1)
+        self.assertEqual(remote.call_args.kwargs["json"]["reply_markup"], {"remove_keyboard": True})
 
     async def test_legacy_keyboard_removal_and_inline_menu_wire_format(self):
         with patch("app.connectors.request_json", AsyncMock(return_value={"ok": True})) as remote:

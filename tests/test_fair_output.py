@@ -226,6 +226,9 @@ class FairOutput(unittest.IsolatedAsyncioTestCase):
                 "channel_id": "77",
                 "text": "reply",
                 "reset_keyboard": True,
+                "reply_markup": {
+                    "inline_keyboard": [[{"text": "Menu", "callback_data": "k:menu"}]]
+                },
             },
         )
         calls = []
