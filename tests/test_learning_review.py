@@ -319,6 +319,45 @@ class LearningReviewPostgreSQL(unittest.TestCase):
 
         PostgreSQL.tearDownClass()
 
+    def test_learning_import_replay_is_serialized(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from app import learning
+        from app.api_review import Card
+        from app.learning_export import export
+        from app.learning_import import apply, preview
+
+        source, target = str(uuid4()), str(uuid4())
+        try:
+            subject = learning.create_subject(source, "Math")["id"]
+            topic = learning.create_topic(source, subject, "Algebra")["id"]
+            learning.create_card(
+                source, Card(topic_id=topic, kind="mistake", prompt="2+2", answer="4")
+            )
+            data = export(source)
+            summary = preview(target, data)
+            request_id = uuid4()
+
+            def submit(_):
+                return apply(target, data, summary["sha256"], summary["revision"], request_id)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(submit, range(2)))
+            self.assertEqual(sorted(item["replayed"] for item in results), [False, True])
+            with db(read_only=True) as c:
+                self.assertEqual(
+                    c.execute(
+                        "SELECT count(*) AS n FROM learning_cards WHERE user_id=?", (target,)
+                    ).fetchone()["n"],
+                    1,
+                )
+        finally:
+            with db(write=True) as c:
+                for user in (source, target):
+                    c.execute("DELETE FROM learning_subjects WHERE user_id=?", (user,))
+                    c.execute("DELETE FROM sync_receipts WHERE user_id=?", (user,))
+                    c.execute("DELETE FROM user_state WHERE user_id=?", (user,))
+
     def test_private_tables_and_concurrent_review(self):
         from concurrent.futures import ThreadPoolExecutor
 

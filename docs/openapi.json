@@ -4229,6 +4229,108 @@
         }
       }
     },
+    "/api/learning/import/preview": {
+      "post": {
+        "tags": [
+          "learning-review"
+        ],
+        "summary": "Preview Learning Import",
+        "operationId": "preview_learning_import_api_learning_import_preview_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_preview_learning_import_api_learning_import_preview_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/learning/import": {
+      "post": {
+        "tags": [
+          "learning-review"
+        ],
+        "summary": "Import Learning",
+        "operationId": "import_learning_api_learning_import_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_import_learning_api_learning_import_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/learning/reminders": {
       "get": {
         "tags": [
@@ -10664,6 +10766,45 @@
         ],
         "title": "Body_document_upload_mini__source_id__document_upload_post"
       },
+      "Body_import_learning_api_learning_import_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          },
+          "expected_hash": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Expected Hash"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Revision"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Request Id"
+          },
+          "confirm_import": {
+            "type": "boolean",
+            "title": "Confirm Import"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file",
+          "expected_hash",
+          "expected_revision",
+          "request_id",
+          "confirm_import"
+        ],
+        "title": "Body_import_learning_api_learning_import_post"
+      },
       "Body_import_preview_api_calendar_sources__source_id__imports_post": {
         "properties": {
           "file": {
@@ -10726,6 +10867,20 @@
           "file"
         ],
         "title": "Body_parse_schedule_file_api_timetable_parse_post"
+      },
+      "Body_preview_learning_import_api_learning_import_preview_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_preview_learning_import_api_learning_import_preview_post"
       },
       "Body_transcribe_api_runtime_transcribe_post": {
         "properties": {

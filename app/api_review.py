@@ -2,9 +2,10 @@
 
 from datetime import time
 from typing import Literal
+from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import Field, field_validator, model_validator
 
 from app import learning
@@ -27,6 +28,45 @@ async def export_learning(user=Depends(owner)):
             "Content-Disposition": 'attachment; filename="knowly-learning.json"',
             "Cache-Control": "private, no-store",
         },
+    )
+
+
+async def _import_file(file):
+    from app.learning_export import MAX_BYTES
+
+    data = await file.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise HTTPException(413, "Learning import exceeds the size limit")
+    return data
+
+
+@router.post("/import/preview")
+async def preview_learning_import(
+    response: Response, file: UploadFile = File(...), user=Depends(owner)
+):
+    from app.learning_import import preview
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return await run(preview, user, await _import_file(file))
+
+
+@router.post("/import")
+async def import_learning(
+    response: Response,
+    file: UploadFile = File(...),
+    expected_hash: str = Form(..., min_length=64, max_length=64, pattern="^[0-9a-f]{64}$"),
+    expected_revision: int = Form(..., ge=0),
+    request_id: UUID = Form(...),
+    confirm_import: bool = Form(...),
+    user=Depends(owner),
+):
+    from app.learning_import import apply
+
+    if not confirm_import:
+        raise HTTPException(422, "Explicit import confirmation required")
+    response.headers["Cache-Control"] = "private, no-store"
+    return await run(
+        apply, user, await _import_file(file), expected_hash, expected_revision, request_id
     )
 
 
