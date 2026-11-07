@@ -10793,6 +10793,35 @@
           "confirm_import": {
             "type": "boolean",
             "title": "Confirm Import"
+          },
+          "include_linked": {
+            "type": "boolean",
+            "title": "Include Linked",
+            "default": false
+          },
+          "include_history": {
+            "type": "boolean",
+            "title": "Include History",
+            "default": false
+          },
+          "include_task_links": {
+            "type": "boolean",
+            "title": "Include Task Links",
+            "default": false
+          },
+          "expected_plan_hash": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 64,
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Plan Hash"
           }
         },
         "type": "object",
@@ -10874,6 +10903,21 @@
             "type": "string",
             "contentMediaType": "application/octet-stream",
             "title": "File"
+          },
+          "include_linked": {
+            "type": "boolean",
+            "title": "Include Linked",
+            "default": false
+          },
+          "include_history": {
+            "type": "boolean",
+            "title": "Include History",
+            "default": false
+          },
+          "include_task_links": {
+            "type": "boolean",
+            "title": "Include Task Links",
+            "default": false
           }
         },
         "type": "object",

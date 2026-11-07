@@ -98,6 +98,8 @@ def handle(user, action, binding, job_id=None):
         )
         if report["truncated"]:
             text += "\nПоказаны последние 5000 повторений."
+        if report["imported_count"]:
+            text += f"\nИз файла: {report['imported_count']}."
         return text, inline([button("📖 Повторение", "review")], [button("🏠 Меню", "menu")])
     if action == "rn":
         with db(read_only=True) as c:

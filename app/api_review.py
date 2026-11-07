@@ -42,12 +42,19 @@ async def _import_file(file):
 
 @router.post("/import/preview")
 async def preview_learning_import(
-    response: Response, file: UploadFile = File(...), user=Depends(owner)
+    response: Response,
+    file: UploadFile = File(...),
+    include_linked: bool = Form(False),
+    include_history: bool = Form(False),
+    include_task_links: bool = Form(False),
+    user=Depends(owner),
 ):
     from app.learning_import import preview
 
     response.headers["Cache-Control"] = "private, no-store"
-    return await run(preview, user, await _import_file(file))
+    return await run(
+        preview, user, await _import_file(file), include_linked, include_history, include_task_links
+    )
 
 
 @router.post("/import")
@@ -58,6 +65,12 @@ async def import_learning(
     expected_revision: int = Form(..., ge=0),
     request_id: UUID = Form(...),
     confirm_import: bool = Form(...),
+    include_linked: bool = Form(False),
+    include_history: bool = Form(False),
+    include_task_links: bool = Form(False),
+    expected_plan_hash: str | None = Form(
+        None, min_length=64, max_length=64, pattern="^[0-9a-f]{64}$"
+    ),
     user=Depends(owner),
 ):
     from app.learning_import import apply
@@ -66,7 +79,16 @@ async def import_learning(
         raise HTTPException(422, "Explicit import confirmation required")
     response.headers["Cache-Control"] = "private, no-store"
     return await run(
-        apply, user, await _import_file(file), expected_hash, expected_revision, request_id
+        apply,
+        user,
+        await _import_file(file),
+        expected_hash,
+        expected_revision,
+        request_id,
+        include_linked,
+        include_history,
+        expected_plan_hash,
+        include_task_links,
     )
 
 

@@ -423,13 +423,20 @@ def history(user, ident, limit):
     with db(read_only=True) as c:
         active(c, user)
         owned(c, user, "learning_cards", ident)
-        return [
-            dict(row)
-            for row in c.execute(
-                "SELECT rating,reviewed_at FROM learning_reviews WHERE user_id=? AND card_id=? ORDER BY reviewed_at DESC,id DESC LIMIT ?",
-                (user, ident, limit),
-            ).fetchall()
-        ]
+        rows = c.execute(
+            "SELECT rating,reviewed_at,result FROM learning_reviews WHERE user_id=? AND card_id=? ORDER BY reviewed_at DESC,id DESC LIMIT ?",
+            (user, ident, limit),
+        ).fetchall()
+        result = []
+        for row in rows:
+            try:
+                imported = json.loads(row["result"]).get("imported") is True
+            except (ValueError, TypeError, AttributeError):
+                imported = False
+            result.append(
+                {"rating": row["rating"], "reviewed_at": row["reviewed_at"], "imported": imported}
+            )
+        return result
 
 
 def create_from_telegram(user, binding, message_id, text):
@@ -568,11 +575,15 @@ def activity_report(user, days=30, now=None):
     rows = rows[:5000]
     ratings = {"again": 0, "hard": 0, "good": 0, "easy": 0}
     timing = {"early": 0, "on_time": 0, "late": 0, "unknown": 0}
+    imported_count = 0
     for row in rows:
         if row["rating"] in ratings:
             ratings[row["rating"]] += 1
         try:
-            due = json.loads(row["result"]).get("previous_due_at")
+            details = json.loads(row["result"])
+            if details.get("imported") is True:
+                imported_count += 1
+            due = details.get("previous_due_at")
             if type(due) not in (int, float) or not 0 <= due < 100000000000:
                 raise ValueError()
             delay = row["reviewed_at"] - due
@@ -582,6 +593,7 @@ def activity_report(user, days=30, now=None):
     return {
         "days": days,
         "review_count": len(rows),
+        "imported_count": imported_count,
         "ratings": ratings,
         "timing": timing,
         "truncated": truncated,

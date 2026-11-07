@@ -182,3 +182,115 @@ class LearningTransfer(unittest.IsolatedAsyncioTestCase):
                 ).fetchone()["n"],
                 0,
             )
+
+    async def test_optional_link_and_history_require_same_preview_selection(self):
+        from hashlib import sha256
+
+        _, topic, card, _ = await self.setup_card()
+        with db(write=True) as c:
+            ident = str(uuid4())
+            c.execute(
+                "INSERT INTO learning_cards VALUES(?,?,?,?,?,?,?,?,?,0,1,0)",
+                (ident, self.user, topic, "mistake", LINKED_PROMPT, "hidden", "hidden", 0, 0),
+            )
+            c.execute(
+                "INSERT INTO learning_linked_cards VALUES(?,?,?,?,?)",
+                (self.user, ident, self.task, str(uuid4()), sha256(b"q").hexdigest()),
+            )
+        rated = await self.client.post(
+            f"/api/learning/cards/{card['id']}/review",
+            json={"rating": "good", "expected_version": 1, "request_id": "history-transfer"},
+        )
+        self.assertEqual(rated.status_code, 200)
+        data = (await self.client.get("/api/learning/export")).content
+        files = {"file": ("learning.json", data, "application/json")}
+        flags = {"include_linked": "true", "include_history": "true"}
+        preview = await self.other_client.post(
+            "/api/learning/import/preview", files=files, data=flags
+        )
+        self.assertEqual(preview.status_code, 200, preview.text)
+        value = preview.json()
+        self.assertEqual((value["linked_cards"], value["imported_reviews"]), (0, 1))
+        self.assertEqual(value["skipped_linked_cards"], 1)
+        request = {
+            **flags,
+            "expected_hash": value["sha256"],
+            "expected_revision": str(value["revision"]),
+            "expected_plan_hash": value["plan_hash"],
+            "request_id": str(uuid4()),
+            "confirm_import": "true",
+        }
+        changed = await self.other_client.post(
+            "/api/learning/import", files=files, data={**request, "include_history": "false"}
+        )
+        self.assertEqual(changed.status_code, 409)
+        result = await self.other_client.post("/api/learning/import", files=files, data=request)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(
+            (result.json()["imported_linked_cards"], result.json()["imported_reviews"]), (0, 1)
+        )
+        target = (await self.other_client.get("/api/learning/export")).json()
+        manual = next(item for item in target["cards"] if item["prompt"] is not None)
+        history = await self.other_client.get(f"/api/learning/cards/{manual['id']}/history")
+        self.assertEqual(history.status_code, 200)
+        self.assertTrue(history.json()[0]["imported"])
+        activity = await self.other_client.get("/api/learning/activity")
+        self.assertEqual(activity.json()["imported_count"], 1)
+        self.assertEqual(activity.json()["timing"]["unknown"], 1)
+        self.assertNotIn("hidden", json.dumps(target))
+
+    async def test_invalid_history_is_rejected_when_selected(self):
+        await self.setup_card()
+        data = (await self.client.get("/api/learning/export")).json()
+        data["reviews"] = [
+            {
+                "id": str(uuid4()),
+                "card_id": data["cards"][0]["id"],
+                "rating": "forged",
+                "reviewed_at": 0,
+            }
+        ]
+        files = {"file": ("learning.json", json.dumps(data).encode(), "application/json")}
+        invalid = await self.other_client.post(
+            "/api/learning/import/preview", files=files, data={"include_history": "true"}
+        )
+        self.assertEqual(invalid.status_code, 422)
+        skipped = await self.other_client.post("/api/learning/import/preview", files=files)
+        self.assertEqual(skipped.status_code, 200)
+        self.assertEqual(skipped.json()["skipped_reviews"], 1)
+
+    async def test_task_links_require_owned_task_and_never_overwrite_existing_link(self):
+        _, topic, _, _ = await self.setup_card()
+        path = f"/api/learning/tasks/{self.task}/topic"
+        self.assertEqual((await self.client.put(path, json={"topic_id": topic})).status_code, 200)
+        data = (await self.client.get("/api/learning/export")).content
+        files = {"file": ("learning.json", data, "application/json")}
+        flags = {"include_task_links": "true"}
+        occupied = (
+            await self.client.post("/api/learning/import/preview", files=files, data=flags)
+        ).json()
+        self.assertEqual((occupied["task_links"], occupied["skipped_task_links"]), (0, 1))
+        foreign = (
+            await self.other_client.post("/api/learning/import/preview", files=files, data=flags)
+        ).json()
+        self.assertEqual((foreign["task_links"], foreign["skipped_task_links"]), (0, 1))
+        self.assertEqual((await self.client.put(path, json={"topic_id": None})).status_code, 200)
+        plan = (
+            await self.client.post("/api/learning/import/preview", files=files, data=flags)
+        ).json()
+        self.assertEqual(plan["task_links"], 1)
+        response = await self.client.post(
+            "/api/learning/import",
+            files=files,
+            data={
+                **flags,
+                "expected_hash": plan["sha256"],
+                "expected_revision": str(plan["revision"]),
+                "expected_plan_hash": plan["plan_hash"],
+                "request_id": str(uuid4()),
+                "confirm_import": "true",
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["imported_task_links"], 1)
+        self.assertEqual((await self.client.get(path)).json()["topic_id"], topic)
