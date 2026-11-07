@@ -38,6 +38,17 @@ SEARCH_SCAN_LIMIT = 20000
 SEARCH_PAGE_SIZE = 500
 
 
+def simple_help_question(text):
+    """Recognize a narrow capability question; never suppress explicit task changes."""
+    value = text.strip().lower().replace("ё", "е")
+    pattern = r"(?:а\s+)?(?:ты\s+)?(?:можешь|можете|умеешь|умеете)\s+(?:мне\s+)?помочь(?:\s+мне)?\s+(?:с|по|в)\s+[\w-]+(?:\s+[\w-]+){0,2}\s*[?.!]*"
+    if not re.fullmatch(pattern, value):
+        return False
+    return not re.search(
+        r"(?:созда|добав|планир|задач|состав|перен|удал|отмен|измен|напомин|заплан)", value
+    )
+
+
 async def timed_stage(stage, operation):
     """Record elapsed time only; never log user text, IDs, or provider output."""
     started = time.monotonic()
@@ -508,6 +519,9 @@ async def chat(user, body, document_id=None, message_id=None):
                 purpose="extraction" if document else "chat",
             ),
         )
+
+    if not document and simple_help_question(body.text):
+        response = response.model_copy(update={"actions": []})
 
     def persist():
         with db(write=True) as c:

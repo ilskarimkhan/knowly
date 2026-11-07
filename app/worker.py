@@ -693,12 +693,30 @@ async def dispatch(job):
                 reply += (
                     "\n\nПоиск не охватил все фрагменты. Уточните запрос или выберите документ."
                 )
-            if payload.get("document_id") and r["actions"]:
+            if r["actions"]:
                 from app.telegram_ui import local_time, user_zone
 
                 zone = await asyncio.to_thread(user_zone, user)
                 reply += "\n\nПроверьте задачи перед подтверждением:"
                 for i, action in enumerate(r["actions"], 1):
+                    if action["tool"] != "create_task":
+                        names = {
+                            "resize_task": "Изменить длительность",
+                            "move_task": "Перенести",
+                            "complete_task": "Завершить",
+                            "cancel_task": "Отменить",
+                            "update_task": "Изменить",
+                        }
+                        reply += f"\n{i}. {names.get(action['tool'], 'Изменить задачу')} · ID {action['task_id']}"
+                        if action.get("duration_minutes"):
+                            reply += f" · {action['duration_minutes']} мин"
+                        if action.get("deadline"):
+                            reply += " · срок " + local_time(action["deadline"], user, zone)
+                        if action.get("not_before"):
+                            reply += " · не раньше " + local_time(action["not_before"], user, zone)
+                        if action["tool"] == "update_task" and action.get("task"):
+                            reply += " · новое название: " + action["task"]["title"][:100]
+                        continue
                     task = action["task"]
                     duration = (
                         f"{task['duration_minutes']} мин"
@@ -715,11 +733,28 @@ async def dispatch(job):
                         reply += "\nИсточник: «" + action["evidence"][:180] + "»"
                 reply += "\nЧасовой пояс: " + zone.key
             if r["proposal_id"]:
-                reply += "\n\nПодтвердить: /apply " + r["proposal_id"]
                 if source["platform"] == "telegram":
-                    from app.telegram_ui import proposal_buttons
+                    from app.agent import action_issues
+                    from app.telegram_ui import button, inline
 
-                    markup = proposal_buttons(r["proposal_id"], r["actions"])
+                    if len(reply) > 3700:
+                        reply = (
+                            reply[:3600]
+                            + "\n\nПредложение слишком длинное для проверки в чате. Отмените его и попросите разбить на части."
+                        )
+                        markup = inline([button("✖️ Отменить", "c:" + r["proposal_id"])])
+                    elif any(action_issues(action) for action in r["actions"]):
+                        reply += "\n\nУточните недостающие данные: отмените предложение и отправьте запрос заново."
+                        markup = inline([button("✖️ Отменить", "c:" + r["proposal_id"])])
+                    else:
+                        markup = inline(
+                            [
+                                button("✅ Подтвердить", "a:" + r["proposal_id"]),
+                                button("✖️ Отменить", "c:" + r["proposal_id"]),
+                            ]
+                        )
+                else:
+                    reply += "\n\nПодтвердить: /apply " + r["proposal_id"]
         with db(write=True) as c:
             enqueue(
                 c,

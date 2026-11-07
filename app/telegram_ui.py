@@ -1034,9 +1034,7 @@ def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
         kind, ident = action.split(":")
         if kind == "a":
             apply_proposal(user, ident, binding=binding)
-            return "✅ Изменения применены. Задачи доступны в списке.", inline(
-                [button("📋 Задачи", "tasks"), button("📅 Сегодня", "today")]
-            )
+            return "✅ Изменения применены. Задачи доступны в списке.", inline()
         with db(write=True) as c:
             revision(c, user)
             check_binding(c, user, binding)
@@ -1048,16 +1046,15 @@ def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
             if not row:
                 raise HTTPException(404, "Proposal not found")
             if row["status"] == "applied":
-                return "Это предложение уже применено. Изменить задачи можно через список.", inline(
-                    [button("📋 Задачи", "tasks")]
+                return (
+                    "Это предложение уже применено. Изменить задачи можно через список.",
+                    inline(),
                 )
             c.execute(
                 "UPDATE proposals SET status='cancelled' WHERE id=? AND user_id=?", (ident, user)
             )
             remember_effect(c, user, job_id)
-        return "Предложение отменено. Уже добавленные задачи сохраняются.", inline(
-            [button("🏠 Меню", "menu")]
-        )
+        return "Предложение отменено. Уже добавленные задачи сохраняются.", inline()
     if action.startswith(("done:", "restore:")):
         kind, ident = action.split(":")
         target = "completed" if kind == "done" else "scheduled"

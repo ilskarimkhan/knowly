@@ -910,6 +910,48 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
         for invalid in (None, "k:grant:extra", "k:a:not-uuid", "k:tasks:-1", "x" * 100):
             self.assertIsNone(parse_action(invalid))
 
+    async def test_proposed_task_is_visible_with_only_confirm_and_cancel(self):
+        from app.models import Action, AgentReply, TaskDraft
+
+        model = AgentReply(
+            reply="Предлагаю добавить задачу.",
+            actions=[
+                Action(
+                    tool="create_task",
+                    task=TaskDraft(
+                        title="Алгебра", duration_minutes=30, deadline="2030-01-10T18:00:00Z"
+                    ),
+                )
+            ],
+        )
+        with patch("app.agent.ai.generate", AsyncMock(return_value=model)):
+            await self.message("Добавь задачу по алгебре")
+            await self.drain()
+        reply = self.sent.call_args_list[-1]
+        self.assertIn("Алгебра", reply.args[3])
+        buttons = reply.kwargs["reply_markup"]["inline_keyboard"]
+        self.assertEqual(len(buttons), 1)
+        self.assertEqual(len(buttons[0]), 2)
+        self.assertTrue(buttons[0][0]["callback_data"].startswith("k:a:"))
+        self.assertTrue(buttons[0][1]["callback_data"].startswith("k:c:"))
+
+    async def test_incomplete_task_cannot_be_confirmed(self):
+        from app.models import Action, AgentReply, TaskDraft
+
+        model = AgentReply(
+            reply="Предлагаю задачу.",
+            actions=[Action(tool="create_task", task=TaskDraft(title="Алгебра"))],
+        )
+        with patch("app.agent.ai.generate", AsyncMock(return_value=model)):
+            await self.message("Добавь задачу по алгебре")
+            await self.drain()
+        reply = self.sent.call_args_list[-1]
+        self.assertIn("уточните срок", reply.args[3])
+        buttons = reply.kwargs["reply_markup"]["inline_keyboard"]
+        self.assertEqual(len(buttons), 1)
+        self.assertEqual(len(buttons[0]), 1)
+        self.assertTrue(buttons[0][0]["callback_data"].startswith("k:c:"))
+
     async def test_welcome_removes_old_keyboard_without_navigation_menu(self):
         await self.message("/start")
         await self.drain()

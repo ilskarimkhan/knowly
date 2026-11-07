@@ -23,6 +23,28 @@ from app.worker import claim, complete, dispatch, fail, interrupted
 
 
 class AgentTools(unittest.IsolatedAsyncioTestCase):
+    async def test_ordinary_help_question_cannot_create_invented_proposal(self):
+        model = AgentReply(
+            reply="Чем помочь?",
+            actions=[Action(tool="create_task", task=TaskDraft(title="Математика"))],
+        )
+        with patch("app.agent.ai.generate", AsyncMock(return_value=model)):
+            result = await chat(
+                self.user,
+                Chat(text="а ты можешь мне помочь по математике", request_id="help-question"),
+            )
+        self.assertIsNone(result["proposal_id"])
+        self.assertEqual(result["actions"], [])
+        with db(read_only=True) as c:
+            self.assertEqual(c.execute("SELECT count(*) AS n FROM proposals").fetchone()["n"], 0)
+
+    def test_specific_help_filter_does_not_block_task_requests(self):
+        from app.agent import simple_help_question
+
+        self.assertTrue(simple_help_question("А ты можешь мне помочь по математике?"))
+        self.assertFalse(simple_help_question("Можешь мне помочь с созданием задачи?"))
+        self.assertFalse(simple_help_question("Помоги добавить задачу по математике"))
+
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.user, self.other, self.source = str(uuid4()), str(uuid4()), str(uuid4())

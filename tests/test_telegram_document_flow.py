@@ -90,7 +90,7 @@ class TelegramDocumentFlow(unittest.IsolatedAsyncioTestCase):
             )
         result = await self.extract()
         self.assertIn("Источник", result["text"])
-        self.assertIn("/apply ", result["text"])
+        self.assertNotIn("/apply ", result["text"])
         self.assertLessEqual(len(result["text"]), 3900)
         controls = [
             button["callback_data"]
@@ -98,6 +98,8 @@ class TelegramDocumentFlow(unittest.IsolatedAsyncioTestCase):
             for button in row
         ]
         self.assertFalse(any(value.startswith("k:n:") for value in controls))
+        self.assertEqual(len(controls), 2)
+        self.assertTrue(any(value.startswith("k:c:") for value in controls))
         proposal = next(value[4:] for value in controls if value.startswith("k:a:"))
         with db() as c:
             old_token = token(c, self.user, self.document)
