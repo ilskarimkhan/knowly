@@ -323,6 +323,34 @@ def review(user, ident, body, binding=None):
         else:
             box = min(6, card["box"] + (2 if body.rating == "easy" else 1))
             due_at = now + INTERVALS[box - 1] * 86400
+        prev_row = c.execute(
+            "SELECT result FROM learning_reviews WHERE user_id=? AND card_id=? ORDER BY reviewed_at DESC, id DESC LIMIT 1",
+            (user, ident),
+        ).fetchone()
+        prev_fsrs = None
+        if prev_row:
+            try:
+                prev_res = json.loads(prev_row["result"])
+                if isinstance(prev_res, dict) and "fsrs" in prev_res:
+                    f = prev_res["fsrs"]
+                    from app.fsrs import FSRSItem
+
+                    prev_fsrs = FSRSItem(
+                        stability=float(f["stability"]),
+                        difficulty=float(f["difficulty"]),
+                        retrievability=float(f["retrievability"]),
+                        interval_days=float(f["interval_days"]),
+                        state=f["state"],
+                        repetitions=int(f["repetitions"]),
+                        lapses=int(f["lapses"]),
+                        last_reviewed_at=float(f["last_reviewed_at"]),
+                    )
+            except Exception:
+                prev_fsrs = None
+
+        from app.fsrs import step as fsrs_step
+
+        fsrs_next = fsrs_step(prev_fsrs, body.rating, now)
         result = {
             "id": ident,
             "rating": body.rating,
@@ -330,6 +358,7 @@ def review(user, ident, body, binding=None):
             "due_at": due_at,
             "previous_due_at": card["due_at"],
             "version": card["version"] + 1,
+            "fsrs": fsrs_next.to_dict(),
         }
         c.execute(
             "UPDATE learning_cards SET box=?,due_at=?,version=version+1 WHERE user_id=? AND id=?",
@@ -601,3 +630,207 @@ def activity_report(user, days=30, now=None):
         "truncated": truncated,
         "interpretation": "self_reported_not_mastery",
     }
+
+
+def fsrs_card_state(user, card_id):
+    from app.fsrs import (
+        DEFAULT_TARGET_RETENTION,
+        INTERPRETATION,
+        FSRSItem,
+        card_retrievability_now,
+        intervals_preview,
+    )
+
+    now = time.time()
+    with db(read_only=True) as c:
+        active(c, user)
+        card = owned(c, user, "learning_cards", card_id)
+        row = c.execute(
+            "SELECT result, reviewed_at FROM learning_reviews WHERE user_id=? AND card_id=? ORDER BY reviewed_at DESC, id DESC LIMIT 1",
+            (user, card_id),
+        ).fetchone()
+
+        item = None
+        if row:
+            try:
+                res = json.loads(row["result"])
+                if isinstance(res, dict) and "fsrs" in res:
+                    f = res["fsrs"]
+                    item = FSRSItem(
+                        stability=float(f["stability"]),
+                        difficulty=float(f["difficulty"]),
+                        retrievability=float(f["retrievability"]),
+                        interval_days=float(f["interval_days"]),
+                        state=f["state"],
+                        repetitions=int(f["repetitions"]),
+                        lapses=int(f["lapses"]),
+                        last_reviewed_at=float(f["last_reviewed_at"]),
+                    )
+            except Exception:
+                item = None
+
+        if item is not None:
+            r_now = card_retrievability_now(item, now)
+            state_dict = item.to_dict()
+            state_dict["current_retrievability"] = round(r_now, 4)
+            preview = intervals_preview(item, now)
+        else:
+            state_dict = {
+                "stability": None,
+                "difficulty": None,
+                "retrievability": None,
+                "interval_days": None,
+                "state": "new",
+                "repetitions": 0,
+                "lapses": 0,
+                "last_reviewed_at": None,
+                "current_retrievability": 1.0,
+            }
+            preview = intervals_preview(None, now)
+
+        return {
+            "card_id": card_id,
+            "version": card["version"],
+            "box": card["box"],
+            "due_at": card["due_at"],
+            "fsrs": state_dict,
+            "next_intervals": preview,
+            "target_retention": DEFAULT_TARGET_RETENTION,
+            "interpretation": INTERPRETATION,
+        }
+
+
+def fsrs_deck_analytics(user, topic_id=None):
+    from app.fsrs import (
+        DEFAULT_TARGET_RETENTION,
+        INTERPRETATION,
+        FSRSItem,
+        card_retrievability_now,
+    )
+
+    now = time.time()
+    with db(read_only=True) as c:
+        active(c, user)
+        where = " AND topic_id=?" if topic_id else ""
+        args = [user] + ([topic_id] if topic_id else [])
+        if topic_id:
+            owned(c, user, "learning_topics", topic_id)
+
+        card_rows = c.execute(
+            "SELECT id, box, due_at FROM learning_cards WHERE user_id=? AND archived=0" + where,
+            tuple(args),
+        ).fetchall()
+
+        total_cards = len(card_rows)
+        if total_cards == 0:
+            return {
+                "total_cards": 0,
+                "new_cards": 0,
+                "learning_cards": 0,
+                "review_cards": 0,
+                "relearning_cards": 0,
+                "due_cards": 0,
+                "average_retrievability": None,
+                "average_stability_days": None,
+                "average_difficulty": None,
+                "retention_distribution": {
+                    "high": 0,
+                    "medium": 0,
+                    "low": 0,
+                },
+                "target_retention": DEFAULT_TARGET_RETENTION,
+                "interpretation": INTERPRETATION,
+            }
+
+        review_rows = c.execute(
+            "SELECT card_id, result, reviewed_at FROM learning_reviews WHERE user_id=? ORDER BY reviewed_at DESC, id DESC",
+            (user,),
+        ).fetchall()
+
+        latest_by_card = {}
+        for r in review_rows:
+            cid = r["card_id"]
+            if cid not in latest_by_card:
+                latest_by_card[cid] = r
+
+        new_count = 0
+        learning_count = 0
+        review_count = 0
+        relearning_count = 0
+        due_count = 0
+
+        stabilities = []
+        difficulties = []
+        retrievabilities = []
+        retention_dist = {"high": 0, "medium": 0, "low": 0}
+
+        for card in card_rows:
+            cid = card["id"]
+            due_at = card["due_at"]
+            if due_at <= now:
+                due_count += 1
+
+            lr = latest_by_card.get(cid)
+            item = None
+            if lr:
+                try:
+                    res = json.loads(lr["result"])
+                    if isinstance(res, dict) and "fsrs" in res:
+                        f = res["fsrs"]
+                        item = FSRSItem(
+                            stability=float(f["stability"]),
+                            difficulty=float(f["difficulty"]),
+                            retrievability=float(f["retrievability"]),
+                            interval_days=float(f["interval_days"]),
+                            state=f["state"],
+                            repetitions=int(f["repetitions"]),
+                            lapses=int(f["lapses"]),
+                            last_reviewed_at=float(f["last_reviewed_at"]),
+                        )
+                except Exception:
+                    item = None
+
+            if item is None:
+                new_count += 1
+            else:
+                if item.state == "learning":
+                    learning_count += 1
+                elif item.state == "review":
+                    review_count += 1
+                elif item.state == "relearning":
+                    relearning_count += 1
+                else:
+                    new_count += 1
+
+                r_curr = card_retrievability_now(item, now)
+                retrievabilities.append(r_curr)
+                stabilities.append(item.stability)
+                difficulties.append(item.difficulty)
+
+                if r_curr >= 0.90:
+                    retention_dist["high"] += 1
+                elif r_curr >= 0.70:
+                    retention_dist["medium"] += 1
+                else:
+                    retention_dist["low"] += 1
+
+        avg_r = (
+            round(sum(retrievabilities) / len(retrievabilities), 4) if retrievabilities else None
+        )
+        avg_s = round(sum(stabilities) / len(stabilities), 2) if stabilities else None
+        avg_d = round(sum(difficulties) / len(difficulties), 2) if difficulties else None
+
+        return {
+            "total_cards": total_cards,
+            "new_cards": new_count,
+            "learning_cards": learning_count,
+            "review_cards": review_count,
+            "relearning_cards": relearning_count,
+            "due_cards": due_count,
+            "average_retrievability": avg_r,
+            "average_stability_days": avg_s,
+            "average_difficulty": avg_d,
+            "retention_distribution": retention_dist,
+            "target_retention": DEFAULT_TARGET_RETENTION,
+            "interpretation": INTERPRETATION,
+        }

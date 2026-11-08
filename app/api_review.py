@@ -364,3 +364,19 @@ async def card_history(
 ):
     response.headers["Cache-Control"] = "private, no-store"
     return await run(learning.history, user, ident, limit)
+
+
+@router.get("/cards/{ident}/fsrs")
+async def card_fsrs_state(ident: str, response: Response, user=Depends(owner)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await run(learning.fsrs_card_state, user, ident)
+
+
+@router.get("/fsrs/analytics")
+async def deck_fsrs_analytics(
+    response: Response,
+    topic_id: str | None = Query(default=None, max_length=100),
+    user=Depends(owner),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await run(learning.fsrs_deck_analytics, user, topic_id)
