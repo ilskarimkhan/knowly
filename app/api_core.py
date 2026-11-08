@@ -110,6 +110,7 @@ async def capabilities(user=Depends(owner)):
         "voice_tutor": False,
         "socratic_tutor": True,
         "news_crawler": False,
+        "curated_news_feed": True,
     }
 
 

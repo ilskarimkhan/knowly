@@ -3921,6 +3921,465 @@
         }
       }
     },
+    "/api/news/sources": {
+      "get": {
+        "tags": [
+          "news"
+        ],
+        "summary": "List Sources",
+        "description": "Returns the whitelist of permitted educational news sources with license attribution.",
+        "operationId": "list_sources_api_news_sources_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CuratedSource"
+                  },
+                  "title": "Response List Sources Api News Sources Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/news/feed": {
+      "get": {
+        "tags": [
+          "news"
+        ],
+        "summary": "Get Feed",
+        "description": "Returns student-personalized educational news feed ranked by curriculum and weak topics.",
+        "operationId": "get_feed_api_news_feed_get",
+        "parameters": [
+          {
+            "name": "subject_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional subject ID filter",
+              "title": "Subject Id"
+            },
+            "description": "Optional subject ID filter"
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional tag filter",
+              "title": "Tag"
+            },
+            "description": "Optional tag filter"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "description": "Items per page",
+              "default": 10,
+              "title": "Limit"
+            },
+            "description": "Items per page"
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Items offset",
+              "default": 0,
+              "title": "Offset"
+            },
+            "description": "Items offset"
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewsFeedResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/news/saved": {
+      "get": {
+        "tags": [
+          "news"
+        ],
+        "summary": "Get Saved",
+        "description": "Returns articles bookmarked by the student.",
+        "operationId": "get_saved_api_news_saved_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RankedNewsArticle"
+                  },
+                  "title": "Response Get Saved Api News Saved Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/news/articles/{article_id}": {
+      "get": {
+        "tags": [
+          "news"
+        ],
+        "summary": "Get Article",
+        "description": "Returns details and 3-slide educational digest for a specific news article.",
+        "operationId": "get_article_api_news_articles__article_id__get",
+        "parameters": [
+          {
+            "name": "article_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Article Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RankedNewsArticle"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/news/articles/{article_id}/save": {
+      "post": {
+        "tags": [
+          "news"
+        ],
+        "summary": "Save Article",
+        "description": "Bookmarks an educational article for the student.",
+        "operationId": "save_article_api_news_articles__article_id__save_post",
+        "parameters": [
+          {
+            "name": "article_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Article Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "news"
+        ],
+        "summary": "Unsave Article",
+        "description": "Removes an educational article bookmark.",
+        "operationId": "unsave_article_api_news_articles__article_id__save_delete",
+        "parameters": [
+          {
+            "name": "article_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Article Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/news/articles/{article_id}/read": {
+      "post": {
+        "tags": [
+          "news"
+        ],
+        "summary": "Mark Read",
+        "description": "Marks an educational article as read.",
+        "operationId": "mark_read_api_news_articles__article_id__read_post",
+        "parameters": [
+          {
+            "name": "article_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Article Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/news/ingest": {
+      "post": {
+        "tags": [
+          "news"
+        ],
+        "summary": "Ingest News",
+        "description": "Ingests RSS/Atom feed content or structured article from an approved educational source.",
+        "operationId": "ingest_news_api_news_ingest_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewsIngestRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/hooks/telegram/{source_id}": {
       "post": {
         "summary": "Telegram Hook",
@@ -12960,6 +13419,132 @@
         "type": "object",
         "title": "Credentials"
       },
+      "CuratedSource": {
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 2,
+            "title": "Source Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 3,
+            "title": "Name"
+          },
+          "category": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 2,
+            "title": "Category"
+          },
+          "feed_url": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 10,
+            "title": "Feed Url"
+          },
+          "canonical_site_url": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 10,
+            "title": "Canonical Site Url"
+          },
+          "allowed_domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Allowed Domains"
+          },
+          "license_type": {
+            "type": "string",
+            "enum": [
+              "public_domain",
+              "cc_by_sa_3_0_igo",
+              "educational_attribution_required",
+              "open_access",
+              "fair_use_snippet"
+            ],
+            "title": "License Type"
+          },
+          "license_notice": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 10,
+            "title": "License Notice"
+          },
+          "default_subject_tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Default Subject Tags"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_id",
+          "name",
+          "category",
+          "feed_url",
+          "canonical_site_url",
+          "allowed_domains",
+          "license_type",
+          "license_notice",
+          "default_subject_tags"
+        ],
+        "title": "CuratedSource"
+      },
+      "DigestSlide": {
+        "properties": {
+          "slide_index": {
+            "type": "integer",
+            "enum": [
+              1,
+              2,
+              3
+            ],
+            "title": "Slide Index"
+          },
+          "slide_type": {
+            "$ref": "#/components/schemas/SlideType"
+          },
+          "headline": {
+            "type": "string",
+            "maxLength": 150,
+            "minLength": 3,
+            "title": "Headline"
+          },
+          "bullets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 5,
+            "minItems": 1,
+            "title": "Bullets"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "slide_index",
+          "slide_type",
+          "headline",
+          "bullets"
+        ],
+        "title": "DigestSlide"
+      },
       "DocumentExtract": {
         "properties": {
           "init_data": {
@@ -14747,6 +15332,158 @@
         ],
         "title": "Name"
       },
+      "NewsFeedResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RankedNewsArticle"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More"
+          },
+          "personalized": {
+            "type": "boolean",
+            "title": "Personalized"
+          },
+          "matched_subjects": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Matched Subjects"
+          },
+          "interpretation": {
+            "type": "string",
+            "title": "Interpretation",
+            "default": "curated_feed_with_rule_based_subject_ranking_not_algorithmic_filter_bubble"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset",
+          "has_more",
+          "personalized",
+          "matched_subjects"
+        ],
+        "title": "NewsFeedResponse"
+      },
+      "NewsIngestRequest": {
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "title": "Source Id"
+          },
+          "xml_content": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Xml Content"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "canonical_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Canonical Url"
+          },
+          "snippet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snippet"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
+          },
+          "subject_tags": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Tags"
+          },
+          "exam_tags": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exam Tags"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_id"
+        ],
+        "title": "NewsIngestRequest"
+      },
       "Operation": {
         "properties": {
           "id": {
@@ -15209,6 +15946,123 @@
           "expected_version"
         ],
         "title": "ProposalVersion"
+      },
+      "RankedNewsArticle": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 8,
+            "title": "Id"
+          },
+          "source_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 2,
+            "title": "Source Id"
+          },
+          "source_name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 3,
+            "title": "Source Name"
+          },
+          "canonical_url": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 10,
+            "title": "Canonical Url"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 3,
+            "title": "Title"
+          },
+          "published_at": {
+            "type": "number",
+            "title": "Published At"
+          },
+          "published_iso": {
+            "type": "string",
+            "title": "Published Iso"
+          },
+          "snippet": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 5,
+            "title": "Snippet"
+          },
+          "license_type": {
+            "type": "string",
+            "title": "License Type"
+          },
+          "license_notice": {
+            "type": "string",
+            "title": "License Notice"
+          },
+          "subject_tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Subject Tags"
+          },
+          "exam_tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Exam Tags"
+          },
+          "slides": {
+            "items": {
+              "$ref": "#/components/schemas/DigestSlide"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Slides"
+          },
+          "relevance_score": {
+            "type": "number",
+            "title": "Relevance Score"
+          },
+          "match_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Match Reasons"
+          },
+          "is_saved": {
+            "type": "boolean",
+            "title": "Is Saved",
+            "default": false
+          },
+          "is_read": {
+            "type": "boolean",
+            "title": "Is Read",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "source_id",
+          "source_name",
+          "canonical_url",
+          "title",
+          "published_at",
+          "published_iso",
+          "snippet",
+          "license_type",
+          "license_notice",
+          "slides",
+          "relevance_score"
+        ],
+        "title": "RankedNewsArticle"
       },
       "Regenerate": {
         "properties": {
@@ -15775,6 +16629,15 @@
           "remote_user_id"
         ],
         "title": "Settings"
+      },
+      "SlideType": {
+        "type": "string",
+        "enum": [
+          "hook_context",
+          "core_concept",
+          "exam_relevance"
+        ],
+        "title": "SlideType"
       },
       "Slot": {
         "properties": {

@@ -41,18 +41,24 @@
 ### Текущее состояние
 - **Последний агент:** `[Gemini]`
 - **Активная ветка:** `feat/retrieval-coverage` (PR №2).
-- **Что сделано:** завершён программный блок «Многодневный горизонт планирования, дробление задач и защита от перегрузки (Multi-Day Planning Horizon & Task Chunking Engine)» (`docs/PLAN.md` строка 47):
-  - Расширен движок планирования [`app/planner.py`](file:///c:/Users/ilska/Downloads/knowly/app/planner.py):
-    - Дробление длительных задач на сессии (до 45 мин) с обогащением метаданными: `chunk_index`, `total_chunks_estimated`, `is_continuation` (флаг продолжения задачи) и `is_final_chunk` (завершающий слот).
-    - Защита от когнитивной перегрузки (Pacing / Daily Capacity Cap): настраиваемый лимит занятий в день `max_daily_minutes` ($30 \dots 720$ мин) предотвращает выгорание и авралы (cramming), перенося избыток на последующие дни с причиной `daily_pacing_limit`.
-    - Многодневный проекционный движок `plan_horizon`: расчёт плана на горизонт от 1 до 30 дней с каскадным резервированием, метриками емкости каждого дня (`window_capacity_minutes`, `scheduled_minutes`, `free_minutes`, `utilization_rate`, `pacing_limited`), сквозным распределением задач по дням (`task_allocations`), выявлением рисков срыва дедлайнов (`deadline_alerts`) и сводными метриками горизонта (`horizon_metrics`).
-    - Раскрытие природы эвристики: `INTERPRETATION = "multi_day_capacity_balanced_heuristic"`.
-  - Расширен API [`app/api_plans.py`](file:///c:/Users/ilska/Downloads/knowly/app/api_plans.py):
-    - `GET /api/plan/horizon` — расчёт многодневного горизонта с параметрами `start_date`, `days` ($1 \dots 30$), `max_daily_minutes` ($30 \dots 720$) и заголовком `Cache-Control: private, no-store`.
-    - `GET /api/plan/today` — добавлена поддержка гибкого параметра `days` ($1 \dots 30$).
+- **Что сделано:** завершён программный блок «Курируемая образовательная новостная лента и предметное ранжирование (Curated Educational News & Subject Feed Engine)» (`docs/PLAN.md` строка 53, `docs/FEATURES.md` строка 43, `docs/reviews/LEGAL-2026-10-23.md`):
+  - Разработан модуль курируемых образовательных источников и ленты [`app/news.py`](file:///c:/Users/ilska/Downloads/knowly/app/news.py):
+    - Белый список проверенных образовательных источников: NASA STEM (`nasa_stem`, Public Domain), MIT Learning (`mit_news_edu`, Educational attribution), UNESCO (`unesco_edu`, CC BY-SA 3.0 IGO), arXiv STEM (`arxiv_stem`, Open Access), ScienceDaily (`sciencedaily_edu`, Fair Use snippets) с явным указанием типа лицензии и правовой атрибуции (`license_notice`).
+    - Защита от галлюцинаций и SSRF: `NO_HALLUCINATION_POLICY`, строгая валидация канонических HTTPS URL (проверка вхождения домена в белый список источника, блокировка учетных данных в URL, запрет приватных/loopback IP-адресов и path-traversal).
+    - Безопасный парсинг RSS 2.0 и Atom XML: защита от XXE и инъекций внешних сущностей (`<!ENTITY`, `<!DOCTYPE`), извлечение метаданных и дедупликация по хэшу `sha256(source_id + ":" + canonical_url)`.
+    - Трёхслайдовый типизированный образовательный дайджест (`DigestSlide`): Слайд 1 — `hook_context` (контекст и актуальность открытия/события), Слайд 2 — `core_concept` (базовые физические/математические/научные законы и концепции), Слайд 3 — `exam_relevance` (связь с учебной программой, экзаменами ЕНТ/ЕГЭ/олимпиадами и вопросы для самопроверки).
+    - Предметное ранжирование и персонализация: взвешенный расчет релевантности статьи на основе когнитивного затухания свежести (recency decay), совпадения с изучаемыми предметами студента (`learning_subjects`, `tasks`) и усиления выявленных слабых тем из модели мастерства (`app/mastery.py`).
+    - Действия студента (закладки и статус прочтения): сохранение (`POST /api/news/articles/{id}/save`), отмена сохранения (`DELETE /api/news/articles/{id}/save`), отметка о прочтении (`POST /api/news/articles/{id}/read`) и получение закладок (`GET /api/news/saved`) с изоляцией по `user_id` через существующую таблицу `sync_entities`.
+    - Безопасность БД: zero schema changes (действующая Supabase остаётся неизменной, не требуется новых миграций; удаление аккаунта автоматически очищает закладки через существующий контракт `sync_entities`).
+  - Разработан HTTP API [`app/api_news.py`](file:///c:/Users/ilska/Downloads/knowly/app/api_news.py) и зарегистрирован в [`app/main.py`](file:///c:/Users/ilska/Downloads/knowly/app/main.py):
+    - `GET /api/news/sources` — список разрешённых источников с лицензиями.
+    - `GET /api/news/feed` — ранжированная персонализированная лента с фильтрами `subject_id`, `tag`, пагинацией (`limit`, `offset`) и заголовком `Cache-Control: private, no-store`.
+    - `GET /api/news/articles/{article_id}` — просмотр статьи и 3-слайдового дайджеста.
+    - `POST /api/news/ingest` — валидированный приём RSS/Atom или отдельных статей.
+    - Добавлен флаг `"curated_news_feed": True` в `/api/capabilities` ([`app/api_core.py`](file:///c:/Users/ilska/Downloads/knowly/app/api_core.py)).
   - Обновлён контракт [`docs/openapi.json`](file:///c:/Users/ilska/Downloads/knowly/docs/openapi.json).
-  - Разработан тестовый набор [`tests/test_multi_day_planner.py`](file:///c:/Users/ilska/Downloads/knowly/tests/test_multi_day_planner.py): 9 тестов (дробление задач и флаги продолжения, ограничение дневной нагрузки и перенос, каскадирование чанков между днями, распределение задач и метрики горизонта, предупреждения о дефиците до дедлайна, валидация границ параметров 422, HTTP API и Cache-Control, гибкий горизонт в plan/today, изоляция пользователей).
-  - Все проверки `python -m tools.check_backend` успешно пройдены: 1302 теста (OK, skipped=301), desktop smoke PASS, OpenAPI contract OK, линтинг и форматирование чистые.
+  - Разработан тестовый набор [`tests/test_curated_news.py`](file:///c:/Users/ilska/Downloads/knowly/tests/test_curated_news.py): 11 тестов (каталог источников и лицензии, строгая валидация URL и защита от SSRF/галлюцинаций, безопасный парсинг RSS/Atom и XXE-защита, трёхслайдовый дайджест, дедупликация, предметное ранжирование и персонализация по слабым темам, фильтрация и пагинация, закладки и статус прочтения, изоляция пользователей, очистка при удалении аккаунта, HTTP API и Cache-Control).
+  - Все проверки `python -m tools.check_backend` успешно пройдены: 1313 тестов (OK, skipped=301), desktop smoke PASS, OpenAPI contract OK, линтинг и форматирование чистые.
 - **Важный контекст / Нюансы для следующего агента:**
   - Все три альтернативных направления развития (Направление 1: Retrieval & Extraction, Направление 2: Календарь, расписание и стабилизация под Windows, Направление 3: Подготовка к общей приёмке и развёртыванию) полностью завершены и зафиксированы.
   - Следующий этап разработки — реализация программных блоков бэкенда и автоматических проверок (следующие задачи: оптимизация / доработки интеграций). Постоянное развёртывание на VPS и общая live-приёмка отложены пользователем.
@@ -93,8 +99,8 @@
 - **Следующая задача в очереди:** реализация следующего запланированного этапа в бэкенде. Действующую Supabase не изменять до бэкапа; развёртывание на VPS и общая live-приёмка отложены пользователем.
 
 ### История последних 5 коммитов
+- `8fc47e6` — Gemini: многодневный горизонт планирования, дробление задач, защита от перегрузки и метрики емкости.
 - `d245d41` — Gemini: модель мастерства тем и аналитика пробелов.
 - `58c40a2` — Gemini: сократический диалог и педагогический бенчмарк.
 - `e1481cd` — Gemini: адаптивная учебная сессия и когнитивное чередование тем.
 - `1596486` — Gemini: откалиброванное интервальное повторение (FSRS DSR модель) и аналитика удержания.
-- `3e429f0` — Gemini: жизненный цикл фоновых задач, идемпотентность воркера, аренда и справедливость очереди.
