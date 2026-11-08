@@ -189,6 +189,37 @@ function showSources(cfg){
     })));card.append(form);
   }
 }
+async function showBusinessSettings(){
+  let bus;try{bus=await call('/telegram-business')}catch{return}
+  const c=base('Telegram Business');
+  c.append(element('div','Подключение бизнес-аккаунта Telegram к боту. Поддерживаются только личные (private) чаты. Группы и каналы Bot API в Business-режиме не поддерживаются.','meta'));
+  if(!bus.configured||bus.status==='not_configured'){
+    c.append(element('div','Telegram Business не настроен для этого бота. Подключение настраивается через API при включённом режиме предварительного просмотра.','muted'));
+    return;
+  }
+  if(bus.status==='revoked'){
+    c.append(element('div','Подключение отозвано (версия '+bus.version+'). Сохранённые правила и идентификаторы удалены.','muted'));
+    return;
+  }
+  c.append(element('div','Подключение настроено · версия '+bus.version+(bus.owner_chat_id?' · чат владельца: '+bus.owner_chat_id:''),'meta'));
+  c.append(element('div','Правила выбранных личных чатов ('+bus.rules.length+'):','meta'));
+  const ruleList=element('div');
+  for(const r of bus.rules){
+    const row=element('div','','actions');
+    const desc='Чат '+r.chat_id+' · тема: '+r.topic+' · направление: '+r.direction+(r.match_all?' · все сообщения':(r.include.length?' · включает: '+r.include.join(','):''))+(r.exclude.length?' · исключает: '+r.exclude.join(','):'');
+    row.append(element('span',desc));
+    ruleList.append(row);
+  }
+  c.append(ruleList);
+  const row=element('div','','actions');
+  row.append(button('Отозвать подключение',()=>action(async()=>{
+    if(!confirm('Отозвать подключение Telegram Business? Настройки и правила будут удалены.'))return;
+    await call('/telegram-business/revoke',{expected_version:bus.version});
+    await show();
+    status.textContent='Подключение Telegram Business отозвано.';
+  })));
+  c.append(row);
+}
 async function showMessages(ticket){
   status.textContent='Загружаем черновики…';const result=await call('/message-drafts');if(ticket!==navVersion)return;status.textContent='Сообщения отправляются только после отдельного подтверждения.';
   const c=base('Новый черновик'),form=element('div','','form'),label=element('label','Разрешённый получатель'),select=document.createElement('select');
@@ -326,7 +357,7 @@ async function show(ticket=++navVersion){content.replaceChildren();document.quer
 if(view==='schedule'){await showSchedule(ticket);return}
 if(view==='documents'){await showDocuments(ticket);return}
 if(view==='events'){await showCalendars(ticket);return}
-if(view==='settings'){status.textContent='Загружаем настройки…';try{const cfg=await call('/settings');if(ticket!==navVersion)return;status.textContent='Настройки аккаунта';let c=base('Облачный ИИ');c.append(element('div','Groq может получать ваш запрос, связанные задачи и историю. Для файлов используется отдельная обработка. Разрешение для чата и извлечения действует один час.','meta'));const enabled=!!cfg.grants.chat;let row=element('div','','actions');row.append(button(enabled?'Отозвать все разрешения Groq':'Разрешить чат на час',()=>action(async()=>{if(!confirm(enabled?'Отозвать все разрешения Groq, включая учебные материалы?':'Разрешить Groq обработку чата и извлечение заданий на один час?'))return;await call('/settings/consent',{enabled:!enabled,confirms_data_processing:!enabled});await show()}),'primary'));c.append(row);studyConsent(cfg);c=base('Напоминания о повторении');const remind=!!cfg.reminder.enabled;c.append(element('div',remind?'Включены · после '+cfg.reminder.reminder_time+' ('+cfg.reminder.timezone+')':'Выключены · после включения: 09:00, тихие часы 22:00–08:00 ('+cfg.timezone+')','meta'));row=element('div','','actions');row.append(button(remind?'Выключить':'Включить',()=>action(async()=>{if(!confirm(remind?'Выключить напоминания?':'Включить ежедневные напоминания в этом чате?'))return;await call('/settings/reminder',{enabled:!remind,expected_version:cfg.reminder.version});await show()}),'primary'));c.append(row);showSources(cfg)}catch(e){if(ticket===navVersion)status.textContent=e.message}return}
+if(view==='settings'){status.textContent='Загружаем настройки…';try{const cfg=await call('/settings');if(ticket!==navVersion)return;status.textContent='Настройки аккаунта';let c=base('Облачный ИИ');c.append(element('div','Groq может получать ваш запрос, связанные задачи и историю. Для файлов используется отдельная обработка. Разрешение для чата и извлечения действует один час.','meta'));const enabled=!!cfg.grants.chat;let row=element('div','','actions');row.append(button(enabled?'Отозвать все разрешения Groq':'Разрешить чат на час',()=>action(async()=>{if(!confirm(enabled?'Отозвать все разрешения Groq, включая учебные материалы?':'Разрешить Groq обработку чата и извлечение заданий на один час?'))return;await call('/settings/consent',{enabled:!enabled,confirms_data_processing:!enabled});await show()}),'primary'));c.append(row);studyConsent(cfg);c=base('Напоминания о повторении');const remind=!!cfg.reminder.enabled;c.append(element('div',remind?'Включены · после '+cfg.reminder.reminder_time+' ('+cfg.reminder.timezone+')':'Выключены · после включения: 09:00, тихие часы 22:00–08:00 ('+cfg.timezone+')','meta'));row=element('div','','actions');row.append(button(remind?'Выключить':'Включить',()=>action(async()=>{if(!confirm(remind?'Выключить напоминания?':'Включить ежедневные напоминания в этом чате?'))return;await call('/settings/reminder',{enabled:!remind,expected_version:cfg.reminder.version});await show()}),'primary'));c.append(row);showSources(cfg);await showBusinessSettings()}catch(e){if(ticket===navVersion)status.textContent=e.message}return}
 if(view==='proposals'){await showProposals(ticket);return}
 if(view==='messages'){await showMessages(ticket);return}
 if(view==='cards'){await showCards(ticket);return}

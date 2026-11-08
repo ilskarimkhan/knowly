@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import math
+import os
 import re
 import secrets
 import time
@@ -22,7 +23,8 @@ from app.api_calendar import CalendarCreate
 from app.blocking import run
 from app.db import db
 from app.models import Model, Schedule
-from app.security import decrypt
+from app.personal_rules import ChatRule
+from app.security import decrypt, encrypt
 
 router = APIRouter(tags=["telegram-miniapp"])
 
@@ -251,6 +253,21 @@ class MiniCalendarReminder(RequestData):
     expected_version: int = Field(strict=True, ge=0)
     lead_minutes: int = Field(default=15, strict=True, ge=5, le=1440)
     notify_changes: bool = Field(default=False, strict=True)
+
+
+class MiniBusinessRules(RequestData):
+    expected_version: int = Field(strict=True, ge=1)
+    rules: list[ChatRule] = Field(max_length=30)
+
+    @model_validator(mode="after")
+    def unique_chats(self):
+        if len({rule.chat_id for rule in self.rules}) != len(self.rules):
+            raise ValueError("Each chat can have only one rule")
+        return self
+
+
+class MiniBusinessRevoke(RequestData):
+    expected_version: int = Field(strict=True, ge=1)
 
 
 class MiniSourceToggle(RequestData):
@@ -1967,6 +1984,142 @@ async def reminder(source_id: UUID, body: ReminderAction):
                 binding,
             )
         return disable(user, body.expected_version, binding)
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/telegram-business")
+async def mini_telegram_business(source_id: UUID, body: RequestData):
+    def work():
+        with db(read_only=True) as c:
+            user, _ = authenticate(c, str(source_id), body.init_data)
+            row = c.execute(
+                "SELECT * FROM telegram_business_bindings WHERE user_id=? AND source_id=?",
+                (user, str(source_id)),
+            ).fetchone()
+            if not row:
+                return {
+                    "configured": False,
+                    "status": "not_configured",
+                    "version": 0,
+                    "rules": [],
+                    "owner_chat_id": "",
+                    "chat_ingestion_enabled": False,
+                    "provider_chat_access_verified": False,
+                }
+            rules = []
+            if not row["revoked"] and row["rules_cipher"]:
+                try:
+                    rules = json.loads(decrypt(row["rules_cipher"]))
+                except Exception:
+                    rules = []
+            return {
+                "configured": True,
+                "status": "revoked" if row["revoked"] else "configured_not_monitoring",
+                "version": row["version"],
+                "rules": rules,
+                "owner_chat_id": row["owner_chat_id"] if not row["revoked"] else "",
+                "chat_ingestion_enabled": False,
+                "provider_chat_access_verified": False,
+            }
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/telegram-business/rules")
+async def mini_telegram_business_rules(source_id: UUID, body: MiniBusinessRules):
+    if os.getenv("KNOWLY_TELEGRAM_BUSINESS_PREVIEW") != "1":
+        raise HTTPException(404, "Telegram Business preview disabled")
+    if any(
+        not rule.chat_id.isascii()
+        or not rule.chat_id.isdecimal()
+        or not 0 < int(rule.chat_id) <= 2**52
+        or str(int(rule.chat_id)) != rule.chat_id
+        for rule in body.rules
+    ):
+        raise HTTPException(422, "Only private chat identifiers are supported")
+
+    def work():
+        from app.db import changed, revision
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            revision(c, user)
+            row = c.execute(
+                "SELECT * FROM telegram_business_bindings WHERE user_id=? AND source_id=?",
+                (user, str(source_id)),
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Business connection is not configured")
+            if row["revoked"] or row["version"] != body.expected_version:
+                raise HTTPException(409, "Business settings changed or were revoked")
+            secret_row = c.execute(
+                "SELECT ciphertext FROM source_secrets WHERE source_id=? AND user_id=?",
+                (str(source_id), user),
+            ).fetchone()
+            if (
+                not secret_row
+                or row["source_secret_hash"]
+                != hashlib.sha256(secret_row["ciphertext"].encode()).hexdigest()
+            ):
+                raise HTTPException(409, "Business binding requires re-verification")
+            rules = [rule.model_dump() for rule in body.rules]
+            new_version = row["version"] + 1
+            c.execute(
+                "UPDATE telegram_business_bindings SET rules_cipher=?,version=?,updated_at=? WHERE user_id=? AND source_id=?",
+                (
+                    encrypt(json.dumps(rules, ensure_ascii=False)),
+                    new_version,
+                    time.time(),
+                    user,
+                    str(source_id),
+                ),
+            )
+            changed(c, user, "telegram_business.rules", str(source_id))
+            return {
+                "configured": True,
+                "status": "configured_not_monitoring",
+                "version": new_version,
+                "rules": rules,
+                "owner_chat_id": row["owner_chat_id"],
+                "chat_ingestion_enabled": False,
+                "provider_chat_access_verified": False,
+            }
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/telegram-business/revoke")
+async def mini_telegram_business_revoke(source_id: UUID, body: MiniBusinessRevoke):
+    def work():
+        from app.db import changed, revision
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            revision(c, user)
+            row = c.execute(
+                "SELECT * FROM telegram_business_bindings WHERE user_id=? AND source_id=?",
+                (user, str(source_id)),
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Business connection is not configured")
+            if row["version"] != body.expected_version:
+                raise HTTPException(409, "Business settings changed; refresh")
+            new_version = row["version"] + 1
+            if not row["revoked"]:
+                from app.telegram_business_binding import revoke_for_source
+
+                revoke_for_source(c, user, str(source_id))
+                changed(c, user, "telegram_business.revoked", str(source_id))
+            return {
+                "configured": True,
+                "status": "revoked",
+                "version": new_version if not row["revoked"] else row["version"],
+                "rules": [],
+                "owner_chat_id": "",
+                "chat_ingestion_enabled": False,
+                "provider_chat_access_verified": False,
+            }
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 

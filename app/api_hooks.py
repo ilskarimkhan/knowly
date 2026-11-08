@@ -109,19 +109,29 @@ async def telegram_hook(source_id: str, request: Request):
     ordinary = ("message", "edited_message", "channel_post", "edited_channel_post")
     callback = payload.get("callback_query")
     callback_message = callback.get("message") if isinstance(callback, dict) else None
-    if (
-        BUSINESS_KEYS.intersection(payload)
-        or any(
+    business_matches = BUSINESS_KEYS.intersection(payload)
+    has_business_conn = (
+        any(
             isinstance(payload.get(key), dict) and "business_connection_id" in payload[key]
             for key in ordinary
         )
         or (isinstance(callback, dict) and "business_connection_id" in callback)
         or (isinstance(callback_message, dict) and "business_connection_id" in callback_message)
+    )
+    if (
+        (business_matches and (any(key in payload for key in ordinary) or callback))
+        or len(business_matches) > 1
+        or has_business_conn
     ):
         # Business identities and ordinary bot chats have different boundaries.
         # Until a durable, revocation-aware adapter exists, never ingest either
         # part of a mixed update into the ordinary bot's message pipeline.
         return {"ok": True, "results": [{"status": "business_not_supported"}]}
+    if business_matches:
+        from app.telegram_business_ingest import ingest_business_update
+
+        result = await run(ingest_business_update, source, payload)
+        return {"ok": True, "results": [result]}
     if "callback_query" in payload:
         from app.telegram_metrics import record
         from app.telegram_ui import parse_action, receive_callback
