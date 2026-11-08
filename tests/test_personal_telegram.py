@@ -343,6 +343,88 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.manager.status(self.user)["state"], "disconnected")
         self.assertIn(self.user, FakeVault.data)
 
+    async def test_per_chat_rules_filter_edits_pause_and_survive_restore(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.client.put(self.path + "/chats", json={"chat_ids": ["123", "-456"]})
+        rules = {
+            "rules": [
+                {
+                    "chat_id": "123",
+                    "topic": "study",
+                    "direction": "incoming",
+                    "match_all": False,
+                    "include": ["алгебра"],
+                    "exclude": ["спойлер"],
+                },
+                {
+                    "chat_id": "-456",
+                    "topic": "competitions",
+                    "direction": "all",
+                    "match_all": False,
+                    "include": ["конкурс"],
+                    "exclude": [],
+                },
+            ]
+        }
+        result = await self.client.put(self.path + "/rules", json=rules)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.headers["cache-control"], "no-store")
+        self.assertEqual(
+            (await self.client.get(self.path + "/rules")).json()["rules"], rules["rules"]
+        )
+        consent = {"enabled": True, "acknowledges_rights_and_platform_terms": True}
+        self.assertEqual(
+            (await self.client.put(self.path + "/monitoring", json=consent)).status_code, 200
+        )
+        session = self.manager.sessions[self.user]
+
+        def event(chat, text, ident, outgoing=False):
+            return SimpleNamespace(
+                chat_id=chat, message=SimpleNamespace(id=ident, message=text, out=outgoing)
+            )
+
+        await self.manager._event(self.user, session, event(123, "АлГеБрА: задание", 1), False)
+        await self.manager._event(self.user, session, event(123, "алгебра спойлер", 2), False)
+        await self.manager._event(self.user, session, event(123, "алгебра", 3, True), False)
+        await self.manager._event(self.user, session, event(-456, "Конкурс завтра", 4, True), False)
+        items = (await self.client.get(self.path + "/events")).json()["items"]
+        self.assertEqual([item["topic"] for item in items], ["study", "competitions"])
+        await self.manager._event(
+            self.user, session, event(123, "теперь без ключевого слова", 1), True
+        )
+        self.assertEqual(len((await self.client.get(self.path + "/events")).json()["items"]), 1)
+        await self.manager.close()
+        restored = await self.client.post(self.path + "/restore")
+        self.assertEqual(restored.status_code, 200, restored.text)
+        self.assertFalse(restored.json()["monitoring"])
+        self.assertEqual(
+            (await self.client.get(self.path + "/rules")).json()["rules"], rules["rules"]
+        )
+        await self.client.get(self.path + "/chats")
+        await self.client.put(self.path + "/chats", json={"chat_ids": ["123"]})
+        self.assertEqual(
+            (await self.client.put(self.path + "/monitoring", json=consent)).status_code, 409
+        )
+
+    async def test_rules_are_account_scoped_and_failed_vault_write_stops_monitoring(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.client.put(self.path + "/chats", json={"chat_ids": ["123"]})
+        consent = {"enabled": True, "acknowledges_rights_and_platform_terms": True}
+        await self.client.put(self.path + "/monitoring", json=consent)
+        bad = {"rules": [{"chat_id": "-456", "topic": "study", "match_all": True}]}
+        self.assertEqual((await self.client.put(self.path + "/rules", json=bad)).status_code, 422)
+        self.assertTrue(self.manager.status(self.user)["monitoring"])
+        FakeVault.fail_save = True
+        valid = {"rules": [{"chat_id": "123", "topic": "study", "match_all": True}]}
+        with self.assertRaises(RuntimeError):
+            await self.client.put(self.path + "/rules", json=valid)
+        self.assertFalse(self.manager.status(self.user)["monitoring"])
+        self.assertEqual(
+            (await self.client.put(self.path + "/monitoring", json=consent)).status_code, 409
+        )
+
     async def test_qr_refresh_disconnect_and_vault_failure(self):
         first = await self.login()
         response = await self.client.post(self.path + "/qr/refresh")

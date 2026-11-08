@@ -16,6 +16,9 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from fastapi import HTTPException
+from pydantic import ValidationError
+
+from app.personal_rules import Rules, matches
 
 
 def check_network(user):
@@ -140,6 +143,7 @@ class Session:
     state: str = "connecting"
     selected: set = field(default_factory=set)
     dialogs: set = field(default_factory=set)
+    rules: dict | None = None
     events: deque = field(default_factory=lambda: deque(maxlen=50))
     sequence: int = 0
     dropped: int = 0
@@ -211,6 +215,8 @@ class PersonalTelegram:
             "monitoring": session.monitoring,
             "connected": bool(session.client.is_connected()),
             "selected_count": len(session.selected),
+            "filtering": "all_selected_text" if session.rules is None else "per_chat_rules",
+            "rules_ready": session.rules is None or set(session.rules) == session.selected,
             "buffered": len(session.events),
             "dropped": session.dropped,
             "error": session.error,
@@ -373,6 +379,7 @@ class PersonalTelegram:
                 "session": session.client.session.save(),
                 "telegram_user_id": identity.id,
                 "selected": sorted(session.selected),
+                **({"rules": list(session.rules.values())} if session.rules is not None else {}),
             }
             try:
                 await vault_call(session.vault.save, data)
@@ -428,13 +435,16 @@ class PersonalTelegram:
                 raise HTTPException(409, "Disconnect the existing session first")
             vault = self.vault_factory(user)
             data = await vault_call(vault.load)
-            if not isinstance(data, dict) or set(data) != {
-                "api_id",
-                "api_hash",
-                "session",
-                "telegram_user_id",
-                "selected",
-            }:
+            if not isinstance(data, dict) or set(data) not in (
+                {
+                    "api_id",
+                    "api_hash",
+                    "session",
+                    "telegram_user_id",
+                    "selected",
+                },
+                {"api_id", "api_hash", "session", "telegram_user_id", "selected", "rules"},
+            ):
                 raise HTTPException(404, "No valid saved personal session")
             if (
                 type(data["api_id"]) is not int
@@ -453,6 +463,15 @@ class PersonalTelegram:
                 )
             ):
                 raise HTTPException(409, "Saved session metadata is invalid")
+            rules = None
+            if "rules" in data:
+                try:
+                    parsed = Rules.model_validate({"rules": data["rules"]})
+                    rules = {rule.chat_id: rule.model_dump() for rule in parsed.rules}
+                    if not set(rules) <= set(data["selected"]):
+                        raise ValueError("Rules reference an unselected chat")
+                except (ValidationError, ValueError, TypeError):
+                    raise HTTPException(409, "Saved chat rules are invalid") from None
             client = self.client_factory(data["api_id"], data["api_hash"], data["session"])
             session = Session(
                 client=client,
@@ -460,6 +479,7 @@ class PersonalTelegram:
                 api_id=data["api_id"],
                 api_hash=data["api_hash"],
                 selected=set(data["selected"]),
+                rules=rules,
             )
             session.task = asyncio.current_task()
             self.sessions[user] = session
@@ -539,9 +559,48 @@ class PersonalTelegram:
                 "session": session.client.session.save(),
                 "telegram_user_id": session.user_id,
                 "selected": sorted(selected),
+                **({"rules": []} if session.rules is not None else {}),
             }
+            if session.rules is not None:
+                session.rules = {}
             await vault_call(session.vault.save, data)
             session.selected = selected
+            session.error = None
+            return self.status(user)
+
+    async def rules(self, user):
+        async with self.lock:
+            session = self._ready(user)
+            return {
+                "rules": list(session.rules.values()) if session.rules is not None else None,
+                "selected_count": len(session.selected),
+                "storage": "device_vault",
+            }
+
+    async def set_rules(self, user, rules):
+        parsed = Rules.model_validate({"rules": rules})
+        normalized = {rule.chat_id: rule.model_dump() for rule in parsed.rules}
+        async with self.lock:
+            session = self._ready(user)
+            if set(normalized) != session.selected or not normalized:
+                raise HTTPException(422, "Provide exactly one rule for each selected chat")
+            session.monitoring = False
+            session.events.clear()
+            session.rules = {}
+            session.error = "rules_unconfirmed"
+            if session.health_task and not session.health_task.done():
+                session.health_task.cancel()
+            session.health_task = None
+            data = {
+                "api_id": session.api_id,
+                "api_hash": session.api_hash,
+                "session": session.client.session.save(),
+                "telegram_user_id": session.user_id,
+                "selected": sorted(session.selected),
+                "rules": list(normalized.values()),
+            }
+            await vault_call(session.vault.save, data)
+            session.rules = normalized
             session.error = None
             return self.status(user)
 
@@ -553,6 +612,8 @@ class PersonalTelegram:
             self._pause_disconnected(session)
             if enabled and not session.selected:
                 raise HTTPException(409, "Select at least one chat first")
+            if enabled and session.rules is not None and set(session.rules) != session.selected:
+                raise HTTPException(409, "Configure rules for all selected chats first")
             if enabled and not session.client.is_connected():
                 raise HTTPException(409, "Telegram connection is unavailable")
             session.monitoring = enabled
@@ -614,6 +675,11 @@ class PersonalTelegram:
                     ),
                     maxlen=50,
                 )
+            rule = session.rules.get(chat_id) if session.rules is not None else None
+            if session.rules is not None and (
+                not rule or not matches(rule, text, getattr(msg, "out", None))
+            ):
+                return
             if len(session.events) == 50:
                 session.dropped += 1
             session.sequence += 1
@@ -625,6 +691,7 @@ class PersonalTelegram:
                     "text": text[:2000],
                     "truncated": len(text) > 2000,
                     "edited": edited,
+                    **({"topic": rule["topic"]} if rule else {}),
                 }
             )
 

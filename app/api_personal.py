@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import Field, SecretStr, field_validator
 
 from app.models import Model
+from app.personal_rules import Rules
 from app.personal_telegram import PersonalTelegram
 from app.runtime import require_network
 from app.security import owner
@@ -134,6 +135,16 @@ async def monitoring(body: Monitoring, user=Depends(local_owner)):
         if not body.acknowledges_rights_and_platform_terms:
             raise HTTPException(422, "Confirm permission and applicable platform terms")
     return private(await manager.monitoring(user, body.enabled))
+
+
+@router.get("/rules")
+async def read_rules(user=Depends(local_owner)):
+    return private(await manager.rules(user))
+
+
+@router.put("/rules")
+async def update_rules(body: Rules, user=Depends(local_owner)):
+    return private(await manager.set_rules(user, [rule.model_dump() for rule in body.rules]))
 
 
 @router.get("/events")

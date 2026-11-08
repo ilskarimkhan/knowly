@@ -6725,6 +6725,96 @@
         }
       }
     },
+    "/api/personal/telegram/rules": {
+      "get": {
+        "tags": [
+          "personal-source"
+        ],
+        "summary": "Read Rules",
+        "operationId": "read_rules_api_personal_telegram_rules_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "personal-source"
+        ],
+        "summary": "Update Rules",
+        "operationId": "update_rules_api_personal_telegram_rules_put",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Rules"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/personal/telegram/events": {
       "get": {
         "tags": [
@@ -11496,6 +11586,64 @@
         ],
         "title": "Chat"
       },
+      "ChatRule": {
+        "properties": {
+          "chat_id": {
+            "type": "string",
+            "pattern": "^-?[0-9]{1,20}$",
+            "title": "Chat Id"
+          },
+          "topic": {
+            "type": "string",
+            "enum": [
+              "study",
+              "work",
+              "leisure",
+              "competitions",
+              "other"
+            ],
+            "title": "Topic"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "incoming",
+              "outgoing",
+              "all"
+            ],
+            "title": "Direction",
+            "default": "incoming"
+          },
+          "match_all": {
+            "type": "boolean",
+            "title": "Match All",
+            "default": false
+          },
+          "include": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Include"
+          },
+          "exclude": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Exclude"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "chat_id",
+          "topic"
+        ],
+        "title": "ChatRule"
+      },
       "Confirmation": {
         "properties": {
           "digest": {
@@ -14222,6 +14370,24 @@
           "request_id"
         ],
         "title": "Review"
+      },
+      "Rules": {
+        "properties": {
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/ChatRule"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Rules"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "rules"
+        ],
+        "title": "Rules"
       },
       "Run": {
         "properties": {
