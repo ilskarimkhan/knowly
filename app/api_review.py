@@ -400,3 +400,15 @@ async def adaptive_study_session(
         max_new,
         target_retention,
     )
+
+
+@router.get("/mastery")
+async def mastery(
+    response: Response,
+    subject_id: str | None = Query(default=None, max_length=100),
+    user=Depends(owner),
+):
+    from app.mastery import topic_mastery
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return await run(topic_mastery, user, subject_id)

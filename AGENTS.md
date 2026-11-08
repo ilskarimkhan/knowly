@@ -41,26 +41,19 @@
 ### Текущее состояние
 - **Последний агент:** `[Gemini]`
 - **Активная ветка:** `feat/retrieval-coverage` (PR №2).
-- **Что сделано:** завершён программный блок «Сократический диалог и педагогический бенчмарк (Socratic Dialogue Engine & Pedagogical Benchmark)» (`docs/PLAN.md` строка 52):
-  - Разработан и интегрирован сократический тьютор [`app/socratic.py`](file:///c:/Users/ilska/Downloads/knowly/app/socratic.py):
-    - Ступенчатая педагогическая модель лесов (scaffolding progression): фазы `probe` -> `scaffold` -> `synthesis` -> `completed` и намерения `probe`, `hint`, `clarify`, `validate`, `summarize`.
-    - Защита от прямого списывания (anti-spoonfeeding resistance): перехватывает прямые требования готового ответа ("дай ответ", "реши за меня", "what is the answer" и т.п.), удерживает `direct_answer_revealed = False` и мягко перенаправляет ученика наводящими вопросами и подсказками.
-    - Строгая изоляция и проверка происхождения (provenance & access gate): валидация через `study_station.load()`. При отзыве прав на документ, удалении задания или отзыве источника доступ блокируется (403/409), предотвращая утечки данных из отозванных материалов.
-    - Бюджетирование диалога: лимит сессии `max_turns = 8` для предотвращения бесконечных циклов с корректным завершением в `status="exhausted"`.
-    - Хранение без новых миграций: снимки состояния сессии сохраняются в таблице `conversations` под ключом `socratic:<session_id>`, гарантируя изоляцию пользователей и автоматическое стирание при удалении аккаунта (`ERASURE_TABLES`).
-    - Явное раскрытие природы эвристики: `INTERPRETATION = "socratic_pedagogical_scaffold_heuristic"`.
-  - Обновлён API [`app/api_learning.py`](file:///c:/Users/ilska/Downloads/knowly/app/api_learning.py) и [`app/api_core.py`](file:///c:/Users/ilska/Downloads/knowly/app/api_core.py):
-    - В `/api/capabilities` включён флаг `"socratic_tutor": True` (при сохранённом `"voice_tutor": False`).
-    - Эндпоинты:
-      - `POST /api/study-station/{task_id}/tutor/sessions` (201 Created) — запуск сократической сессии.
-      - `POST /api/study-station/{task_id}/tutor/sessions/{session_id}/reply` — ответ пользователя и наводящая реплика тьютора.
-      - `GET /api/study-station/{task_id}/tutor/sessions/{session_id}` — получение состояния сессии.
-      - `GET /api/study-station/{task_id}/tutor/sessions` — список активных сессий по заданию.
-    - Все эндпоинты защищены заголовком `Cache-Control: private, no-store`.
-  - Дополнен контракт [`docs/openapi.json`](file:///c:/Users/ilska/Downloads/knowly/docs/openapi.json).
-  - Устранена коллизия таймстемпов на Windows в [`tests/test_task_lifecycle.py`](file:///c:/Users/ilska/Downloads/knowly/tests/test_task_lifecycle.py): явная дискретизация `available_at` исключает недетерминизм порядка выборки заданий при одинаковом тике системного таймера.
-  - Реализован тестовый бенчмарк [`tests/test_socratic_benchmark.py`](file:///c:/Users/ilska/Downloads/knowly/tests/test_socratic_benchmark.py): 6 сквозных тестов (жизненный цикл и раскрытие эвристики, устойчивость к требованию ответа, прохождение ступеней scaffolding, проверка происхождения и отзыва документов, изоляция пользователей, валидация пустых сообщений).
-  - Все проверки `python -m tools.check_backend` успешно пройдены: 1282 теста (OK, skipped=301), линтинг и форматирование чистые, desktop smoke PASS, OpenAPI contract OK.
+- **Что сделано:** завершён программный блок «Модель мастерства тем и аналитика пробелов (Topic Mastery & Knowledge State Engine)» (`docs/PLAN.md` строка 49):
+  - Разработан аналитический движок мастерства тем [`app/mastery.py`](file:///c:/Users/ilska/Downloads/knowly/app/mastery.py):
+    - Многофакторный скоринг освоения темы ($0.0 \dots 1.0$): взвешивание средней ретенции FSRS (`mean_retrievability`, вес 0.50), охвата изученного материала (`review_coverage`, вес 0.20), показателя успешности без сбоев (`success_rate`, вес 0.15) и доли зрелых карточек со стабильностью $\ge 21$ дней (`maturity_ratio`, вес 0.15).
+    - Консервативная классификация статусов: `mastered` ($\ge 0.85$), `practicing` ($\ge 0.50$), `learning` ($\ge 0.20$), `novice` ($< 0.20$).
+    - Учёт когнитивного затухания памяти во времени (decay / stale detection): при отсутствии активности по теме более 30 дней (`STALE_DAYS = 30.0`) статус темы регрессирует в `stale`.
+    - Выявление узких мест (knowledge bottlenecks): автоматическая сортировка по возрастанию балла (weakest first) и генерация списка `weakest_topics` в сводке для приоритизации повторения.
+    - Явное раскрытие природы эвристики: `INTERPRETATION = "heuristic_mastery_estimate_not_certified_competence"`.
+  - Расширен API [`app/api_review.py`](file:///c:/Users/ilska/Downloads/knowly/app/api_review.py):
+    - `GET /api/learning/mastery` — получение сводки освоения тем с опциональной фильтрацией по предмету (`?subject_id=...`).
+    - Защита заголовком `Cache-Control: private, no-store` и валидация принадлежности предмета пользователю.
+  - Обновлён контракт [`docs/openapi.json`](file:///c:/Users/ilska/Downloads/knowly/docs/openapi.json).
+  - Написан тестовый набор [`tests/test_mastery_engine.py`](file:///c:/Users/ilska/Downloads/knowly/tests/test_mastery_engine.py): 11 тестов (пустая таксономия, новые карточки как novice, высокая стабильность как mastered, регрессия при lapses, stale-детекция после простоя, фильтрация по предмету, изоляция пользователей, сортировка weakest-first, раскрытие эвристики, HTTP API и Cache-Control, валидация 404).
+  - Все проверки `python -m tools.check_backend` успешно пройдены: 1293 теста (OK, skipped=301), desktop smoke PASS, OpenAPI contract OK, линтинг и форматирование чистые.
 - **Важный контекст / Нюансы для следующего агента:**
   - Все три альтернативных направления развития (Направление 1: Retrieval & Extraction, Направление 2: Календарь, расписание и стабилизация под Windows, Направление 3: Подготовка к общей приёмке и развёртыванию) полностью завершены и зафиксированы.
   - Следующий этап разработки — реализация программных блоков бэкенда и автоматических проверок (следующие задачи: оптимизация / доработки интеграций). Постоянное развёртывание на VPS и общая live-приёмка отложены пользователем.
@@ -101,8 +94,8 @@
 - **Следующая задача в очереди:** реализация следующего запланированного этапа в бэкенде. Действующую Supabase не изменять до бэкапа; развёртывание на VPS и общая live-приёмка отложены пользователем.
 
 ### История последних 5 коммитов
+- `58c40a2` — Gemini: сократический диалог и педагогический бенчмарк.
 - `e1481cd` — Gemini: адаптивная учебная сессия и когнитивное чередование тем.
 - `1596486` — Gemini: откалиброванное интервальное повторение (FSRS DSR модель) и аналитика удержания.
 - `3e429f0` — Gemini: жизненный цикл фоновых задач, идемпотентность воркера, аренда и справедливость очереди.
 - `dd66eb1` — Gemini: безопасная атомарная синхронизация карточек, тем и оценок повторения.
-- `1b19678` — Gemini: руководство по миграциям, аудит готовности к развёртыванию и тесты preflight.
