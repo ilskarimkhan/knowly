@@ -104,6 +104,24 @@ async def telegram_hook(source_id: str, request: Request):
     ):
         raise HTTPException(401, "Invalid webhook secret")
     payload = await object_payload(request)
+    from app.telegram_business_events import BUSINESS_KEYS
+
+    ordinary = ("message", "edited_message", "channel_post", "edited_channel_post")
+    callback = payload.get("callback_query")
+    callback_message = callback.get("message") if isinstance(callback, dict) else None
+    if (
+        BUSINESS_KEYS.intersection(payload)
+        or any(
+            isinstance(payload.get(key), dict) and "business_connection_id" in payload[key]
+            for key in ordinary
+        )
+        or (isinstance(callback, dict) and "business_connection_id" in callback)
+        or (isinstance(callback_message, dict) and "business_connection_id" in callback_message)
+    ):
+        # Business identities and ordinary bot chats have different boundaries.
+        # Until a durable, revocation-aware adapter exists, never ingest either
+        # part of a mixed update into the ordinary bot's message pipeline.
+        return {"ok": True, "results": [{"status": "business_not_supported"}]}
     if "callback_query" in payload:
         from app.telegram_metrics import record
         from app.telegram_ui import parse_action, receive_callback
