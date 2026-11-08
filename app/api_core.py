@@ -108,6 +108,7 @@ async def capabilities(user=Depends(owner)):
             "pixel_perfect_office": False,
         },
         "voice_tutor": False,
+        "socratic_tutor": True,
         "news_crawler": False,
     }
 

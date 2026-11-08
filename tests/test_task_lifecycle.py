@@ -350,6 +350,13 @@ class TaskLifecycleTests(unittest.IsolatedAsyncioTestCase):
         # User 2 queues 1 compute job
         u2_j1 = self.job("study", user=self.other)
 
+        # Explicitly sequence arrival timestamps to eliminate Windows clock resolution collisions
+        with db(write=True) as c:
+            c.execute("UPDATE jobs SET available_at=100.0 WHERE id=?", (u1_j1,))
+            c.execute("UPDATE jobs SET available_at=200.0 WHERE id=?", (u1_j2,))
+            c.execute("UPDATE jobs SET available_at=300.0 WHERE id=?", (u1_j3,))
+            c.execute("UPDATE jobs SET available_at=150.0 WHERE id=?", (u2_j1,))
+
         # First claim picks User 1's first job
         c1 = worker.claim("compute")
         self.assertEqual(c1["id"], u1_j1)

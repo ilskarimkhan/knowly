@@ -530,3 +530,84 @@ async def export(task_id: str, format: Literal["docx", "pptx"], user=Depends(own
             "Cache-Control": "private, no-store",
         },
     )
+
+
+class StartTutorSession(Model):
+    question_id: str | None = Field(default=None, max_length=200)
+
+
+class ReplyTutorSession(Model):
+    message: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/api/study-station/{task_id}/tutor/sessions", status_code=201)
+async def start_tutor_session(
+    task_id: str,
+    response: Response,
+    body: StartTutorSession | None = None,
+    user=Depends(owner),
+):
+    from app.socratic import start_session
+
+    response.headers["Cache-Control"] = "private, no-store"
+    question_id = body.question_id if body else None
+
+    def work():
+        with db(write=True) as c:
+            return start_session(c, user, task_id, question_id)
+
+    return await asyncio.to_thread(work)
+
+
+@router.post("/api/study-station/{task_id}/tutor/sessions/{session_id}/reply")
+async def reply_tutor_session(
+    task_id: str,
+    session_id: str,
+    body: ReplyTutorSession,
+    response: Response,
+    user=Depends(owner),
+):
+    from app.socratic import reply_session
+
+    response.headers["Cache-Control"] = "private, no-store"
+
+    def work():
+        with db(write=True) as c:
+            return reply_session(c, user, task_id, session_id, body.message)
+
+    return await asyncio.to_thread(work)
+
+
+@router.get("/api/study-station/{task_id}/tutor/sessions/{session_id}")
+async def get_tutor_session(
+    task_id: str,
+    session_id: str,
+    response: Response,
+    user=Depends(owner),
+):
+    from app.socratic import get_session
+
+    response.headers["Cache-Control"] = "private, no-store"
+
+    def work():
+        with db(read_only=True) as c:
+            return get_session(c, user, task_id, session_id)
+
+    return await asyncio.to_thread(work)
+
+
+@router.get("/api/study-station/{task_id}/tutor/sessions")
+async def list_tutor_sessions(
+    task_id: str,
+    response: Response,
+    user=Depends(owner),
+):
+    from app.socratic import list_sessions
+
+    response.headers["Cache-Control"] = "private, no-store"
+
+    def work():
+        with db(read_only=True) as c:
+            return list_sessions(c, user, task_id)
+
+    return await asyncio.to_thread(work)
