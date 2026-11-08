@@ -21,6 +21,7 @@ from app import (
     api_review,
     api_runtime,
     api_sync,
+    api_telegram_business,
     miniapp,
 )
 from app.db import db as db
@@ -157,6 +158,7 @@ for module in (
     api_learning,
     api_hooks,
     api_runtime,
+    api_telegram_business,
     api_review,
     api_sync,
     api_personal,

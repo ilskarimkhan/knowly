@@ -4188,6 +4188,57 @@
         }
       }
     },
+    "/api/telegram-business/connection-preview": {
+      "post": {
+        "tags": [
+          "telegram-business"
+        ],
+        "summary": "Connection Preview",
+        "operationId": "connection_preview_api_telegram_business_connection_preview_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Preview"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/learning/export": {
       "get": {
         "tags": [
@@ -13735,6 +13786,29 @@
           "mode"
         ],
         "title": "Preferences"
+      },
+      "Preview": {
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Source Id"
+          },
+          "connection_id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[!-~]+$",
+            "title": "Connection Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_id",
+          "connection_id"
+        ],
+        "title": "Preview"
       },
       "PreviewSettings": {
         "properties": {
