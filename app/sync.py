@@ -9,6 +9,7 @@ import base64
 import hashlib
 import json
 import os
+import time
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -22,7 +23,7 @@ from app.runtime import node_role, require_network
 
 PROTOCOL = 4
 
-Entity = Literal["task", "timetable", "document", "resource"]
+Entity = Literal["task", "timetable", "document", "resource", "subject", "topic", "card"]
 
 
 class Operation(Model):
@@ -72,6 +73,55 @@ class ResourceData(Model):
     id: UUID
     content: StudyPack
     provenance: dict | None = None
+
+
+class SubjectData(Model):
+    name: str = Field(min_length=1, max_length=120)
+    created_at: float | None = None
+
+
+class TopicData(Model):
+    subject_id: UUID
+    name: str = Field(min_length=1, max_length=120)
+    created_at: float | None = None
+
+
+class ReviewRecord(Model):
+    id: UUID
+    request_id: str = Field(min_length=1, max_length=100)
+    fingerprint: str = Field(min_length=1, max_length=100)
+    rating: Literal["again", "hard", "good", "easy"]
+    reviewed_at: float
+    result: dict
+
+
+class LinkedReference(Model):
+    task_id: UUID
+    resource_id: UUID
+    question_hash: str = Field(min_length=64, max_length=64)
+
+
+class CardData(Model):
+    topic_id: UUID
+    kind: Literal["mistake", "flashcard"]
+    prompt: str | None = Field(default=None, max_length=20000)
+    answer: str | None = Field(default=None, max_length=20000)
+    note: str = Field(default="", max_length=20000)
+    due_at: float
+    box: int = Field(ge=0, le=6)
+    archived: bool = False
+    created_at: float | None = None
+    linked: LinkedReference | None = None
+    reviews: list[ReviewRecord] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_card_content(self):
+        if self.linked is None:
+            if not self.prompt or not self.prompt.strip():
+                raise ValueError("Manual card requires non-empty prompt")
+            if not self.answer or not self.answer.strip():
+                raise ValueError("Manual card requires non-empty answer")
+        return self
 
 
 def dumps(value):
@@ -131,6 +181,75 @@ def snapshot(c, user, kind, ident):
                 "content": json.loads(row["content"]),
                 "provenance": snapshot_origins(c, user, "resource", row["id"]),
             }
+    elif kind == "subject":
+        row = c.execute(
+            "SELECT name, created_at FROM learning_subjects WHERE user_id=? AND id=?",
+            (user, ident),
+        ).fetchone()
+        if row:
+            return {
+                "name": row["name"],
+                "created_at": row["created_at"],
+            }
+    elif kind == "topic":
+        row = c.execute(
+            "SELECT subject_id, name, created_at FROM learning_topics WHERE user_id=? AND id=?",
+            (user, ident),
+        ).fetchone()
+        if row:
+            return {
+                "subject_id": row["subject_id"],
+                "name": row["name"],
+                "created_at": row["created_at"],
+            }
+    elif kind == "card":
+        row = c.execute(
+            "SELECT topic_id, kind, prompt, answer, note, created_at, due_at, box, archived FROM learning_cards WHERE user_id=? AND id=?",
+            (user, ident),
+        ).fetchone()
+        if row:
+            from app.learning_linked import LINKED_PROMPT
+
+            link = c.execute(
+                "SELECT task_id, resource_id, question_hash FROM learning_linked_cards WHERE user_id=? AND card_id=?",
+                (user, ident),
+            ).fetchone()
+            reviews = [
+                {
+                    "id": r["id"],
+                    "request_id": r["request_id"],
+                    "fingerprint": r["fingerprint"],
+                    "rating": r["rating"],
+                    "reviewed_at": r["reviewed_at"],
+                    "result": json.loads(r["result"])
+                    if isinstance(r["result"], str)
+                    else r["result"],
+                }
+                for r in c.execute(
+                    "SELECT id, request_id, fingerprint, rating, reviewed_at, result FROM learning_reviews WHERE user_id=? AND card_id=? ORDER BY reviewed_at ASC, id ASC",
+                    (user, ident),
+                ).fetchall()
+            ]
+            is_linked = bool(link or row["prompt"] == LINKED_PROMPT)
+            return {
+                "topic_id": row["topic_id"],
+                "kind": row["kind"],
+                "prompt": None if is_linked else row["prompt"],
+                "answer": None if is_linked else row["answer"],
+                "note": "" if is_linked else row["note"],
+                "created_at": row["created_at"],
+                "due_at": row["due_at"],
+                "box": row["box"],
+                "archived": bool(row["archived"]),
+                "linked": {
+                    "task_id": link["task_id"],
+                    "resource_id": link["resource_id"],
+                    "question_hash": link["question_hash"],
+                }
+                if link
+                else None,
+                "reviews": reviews,
+            }
     return None
 
 
@@ -168,6 +287,27 @@ def capture(c, user, event, ident, seq):
         # Resnapshot the account initially; narrow this only after measuring scale.
         seed(c, user)
         return
+    if event.startswith("learning."):
+        parts = event.split(".")
+        if len(parts) >= 3 and parts[1] in ("subject", "topic", "card"):
+            kind = parts[1]
+            deleted = parts[2] == "deleted"
+            payload = None if deleted else snapshot(c, user, kind, ident)
+            record(c, user, kind, ident, seq, payload, deleted or payload is None)
+            return
+    if event in ("learning.renamed", "learning.deleted"):
+        deleted = event == "learning.deleted"
+        for kind, table in (("subject", "learning_subjects"), ("topic", "learning_topics")):
+            if (
+                c.execute(
+                    f"SELECT 1 FROM {table} WHERE user_id=? AND id=?", (user, ident)
+                ).fetchone()
+                or deleted
+            ):
+                payload = None if deleted else snapshot(c, user, kind, ident)
+                if payload or deleted:
+                    record(c, user, kind, ident, seq, payload, deleted)
+                    return
     kind = {
         "task": "task",
         "timetable": "timetable",
@@ -183,10 +323,13 @@ def capture(c, user, event, ident, seq):
 
 def seed(c, user):
     for kind, table, column in (
+        ("subject", "learning_subjects", "id"),
+        ("topic", "learning_topics", "id"),
         ("task", "tasks", "id"),
         ("document", "documents", "id"),
         ("resource", "resources", "task_id"),
         ("timetable", "schedules", "user_id"),
+        ("card", "learning_cards", "id"),
     ):
         ids = [
             "default" if kind == "timetable" else row["ident"]
@@ -324,12 +467,28 @@ def apply_data(c, user, kind, ident, payload, deleted):
         "task": ("tasks", "id"),
         "document": ("documents", "id"),
         "resource": ("resources", "task_id"),
+        "subject": ("learning_subjects", "id"),
+        "topic": ("learning_topics", "id"),
+        "card": ("learning_cards", "id"),
     }[kind]
     collision = c.execute(f"SELECT user_id FROM {table} WHERE {column}=?", (ident,)).fetchone()
     if collision and collision["user_id"] != user:
         raise HTTPException(409, "Entity identifier unavailable")
     if deleted:
-        if kind in ("task", "resource"):
+        if kind == "subject":
+            c.execute("DELETE FROM learning_subjects WHERE user_id=? AND id=?", (user, ident))
+        elif kind == "topic":
+            c.execute(
+                "DELETE FROM learning_task_topics WHERE user_id=? AND topic_id=?", (user, ident)
+            )
+            c.execute("DELETE FROM learning_topics WHERE user_id=? AND id=?", (user, ident))
+        elif kind == "card":
+            c.execute(
+                "DELETE FROM learning_linked_cards WHERE user_id=? AND card_id=?", (user, ident)
+            )
+            c.execute("DELETE FROM learning_reviews WHERE user_id=? AND card_id=?", (user, ident))
+            c.execute("DELETE FROM learning_cards WHERE user_id=? AND id=?", (user, ident))
+        elif kind in ("task", "resource"):
             from app.study_versions import delete_history
 
             delete_history(c, user, ident)
@@ -354,7 +513,116 @@ def apply_data(c, user, kind, ident, payload, deleted):
                 (user, user, ident),
             )
             c.execute("DELETE FROM chunks WHERE user_id=? AND document_id=?", (user, ident))
-        c.execute(f"DELETE FROM {table} WHERE user_id=? AND {column}=?", (user, ident))
+        if kind not in ("subject", "topic", "card"):
+            c.execute(f"DELETE FROM {table} WHERE user_id=? AND {column}=?", (user, ident))
+    elif kind == "subject":
+        from app.learning import label
+
+        body = SubjectData.model_validate(payload)
+        name, key = label(body.name)
+        existing_named = c.execute(
+            "SELECT id FROM learning_subjects WHERE user_id=? AND name_key=? AND id<>?",
+            (user, key, ident),
+        ).fetchone()
+        if existing_named:
+            raise HTTPException(409, "Subject name conflict")
+        created_at = body.created_at if body.created_at is not None else time.time()
+        c.execute(
+            "INSERT INTO learning_subjects(id,user_id,name,name_key,version,created_at) VALUES(?,?,?,?,1,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,name_key=excluded.name_key,version=learning_subjects.version+1",
+            (ident, user, name, key, created_at),
+        )
+    elif kind == "topic":
+        from app.learning import label
+
+        body = TopicData.model_validate(payload)
+        subject_id = str(body.subject_id)
+        if not c.execute(
+            "SELECT 1 FROM learning_subjects WHERE user_id=? AND id=?", (user, subject_id)
+        ).fetchone():
+            raise HTTPException(409, "Sync the parent subject first")
+        name, key = label(body.name)
+        existing_named = c.execute(
+            "SELECT id FROM learning_topics WHERE user_id=? AND subject_id=? AND name_key=? AND id<>?",
+            (user, subject_id, key, ident),
+        ).fetchone()
+        if existing_named:
+            raise HTTPException(409, "Topic name conflict")
+        created_at = body.created_at if body.created_at is not None else time.time()
+        c.execute(
+            "INSERT INTO learning_topics(id,user_id,subject_id,name,name_key,version,created_at) VALUES(?,?,?,?,?,1,?) ON CONFLICT(id) DO UPDATE SET subject_id=excluded.subject_id,name=excluded.name,name_key=excluded.name_key,version=learning_topics.version+1",
+            (ident, user, subject_id, name, key, created_at),
+        )
+    elif kind == "card":
+        from app.learning_linked import LINKED_PROMPT
+
+        body = CardData.model_validate(payload)
+        topic_id = str(body.topic_id)
+        if not c.execute(
+            "SELECT 1 FROM learning_topics WHERE user_id=? AND id=?", (user, topic_id)
+        ).fetchone():
+            raise HTTPException(409, "Sync the parent topic first")
+        is_linked = body.linked is not None
+        if is_linked:
+            prompt = LINKED_PROMPT
+            answer = ""
+            note = ""
+        else:
+            if not body.prompt or not body.prompt.strip():
+                raise HTTPException(422, "Card prompt cannot be empty")
+            if body.prompt.strip() == LINKED_PROMPT:
+                raise HTTPException(422, "Reserved card prompt")
+            if not body.answer or not body.answer.strip():
+                raise HTTPException(422, "Card answer cannot be empty")
+            prompt = body.prompt.strip()
+            answer = body.answer.strip()
+            note = body.note.strip() if body.note else ""
+
+        created_at = body.created_at if body.created_at is not None else time.time()
+        c.execute(
+            "INSERT INTO learning_cards(id,user_id,topic_id,kind,prompt,answer,note,created_at,due_at,box,version,archived) VALUES(?,?,?,?,?,?,?,?,?,?,1,?) ON CONFLICT(id) DO UPDATE SET topic_id=excluded.topic_id,kind=excluded.kind,prompt=excluded.prompt,answer=excluded.answer,note=excluded.note,due_at=excluded.due_at,box=excluded.box,archived=excluded.archived,version=learning_cards.version+1",
+            (
+                ident,
+                user,
+                topic_id,
+                body.kind,
+                prompt,
+                answer,
+                note,
+                created_at,
+                body.due_at,
+                body.box,
+                int(body.archived),
+            ),
+        )
+        if is_linked:
+            c.execute(
+                "INSERT INTO learning_linked_cards(user_id,card_id,task_id,resource_id,question_hash) VALUES(?,?,?,?,?) ON CONFLICT(user_id,card_id) DO UPDATE SET task_id=excluded.task_id,resource_id=excluded.resource_id,question_hash=excluded.question_hash",
+                (
+                    user,
+                    ident,
+                    str(body.linked.task_id),
+                    str(body.linked.resource_id),
+                    body.linked.question_hash,
+                ),
+            )
+        else:
+            c.execute(
+                "DELETE FROM learning_linked_cards WHERE user_id=? AND card_id=?", (user, ident)
+            )
+        for rev in body.reviews:
+            c.execute(
+                "INSERT INTO learning_reviews(id,user_id,card_id,request_id,fingerprint,rating,reviewed_at,result) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(user_id,request_id) DO NOTHING",
+                (
+                    str(rev.id),
+                    user,
+                    ident,
+                    rev.request_id,
+                    rev.fingerprint,
+                    rev.rating,
+                    rev.reviewed_at,
+                    dumps(rev.result),
+                ),
+            )
     elif kind == "task":
         body = TaskData.model_validate(payload)
         task = body.task
@@ -707,7 +975,7 @@ async def run(user, access_token, transport=None):
             pending = [
                 dict(r)
                 for r in c.execute(
-                    "SELECT o.* FROM sync_outbox o WHERE user_id=? AND entity_type IN ('task','timetable','document') AND NOT EXISTS(SELECT 1 FROM sync_conflicts x WHERE x.user_id=o.user_id AND x.entity_type=o.entity_type AND x.entity_id=o.entity_id) ORDER BY CASE entity_type WHEN 'task' THEN 0 WHEN 'timetable' THEN 1 WHEN 'document' THEN 2 ELSE 3 END LIMIT 50",
+                    "SELECT o.* FROM sync_outbox o WHERE user_id=? AND entity_type IN ('task','timetable','document','subject','topic','card') AND NOT EXISTS(SELECT 1 FROM sync_conflicts x WHERE x.user_id=o.user_id AND x.entity_type=o.entity_type AND x.entity_id=o.entity_id) ORDER BY CASE entity_type WHEN 'subject' THEN 0 WHEN 'topic' THEN 1 WHEN 'task' THEN 2 WHEN 'timetable' THEN 3 WHEN 'document' THEN 4 WHEN 'card' THEN 5 ELSE 6 END LIMIT 50",
                     (user,),
                 ).fetchall()
             ]
@@ -820,7 +1088,8 @@ async def run(user, access_token, transport=None):
             if any(item.get("entity_type") == "resource" for item in page["items"]):
                 raise HTTPException(409, {"code": "SYNC_STUDY_MATERIAL_TRANSFER_DISABLED"})
             if any(
-                item.get("entity_type") not in ("task", "timetable", "document")
+                item.get("entity_type")
+                not in ("task", "timetable", "document", "subject", "topic", "card")
                 for item in page["items"]
             ):
                 raise HTTPException(409, {"code": "SYNC_UNSUPPORTED_ENTITY"})
@@ -830,7 +1099,7 @@ async def run(user, access_token, transport=None):
                     return [
                         json.loads(r["remote"])
                         for r in c.execute(
-                            "SELECT remote FROM sync_inbox WHERE user_id=? AND entity_type IN ('task','timetable','document')",
+                            "SELECT remote FROM sync_inbox WHERE user_id=? AND entity_type IN ('task','timetable','document','subject','topic','card')",
                             (user,),
                         ).fetchall()
                     ]
@@ -841,8 +1110,18 @@ async def run(user, access_token, transport=None):
                 key = (item["entity_type"], item["entity_id"])
                 if key not in incoming or item["version"] > incoming[key]["version"]:
                     incoming[key] = item
+            priority = {
+                "subject": 0,
+                "topic": 1,
+                "task": 2,
+                "timetable": 3,
+                "document": 4,
+                "card": 5,
+                "resource": 6,
+            }
             for remote in sorted(
-                incoming.values(), key=lambda r: (r["entity_type"] == "resource", r["seq"])
+                incoming.values(),
+                key=lambda r: (priority.get(r["entity_type"], 99), r["seq"]),
             ):
                 kind, ident = remote["entity_type"], remote["entity_id"]
 
@@ -856,13 +1135,30 @@ async def run(user, access_token, transport=None):
                             (user, kind, ident),
                         ).fetchone()
                         known = state(c, user, kind, ident)
-                        missing_parent = (
-                            kind == "resource"
-                            and not remote["deleted"]
-                            and not c.execute(
-                                "SELECT 1 FROM tasks WHERE user_id=? AND id=?", (user, ident)
-                            ).fetchone()
-                        )
+                        missing_parent = False
+                        if not remote["deleted"]:
+                            if kind == "resource":
+                                missing_parent = not c.execute(
+                                    "SELECT 1 FROM tasks WHERE user_id=? AND id=?", (user, ident)
+                                ).fetchone()
+                            elif kind == "topic":
+                                subject_id = remote["payload"].get("subject_id")
+                                missing_parent = (
+                                    not subject_id
+                                    or not c.execute(
+                                        "SELECT 1 FROM learning_subjects WHERE user_id=? AND id=?",
+                                        (user, str(subject_id)),
+                                    ).fetchone()
+                                )
+                            elif kind == "card":
+                                topic_id = remote["payload"].get("topic_id")
+                                missing_parent = (
+                                    not topic_id
+                                    or not c.execute(
+                                        "SELECT 1 FROM learning_topics WHERE user_id=? AND id=?",
+                                        (user, str(topic_id)),
+                                    ).fetchone()
+                                )
                         if remote["version"] <= known["version"]:
                             return False
                         if missing_parent:

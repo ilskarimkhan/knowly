@@ -117,7 +117,7 @@ class LearningSyncTransport(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["pushed"], 1)
         status = (await self.client.get("/api/sync/status")).json()
         self.assertEqual(status["study_material_sync"], "disabled")
-        self.assertEqual(status["learning_data_sync"], "not_supported")
+        self.assertEqual(status["learning_data_sync"], "active")
         self.assertEqual(status["blocked_resource_pending"], 1)
         self.assertEqual((status["pending"], status["pending_total"]), (0, 1))
         with db(read_only=True) as c:

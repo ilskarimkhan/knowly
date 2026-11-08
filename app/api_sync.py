@@ -54,7 +54,7 @@ def _pull(user, after, x_knowly_sync_protocol):
         revision(c, user)
         seed(c, user)
         rows = c.execute(
-            "SELECT * FROM sync_entities WHERE user_id=? AND seq>? AND entity_type IN ('task','timetable','document') ORDER BY seq LIMIT 101",
+            "SELECT * FROM sync_entities WHERE user_id=? AND seq>? AND entity_type IN ('task','timetable','document','subject','topic','card') ORDER BY seq LIMIT 101",
             (user, after),
         ).fetchall()
         items, size = [], 0
@@ -167,7 +167,7 @@ def _status(user):
             "SELECT count(*) AS n FROM sync_outbox WHERE user_id=?", (user,)
         ).fetchone()["n"]
         actionable = c.execute(
-            "SELECT count(*) AS n FROM sync_outbox WHERE user_id=? AND entity_type IN ('task','timetable','document')",
+            "SELECT count(*) AS n FROM sync_outbox WHERE user_id=? AND entity_type IN ('task','timetable','document','subject','topic','card')",
             (user,),
         ).fetchone()["n"]
         blocked_resources = c.execute(
@@ -191,7 +191,7 @@ def _status(user):
         "blocked_resource_deferred": blocked_deferred,
         "study_material_sync": "disabled",
         "study_preview_sync": "opt_in",
-        "learning_data_sync": "not_supported",
+        "learning_data_sync": "active",
         "conflicts": [
             {
                 **dict(r),
@@ -214,7 +214,7 @@ async def synchronize(body: Run, user=Depends(owner)):
 
 
 class Resolution(Model):
-    entity_type: Literal["task", "timetable", "document", "resource"]
+    entity_type: Literal["task", "timetable", "document", "resource", "subject", "topic", "card"]
     entity_id: str = Field(max_length=100)
     keep: Literal["local", "remote"]
 

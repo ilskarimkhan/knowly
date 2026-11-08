@@ -14166,7 +14166,10 @@
               "task",
               "timetable",
               "document",
-              "resource"
+              "resource",
+              "subject",
+              "topic",
+              "card"
             ],
             "title": "Entity Type"
           },
@@ -14905,7 +14908,10 @@
               "task",
               "timetable",
               "document",
-              "resource"
+              "resource",
+              "subject",
+              "topic",
+              "card"
             ],
             "title": "Entity Type"
           },

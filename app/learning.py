@@ -125,7 +125,8 @@ def rename(user, table, ident, name, version):
             f"UPDATE {table} SET name=?,name_key=?,version=version+1 WHERE user_id=? AND id=?",
             (name, key, user, ident),
         )
-        changed(c, user, "learning.renamed", ident)
+        kind = "topic" if table == "learning_topics" else "subject"
+        changed(c, user, f"learning.{kind}.renamed", ident)
         return {"id": ident, "name": name, "version": version + 1}
 
 
@@ -149,7 +150,8 @@ def delete_taxonomy(user, table, ident, version):
         if used:
             raise HTTPException(409, "Remove or move linked items first")
         c.execute(f"DELETE FROM {table} WHERE user_id=? AND id=?", (user, ident))
-        changed(c, user, "learning.deleted", ident)
+        kind = "topic" if table == "learning_topics" else "subject"
+        changed(c, user, f"learning.{kind}.deleted", ident)
     return {"deleted": True}
 
 
