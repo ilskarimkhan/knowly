@@ -159,3 +159,41 @@ class ParserCoverage(unittest.TestCase):
             k: v for k, v in parsed.items() if k not in ("partial", "warnings", "omitted_ranges")
         }
         self.assertEqual(validate_parsed(legacy), legacy)
+
+    def test_docx_footnotes_and_endnotes_are_disclosed(self):
+        doc = Document()
+        doc.add_paragraph("Текст задания")
+        raw = saved(doc)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(raw)) as src, zipfile.ZipFile(buf, "w") as dst:
+            for item in src.infolist():
+                dst.writestr(item, src.read(item.filename))
+            dst.writestr("word/footnotes.xml", b"<footnotes/>")
+        parsed = validate_parsed(parse_bytes("docx", buf.getvalue()))
+        self.assertTrue(parsed["partial"])
+        self.assertIn("docx_notes", {w["code"] for w in parsed["warnings"]})
+        self.assertIn("Текст задания", parsed["text"])
+
+    def test_pptx_notes_disclosed_with_per_slide_coverage(self):
+        pres = Presentation()
+        s1 = pres.slides.add_slide(pres.slide_layouts[6])
+        tb1 = s1.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+        tb1.text = "Слайд 1"
+        s2 = pres.slides.add_slide(pres.slide_layouts[6])
+        tb2 = s2.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1))
+        tb2.text = "Слайд 2"
+        s2.notes_slide.notes_text_frame.text = "Скрытая заметка к слайду 2"
+        parsed = validate_parsed(parse_bytes("pptx", saved(pres)))
+        self.assertEqual(parsed["pages"][0]["coverage"]["status"], "complete")
+        self.assertEqual(parsed["pages"][1]["coverage"]["status"], "partial")
+        self.assertIn("pptx_notes", {w["code"] for w in parsed["warnings"]})
+        self.assertTrue(parsed["partial"])
+
+    def test_whitespace_and_empty_table_sets_needs_ocr(self):
+        doc = Document()
+        tbl = doc.add_table(rows=2, cols=2)
+        for row in tbl.rows:
+            for cell in row.cells:
+                cell.text = "   "
+        parsed = validate_parsed(parse_bytes("docx", saved(doc)))
+        self.assertTrue(parsed["needs_ocr"])

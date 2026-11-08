@@ -5,7 +5,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, closing, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -49,7 +49,7 @@ class SchemaErasureGuard(unittest.IsolatedAsyncioTestCase):
         self.folder.cleanup()
 
     def drop_calendar_sessions(self):
-        with sqlite3.connect(self.path) as raw:
+        with closing(sqlite3.connect(self.path)) as raw:
             raw.execute("DROP TABLE calendar_oauth_sessions")
 
     async def test_missing_schema_blocks_request_and_preserves_account(self):
@@ -58,22 +58,22 @@ class SchemaErasureGuard(unittest.IsolatedAsyncioTestCase):
             with db(write=True) as c:
                 request_erasure(c, self.user)
         self.assertEqual(error.exception.status_code, 503)
-        with sqlite3.connect(self.path) as raw:
+        with closing(sqlite3.connect(self.path)) as raw:
             self.assertEqual(raw.execute("SELECT count(*) FROM users").fetchone()[0], 1)
             self.assertEqual(raw.execute("SELECT count(*) FROM jobs").fetchone()[0], 0)
 
     async def test_missing_linked_card_schema_blocks_account_erasure(self):
-        with sqlite3.connect(self.path) as raw:
+        with closing(sqlite3.connect(self.path)) as raw:
             raw.execute("DROP TABLE learning_linked_cards")
         with self.assertRaises(HTTPException) as error:
             with db(write=True) as c:
                 request_erasure(c, self.user)
         self.assertEqual(error.exception.status_code, 503)
-        with sqlite3.connect(self.path) as raw:
+        with closing(sqlite3.connect(self.path)) as raw:
             self.assertEqual(raw.execute("SELECT count(*) FROM users").fetchone()[0], 1)
 
     async def test_missing_reminder_scan_schema_blocks_account_erasure(self):
-        with sqlite3.connect(self.path) as raw:
+        with closing(sqlite3.connect(self.path)) as raw:
             raw.execute("DROP TABLE learning_reminder_scans")
         with self.assertRaises(HTTPException) as error:
             with db(write=True) as c:
@@ -81,7 +81,7 @@ class SchemaErasureGuard(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(error.exception.status_code, 503)
 
     async def test_missing_business_schema_blocks_account_erasure(self):
-        with sqlite3.connect(self.path) as raw:
+        with closing(sqlite3.connect(self.path)) as raw:
             raw.execute("DROP TABLE telegram_business_bindings")
         with self.assertRaises(HTTPException) as error:
             with db(write=True) as c:
@@ -99,7 +99,7 @@ class SchemaErasureGuard(unittest.IsolatedAsyncioTestCase):
             request_erasure(c, self.user)
         result = await erase_account(self.user)
         self.assertEqual(result["status"], "completed")
-        with sqlite3.connect(self.path) as raw:
+        with closing(sqlite3.connect(self.path)) as raw:
             self.assertEqual(
                 raw.execute("SELECT count(*) FROM telegram_business_bindings").fetchone()[0], 0
             )
@@ -113,7 +113,7 @@ class SchemaErasureGuard(unittest.IsolatedAsyncioTestCase):
                 await erase_account(self.user)
         self.assertEqual(error.exception.status_code, 503)
         client.assert_not_called()
-        with sqlite3.connect(self.path) as raw:
+        with closing(sqlite3.connect(self.path)) as raw:
             self.assertEqual(raw.execute("SELECT count(*) FROM users").fetchone()[0], 1)
             self.assertEqual(
                 raw.execute("SELECT status FROM account_erasure").fetchone()[0], "pending"
@@ -132,7 +132,7 @@ class SchemaErasureGuard(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(sqlite3.IntegrityError):
                 await erase_account(self.user)
         client.assert_not_called()
-        with sqlite3.connect(self.path) as raw:
+        with closing(sqlite3.connect(self.path)) as raw:
             self.assertEqual(raw.execute("SELECT count(*) FROM users").fetchone()[0], 1)
             self.assertEqual(
                 raw.execute("SELECT status FROM account_erasure").fetchone()[0], "pending"
@@ -166,7 +166,7 @@ class SchemaErasureGuard(unittest.IsolatedAsyncioTestCase):
         ):
             with self.assertRaises(HTTPException):
                 await erase_account(self.user)
-            with sqlite3.connect(self.path) as raw:
+            with closing(sqlite3.connect(self.path)) as raw:
                 self.assertEqual(
                     raw.execute("SELECT status FROM account_erasure").fetchone()[0], "pending"
                 )
@@ -180,7 +180,7 @@ class SchemaErasureGuard(unittest.IsolatedAsyncioTestCase):
             self.drop_calendar_sessions()
             with self.assertRaises(sqlite3.OperationalError):
                 check_server_schema()
-        with sqlite3.connect(self.path) as raw:
+        with closing(sqlite3.connect(self.path)) as raw:
             self.assertIsNone(
                 raw.execute(
                     "SELECT name FROM sqlite_master WHERE name='calendar_oauth_sessions'"

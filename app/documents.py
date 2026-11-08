@@ -58,10 +58,13 @@ def inspect_file(name, data):
                 names = set()
                 for item in infos:
                     normalized = item.filename.casefold()
+                    raw_name = getattr(item, "orig_filename", item.filename)
                     if (
                         normalized in names
+                        or "\\" in raw_name
                         or "\\" in item.filename
                         or item.filename.startswith("/")
+                        or raw_name.startswith("/")
                         or ".." in item.filename.split("/")
                         or any(ord(char) < 32 for char in item.filename)
                         or stat.S_ISLNK(item.external_attr >> 16)

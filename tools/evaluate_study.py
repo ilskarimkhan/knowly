@@ -185,6 +185,10 @@ def replay_orchestrator(cases, predictions, *, cross_tenant_probe=False):
             "KNOWLY_AUTH_MODE": "local",
             "PYTHONIOENCODING": "utf-8",
         }
+        if os.name == "nt":
+            for key in ("SYSTEMROOT", "WINDIR", "PATH"):
+                if os.getenv(key):
+                    env[key] = os.environ[key]
         proc = subprocess.run(
             [sys.executable, "-m", "tools.eval_orchestrator"],
             cwd=Path(__file__).resolve().parents[1],
@@ -197,6 +201,7 @@ def replay_orchestrator(cases, predictions, *, cross_tenant_probe=False):
                 ensure_ascii=False,
             ),
             text=True,
+            encoding="utf-8",
             capture_output=True,
             env=env,
             timeout=60,

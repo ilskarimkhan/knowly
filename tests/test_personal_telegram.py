@@ -236,6 +236,10 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(client.is_connected())
 
     async def test_qr_matrix_is_local_private_and_does_not_return_login_uri(self):
+        try:
+            import qrcode  # noqa: F401
+        except ImportError:
+            self.skipTest("Optional personal Telegram dependency qrcode not installed")
         await self.login()
         result = await self.client.get(self.path + "/qr/matrix")
         self.assertEqual(result.status_code, 200, result.text)

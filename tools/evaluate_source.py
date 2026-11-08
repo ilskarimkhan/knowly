@@ -379,6 +379,7 @@ def replay(cases, predictions, *, capture_requests=False):
             cwd=Path(__file__).resolve().parents[1],
             input=payload,
             text=True,
+            encoding="utf-8",
             capture_output=True,
             env=env,
             timeout=90,

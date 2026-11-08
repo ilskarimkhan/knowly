@@ -538,6 +538,10 @@ def main():
     if not args.child:
         # Child cannot inherit real .env settings, tokens, DB URLs or model keys.
         env = {"PATH": os.defpath, "PYTHONUNBUFFERED": "1", "KNOWLY_TEST_DISPOSABLE": "1"}
+        if os.name == "nt":
+            for key in ("SYSTEMROOT", "WINDIR", "PATH"):
+                if os.getenv(key):
+                    env[key] = os.environ[key]
         if args.backend == "postgres":
             env["KNOWLY_LOAD_POSTGRES_ADMIN"] = os.environ["KNOWLY_LOAD_POSTGRES_ADMIN"]
         try:
