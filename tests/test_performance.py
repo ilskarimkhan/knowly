@@ -225,6 +225,7 @@ class Responsiveness(unittest.IsolatedAsyncioTestCase):
             first = enqueue(c, self.user, "study", {}, "first")
             second = enqueue(c, self.user, "study", {}, "second")
             other = enqueue(c, str(uuid4()), "study", {}, "other")
+            c.execute("UPDATE jobs SET available_at=available_at+0.05 WHERE id=?", (second,))
 
         async def dispatch(job):
             if job["id"] == first:

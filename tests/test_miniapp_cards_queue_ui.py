@@ -51,6 +51,7 @@ class MiniCardsQueueRenderer(unittest.TestCase):
             [NODE, "-e", HARNESS],
             input=json.dumps({"source": source}, ensure_ascii=False),
             text=True,
+            encoding="utf-8",
             capture_output=True,
             timeout=10,
             check=False,

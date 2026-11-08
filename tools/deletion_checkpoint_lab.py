@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from uuid import UUID
 
@@ -27,7 +28,7 @@ class Checkpoint:
         with self.path.open("xb"):
             pass
         self.path.chmod(0o600)
-        with sqlite3.connect(self.path) as c:
+        with closing(sqlite3.connect(self.path)) as c, c:
             c.execute(
                 "CREATE TABLE checkpoint(id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL, digest TEXT NOT NULL, tag TEXT NOT NULL)"
             )
@@ -55,7 +56,7 @@ class Checkpoint:
         return seq, digest
 
     def read(self):
-        with sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True) as c:
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as c:
             return self._current(c)
 
     def advance(self, previous, new):
@@ -72,7 +73,7 @@ class Checkpoint:
             or any(ch not in "0123456789abcdef" for ch in new[1])
         ):
             raise ValueError("Invalid checkpoint transition")
-        with sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True) as c:
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True)) as c, c:
             c.execute("BEGIN IMMEDIATE")
             if self._current(c) != previous:
                 raise ValueError("Stale checkpoint")

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import re
 import signal
 import subprocess
@@ -93,13 +94,17 @@ def main():
             )
         finally:
             if process.poll() is None:
-                process.send_signal(signal.SIGINT)
+                if os.name == "nt":
+                    process.terminate()
+                else:
+                    process.send_signal(signal.SIGINT)
             try:
                 process.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
-            if process.returncode != 0:
+            expected_codes = (0, 1, 3221225786) if os.name == "nt" else (0,)
+            if process.returncode not in expected_codes:
                 log.seek(0)
                 raise RuntimeError("Desktop shutdown failed: " + log.read()[-2000:])
 

@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -45,11 +46,11 @@ class JournalLab(unittest.TestCase):
             self.journal.append(changed, head)
         self.assertEqual(self.journal.verify(head), [self.event])
         self.assertNotIn(self.user.encode(), self.journal.path.read_bytes())
-        with sqlite3.connect(self.journal.path) as c:
+        with closing(sqlite3.connect(self.journal.path)) as c, c:
             c.execute("UPDATE events SET ciphertext=?", (b"forged",))
         with self.assertRaises(ValueError):
             self.journal.verify(head)
-        with sqlite3.connect(self.journal.path) as c:
+        with closing(sqlite3.connect(self.journal.path)) as c, c:
             c.execute("DELETE FROM events")
         with self.assertRaises(ValueError):
             self.journal.verify(head)
@@ -93,8 +94,8 @@ class JournalLab(unittest.TestCase):
                     Task(title="synthetic", duration_minutes=30, deadline="2030-01-10T12:00:00Z"),
                 )
             with (
-                sqlite3.connect(self.path / "source.db") as source,
-                sqlite3.connect(self.path / "restore.db") as restored,
+                closing(sqlite3.connect(self.path / "source.db")) as source,
+                closing(sqlite3.connect(self.path / "restore.db")) as restored,
             ):
                 source.backup(restored)
             self.event["entity_id"] = self.task

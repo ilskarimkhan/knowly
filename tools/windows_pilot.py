@@ -8,6 +8,7 @@ import secrets
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -46,7 +47,9 @@ def setup():
     if PROFILE.exists():
         raise ValueError("Профиль уже существует и не будет перезаписан.")
     if Path(DB).exists():
-        with sqlite3.connect(Path(DB).resolve().as_uri() + "?mode=ro", uri=True) as connection:
+        with closing(
+            sqlite3.connect(Path(DB).resolve().as_uri() + "?mode=ro", uri=True)
+        ) as connection:
             for table in ("users", "sources", "tasks"):
                 if connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]:
                     raise ValueError("Тестовая база не пуста. Данные не изменены.")
@@ -88,7 +91,7 @@ def ensure_business_schema(path):
     from app.telegram_business_schema import SCHEMA as business_schema
 
     target = Path(path).resolve()
-    with sqlite3.connect(target.as_uri() + "?mode=rw", uri=True) as connection:
+    with closing(sqlite3.connect(target.as_uri() + "?mode=rw", uri=True)) as connection:
         connection.execute("PRAGMA foreign_keys=ON")
         connection.executescript(business_schema)
 

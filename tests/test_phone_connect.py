@@ -76,7 +76,8 @@ class PhoneChat(unittest.IsolatedAsyncioTestCase):
             ):
                 async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
                     await phone_connect.chat_check(client)
-            self.assertEqual(session.stat().st_mode & 0o777, 0o600)
+            if os.name != "nt":
+                self.assertEqual(session.stat().st_mode & 0o777, 0o600)
             self.assertEqual(json.loads(session.read_text())["refresh_token"], "new-refresh")
             self.assertNotIn("new-access", output.getvalue())
             self.assertNotIn("new-refresh", output.getvalue())

@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from threading import Event
 from unittest.mock import patch
@@ -94,7 +95,7 @@ class ProtocolLab(unittest.TestCase):
             self.protocol.record(self.event, crash)
         with self.assertRaises(ValueError):
             self.protocol.record({**self.event, "entity_id": str(uuid4())})
-        with sqlite3.connect(self.protocol.path) as c:
+        with closing(sqlite3.connect(self.protocol.path)) as c:
             c.execute("UPDATE intent SET ciphertext=?", (b"forged",))
         with self.assertRaises(ValueError):
             self.protocol.record(self.event)
@@ -189,8 +190,8 @@ class ProtocolLab(unittest.TestCase):
                     Task(title="Synthetic", duration_minutes=30, deadline="2030-01-10T12:00:00Z"),
                 )
             with (
-                sqlite3.connect(root / "source.db") as source,
-                sqlite3.connect(root / "restore.db") as restored,
+                closing(sqlite3.connect(root / "source.db")) as source,
+                closing(sqlite3.connect(root / "restore.db")) as restored,
             ):
                 source.backup(restored)
             event = {**self.event, "entity_id": task}

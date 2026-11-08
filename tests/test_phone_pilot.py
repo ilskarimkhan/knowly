@@ -126,5 +126,6 @@ class PhonePilot(unittest.IsolatedAsyncioTestCase):
             await benchmark(self.client, directory)
         predictions = json.loads((directory / "predictions.json").read_text())
         self.assertEqual(list(predictions), ["ru_explicit"])
-        self.assertEqual((directory / "predictions.json").stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual((directory / "predictions.json").stat().st_mode & 0o777, 0o600)
         self.assertEqual([r.url.path for r in self.requests], ["/api/sync/identity"])

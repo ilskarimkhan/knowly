@@ -103,7 +103,7 @@ async def benchmark(client, directory):
 
     identity = (await request(client, "GET", "/api/sync/identity")).json()
     user = str(UUID(identity["user_id"]))
-    cases = json.loads(Path("evals/study_cases.json").read_text())
+    cases = json.loads(Path("evals/study_cases.json").read_text(encoding="utf-8"))
     predictions, durations = {}, {}
 
     def started(ident):

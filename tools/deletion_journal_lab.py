@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from uuid import UUID
 
@@ -57,7 +58,7 @@ class Journal:
         with self.path.open("xb"):
             pass
         self.path.chmod(0o600)
-        with sqlite3.connect(self.path) as c:
+        with closing(sqlite3.connect(self.path)) as c, c:
             c.execute(
                 "CREATE TABLE events(seq INTEGER PRIMARY KEY, event_id TEXT UNIQUE NOT NULL, ciphertext BLOB NOT NULL, previous TEXT NOT NULL, tag TEXT NOT NULL)"
             )
@@ -108,12 +109,12 @@ class Journal:
 
     def verify(self, expected):
         # URI mode=ro prevents creation of an absent journal.
-        with sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True) as c:
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as c:
             return self._read(c, expected)
 
     def append(self, event, expected):
         event = _event(event)
-        with sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True) as c:
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True)) as c, c:
             c.execute("BEGIN IMMEDIATE")
             events = self._read(c, expected)
             for old in events:
@@ -141,4 +142,5 @@ class Journal:
                 "INSERT INTO events VALUES(?,?,?,?,?)",
                 (seq, event["event_id"], ciphertext, expected[1], tag),
             )
+            c.commit()
             return seq, tag

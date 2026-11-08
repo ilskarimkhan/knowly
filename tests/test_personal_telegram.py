@@ -226,7 +226,10 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.clients, [])
 
     async def test_real_telethon_uses_memory_session_without_connecting(self):
-        from telethon.sessions import StringSession
+        try:
+            from telethon.sessions import StringSession
+        except ImportError:
+            self.skipTest("telethon is not installed")
 
         from app.personal_telegram import default_client
 
