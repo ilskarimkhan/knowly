@@ -1784,6 +1784,10 @@ async def source_toggle(source_id: UUID, body: MiniSourceToggle):
             if not target:
                 raise HTTPException(404, "Source not found")
             if bool(target["enabled"]) != body.enabled:
+                if not body.enabled:
+                    from app.telegram_business_binding import revoke_for_source
+
+                    revoke_for_source(c, user, str(body.target_source_id))
                 c.execute(
                     "UPDATE source_options SET enabled=? WHERE source_id=? AND user_id=?",
                     (int(body.enabled), str(body.target_source_id), user),
@@ -1828,6 +1832,14 @@ async def source_channels(source_id: UUID, body: MiniSourceChannels):
                 raise HTTPException(404, "Source not found")
             if sorted(set(json.loads(row["channels"]))) != channels:
                 agents = set(json.loads(row["agent_channels"])) & set(channels)
+                binding = c.execute(
+                    "SELECT owner_chat_id FROM telegram_business_bindings WHERE user_id=? AND source_id=? AND revoked=0",
+                    (user, target_id),
+                ).fetchone()
+                if binding and binding["owner_chat_id"] not in agents:
+                    from app.telegram_business_binding import revoke_for_source
+
+                    revoke_for_source(c, user, target_id)
                 c.execute(
                     "UPDATE sources SET channels=? WHERE id=? AND user_id=?",
                     (json.dumps(channels), target_id, user),

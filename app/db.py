@@ -26,6 +26,7 @@ from app.source_evidence_schema import SCHEMA as SOURCE_EVIDENCE_SCHEMA
 from app.study_sessions_schema import SCHEMA as STUDY_SESSIONS_SCHEMA
 from app.study_versions_schema import SCHEMA as STUDY_VERSIONS_SCHEMA
 from app.task_actions_schema import SCHEMA as TASK_ACTIONS_SCHEMA
+from app.telegram_business_schema import SCHEMA as TELEGRAM_BUSINESS_SCHEMA
 
 _sqlite_ready = set()
 _sqlite_lock = threading.Lock()
@@ -201,6 +202,7 @@ def db(write=False, read_only=False, initialize=True):
                             + CALENDAR_SCHEMA
                             + LEARNING_SCHEMA
                             + REMINDER_SCHEMA
+                            + TELEGRAM_BUSINESS_SCHEMA
                         )
                         if identity:
                             if len(_sqlite_ready) >= 128:

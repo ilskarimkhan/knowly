@@ -80,6 +80,30 @@ class SchemaErasureGuard(unittest.IsolatedAsyncioTestCase):
                 request_erasure(c, self.user)
         self.assertEqual(error.exception.status_code, 503)
 
+    async def test_missing_business_schema_blocks_account_erasure(self):
+        with sqlite3.connect(self.path) as raw:
+            raw.execute("DROP TABLE telegram_business_bindings")
+        with self.assertRaises(HTTPException) as error:
+            with db(write=True) as c:
+                request_erasure(c, self.user)
+        self.assertEqual(error.exception.status_code, 503)
+
+    async def test_account_erasure_removes_business_settings(self):
+        source = str(uuid4())
+        with db(write=True) as c:
+            c.execute("INSERT INTO sources VALUES(?,?,?,?)", (source, self.user, "telegram", "[]"))
+            c.execute(
+                "INSERT INTO telegram_business_bindings VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (self.user, source, "hash", "cipher", "rules", "77", "secret-hash", 1, 0, 0.0),
+            )
+            request_erasure(c, self.user)
+        result = await erase_account(self.user)
+        self.assertEqual(result["status"], "completed")
+        with sqlite3.connect(self.path) as raw:
+            self.assertEqual(
+                raw.execute("SELECT count(*) FROM telegram_business_bindings").fetchone()[0], 0
+            )
+
     async def test_schema_change_after_request_cannot_delete_external_data(self):
         with db(write=True) as c:
             request_erasure(c, self.user)

@@ -166,6 +166,17 @@ async def update_source(source_id: str, body: SourceUpdate, user=Depends(owner))
                 (source_id, user),
             ).fetchone()
             agents = set(json.loads(options["agent_channels"])) if options else set()
+            binding = c.execute(
+                "SELECT owner_chat_id FROM telegram_business_bindings WHERE user_id=? AND source_id=? AND revoked=0",
+                (user, source_id),
+            ).fetchone()
+            if binding and (
+                not body.enabled
+                or binding["owner_chat_id"] not in set(body.allowed_channels) & agents
+            ):
+                from app.telegram_business_binding import revoke_for_source
+
+                revoke_for_source(c, user, source_id)
             c.execute(
                 "UPDATE sources SET channels=? WHERE id=? AND user_id=?",
                 (json.dumps(sorted(set(body.allowed_channels))), source_id, user),
@@ -218,10 +229,15 @@ async def credentials(source_id: str, body: Credentials, user=Depends(owner)):
             if source["platform"] == "telegram" and "bot_token" in data:
                 data["bot_token"] = connectors.validate_telegram_bot_token(data["bot_token"])
             ciphertext = encrypt(json.dumps(data))
+            from app.telegram_business_binding import revoke_for_source
+
+            revoked = revoke_for_source(c, user, source_id)
             c.execute(
                 "INSERT INTO source_secrets VALUES(?,?,?) ON CONFLICT(source_id) DO UPDATE SET ciphertext=excluded.ciphertext",
                 (source_id, user, ciphertext),
             )
+            if revoked:
+                changed(c, user, "telegram_business.revoked", source_id)
         return {"status": "stored"}
 
     return await run(work)

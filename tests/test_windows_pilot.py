@@ -1,6 +1,7 @@
 """Local pilot must never fall back to the real server database."""
 
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,27 @@ from tools import windows_pilot
 
 
 class WindowsPilot(unittest.TestCase):
+    def test_additive_business_schema_does_not_recreate_unrelated_tables(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "test.db"
+            with patch.dict(
+                os.environ, {"KNOWLY_NODE_ROLE": "device", "KNOWLY_DB": str(database)}, clear=True
+            ):
+                with db(write=True):
+                    pass
+            with sqlite3.connect(database) as c:
+                c.execute("DROP TABLE telegram_business_bindings")
+                c.execute("DROP TABLE learning_reminder_scans")
+            windows_pilot.ensure_business_schema(database)
+            with sqlite3.connect(database) as c:
+                names = {
+                    row[0] for row in c.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                }
+            self.assertIn("telegram_business_bindings", names)
+            self.assertNotIn("learning_reminder_scans", names)
+            with self.assertRaises(sqlite3.OperationalError):
+                windows_pilot.ensure_business_schema(Path(directory) / "missing.db")
+
     def test_reuses_empty_database_and_never_uses_inherited_server_config(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

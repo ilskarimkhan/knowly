@@ -640,6 +640,74 @@ class MiniAccount(CalendarFixture):
                 ).fetchone()
             )
 
+    async def test_disabling_source_revokes_business_settings(self):
+        from uuid import uuid4
+
+        from app.db import revision
+        from app.security import encrypt
+
+        target = str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            c.execute(
+                "INSERT INTO sources VALUES(?,?,?,?)", (target, self.user, "telegram", '["77"]')
+            )
+            c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (target, self.user, '["77"]'))
+            c.execute(
+                "INSERT INTO telegram_business_bindings VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (self.user, target, "hash", "secret", "rules", "77", "key", 1, 0, 0.0),
+            )
+            current = revision(c, self.user)
+        result = await self.client.post(
+            "/mini/" + self.bot + "/settings/source",
+            json={
+                "init_data": signed("123:synthetic"),
+                "target_source_id": target,
+                "expected_revision": current,
+                "enabled": False,
+            },
+        )
+        self.assertEqual(result.status_code, 200, result.text)
+        with db(read_only=True) as c:
+            row = c.execute(
+                "SELECT revoked,version,connection_cipher,rules_cipher FROM telegram_business_bindings WHERE user_id=? AND source_id=?",
+                (self.user, target),
+            ).fetchone()
+            self.assertEqual(
+                (row["revoked"], row["version"], row["connection_cipher"], row["rules_cipher"]),
+                (1, 2, "", ""),
+            )
+        target2 = str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO sources VALUES(?,?,?,?)",
+                (target2, self.user, "telegram", '["77","88"]'),
+            )
+            c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (target2, self.user, '["77"]'))
+            c.execute(
+                "INSERT INTO telegram_business_bindings VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (self.user, target2, "hash", "secret", "rules", "77", "key", 1, 0, 0.0),
+            )
+        changed = await self.client.post(
+            "/mini/" + self.bot + "/settings/source-channels",
+            json={
+                "init_data": signed("123:synthetic"),
+                "target_source_id": target2,
+                "expected_revision": result.json()["revision"],
+                "channels": ["88"],
+            },
+        )
+        self.assertEqual(changed.status_code, 200, changed.text)
+        with db(read_only=True) as c:
+            row = c.execute(
+                "SELECT revoked,version FROM telegram_business_bindings WHERE user_id=? AND source_id=?",
+                (self.user, target2),
+            ).fetchone()
+            self.assertEqual((row["revoked"], row["version"]), (1, 2))
+
     async def test_message_drafts_do_not_hide_task_proposals(self):
         from app.db import revision
         from app.security import encrypt

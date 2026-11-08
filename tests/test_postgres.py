@@ -16,6 +16,42 @@ from uuid import uuid4
     "Disposable PostgreSQL not configured",
 )
 class PostgreSQL(unittest.TestCase):
+    def test_business_settings_are_backend_only_and_owner_scoped(self):
+        import psycopg
+
+        from app.db import db
+
+        user, other, source = str(uuid4()), str(uuid4()), str(uuid4())
+        with db(write=True) as c:
+            c.execute("SAVEPOINT business_test")
+            c.execute("INSERT INTO sources VALUES(?,?,?,?)", (source, user, "telegram", "[]"))
+            self.assertTrue(
+                c.execute(
+                    "SELECT relrowsecurity FROM pg_class WHERE oid='public.telegram_business_bindings'::regclass"
+                ).fetchone()["relrowsecurity"]
+            )
+            for role in ("anon", "authenticated"):
+                for permission in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                    self.assertFalse(
+                        c.execute(
+                            "SELECT has_table_privilege(?, 'public.telegram_business_bindings', ?) AS allowed",
+                            (role, permission),
+                        ).fetchone()["allowed"]
+                    )
+            values = (user, source, "hash", "cipher", "rules", "77", "secret-hash", 1, 0, 0.0)
+            c.execute("INSERT INTO telegram_business_bindings VALUES(?,?,?,?,?,?,?,?,?,?)", values)
+            c.execute("DELETE FROM telegram_business_bindings WHERE user_id=?", (user,))
+            c.execute("SAVEPOINT bad_owner")
+            with self.assertRaises(psycopg.errors.ForeignKeyViolation):
+                c.execute(
+                    "INSERT INTO telegram_business_bindings VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (other, *values[1:]),
+                )
+            c.execute("ROLLBACK TO SAVEPOINT bad_owner")
+            c.execute("RELEASE SAVEPOINT bad_owner")
+            c.execute("ROLLBACK TO SAVEPOINT business_test")
+            c.execute("RELEASE SAVEPOINT business_test")
+
     def test_public_study_preview_respects_owner_and_revocation(self):
         import json
 

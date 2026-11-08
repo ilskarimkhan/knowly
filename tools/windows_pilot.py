@@ -81,8 +81,21 @@ def setup():
     print("Профиль и тестовый аккаунт созданы. Храните .env.windows-pilot в тайне.")
 
 
+def ensure_business_schema(path):
+    # The Windows pilot is always the isolated SQLite profile. Apply only this
+    # additive table before the read-only schema guard; do not recreate other
+    # missing tables or open/create an unexpected database.
+    from app.telegram_business_schema import SCHEMA as business_schema
+
+    target = Path(path).resolve()
+    with sqlite3.connect(target.as_uri() + "?mode=rw", uri=True) as connection:
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.executescript(business_schema)
+
+
 def run():
     env = environment()
+    ensure_business_schema(DB)
     public = input("HTTPS-адрес текущего туннеля: ").strip().rstrip("/")
     validate_tunnel(public)
     env["KNOWLY_PUBLIC_BASE_URL"] = public
