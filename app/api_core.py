@@ -263,6 +263,12 @@ async def link_code(source_id: str, user=Depends(owner)):
         with db(write=True) as c:
             revision(c, user)
             source = source_owned(c, user, source_id)
+            options = c.execute(
+                "SELECT enabled FROM source_options WHERE source_id=? AND user_id=?",
+                (source_id, user),
+            ).fetchone()
+            if not options or not options["enabled"]:
+                raise HTTPException(409, "Enable this source before creating a link code")
             code = secrets.token_urlsafe(24)
             c.execute("DELETE FROM link_codes WHERE user_id=? AND platform=?", (user, source_id))
             c.execute(

@@ -415,16 +415,19 @@ def bind_private(source, message):
         channels = set(json.loads(current["channels"]))
         channels.add(message.channel_id)
         opts = c.execute(
-            "SELECT * FROM source_options WHERE source_id=?", (source["id"],)
+            "SELECT * FROM source_options WHERE source_id=? AND user_id=?",
+            (source["id"], source["user_id"]),
         ).fetchone()
-        agent = set(json.loads(opts["agent_channels"])) if opts else set()
+        if not opts or not opts["enabled"]:
+            return False
+        agent = set(json.loads(opts["agent_channels"]))
         agent.add(message.channel_id)
         c.execute(
             "UPDATE sources SET channels=? WHERE id=?", (json.dumps(sorted(channels)), source["id"])
         )
         c.execute(
-            "INSERT INTO source_options VALUES(?,?,?,1) ON CONFLICT(source_id) DO UPDATE SET agent_channels=excluded.agent_channels,enabled=1",
-            (source["id"], source["user_id"], json.dumps(sorted(agent))),
+            "UPDATE source_options SET agent_channels=? WHERE source_id=? AND user_id=? AND enabled=1",
+            (json.dumps(sorted(agent)), source["id"], source["user_id"]),
         )
         c.execute("DELETE FROM link_codes WHERE code_hash=?", (digest,))
         changed(c, source["user_id"], "agent.linked", source["id"])
