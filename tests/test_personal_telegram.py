@@ -235,6 +235,21 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(client.session.save_entities)
         self.assertFalse(client.is_connected())
 
+    async def test_qr_matrix_is_local_private_and_does_not_return_login_uri(self):
+        await self.login()
+        result = await self.client.get(self.path + "/qr/matrix")
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.headers["cache-control"], "no-store")
+        self.assertNotIn("synthetic-secret", result.text)
+        matrix = result.json()["matrix"]
+        self.assertGreaterEqual(len(matrix), 21)
+        self.assertTrue(all(len(row) == len(matrix) for row in matrix))
+        self.assertTrue(all(type(cell) is bool for row in matrix for cell in row))
+        self.manager.sessions[self.user].uri = "https://example.org/?token=not-telegram"
+        self.assertEqual((await self.client.get(self.path + "/qr/matrix")).status_code, 502)
+        self.manager.sessions[self.user].expires = 0
+        self.assertEqual((await self.client.get(self.path + "/qr/matrix")).status_code, 409)
+
     async def test_qr_selection_filter_pause_and_delete(self):
         qr = await self.login()
         self.assertNotIn(

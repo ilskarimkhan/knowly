@@ -101,6 +101,38 @@ async def qr(user=Depends(local_owner)):
     return private(manager.qr(user))
 
 
+@router.get("/qr/matrix")
+async def qr_matrix(user=Depends(local_owner)):
+    from urllib.parse import parse_qs, urlsplit
+
+    data = manager.qr(user)
+    uri = data["auth_uri"]
+    try:
+        parsed = urlsplit(uri)
+        query = parse_qs(parsed.query, strict_parsing=True)
+    except ValueError:
+        raise HTTPException(502, "Invalid Telegram QR login") from None
+    if (
+        len(uri) > 1024
+        or parsed.scheme != "tg"
+        or parsed.netloc != "login"
+        or parsed.path
+        or parsed.fragment
+        or set(query) != {"token"}
+        or len(query["token"]) != 1
+        or not re.fullmatch(r"[A-Za-z0-9_-]{1,512}", query["token"][0])
+    ):
+        raise HTTPException(502, "Invalid Telegram QR login")
+    try:
+        import qrcode
+    except ImportError:
+        raise HTTPException(503, "Install the optional personal Telegram dependencies") from None
+    code = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, border=4)
+    code.add_data(uri)
+    code.make(fit=True)
+    return private({"matrix": code.get_matrix(), "expires_at": data["expires_at"]})
+
+
 @router.post("/qr/refresh")
 async def refresh_qr(user=Depends(local_owner)):
     return private(await manager.refresh(user))
