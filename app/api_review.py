@@ -380,3 +380,23 @@ async def deck_fsrs_analytics(
 ):
     response.headers["Cache-Control"] = "private, no-store"
     return await run(learning.fsrs_deck_analytics, user, topic_id)
+
+
+@router.get("/session/adaptive")
+async def adaptive_study_session(
+    response: Response,
+    topic_id: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=20, ge=1, le=100),
+    max_new: int = Query(default=5, ge=0, le=50),
+    target_retention: float = Query(default=0.90, ge=0.70, le=0.98),
+    user=Depends(owner),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await run(
+        learning.adaptive_study_session,
+        user,
+        topic_id,
+        limit,
+        max_new,
+        target_retention,
+    )

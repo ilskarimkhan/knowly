@@ -392,5 +392,180 @@ class FSRSAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(other_analytics.json()["total_cards"], 0)
 
 
+class AdaptiveStudySessionTests(unittest.IsolatedAsyncioTestCase):
+    """Integration tests for the adaptive study session engine and topic interleaving."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.user, self.other = str(uuid4()), str(uuid4())
+        self.env = patch.dict(
+            os.environ,
+            {
+                "KNOWLY_DB": self.tmp.name + "/db",
+                "KNOWLY_NODE_ROLE": "device",
+                "KNOWLY_MODE": "cloud",
+                "KNOWLY_AUTH_MODE": "local",
+                "KNOWLY_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+            },
+            clear=True,
+        )
+        self.env.start()
+        with db(write=True) as c:
+            for u in (self.user, self.other):
+                c.execute(
+                    "INSERT INTO users VALUES(?,?)", (u, hashlib.sha256(u.encode()).hexdigest())
+                )
+            self.task = add_task(
+                c,
+                self.user,
+                Task(title="Math", duration_minutes=30, deadline="2030-01-10T18:00:00Z"),
+            )
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=(self.user, 1)),
+            base_url="http://test",
+            headers={"Authorization": "Bearer " + self.user},
+        )
+        self.other_client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=(self.other, 1)),
+            base_url="http://test",
+            headers={"Authorization": "Bearer " + self.other},
+        )
+
+    async def asyncTearDown(self):
+        await self.client.aclose()
+        await self.other_client.aclose()
+        self.env.stop()
+        self.tmp.cleanup()
+
+    async def create_taxonomy(self, subject_name="Physics", topic_name="Mechanics"):
+        sub_resp = await self.client.post("/api/learning/subjects", json={"name": subject_name})
+        sub_id = sub_resp.json()["id"]
+        top_resp = await self.client.post(
+            f"/api/learning/subjects/{sub_id}/topics", json={"name": topic_name}
+        )
+        top_id = top_resp.json()["id"]
+        return sub_id, top_id
+
+    async def create_card(self, topic_id, kind="flashcard", prompt="F = ma?"):
+        card_resp = await self.client.post(
+            "/api/learning/cards",
+            json={
+                "topic_id": topic_id,
+                "kind": kind,
+                "prompt": prompt,
+                "answer": "Yes, Newton's second law",
+                "note": "Private study note",
+            },
+        )
+        return card_resp.json()["id"]
+
+    async def test_empty_deck_returns_clean_session(self):
+        resp = await self.client.get("/api/learning/session/adaptive")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.headers["cache-control"], "private, no-store")
+        data = resp.json()
+        self.assertEqual(data["cards"], [])
+        self.assertEqual(data["total_cards"], 0)
+        self.assertEqual(data["counts"]["due_review"], 0)
+        self.assertEqual(data["counts"]["new"], 0)
+        self.assertEqual(data["interleaved"], False)
+        self.assertEqual(data["interpretation"], "adaptive_session_retrieval_priority_heuristic")
+
+    async def test_new_cards_cap_and_mistake_priority(self):
+        _, top_id = await self.create_taxonomy()
+        for i in range(3):
+            await self.create_card(top_id, kind="flashcard", prompt=f"Flashcard {i}")
+        for i in range(3):
+            await self.create_card(top_id, kind="mistake", prompt=f"Mistake {i}")
+
+        resp = await self.client.get("/api/learning/session/adaptive?limit=10&max_new=2")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data["total_cards"], 2)
+        self.assertEqual(data["counts"]["new"], 2)
+        for c in data["cards"]:
+            self.assertEqual(c["kind"], "mistake")
+            self.assertTrue(c["is_new"])
+            self.assertNotIn("answer", c)
+            self.assertNotIn("note", c)
+
+    async def test_due_cards_urgency_and_fsrs_priority(self):
+        _, top_id = await self.create_taxonomy()
+        cid_lapsed = await self.create_card(top_id, prompt="Lapsed Card")
+        await self.client.post(
+            f"/api/learning/cards/{cid_lapsed}/review",
+            json={"rating": "again", "expected_version": 1, "request_id": str(uuid4())},
+        )
+
+        cid_easy = await self.create_card(top_id, prompt="Easy Card")
+        await self.client.post(
+            f"/api/learning/cards/{cid_easy}/review",
+            json={"rating": "easy", "expected_version": 1, "request_id": str(uuid4())},
+        )
+
+        resp = await self.client.get("/api/learning/session/adaptive?limit=1&max_new=0")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data["total_cards"], 1)
+        self.assertEqual(data["cards"][0]["id"], cid_lapsed)
+
+    async def test_topic_interleaving(self):
+        sub_id, top1 = await self.create_taxonomy("Science", "Biology")
+        top2_resp = await self.client.post(
+            f"/api/learning/subjects/{sub_id}/topics", json={"name": "Chemistry"}
+        )
+        top2 = top2_resp.json()["id"]
+
+        for i in range(3):
+            await self.create_card(top1, prompt=f"Bio {i}")
+            await self.create_card(top2, prompt=f"Chem {i}")
+
+        resp = await self.client.get("/api/learning/session/adaptive?limit=6&max_new=6")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data["total_cards"], 6)
+        self.assertTrue(data["interleaved"])
+        self.assertEqual(len(data["topics_included"]), 2)
+
+        topics = [c["topic_id"] for c in data["cards"]]
+        for idx in range(len(topics) - 1):
+            self.assertNotEqual(
+                topics[idx],
+                topics[idx + 1],
+                f"Adjacent cards at index {idx} and {idx + 1} belong to the same topic {topics[idx]}",
+            )
+
+    async def test_topic_scoped_session_and_foreign_topic_guard(self):
+        sub_id, top1 = await self.create_taxonomy("Lang", "Grammar")
+        top2_resp = await self.client.post(
+            f"/api/learning/subjects/{sub_id}/topics", json={"name": "Vocab"}
+        )
+        top2 = top2_resp.json()["id"]
+
+        await self.create_card(top1, prompt="Grammar Card")
+        await self.create_card(top2, prompt="Vocab Card")
+
+        resp = await self.client.get(f"/api/learning/session/adaptive?topic_id={top1}")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data["total_cards"], 1)
+        self.assertEqual(data["cards"][0]["topic_id"], top1)
+        self.assertFalse(data["interleaved"])
+
+        bad_resp = await self.client.get(f"/api/learning/session/adaptive?topic_id={str(uuid4())}")
+        self.assertEqual(bad_resp.status_code, 404)
+
+        other_resp = await self.other_client.get(f"/api/learning/session/adaptive?topic_id={top1}")
+        self.assertEqual(other_resp.status_code, 404)
+
+    async def test_user_isolation_in_adaptive_session(self):
+        _, top1 = await self.create_taxonomy()
+        await self.create_card(top1, prompt="User 1 Secret Card")
+
+        resp = await self.other_client.get("/api/learning/session/adaptive")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["total_cards"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

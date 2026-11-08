@@ -834,3 +834,183 @@ def fsrs_deck_analytics(user, topic_id=None):
             "target_retention": DEFAULT_TARGET_RETENTION,
             "interpretation": INTERPRETATION,
         }
+
+
+def adaptive_study_session(
+    user,
+    topic_id=None,
+    limit=20,
+    max_new=5,
+    target_retention=0.90,
+):
+    """Select and order cards for an adaptive study session based on FSRS retention, lapses, mistakes, and topic interleaving."""
+    from collections import deque
+
+    from app.fsrs import (
+        DEFAULT_TARGET_RETENTION,
+        FSRSItem,
+        card_retrievability_now,
+    )
+    from app.learning_linked import listed
+
+    target_r = max(
+        0.70,
+        min(0.98, target_retention if target_retention is not None else DEFAULT_TARGET_RETENTION),
+    )
+    now = time.time()
+
+    with db(read_only=True) as c:
+        active(c, user)
+        where = " AND topic_id=?" if topic_id else ""
+        args = [user] + ([topic_id] if topic_id else [])
+        if topic_id:
+            owned(c, user, "learning_topics", topic_id)
+
+        rows = c.execute(
+            "SELECT * FROM learning_cards WHERE user_id=? AND archived=0" + where,
+            tuple(args),
+        ).fetchall()
+
+        if not rows:
+            return {
+                "session_id": str(uuid4()),
+                "cards": [],
+                "total_cards": 0,
+                "counts": {
+                    "due_review": 0,
+                    "new": 0,
+                    "early_review": 0,
+                    "mistakes": 0,
+                },
+                "topics_included": [],
+                "target_retention": target_r,
+                "interleaved": False,
+                "interpretation": "adaptive_session_retrieval_priority_heuristic",
+            }
+
+        review_rows = c.execute(
+            "SELECT card_id, result, reviewed_at FROM learning_reviews WHERE user_id=? ORDER BY reviewed_at DESC, id DESC",
+            (user,),
+        ).fetchall()
+
+        latest_by_card = {}
+        for r in review_rows:
+            cid = r["card_id"]
+            if cid not in latest_by_card:
+                latest_by_card[cid] = r
+
+        due_pool = []
+        new_pool = []
+        early_pool = []
+
+        for row in rows:
+            cid = row["id"]
+            kind = row["kind"]
+            due_at = row["due_at"]
+
+            lr = latest_by_card.get(cid)
+            item = None
+            if lr:
+                try:
+                    res = json.loads(lr["result"])
+                    if isinstance(res, dict) and "fsrs" in res:
+                        f = res["fsrs"]
+                        item = FSRSItem(
+                            stability=float(f["stability"]),
+                            difficulty=float(f["difficulty"]),
+                            retrievability=float(f["retrievability"]),
+                            interval_days=float(f["interval_days"]),
+                            state=f["state"],
+                            repetitions=int(f["repetitions"]),
+                            lapses=int(f["lapses"]),
+                            last_reviewed_at=float(f["last_reviewed_at"]),
+                        )
+                except Exception:
+                    item = None
+
+            sanitized = listed(c, user, row)
+            sanitized.pop("answer", None)
+            sanitized.pop("note", None)
+
+            if item is None:
+                priority = 10.0 + (5.0 if kind == "mistake" else 0.0)
+                sanitized["current_retrievability"] = 1.0
+                sanitized["priority_score"] = round(priority, 2)
+                sanitized["is_new"] = True
+                sanitized["fsrs_state"] = "new"
+                new_pool.append((priority, sanitized))
+            else:
+                r_curr = card_retrievability_now(item, now)
+                sanitized["current_retrievability"] = round(r_curr, 4)
+                sanitized["is_new"] = False
+                sanitized["fsrs_state"] = item.state
+
+                urgency = max(0.0, target_r - r_curr) * 20.0
+                overdue_days = max(0.0, (now - due_at) / 86400.0)
+                overdue_score = min(10.0, overdue_days * 2.0)
+                mistake_bonus = 4.0 if kind == "mistake" else 0.0
+                lapse_bonus = min(6.0, item.lapses * 2.0)
+                diff_bonus = max(0.0, (item.difficulty - 5.0) * 0.5)
+
+                priority = urgency + overdue_score + mistake_bonus + lapse_bonus + diff_bonus
+                is_due = (due_at <= now) or (r_curr < target_r)
+
+                if is_due:
+                    priority += 15.0
+                    sanitized["priority_score"] = round(priority, 2)
+                    due_pool.append((priority, sanitized))
+                else:
+                    sanitized["priority_score"] = round(priority, 2)
+                    early_pool.append((r_curr, sanitized))
+
+        due_pool.sort(key=lambda x: x[0], reverse=True)
+        new_pool.sort(key=lambda x: x[0], reverse=True)
+        early_pool.sort(key=lambda x: x[0])
+
+        selected_new = [card for _, card in new_pool[:max_new]]
+        remaining_budget = max(0, limit - len(selected_new))
+        selected_due = [card for _, card in due_pool[:remaining_budget]]
+
+        selected_early = []
+        if len(selected_due) + len(selected_new) < limit:
+            needed = limit - len(selected_due) - len(selected_new)
+            selected_early = [card for _, card in early_pool[:needed]]
+
+        selected_candidates = selected_due + selected_early + selected_new
+
+        by_topic = {}
+        for card in selected_candidates:
+            top = card["topic_id"]
+            if top not in by_topic:
+                by_topic[top] = deque()
+            by_topic[top].append(card)
+
+        final_cards = []
+        topics_keys = list(by_topic.keys())
+        is_interleaved = len(topics_keys) > 1
+
+        while any(len(q) > 0 for q in by_topic.values()):
+            for top in topics_keys:
+                if by_topic[top]:
+                    final_cards.append(by_topic[top].popleft())
+
+        count_due = sum(1 for c in final_cards if not c["is_new"] and c["priority_score"] >= 15.0)
+        count_new = sum(1 for c in final_cards if c["is_new"])
+        count_early = sum(1 for c in final_cards if not c["is_new"] and c["priority_score"] < 15.0)
+        count_mistakes = sum(1 for c in final_cards if c.get("kind") == "mistake")
+
+        return {
+            "session_id": str(uuid4()),
+            "cards": final_cards,
+            "total_cards": len(final_cards),
+            "counts": {
+                "due_review": count_due,
+                "new": count_new,
+                "early_review": count_early,
+                "mistakes": count_mistakes,
+            },
+            "topics_included": topics_keys,
+            "target_retention": target_r,
+            "interleaved": is_interleaved,
+            "interpretation": "adaptive_session_retrieval_priority_heuristic",
+        }
