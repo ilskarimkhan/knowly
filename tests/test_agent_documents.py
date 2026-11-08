@@ -164,11 +164,31 @@ class AgentDocuments(unittest.IsolatedAsyncioTestCase):
         replies = [call.args[3] for call in self.sent.call_args_list]
         self.assertIn("Файл получен", replies[0])
         self.assertIn("Биология", replies[-1])
-        self.assertIn("/apply ", replies[-1])
         with db() as c:
             proposal = c.execute("SELECT id FROM proposals").fetchone()["id"]
-        await self.hook(3, text="/apply " + proposal)
-        await self.drain()
+        buttons = self.sent.call_args.kwargs["reply_markup"]["inline_keyboard"]
+        actions = [item["callback_data"] for row in buttons for item in row]
+        self.assertIn("k:a:" + proposal, actions)
+        self.assertIn("k:c:" + proposal, actions)
+        with (
+            patch("app.connectors.request_json", AsyncMock(return_value={"ok": True})),
+            patch("app.connectors.clear_telegram_buttons", AsyncMock()),
+        ):
+            response = await self.client.post(
+                f"/hooks/telegram/{self.source}",
+                headers={"X-Telegram-Bot-Api-Secret-Token": self.secret},
+                json={
+                    "update_id": 3,
+                    "callback_query": {
+                        "id": str(uuid4()),
+                        "from": {"id": 77},
+                        "message": {"message_id": 200, "chat": {"id": 77, "type": "private"}},
+                        "data": "k:a:" + proposal,
+                    },
+                },
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            await self.drain()
         self.assertEqual(len((await self.client.get("/api/tasks")).json()), 3)
         await self.hook(2, file=True)
         await self.drain()
