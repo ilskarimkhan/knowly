@@ -23,6 +23,7 @@ from app import (
     api_runtime,
     api_sync,
     api_telegram_business,
+    api_voice,
     miniapp,
 )
 from app.db import db as db
@@ -158,6 +159,7 @@ for module in (
     api_plans,
     api_learning,
     api_news,
+    api_voice,
     api_hooks,
     api_runtime,
     api_telegram_business,

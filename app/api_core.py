@@ -107,7 +107,7 @@ async def capabilities(user=Depends(owner)):
             "fullscreen_data": True,
             "pixel_perfect_office": False,
         },
-        "voice_tutor": False,
+        "voice_tutor": True,
         "socratic_tutor": True,
         "news_crawler": False,
         "curated_news_feed": True,

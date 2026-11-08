@@ -4380,6 +4380,343 @@
         }
       }
     },
+    "/api/voice/sessions": {
+      "post": {
+        "tags": [
+          "voice tutor"
+        ],
+        "summary": "Create Session",
+        "description": "Creates an authenticated Socratic voice tutor session with consent and safety quotas.",
+        "operationId": "create_session_api_voice_sessions_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateVoiceSessionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceSessionDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "voice tutor"
+        ],
+        "summary": "List Sessions",
+        "description": "Lists student voice sessions.",
+        "operationId": "list_sessions_api_voice_sessions_get",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional task ID filter",
+              "title": "Task Id"
+            },
+            "description": "Optional task ID filter"
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List Sessions Api Voice Sessions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/voice/sessions/{session_id}": {
+      "get": {
+        "tags": [
+          "voice tutor"
+        ],
+        "summary": "Get Session",
+        "description": "Retrieves current session state, turns, and remaining time limit.",
+        "operationId": "get_session_api_voice_sessions__session_id__get",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceSessionDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/voice/sessions/{session_id}/turn": {
+      "post": {
+        "tags": [
+          "voice tutor"
+        ],
+        "summary": "Submit Turn",
+        "description": "Submits a student voice input turn, returning Socratic response and speech synthesis chunks.",
+        "operationId": "submit_turn_api_voice_sessions__session_id__turn_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoiceTurnRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceSessionDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/voice/sessions/{session_id}/barge-in": {
+      "post": {
+        "tags": [
+          "voice tutor"
+        ],
+        "summary": "Barge In",
+        "description": "Signals student barge-in interruption, immediately aborting in-flight tutor audio synthesis.",
+        "operationId": "barge_in_api_voice_sessions__session_id__barge_in_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/voice/sessions/{session_id}/terminate": {
+      "post": {
+        "tags": [
+          "voice tutor"
+        ],
+        "summary": "Terminate",
+        "description": "Cleanly terminates a voice tutor session and drops ephemeral audio buffers.",
+        "operationId": "terminate_api_voice_sessions__session_id__terminate_post",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/hooks/telegram/{source_id}": {
       "post": {
         "summary": "Telegram Hook",
@@ -13297,6 +13634,70 @@
         ],
         "title": "ConsentAction"
       },
+      "CreateVoiceSessionRequest": {
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "title": "Task Id"
+          },
+          "question_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question Id"
+          },
+          "language": {
+            "type": "string",
+            "enum": [
+              "ru",
+              "kk",
+              "en"
+            ],
+            "title": "Language",
+            "default": "ru"
+          },
+          "max_duration_seconds": {
+            "type": "integer",
+            "maximum": 1800.0,
+            "minimum": 60.0,
+            "title": "Max Duration Seconds",
+            "default": 600
+          },
+          "max_turns": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Max Turns",
+            "default": 20
+          },
+          "consent": {
+            "$ref": "#/components/schemas/VoiceConsent"
+          },
+          "voice_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "task_id",
+          "consent"
+        ],
+        "title": "CreateVoiceSessionRequest"
+      },
       "Credentials": {
         "properties": {
           "bot_token": {
@@ -17396,6 +17797,262 @@
           "expected_version"
         ],
         "title": "Version"
+      },
+      "VoiceAudioChunk": {
+        "properties": {
+          "chunk_index": {
+            "type": "integer",
+            "title": "Chunk Index"
+          },
+          "text_segment": {
+            "type": "string",
+            "title": "Text Segment"
+          },
+          "estimated_duration_seconds": {
+            "type": "number",
+            "title": "Estimated Duration Seconds"
+          },
+          "format": {
+            "type": "string",
+            "title": "Format",
+            "default": "audio/wav"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "chunk_index",
+          "text_segment",
+          "estimated_duration_seconds"
+        ],
+        "title": "VoiceAudioChunk"
+      },
+      "VoiceConsent": {
+        "properties": {
+          "acknowledged_audio_processing": {
+            "type": "boolean",
+            "const": true,
+            "title": "Acknowledged Audio Processing"
+          },
+          "recording_storage_policy": {
+            "type": "string",
+            "enum": [
+              "do_not_store",
+              "ephemeral_only"
+            ],
+            "title": "Recording Storage Policy",
+            "default": "do_not_store"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "acknowledged_audio_processing"
+        ],
+        "title": "VoiceConsent"
+      },
+      "VoiceSessionDetail": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "task_id": {
+            "type": "string",
+            "title": "Task Id"
+          },
+          "task_title": {
+            "type": "string",
+            "title": "Task Title"
+          },
+          "question_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question Id"
+          },
+          "language": {
+            "type": "string",
+            "enum": [
+              "ru",
+              "kk",
+              "en"
+            ],
+            "title": "Language"
+          },
+          "status": {
+            "$ref": "#/components/schemas/VoiceSessionStatus"
+          },
+          "started_at": {
+            "type": "number",
+            "title": "Started At"
+          },
+          "expires_at": {
+            "type": "number",
+            "title": "Expires At"
+          },
+          "remaining_seconds": {
+            "type": "number",
+            "title": "Remaining Seconds"
+          },
+          "current_turn_index": {
+            "type": "integer",
+            "title": "Current Turn Index"
+          },
+          "max_turns": {
+            "type": "integer",
+            "title": "Max Turns"
+          },
+          "turns": {
+            "items": {
+              "$ref": "#/components/schemas/VoiceTurn"
+            },
+            "type": "array",
+            "title": "Turns"
+          },
+          "audio_storage_policy": {
+            "type": "string",
+            "title": "Audio Storage Policy",
+            "default": "ephemeral_memory_only_zero_persistence_by_default"
+          },
+          "interpretation": {
+            "type": "string",
+            "title": "Interpretation",
+            "default": "realtime_voice_session_with_socratic_scaffolding"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "user_id",
+          "task_id",
+          "task_title",
+          "language",
+          "status",
+          "started_at",
+          "expires_at",
+          "remaining_seconds",
+          "current_turn_index",
+          "max_turns",
+          "turns"
+        ],
+        "title": "VoiceSessionDetail"
+      },
+      "VoiceSessionStatus": {
+        "type": "string",
+        "enum": [
+          "active",
+          "listening",
+          "tutor_speaking",
+          "interrupted",
+          "completed",
+          "expired"
+        ],
+        "title": "VoiceSessionStatus"
+      },
+      "VoiceTurn": {
+        "properties": {
+          "turn_index": {
+            "type": "integer",
+            "title": "Turn Index"
+          },
+          "speaker": {
+            "type": "string",
+            "enum": [
+              "student",
+              "tutor"
+            ],
+            "title": "Speaker"
+          },
+          "message_text": {
+            "type": "string",
+            "title": "Message Text"
+          },
+          "socratic_stage": {
+            "type": "string",
+            "title": "Socratic Stage"
+          },
+          "socratic_intent": {
+            "type": "string",
+            "title": "Socratic Intent"
+          },
+          "timestamp": {
+            "type": "number",
+            "title": "Timestamp"
+          },
+          "barge_in_occurred": {
+            "type": "boolean",
+            "title": "Barge In Occurred",
+            "default": false
+          },
+          "audio_duration_seconds": {
+            "type": "number",
+            "title": "Audio Duration Seconds",
+            "default": 0.0
+          },
+          "audio_chunks": {
+            "items": {
+              "$ref": "#/components/schemas/VoiceAudioChunk"
+            },
+            "type": "array",
+            "title": "Audio Chunks"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "turn_index",
+          "speaker",
+          "message_text",
+          "socratic_stage",
+          "socratic_intent",
+          "timestamp"
+        ],
+        "title": "VoiceTurn"
+      },
+      "VoiceTurnRequest": {
+        "properties": {
+          "student_transcript": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Student Transcript"
+          },
+          "audio_duration_seconds": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 120.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Duration Seconds"
+          },
+          "barge_in": {
+            "type": "boolean",
+            "title": "Barge In",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "student_transcript"
+        ],
+        "title": "VoiceTurnRequest"
       },
       "VoidStudySessionRequest": {
         "properties": {
