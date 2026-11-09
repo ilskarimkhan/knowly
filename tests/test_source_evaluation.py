@@ -98,7 +98,9 @@ class SourceEvaluationTests(unittest.TestCase):
         rows = report(cases, predictions, results)["cases"]
         self.assertEqual(rows["ru_create_explicit"]["true_positive"], 1)
         self.assertEqual(rows["ru_create_explicit"]["false_positive"], 1)
-        self.assertEqual(rows["ru_missing_both"]["invented_unknown_fields"], 1)
+        self.assertEqual(rows["ru_missing_both"]["model_invented_unknown_fields"], 1)
+        self.assertEqual(rows["ru_missing_both"]["invented_unknown_fields"], 0)
+        self.assertEqual(rows["ru_missing_both"]["correctly_abstained_fields"], 2)
         self.assertEqual(rows["ru_shift"]["invalid_target_edits"], 1)
         self.assertEqual(rows["ru_negative"]["negative_raw_actions"], 1)
         self.assertEqual(rows["kk_missing_both"]["missing_predictions"], 1)
@@ -112,6 +114,37 @@ class SourceEvaluationTests(unittest.TestCase):
         rows = report([case], predictions, replay([case], predictions))["cases"]
         self.assertEqual(rows[case["id"]]["unsupported_evidence"], 1)
         self.assertEqual(rows[case["id"]]["false_negative"], 1)
+
+    def test_field_quote_coverage_does_not_treat_partial_quote_as_complete(self):
+        case = self.by_id["ru_create_explicit"]
+        prediction = ideal_prediction(case)
+        prediction["tasks"][0]["evidence"] = case["text"].split(", длительность")[0]
+        predictions = {case["id"]: prediction}
+        row = report([case], predictions, replay([case], predictions))["cases"][case["id"]]
+        self.assertEqual(row["field_quote_labels"], 2)
+        self.assertEqual(row["field_quote_supported"], 1)
+        self.assertEqual(row["unsupported_evidence"], 1)
+
+        absent = report([case], {}, replay([case], {}))["cases"][case["id"]]
+        self.assertEqual(absent["field_quote_labels"], 2)
+        self.assertEqual(absent["field_quote_supported"], 0)
+
+    def test_field_support_labels_must_exist_in_source(self):
+        case = copy.deepcopy(self.by_id["ru_create_explicit"])
+        case["expected"][0]["field_evidence_support"]["deadline"] = ["not in source"]
+        with self.assertRaises(ValueError):
+            validate_cases([case])
+
+    def test_multiple_tasks_do_not_credit_the_other_tasks_quote(self):
+        case = self.by_id["ru_two_tasks"]
+        prediction = ideal_prediction(case)
+        prediction["tasks"][1]["evidence"] = case["text"].split(". ")[0] + "."
+        predictions = {case["id"]: prediction}
+        row = report([case], predictions, replay([case], predictions))["cases"][case["id"]]
+        self.assertEqual(row["field_quote_labels"], 4)
+        self.assertEqual(row["field_quote_supported"], 2)
+        self.assertEqual(row["true_positive"], 1)
+        self.assertEqual(row["unsupported_evidence"], 1)
 
 
 if __name__ == "__main__":

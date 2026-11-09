@@ -120,6 +120,22 @@ def validate_cases(raw):
                 )
             ):
                 raise ValueError("Fixture evidence must occur in the source")
+            field_support = item.get("field_evidence_support", {})
+            if not isinstance(field_support, dict) or not set(field_support) <= {
+                "deadline",
+                "duration_minutes",
+            }:
+                raise ValueError("Invalid field evidence labels")
+            if any(
+                not isinstance(values, list)
+                or not values
+                or any(
+                    not isinstance(span, str) or not span.strip() or span not in text
+                    for span in values
+                )
+                for values in field_support.values()
+            ):
+                raise ValueError("Field evidence must be nonempty source spans")
             uncertain = item.get("uncertain_fields")
             if (
                 not isinstance(uncertain, list)
@@ -272,6 +288,9 @@ def score(case, replayed, raw):
         "expected_uncertain_fields": sum(len(item["uncertain_fields"]) for item in expected),
         "correctly_abstained_fields": 0,
         "invented_unknown_fields": 0,
+        "model_invented_unknown_fields": 0,
+        "field_quote_labels": sum(len(item.get("field_evidence_support", {})) for item in expected),
+        "field_quote_supported": 0,
         "unsupported_evidence": 0,
         "invalid_target_edits": 0,
         "negative_raw_actions": 0,
@@ -284,6 +303,11 @@ def score(case, replayed, raw):
     for index, predicted in identity_matched.items():
         gold, action = expected[index], actions[predicted]
         quote = action.get("evidence") or ""
+        if gold["anchor"] in quote and quote in case["text"]:
+            totals["field_quote_supported"] += sum(
+                all(span in quote for span in spans)
+                for spans in gold.get("field_evidence_support", {}).values()
+            )
         if (
             gold["anchor"] not in quote
             or quote not in case["text"]
@@ -306,6 +330,27 @@ def score(case, replayed, raw):
     except ValidationError:
         prediction = None
     if prediction is not None:
+        # Model output and the actual guarded pipeline are separate measures.
+        # Match raw predictions independently, including outputs rejected later.
+        raw_actions = [
+            {"tool": "create_task", "task": task.model_dump(mode="json"), "evidence": task.evidence}
+            for task in prediction.tasks
+        ] + [
+            {
+                "tool": edit.action,
+                "task_id": edit.task_id,
+                "task": {"title": edit.title},
+                "deadline": edit.deadline.isoformat() if edit.deadline else None,
+                "duration_minutes": edit.duration_minutes,
+                "evidence": edit.evidence,
+            }
+            for edit in prediction.edits
+        ]
+        for index, predicted in maximum_matches(expected, raw_actions, base_match).items():
+            totals["model_invented_unknown_fields"] += sum(
+                field_value(raw_actions[predicted], name) is not None
+                for name in expected[index]["uncertain_fields"]
+            )
         ids = {task["id"] for task in case["existing_tasks"]}
         totals["invalid_target_edits"] = sum(edit.task_id not in ids for edit in prediction.edits)
         if not expected:
@@ -324,6 +369,9 @@ def aggregate(rows):
         / counts["expected_uncertain_fields"]
         if counts["expected_uncertain_fields"]
         else None,
+        "field_quote_coverage": counts["field_quote_supported"] / counts["field_quote_labels"]
+        if counts["field_quote_labels"]
+        else None,
         "empty_case_accuracy": counts["correct_empty_cases"] / counts["empty_cases"]
         if counts["empty_cases"]
         else None,
@@ -339,6 +387,7 @@ def report(cases, predictions, replayed):
         "scope": "offline synthetic source-orchestrator replay; fixed predictions, no provider call or real-world accuracy established",
         "label_status": "provisional developer-authored examples; independent native-speaker adjudication and held-out real data are not complete",
         "matching": "strict accepted-title/target, labelled literal evidence spans, fields and uncertainty; semantic entailment is not verified",
+        "metric_scope": "invented_unknown_fields is after the production guard; model_invented_unknown_fields is matched raw output, including later-rejected predictions. Field quote coverage checks labelled literal spans, not whether the value is correct or semantically entailed; unmatched labels count as unsupported.",
         "overall": aggregate(rows),
         "by_language": {
             language: aggregate(
@@ -379,7 +428,6 @@ def replay(cases, predictions, *, capture_requests=False):
             cwd=Path(__file__).resolve().parents[1],
             input=payload,
             text=True,
-            encoding="utf-8",
             capture_output=True,
             env=env,
             timeout=90,
