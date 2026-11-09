@@ -39,7 +39,7 @@ class SourceDrafts(unittest.IsolatedAsyncioTestCase):
         self.user, self.other, self.source, self.message, self.document = [
             str(uuid4()) for _ in range(5)
         ]
-        self.text = "Решить квадратные уравнения к пятнице. Время выполнения не указано."
+        self.text = "Решить квадратные уравнения к пятнице. Время выполнения нужно уточнить."
         with db(write=True) as c:
             for user in (self.user, self.other):
                 c.execute(
@@ -127,6 +127,35 @@ class SourceDrafts(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException) as error:
                 proposal_view(c, self.other, result["proposal_id"])
             self.assertEqual(error.exception.status_code, 404)
+
+    async def test_invented_duration_requires_review_even_if_model_claims_certainty(self):
+        self.text = "Решить квадратные уравнения к пятнице. Время выполнения не указано."
+        with db(write=True) as c:
+            c.execute("UPDATE messages SET text=? WHERE id=?", (self.text, self.message))
+            c.execute("UPDATE documents SET text=? WHERE id=?", (self.text, self.document))
+        prediction = self.result(duration_minutes=30).model_copy(
+            update={"needs_clarification": False}
+        )
+        result, _ = await self.extract(prediction)
+        self.assertEqual(result["status"], "needs_clarification")
+        with db() as c:
+            self.assertEqual(
+                proposal_view(c, self.user, result["proposal_id"])["issues"], [["duration_minutes"]]
+            )
+            self.assertIsNone(
+                proposal_view(c, self.user, result["proposal_id"])["actions"][0]["task"][
+                    "duration_minutes"
+                ]
+            )
+            self.assertEqual(
+                c.execute(
+                    "SELECT count(*) AS n FROM tasks WHERE user_id=?", (self.user,)
+                ).fetchone()["n"],
+                0,
+            )
+        with self.assertRaises(HTTPException) as error:
+            apply_proposal(self.user, result["proposal_id"])
+        self.assertEqual(error.exception.status_code, 422)
 
     async def test_retry_is_idempotent_and_does_not_repeat_ai(self):
         first, model = await self.extract()

@@ -161,6 +161,11 @@ async def extract_next(user, document_id, body, *, binding=None):
                 ),
                 purpose="extraction",
             )
+        from app.extraction_uncertainty import protect_action
+
+        model_reply = model_reply.model_copy(
+            update={"actions": [protect_action(action) for action in model_reply.actions]}
+        )
         offsets = []
         if len(model_reply.actions) < 8:
             for action in model_reply.actions:

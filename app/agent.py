@@ -520,6 +520,13 @@ async def chat(user, body, document_id=None, message_id=None):
             ),
         )
 
+    if document:
+        from app.extraction_uncertainty import protect_action
+
+        response = response.model_copy(
+            update={"actions": [protect_action(action) for action in response.actions]}
+        )
+
     if not document and simple_help_question(body.text):
         response = response.model_copy(update={"actions": []})
 

@@ -460,6 +460,8 @@ async def extract_message(user, message_id, provider=None):
                 raise HTTPException(422, "Referenced task was not in the permitted context")
 
         actions = []
+        from app.extraction_uncertainty import explicitly_unknown
+
         for candidate in extracted.tasks:
             uncertain = set(candidate.uncertain_fields)
             uncertain.update(
@@ -469,12 +471,17 @@ async def extract_message(user, message_id, provider=None):
             )
             if extracted.needs_clarification and not uncertain:
                 uncertain.update(("deadline", "duration_minutes"))
+            explicitly_missing = explicitly_unknown(candidate.evidence)
+            uncertain.update(explicitly_missing)
             actions.append(
                 Action(
                     tool="create_task",
-                    task=candidate.model_dump(
-                        exclude={"confidence", "evidence", "uncertain_fields", "deadline_spans"}
-                    ),
+                    task={
+                        **candidate.model_dump(
+                            exclude={"confidence", "evidence", "uncertain_fields", "deadline_spans"}
+                        ),
+                        **{field: None for field in explicitly_missing},
+                    },
                     evidence=candidate.evidence,
                     uncertain_fields=sorted(uncertain),
                 )
