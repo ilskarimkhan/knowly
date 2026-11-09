@@ -13,7 +13,16 @@ from tests.test_miniapp import signed
 
 
 class BusinessIngestTests(unittest.IsolatedAsyncioTestCase):
-    asyncSetUp = fixture.BusinessPreview.asyncSetUp
+    async def asyncSetUp(self):
+        await fixture.BusinessPreview.asyncSetUp(self)
+        # Collection is disabled in the application until a real per-binding
+        # consent mechanism exists. Exercise the dormant processor explicitly.
+        self.ingestion_patch = patch(
+            "app.telegram_business_ingest._collection_permitted", return_value=True
+        )
+        self.ingestion_patch.start()
+        self.addCleanup(self.ingestion_patch.stop)
+
     asyncTearDown = fixture.BusinessPreview.asyncTearDown
     source = fixture.BusinessPreview.source
     provider = fixture.BusinessPreview.provider
@@ -50,6 +59,118 @@ class BusinessIngestTests(unittest.IsolatedAsyncioTestCase):
             headers={"x-telegram-bot-api-secret-token": creds["webhook_secret"]},
             json=payload,
         )
+
+    async def test_collection_closed_but_deletion_and_revocation_remain_active(self):
+        source, creds = await self.source("telegram", ["77"])
+        await self.bind_and_rules(
+            source, rules=[{"chat_id": "123", "topic": "study", "match_all": True}]
+        )
+        original = {
+            "business_connection_id": "private-conn-1",
+            "chat": {"id": 123, "type": "private"},
+            "message_id": 10,
+            "text": "sensitive content",
+            "from": {"id": 123},
+        }
+        accepted = await self.post_hook(
+            source, creds, {"update_id": 1, "business_message": original}
+        )
+        ident = accepted.json()["results"][0]["id"]
+        with patch("app.telegram_business_ingest._collection_permitted", return_value=False):
+            blocked = await self.post_hook(
+                source, creds, {"update_id": 2, "business_message": {**original, "message_id": 11}}
+            )
+            self.assertEqual(blocked.json()["results"][0]["status"], "collection_disabled")
+            with db(read_only=True) as c:
+                self.assertEqual(
+                    c.execute(
+                        "SELECT COUNT(*) AS n FROM messages WHERE source_id=?", (source,)
+                    ).fetchone()["n"],
+                    1,
+                )
+            deleted = await self.post_hook(
+                source,
+                creds,
+                {
+                    "update_id": 3,
+                    "deleted_business_messages": {
+                        "business_connection_id": "private-conn-1",
+                        "chat": {"id": 123, "type": "private"},
+                        "message_ids": [10],
+                    },
+                },
+            )
+            self.assertEqual(deleted.json()["results"][0]["count"], 1)
+            with db(read_only=True) as c:
+                self.assertIsNone(
+                    c.execute("SELECT id FROM messages WHERE id=?", (ident,)).fetchone()
+                )
+                self.assertIsNotNone(
+                    c.execute(
+                        "SELECT 1 FROM origin_tombstones WHERE user_id=? AND origin_kind='message' AND origin_id=?",
+                        (self.user, ident),
+                    ).fetchone()
+                )
+            result = await self.post_hook(
+                source,
+                creds,
+                {
+                    "update_id": 4,
+                    "business_connection": {
+                        "id": "private-conn-1",
+                        "user": {"id": 77},
+                        "user_chat_id": 77,
+                        "is_enabled": False,
+                    },
+                },
+            )
+            self.assertEqual(result.json()["results"][0]["status"], "connection_disabled")
+
+    async def test_edit_still_retires_existing_content_when_collection_closed(self):
+        source, creds = await self.source("telegram", ["77"])
+        await self.bind_and_rules(
+            source, rules=[{"chat_id": "123", "topic": "study", "match_all": True}]
+        )
+        original = {
+            "business_connection_id": "private-conn-1",
+            "chat": {"id": 123, "type": "private"},
+            "message_id": 25,
+            "text": "old private text",
+            "from": {"id": 123},
+        }
+        accepted = await self.post_hook(
+            source, creds, {"update_id": 1, "business_message": original}
+        )
+        ident = accepted.json()["results"][0]["id"]
+        with patch("app.telegram_business_ingest._collection_permitted", return_value=False):
+            edited = await self.post_hook(
+                source,
+                creds,
+                {"update_id": 2, "edited_business_message": {**original, "text": "replacement"}},
+            )
+            self.assertEqual(edited.json()["results"][0]["status"], "revoked_by_edit")
+            with db(read_only=True) as c:
+                self.assertIsNone(
+                    c.execute("SELECT id FROM messages WHERE id=?", (ident,)).fetchone()
+                )
+                self.assertIsNotNone(
+                    c.execute(
+                        "SELECT 1 FROM origin_tombstones WHERE user_id=? AND origin_kind='message' AND origin_id=?",
+                        (self.user, ident),
+                    ).fetchone()
+                )
+        late = await self.post_hook(source, creds, {"update_id": 3, "business_message": original})
+        self.assertEqual(late.json()["results"][0]["status"], "retired")
+
+    def test_collection_is_not_activated_by_setting_a_process_flag(self):
+        self.ingestion_patch.stop()
+        from app.telegram_business_ingest import _collection_permitted
+
+        with patch.dict(
+            os.environ,
+            {"KNOWLY_TELEGRAM_BUSINESS_PREVIEW": "1", "KNOWLY_TELEGRAM_BUSINESS_INGEST": "1"},
+        ):
+            self.assertFalse(_collection_permitted())
 
     async def test_unsupported_chat_type_rejected(self):
         source, creds = await self.source("telegram", ["77"])

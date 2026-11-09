@@ -2,7 +2,7 @@
 
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from app.db import db
@@ -75,6 +75,56 @@ class BusinessInboxTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("private lesson text", stale.text)
             empty = await self.client.post(base + "/inbox", json={"init_data": init})
             self.assertEqual(empty.json()["items"], [])
+
+    async def test_opening_message_does_not_authorize_ai_extraction(self):
+        from app.service import extract_message
+
+        source, creds, ident = await self.setup_message()
+        with patch.dict(os.environ, {"KNOWLY_TELEGRAM_BUSINESS_PREVIEW": "1"}):
+            listing = await self.client.post(
+                f"/mini/{source}/telegram-business/inbox",
+                json={"init_data": signed(creds["bot_token"])},
+            )
+            selected = await self.client.post(
+                f"/mini/{source}/telegram-business/message",
+                json={
+                    "init_data": signed(creds["bot_token"]),
+                    "message_id": ident,
+                    "expected_version": listing.json()["version"],
+                },
+            )
+            self.assertEqual(selected.status_code, 200)
+            with patch("app.service.ai.generate", new_callable=AsyncMock) as generate:
+                self.assertEqual(await extract_message(self.user, ident), {"status": "discarded"})
+                generate.assert_not_awaited()
+
+    async def test_business_origin_cannot_inherit_bot_or_device_authorization(self):
+        from app.provenance import allowed, source_allowed
+        from app.service import extract_message
+
+        source, _, ident = await self.setup_message()
+        # The business counterpart can also happen to be a linked bot user.
+        with db(write=True) as c:
+            c.execute("UPDATE sources SET channels=? WHERE id=?", ('["77","123"]', source))
+            c.execute(
+                "UPDATE source_options SET agent_channels=? WHERE source_id=?",
+                ('["77","123"]', source),
+            )
+            c.execute(
+                "INSERT INTO origin_authorizations VALUES(?,?,?,?,?,?)",
+                (self.user, "message", ident, "source", 1, 50),
+            )
+        origin = [{"kind": "message", "id": ident, "scope": "source"}]
+        for role in ("device", "server"):
+            with self.subTest(role=role), patch.dict(os.environ, {"KNOWLY_NODE_ROLE": role}):
+                with db(read_only=True) as c:
+                    self.assertTrue(source_allowed(c, self.user, source, "123", "source"))
+                    self.assertFalse(allowed(c, self.user, origin))
+                with patch("app.service.ai.generate", new_callable=AsyncMock) as generate:
+                    self.assertEqual(
+                        await extract_message(self.user, ident), {"status": "discarded"}
+                    )
+                    generate.assert_not_awaited()
 
     async def test_tombstone_and_flag_fail_closed(self):
         source, creds, ident = await self.setup_message()

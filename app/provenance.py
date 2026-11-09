@@ -143,6 +143,14 @@ def origin_allowed(c, user, origin, checking=None):
             (user, kind, ident, scope),
         ).fetchone()
         if authority:
+            if kind == "message":
+                # Device sync authorization is not Business-message consent.
+                detail = c.execute(
+                    "SELECT mode FROM message_details WHERE user_id=? AND message_id=?",
+                    (user, ident),
+                ).fetchone()
+                if detail and detail["mode"] == "business":
+                    return False
             if kind == "document":
                 local = c.execute(
                     "SELECT p.ai_allowed FROM documents d JOIN document_policy p ON p.document_id=d.id AND p.user_id=d.user_id WHERE d.user_id=? AND d.id=?",
@@ -180,6 +188,10 @@ def origin_allowed(c, user, origin, checking=None):
         "SELECT m.source_id,d.channel_id,d.mode FROM messages m JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id WHERE m.id=? AND m.user_id=?",
         (ident, user),
     ).fetchone()
+    # Business participants have not granted source-message AI authorization.
+    # Ordinary bot channel membership must not accidentally authorize their data.
+    if row and row["mode"] == "business":
+        return False
     if not row or not source_allowed(
         c, user, row["source_id"], row["channel_id"], "agent" if row["mode"] == "agent" else scope
     ):

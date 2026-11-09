@@ -218,6 +218,7 @@ async function showBusinessSettings(){
     return;
   }
   c.append(element('div','Подключение настроено · версия '+bus.version+(bus.owner_chat_id?' · чат владельца: '+bus.owner_chat_id:''),'meta'));
+  c.append(element('div','Сохранение новых сообщений выключено. Просмотр доступен только для ранее сохранённых сообщений.','meta'));
   c.append(element('div','Правила выбранных личных чатов ('+bus.rules.length+'):','meta'));
   const ruleList=element('div');
   for(const r of bus.rules){

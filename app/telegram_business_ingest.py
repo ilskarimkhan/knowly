@@ -49,6 +49,16 @@ def _retire_event(c, user, source_id, event_id):
     return True
 
 
+def _collection_permitted():
+    """Collection stays closed until per-binding consent and retention are implemented.
+
+    Do not replace this with a process-wide flag: bindings were created with an
+    explicit promise that monitoring was disabled. Deletions, edits and connection
+    revocations remain processable while collection is closed.
+    """
+    return False
+
+
 def process_business_update(c, source, payload):
     try:
         event = parse_business_update(payload)
@@ -132,6 +142,12 @@ def process_business_update(c, source, payload):
                 deleted_count += 1
         changed(c, user_id, "telegram_business.deleted", source_id)
         return {"status": "deleted", "count": deleted_count}
+
+    # Receiving private messages requires a separate per-binding opt-in; merely
+    # configuring a Business connection or rule is not permission to retain them.
+    # Edited events still retire existing data while new collection is disabled.
+    if event.kind == "business_message" and not _collection_permitted():
+        return {"status": "collection_disabled"}
 
     msg = payload[event.kind]
     if not isinstance(msg, dict):
