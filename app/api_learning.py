@@ -509,7 +509,12 @@ async def answer(task_id: str, body: DrillAnswer, user=Depends(owner)):
 
 
 @router.get("/api/study-station/{task_id}/export/{format}")
-async def export(task_id: str, format: Literal["docx", "pptx"], user=Depends(owner)):
+async def export(
+    task_id: str,
+    format: Literal["docx", "pptx", "markdown", "md", "json", "anki", "tsv"],
+    user=Depends(owner),
+):
+    from app.documents import EXPORT_MIMES
     from app.study_station import load
 
     def read_and_export():
@@ -522,11 +527,12 @@ async def export(task_id: str, format: Literal["docx", "pptx"], user=Depends(own
         return data
 
     data = await asyncio.to_thread(read_and_export)
+    ext = "tsv" if format in ("anki", "tsv") else ("md" if format in ("markdown", "md") else format)
     return Response(
         data,
-        media_type=MIMES[format],
+        media_type=EXPORT_MIMES[format],
         headers={
-            "Content-Disposition": f'attachment; filename="knowly-study.{format}"',
+            "Content-Disposition": f'attachment; filename="knowly-study.{ext}"',
             "Cache-Control": "private, no-store",
         },
     )

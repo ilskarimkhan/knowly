@@ -41,26 +41,20 @@
 ### Текущее состояние
 - **Последний агент:** `[Gemini]`
 - **Активная ветка:** `feat/retrieval-coverage` (PR №2).
-- **Что сделано:** завершён программный блок «Голосовой тьютор: аутентифицированная сессия, сократическое сопровождение и barge-in протокол (Voice Tutor Realtime Session Engine)» (`docs/PLAN.md` строка 52, `docs/FEATURES.md` строка 42, `docs/reviews/PRIVACY-ARCHITECTURE.md`):
-  - Разработан модуль голосового тьютора [`app/voice_tutor.py`](file:///c:/Users/ilska/Downloads/knowly/app/voice_tutor.py):
-    - Приватность и минимизация данных: `AUDIO_RETENTION_POLICY = "ephemeral_memory_only_zero_persistence_by_default"`, обязательный явный consent пользователя (`acknowledged_audio_processing: True`) и строгая политика `do_not_store` (аудиопотоки обрабатываются исключительно в оперативной памяти и немедленно освобождаются, сырые голосовые данные не сохраняются в постоянное хранилище).
-    - Защитные лимиты и квоты: настраиваемое ограничение длительности сессии `max_duration_seconds` ($60 \dots 1800$ сек, по умолчанию 10 минут) и квота реплик `max_turns` ($1 \dots 50$, по умолчанию 20) для защиты от непреднамеренных расходов и утечки ресурсов.
-    - Многоязыковая поддержка (ru, kk, en): адаптивные приветствия, распознавание запросов и сократическое сопровождение на русском, казахском и английском языках.
-    - Интеграция с сократическим движком: распознавание попыток прямого выведывания ответа («скажи готовый ответ», «жауабын айт», «tell me the answer») с вежливым отказом и педагогическим разложением задачи на шаги (clarification, decomposition, analogous hints) без разглашения готового решения.
-    - Протокол Barge-in и прерывания речи: поддержка немедленной отмены синтеза и воспроизведения речи тьютора при вмешательстве студента (`POST /api/voice/sessions/{id}/barge-in`), очистка промежуточных аудио-буферов и мгновенный переход в режим прослушивания (`listening`).
-    - Сегментация для потокового TTS: разбиение реплик тьютора на предложения с расчётом таймингов (`VoiceAudioChunk`) для плавной потоковой доставки клиенту.
-    - Персистентность сессий: сохранение метаданных диалога в существующую таблицу `conversations` под префиксом `voice_session:{id}` (zero schema changes, автоматическая очистка при удалении аккаунта через `request_erasure`).
-  - Разработан HTTP API [`app/api_voice.py`](file:///c:/Users/ilska/Downloads/knowly/app/api_voice.py) и зарегистрирован в [`app/main.py`](file:///c:/Users/ilska/Downloads/knowly/app/main.py):
-    - `POST /api/voice/sessions` — создание защищённой голосовой сессии с проверкой привязки к задаче и правами на материалы.
-    - `GET /api/voice/sessions` — список активных и завершённых сессий пользователя.
-    - `GET /api/voice/sessions/{session_id}` — текущий статус, реплики и оставшееся время сессии.
-    - `POST /api/voice/sessions/{session_id}/turn` — обработка голосовой реплики студента и генерация ответа с аудио-сегментами.
-    - `POST /api/voice/sessions/{session_id}/barge-in` — прерывание речи тьютора (barge-in).
-    - `POST /api/voice/sessions/{session_id}/terminate` — чистое завершение сессии.
-    - Обновлён флаг `"voice_tutor": True` в `/api/capabilities` ([`app/api_core.py`](file:///c:/Users/ilska/Downloads/knowly/app/api_core.py)).
+- **Что сделано:** завершён программный блок «Экспорт учебных наборов и карточек в форматы обмена (Anki TSV, Markdown, JSON Study Pack)» (`docs/PLAN.md` строка 47, `docs/STUDY_VERSIONS.md`, `docs/LEARNING_REVIEW.md`):
+  - Расширен модуль экспорта документов [`app/documents.py`](file:///c:/Users/ilska/Downloads/knowly/app/documents.py):
+    - Введён словарь `EXPORT_MIMES`, изолирующий типы отдачи экспорта от типов входящей загрузки документов.
+    - Расширена функция `export_pack(pack, ext)`: добавлена поддержка Markdown (`markdown`, `md` — структурированные заголовки, списки, вопросы самопроверки и спойлеры пояснений), JSON (`json` — машиночитаемый сериализованный учебный набор) и Anki TSV (`anki`, `tsv` — готовые карточки понятий со слайдов и тестовые вопросы с вариантами и пояснениями).
+  - Расширен API учебной станции [`app/api_learning.py`](file:///c:/Users/ilska/Downloads/knowly/app/api_learning.py):
+    - Эндпоинт `/api/study-station/{task_id}/export/{format}` расширен для форматов `docx`, `pptx`, `markdown`, `md`, `json`, `anki`, `tsv` с корректными заголовками `Content-Type`, `Content-Disposition` и `Cache-Control: private, no-store`.
+  - Расширен модуль экспорта обучения [`app/learning_export.py`](file:///c:/Users/ilska/Downloads/knowly/app/learning_export.py):
+    - Реализована функция `export_anki(user, subject_id, topic_id)`: выгрузка активных карточек пользователя (flashcards и mistakes) в стандартный формат Anki TSV (`#separator:tab`, `#html:false`, `#tags column:3`), экранирование переносов строк (`<br>`) и табуляций, генерация иерархических тегов (`Knowly::{Subject}::{Topic} {kind} Box_{box}`).
+    - Приватность и защита авторских прав: связанные карточки (`learning_linked_cards`) с плейсхолдером `LINKED_PROMPT` строго исключаются из открытого экспорта без раскрытия текста исходных закрытых материалов.
+  - Расширен API интервального повторения [`app/api_review.py`](file:///c:/Users/ilska/Downloads/knowly/app/api_review.py):
+    - Добавлен эндпоинт `GET /api/learning/export/anki` с опциональной фильтрацией по предмету (`?subject_id=...`) и теме (`?topic_id=...`), отдающий файл `knowly-cards.tsv` с заголовком `Cache-Control: private, no-store`.
   - Обновлён контракт [`docs/openapi.json`](file:///c:/Users/ilska/Downloads/knowly/docs/openapi.json).
-  - Разработан тестовый набор [`tests/test_voice_tutor.py`](file:///c:/Users/ilska/Downloads/knowly/tests/test_voice_tutor.py): 9 тестов (валидация consent и запрет сохранения аудио, мультиязычные сессии ru/kk/en, сократическое сопровождение и защита от spoonfeeding, barge-in прерывание, тайм-аут и истечение времени сессии, квота реплик, чистое завершение, изоляция пользователей, HTTP API и Cache-Control).
-  - Все проверки `python -m tools.check_backend` успешно пройдены: 1322 теста (OK, skipped=301), desktop smoke PASS, OpenAPI contract OK, линтинг и форматирование чистые.
+  - Разработан тестовый набор [`tests/test_study_pack_export.py`](file:///c:/Users/ilska/Downloads/knowly/tests/test_study_pack_export.py): 6 тестов (экспорт набора в Markdown, JSON, Anki TSV, HTTP-эндпоинты учебной станции для всех 7 форматов, экспорт карточек повторения в Anki с фильтрацией и защитой связанных карточек, HTTP-эндпоинт выгрузки карточек).
+  - Все проверки `python -m tools.check_backend` успешно пройдены: 1328 тестов (OK, skipped=301), desktop smoke PASS, OpenAPI contract OK, линтинг и форматирование чистые.
 - **Важный контекст / Нюансы для следующего агента:**
   - Все три альтернативных направления развития (Направление 1: Retrieval & Extraction, Направление 2: Календарь, расписание и стабилизация под Windows, Направление 3: Подготовка к общей приёмке и развёртыванию) полностью завершены и зафиксированы.
   - Следующий этап разработки — реализация программных блоков бэкенда и автоматических проверок (следующие задачи: оптимизация / доработки интеграций). Постоянное развёртывание на VPS и общая live-приёмка отложены пользователем.
@@ -101,8 +95,8 @@
 - **Следующая задача в очереди:** реализация следующего запланированного этапа в бэкенде. Действующую Supabase не изменять до бэкапа; развёртывание на VPS и общая live-приёмка отложены пользователем.
 
 ### История последних 5 коммитов
+- `b0fbe2d` — Gemini: голосовой тьютор (аутентифицированная сессия, сократический диалог, barge-in протокол и эфемеровое хранение аудио).
 - `eaa5b9d` — Gemini: курируемая образовательная новостная лента, защита от галлюцинаций, 3-слайдовый дайджест и предметное ранжирование.
 - `8fc47e6` — Gemini: многодневный горизонт планирования, дробление задач, защита от перегрузки и метрики емкости.
 - `d245d41` — Gemini: модель мастерства тем и аналитика пробелов.
 - `58c40a2` — Gemini: сократический диалог и педагогический бенчмарк.
-- `e1481cd` — Gemini: адаптивная учебная сессия и когнитивное чередование тем.

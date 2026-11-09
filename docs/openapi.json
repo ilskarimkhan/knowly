@@ -3651,7 +3651,12 @@
             "schema": {
               "enum": [
                 "docx",
-                "pptx"
+                "pptx",
+                "markdown",
+                "md",
+                "json",
+                "anki",
+                "tsv"
               ],
               "type": "string",
               "title": "Format"
@@ -5601,6 +5606,83 @@
         "summary": "Export Learning",
         "operationId": "export_learning_api_learning_export_get",
         "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/learning/export/anki": {
+      "get": {
+        "tags": [
+          "learning-review"
+        ],
+        "summary": "Export Cards Anki",
+        "operationId": "export_cards_anki_api_learning_export_anki_get",
+        "parameters": [
+          {
+            "name": "subject_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional subject ID filter",
+              "title": "Subject Id"
+            },
+            "description": "Optional subject ID filter"
+          },
+          {
+            "name": "topic_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional topic ID filter",
+              "title": "Topic Id"
+            },
+            "description": "Optional topic ID filter"
+          },
           {
             "name": "authorization",
             "in": "header",

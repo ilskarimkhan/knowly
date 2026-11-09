@@ -24,6 +24,14 @@ MIMES = {
     "jpg": "image/jpeg",
     "jpeg": "image/jpeg",
 }
+EXPORT_MIMES = {
+    **MIMES,
+    "markdown": "text/markdown; charset=utf-8",
+    "md": "text/markdown; charset=utf-8",
+    "json": "application/json",
+    "anki": "text/tab-separated-values; charset=utf-8",
+    "tsv": "text/tab-separated-values; charset=utf-8",
+}
 MAX_BYTES = 10 * 1024 * 1024
 STAGED_CLEANUP_PREFIX = "staged-original:"
 STAGED_CLEANUP_DELAY = 3600
@@ -455,6 +463,7 @@ def export_pack(pack, ext):
             for bullet in slide.bullets:
                 d.add_paragraph(bullet, style="List Bullet")
         d.save(target)
+        return target.getvalue()
     elif ext == "pptx":
         from pptx import Presentation
 
@@ -467,9 +476,62 @@ def export_pack(pack, ext):
                 paragraph = frame.paragraphs[0] if i == 0 else frame.add_paragraph()
                 paragraph.text = bullet
         p.save(target)
+        return target.getvalue()
+    elif ext in ("markdown", "md"):
+        lines = [f"# {pack.title}", "", pack.summary, ""]
+        for slide in pack.slides:
+            lines.append(f"## {slide.title}")
+            for bullet in slide.bullets:
+                lines.append(f"- {bullet}")
+            lines.append("")
+        drills = getattr(pack, "drills", None) or []
+        if drills:
+            lines.append("## Вопросы для самопроверки")
+            lines.append("")
+            for idx, drill in enumerate(drills, 1):
+                lines.append(f"### Вопрос {idx}: {drill.question}")
+                for opt_idx, opt in enumerate(drill.options, 1):
+                    lines.append(f"{opt_idx}. {opt}")
+                if getattr(drill, "explanation", None):
+                    lines.append(f"\n> **Пояснение:** {drill.explanation}")
+                lines.append("")
+        return "\n".join(lines).encode("utf-8")
+    elif ext == "json":
+        return pack.model_dump_json(indent=2).encode("utf-8")
+    elif ext in ("anki", "tsv"):
+        lines = [
+            "#separator:tab",
+            "#html:false",
+            "#tags column:3",
+        ]
+        # Concepts as cards
+        for slide in pack.slides:
+            front = f"{pack.title}: {slide.title}"
+            back = "\n".join(f"• {b}" for b in slide.bullets)
+            front_esc = front.replace("\t", " ").replace("\n", " ")
+            back_esc = back.replace("\t", " ").replace("\n", "<br>")
+            lines.append(f"{front_esc}\t{back_esc}\tKnowly::{pack.title} Concept")
+        # Drills as quiz cards
+        drills = getattr(pack, "drills", None) or []
+        for drill in drills:
+            front = drill.question
+            opts = "\n".join(f"{i + 1}) {opt}" for i, opt in enumerate(drill.options))
+            if opts:
+                front += f"\n\nВарианты ответа:\n{opts}"
+            correct_text = (
+                drill.options[drill.answer_index]
+                if 0 <= drill.answer_index < len(drill.options)
+                else "Правильный ответ"
+            )
+            back = f"Ответ: {correct_text}"
+            if getattr(drill, "explanation", None):
+                back += f"\n\nПояснение: {drill.explanation}"
+            front_esc = front.replace("\t", " ").replace("\n", "<br>")
+            back_esc = back.replace("\t", " ").replace("\n", "<br>")
+            lines.append(f"{front_esc}\t{back_esc}\tKnowly::{pack.title} Drill")
+        return "\n".join(lines).encode("utf-8")
     else:
-        raise HTTPException(422, "Choose docx or pptx")
-    return target.getvalue()
+        raise HTTPException(422, "Choose docx, pptx, markdown, json, or anki")
 
 
 def object_path(user, document, ext, generation=None):

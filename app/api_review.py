@@ -31,6 +31,25 @@ async def export_learning(user=Depends(owner)):
     )
 
 
+@router.get("/export/anki")
+async def export_cards_anki(
+    subject_id: str | None = Query(default=None, description="Optional subject ID filter"),
+    topic_id: str | None = Query(default=None, description="Optional topic ID filter"),
+    user=Depends(owner),
+):
+    from app.learning_export import export_anki
+
+    data = await run(export_anki, user, subject_id, topic_id)
+    return Response(
+        content=data,
+        media_type="text/tab-separated-values; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="knowly-cards.tsv"',
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
 async def _import_file(file):
     from app.learning_export import MAX_BYTES
 
