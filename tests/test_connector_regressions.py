@@ -120,6 +120,60 @@ class ConnectorRegressions(unittest.IsolatedAsyncioTestCase):
             ).fetchall()
             self.assertNotIn(secret, json.dumps([row["payload"] for row in payloads]))
 
+    async def test_message_read_rechecks_source_and_inherited_permissions(self):
+        from app.provenance import add_origins, document_origin
+
+        source, _ = await self.source("telegram", ["77"])
+        message, document, other = str(uuid4()), str(uuid4()), str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO users VALUES(?,?)", (other, hashlib.sha256(other.encode()).hexdigest())
+            )
+            c.execute(
+                "INSERT INTO messages VALUES(?,?,?,?,?)",
+                (message, self.user, source, "m1", "private"),
+            )
+            c.execute(
+                "INSERT INTO message_details VALUES(?,?,?,?,?,?)",
+                (message, self.user, "77", "m1", "2030-01-01T00:00:00Z", "source"),
+            )
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (document, self.user, "source.txt", "txt", "{}", "private"),
+            )
+            c.execute(
+                "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,1)",
+                (self.user, document),
+            )
+            add_origins(c, self.user, "message", message, [document_origin(document, "source")])
+        response = await self.client.get("/api/messages/" + message)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "private, no-store")
+        self.assertEqual(
+            (
+                await self.client.get(
+                    "/api/messages/" + message, headers={"Authorization": "Bearer " + other}
+                )
+            ).status_code,
+            404,
+        )
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE document_policy SET ai_allowed=0 WHERE user_id=? AND document_id=?",
+                (self.user, document),
+            )
+        self.assertEqual((await self.client.get("/api/messages/" + message)).status_code, 403)
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE document_policy SET ai_allowed=1 WHERE user_id=? AND document_id=?",
+                (self.user, document),
+            )
+            c.execute(
+                "UPDATE source_options SET enabled=0 WHERE user_id=? AND source_id=?",
+                (self.user, source),
+            )
+        self.assertEqual((await self.client.get("/api/messages/" + message)).status_code, 403)
+
     async def test_telegram_expired_replayed_and_group_link_codes_never_reach_messages(self):
         source, _ = await self.source("telegram")
         command = (await self.client.post(f"/api/sources/{source}/link-code")).json()["command"]

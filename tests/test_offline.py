@@ -23,7 +23,7 @@ from app.sync import PROTOCOL, run
 class RemoteTransport(httpx.AsyncBaseTransport):
     def __init__(self, environment):
         self.environment = environment
-        self.inner = httpx.ASGITransport(app=app)
+        self.inner = httpx.ASGITransport(app=app, client=("test-remote-" + str(uuid4()), 12345))
 
     async def handle_async_request(self, request):
         with patch.dict(os.environ, self.environment):
@@ -76,7 +76,7 @@ class Offline(unittest.IsolatedAsyncioTestCase):
                 (self.remote_user, hashlib.sha256(self.remote_token.encode()).hexdigest()),
             )
         self.client = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
+            transport=httpx.ASGITransport(app=app, client=("test-device-" + self.user, 12345)),
             base_url="http://test",
             headers={"Authorization": "Bearer " + self.user},
         )

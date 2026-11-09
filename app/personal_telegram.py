@@ -216,7 +216,9 @@ class PersonalTelegram:
             "connected": bool(session.client.is_connected()),
             "selected_count": len(session.selected),
             "filtering": "all_selected_text" if session.rules is None else "per_chat_rules",
-            "rules_ready": session.rules is None or set(session.rules) == session.selected,
+            "rules_ready": bool(session.selected)
+            and session.rules is not None
+            and set(session.rules) == session.selected,
             "buffered": len(session.events),
             "dropped": session.dropped,
             "error": session.error,
@@ -612,7 +614,7 @@ class PersonalTelegram:
             self._pause_disconnected(session)
             if enabled and not session.selected:
                 raise HTTPException(409, "Select at least one chat first")
-            if enabled and session.rules is not None and set(session.rules) != session.selected:
+            if enabled and (session.rules is None or set(session.rules) != session.selected):
                 raise HTTPException(409, "Configure rules for all selected chats first")
             if enabled and not session.client.is_connected():
                 raise HTTPException(409, "Telegram connection is unavailable")
@@ -639,6 +641,11 @@ class PersonalTelegram:
                 return
             chat_id = str(getattr(event, "chat_id", ""))
             if chat_id not in session.selected:
+                return
+            if session.rules is None or set(session.rules) != session.selected:
+                session.monitoring = False
+                session.events.clear()
+                session.error = "rules_unconfirmed"
                 return
             try:
                 await self._require_policy(user, session)
@@ -675,10 +682,8 @@ class PersonalTelegram:
                     ),
                     maxlen=50,
                 )
-            rule = session.rules.get(chat_id) if session.rules is not None else None
-            if session.rules is not None and (
-                not rule or not matches(rule, text, getattr(msg, "out", None))
-            ):
+            rule = session.rules.get(chat_id)
+            if not rule or not matches(rule, text, getattr(msg, "out", None)):
                 return
             if len(session.events) == 50:
                 session.dropped += 1

@@ -721,16 +721,19 @@ async def retry_job(job_id: str, user=Depends(owner)):
 @router.get("/api/messages/{message_id}")
 async def get_message(message_id: str, user=Depends(owner)):
     def work():
+        from app.provenance import origins_for, require
+
         with db() as c:
             row = c.execute(
                 "SELECT m.id,m.source_id,m.text,d.channel_id,d.occurred_at,d.external_id FROM messages m LEFT JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id WHERE m.id=? AND m.user_id=?",
                 (message_id, user),
             ).fetchone()
-        if not row:
-            raise HTTPException(404, "Message not found")
-        return dict(row)
+            if not row:
+                raise HTTPException(404, "Message not found")
+            require(c, user, origins_for(c, user, "message", message_id))
+            return dict(row)
 
-    return await run(work)
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/api/onboarding/parsed-vs-planned")

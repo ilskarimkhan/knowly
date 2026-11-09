@@ -222,7 +222,8 @@ class SyncStudyPreviewServer(unittest.IsolatedAsyncioTestCase):
 
     async def test_api_requires_auth_and_matching_protocol(self):
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
+            transport=httpx.ASGITransport(app=app, client=("test-" + self.user, 12345)),
+            base_url="http://test",
         ) as client:
             with patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}):
                 no_auth = await client.get("/api/sync/study-previews")

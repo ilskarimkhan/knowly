@@ -143,8 +143,9 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         self.manager = PersonalTelegram(FakeVault, factory, lambda: ("new", "edit", "delete"))
         self.patch_manager = patch.object(api_personal, "manager", self.manager)
         self.patch_manager.start()
+        peer = f"127.{int(self.user[:2], 16)}.{int(self.user[2:4], 16)}.{int(self.user[4:6], 16)}"
         self.client = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 2222)),
+            transport=httpx.ASGITransport(app=app, client=(peer, 2222)),
             base_url="http://127.0.0.1",
             headers={"Authorization": "Bearer " + self.user},
         )
@@ -178,6 +179,34 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         qr.result.set_result(self.clients[-1].identity)
         await asyncio.wait_for(self.manager.sessions[self.user].task, 3)
         self.assertEqual((await self.client.get(self.path + "/status")).json()["state"], "ready")
+
+    async def allow_selected_for_test(self):
+        await self.manager.set_rules(
+            self.user,
+            [{"chat_id": "123", "topic": "study", "direction": "all", "match_all": True}],
+        )
+
+    async def test_legacy_session_cannot_monitor_without_explicit_rules(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.manager.close()
+        FakeVault.data[self.user].pop("rules", None)  # Legacy saved sessions have no rules key.
+        await self.manager.restore(self.user)
+        status = self.manager.status(self.user)
+        self.assertFalse(status["rules_ready"])
+        with self.assertRaises(HTTPException) as error:
+            await self.manager.monitoring(self.user, True)
+        self.assertEqual(error.exception.status_code, 409)
+        session = self.manager.sessions[self.user]
+        session.monitoring = True  # A legacy or corrupted runtime must also fail closed.
+        await self.manager._event(
+            self.user, session, SimpleNamespace(chat_id=123, message=object()), False
+        )
+        self.assertFalse(session.monitoring)
+        self.assertEqual(list(session.events), [])
+        await self.allow_selected_for_test()
+        self.assertTrue((await self.manager.monitoring(self.user, True))["monitoring"])
 
     async def test_local_guard_and_no_insecure_vault_fallback(self):
         with patch.dict(os.environ, {"KNOWLY_PERSONAL_QR_EXPERIMENT": "0"}):
@@ -279,6 +308,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
             (await self.client.put(self.path + "/monitoring", json={"enabled": True})).status_code,
             422,
         )
+        await self.allow_selected_for_test()
         self.assertEqual(
             (
                 await self.client.put(
@@ -350,6 +380,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.authorized()
         await self.client.get(self.path + "/chats")
         await self.client.put(self.path + "/chats", json={"chat_ids": ["123"]})
+        await self.allow_selected_for_test()
         await self.client.put(
             self.path + "/monitoring",
             json={"enabled": True, "acknowledges_rights_and_platform_terms": True},
@@ -433,6 +464,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.authorized()
         await self.client.get(self.path + "/chats")
         await self.client.put(self.path + "/chats", json={"chat_ids": ["123"]})
+        await self.allow_selected_for_test()
         consent = {"enabled": True, "acknowledges_rights_and_platform_terms": True}
         await self.client.put(self.path + "/monitoring", json=consent)
         bad = {"rules": [{"chat_id": "-456", "topic": "study", "match_all": True}]}
@@ -528,6 +560,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.authorized()
         await self.client.get(self.path + "/chats")
         await self.client.put(self.path + "/chats", json={"chat_ids": ["123"]})
+        await self.allow_selected_for_test()
         consent = {"enabled": True, "acknowledges_rights_and_platform_terms": True}
         await self.client.put(self.path + "/monitoring", json=consent)
         session = self.manager.sessions[self.user]
@@ -556,6 +589,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.authorized()
         await self.client.get(self.path + "/chats")
         await self.manager.select(self.user, ["123"])
+        await self.allow_selected_for_test()
         await self.manager.monitoring(self.user, True)
         session = self.manager.sessions[self.user]
         event = SimpleNamespace(
@@ -590,6 +624,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.authorized()
         await self.client.get(self.path + "/chats")
         await self.manager.select(self.user, ["123"])
+        await self.allow_selected_for_test()
         await self.manager.monitoring(self.user, True)
         session = self.manager.sessions[self.user]
         with db(write=True) as c:
@@ -604,6 +639,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.authorized()
         await self.client.get(self.path + "/chats")
         await self.manager.select(self.user, ["123"])
+        await self.allow_selected_for_test()
         await self.manager.monitoring(self.user, True)
         session = self.manager.sessions[self.user]
         event = SimpleNamespace(
@@ -623,6 +659,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.authorized()
         await self.client.get(self.path + "/chats")
         await self.manager.select(self.user, ["123"])
+        await self.allow_selected_for_test()
         await self.manager.monitoring(self.user, True)
         session = self.manager.sessions[self.user]
         event = SimpleNamespace(
@@ -672,6 +709,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.authorized()
         await self.client.get(self.path + "/chats")
         await self.client.put(self.path + "/chats", json={"chat_ids": ["123"]})
+        await self.allow_selected_for_test()
         consent = {"enabled": True, "acknowledges_rights_and_platform_terms": True}
         await self.client.put(self.path + "/monitoring", json=consent)
         session = self.manager.sessions[self.user]
@@ -714,6 +752,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.client.get(self.path + "/chats")
         await self.client.put(self.path + "/chats", json={"chat_ids": ["123"]})
+        await self.allow_selected_for_test()
         await self.client.put(
             self.path + "/monitoring",
             json={"enabled": True, "acknowledges_rights_and_platform_terms": True},
@@ -734,6 +773,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.authorized()
         await self.client.get(self.path + "/chats")
         await self.client.put(self.path + "/chats", json={"chat_ids": ["123"]})
+        await self.allow_selected_for_test()
         await self.client.put(
             self.path + "/monitoring",
             json={"enabled": True, "acknowledges_rights_and_platform_terms": True},
@@ -805,6 +845,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.authorized()
         await self.client.get(self.path + "/chats")
         await self.manager.select(self.user, ["123"])
+        await self.allow_selected_for_test()
         await self.manager.monitoring(self.user, True)
         session = self.manager.sessions[self.user]
         event = SimpleNamespace(
@@ -834,6 +875,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.authorized()
         await self.client.get(self.path + "/chats")
         await self.manager.select(self.user, ["123"])
+        await self.allow_selected_for_test()
         await self.manager.monitoring(self.user, True)
         session = self.manager.sessions[self.user]
         entered, release = threading.Event(), threading.Event()

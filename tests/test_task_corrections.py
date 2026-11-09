@@ -33,7 +33,7 @@ class TaskCorrections(unittest.IsolatedAsyncioTestCase):
                     (user, hashlib.sha256(user.encode()).hexdigest()),
                 )
         self.client = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
+            transport=httpx.ASGITransport(app=app, client=("test-" + self.user, 12345)),
             base_url="http://test",
             headers={"Authorization": "Bearer " + self.user},
         )

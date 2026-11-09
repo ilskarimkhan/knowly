@@ -89,7 +89,7 @@ class TaskLifecycleTests(unittest.IsolatedAsyncioTestCase):
         """Job transitions from pending -> running -> completed with result via API."""
         job_id = self.job("study", payload={"task_id": "math101", "provider": "groq"})
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
+            transport=httpx.ASGITransport(app=app, client=("test-" + self.user, 12345)),
             base_url="http://test",
             headers={"Authorization": "Bearer " + self.user},
         ) as client:
@@ -467,7 +467,7 @@ class TaskLifecycleTests(unittest.IsolatedAsyncioTestCase):
             c.execute("UPDATE jobs SET status='failed', error='MockError' WHERE id=?", (study_id,))
 
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
+            transport=httpx.ASGITransport(app=app, client=("test-" + self.user, 12345)),
             base_url="http://test",
             headers={"Authorization": "Bearer " + self.user},
         ) as client:
