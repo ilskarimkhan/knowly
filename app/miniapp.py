@@ -270,6 +270,11 @@ class MiniBusinessRevoke(RequestData):
     expected_version: int = Field(strict=True, ge=1)
 
 
+class MiniBusinessMessage(RequestData):
+    message_id: UUID
+    expected_version: int = Field(strict=True, ge=1)
+
+
 class MiniSourceToggle(RequestData):
     target_source_id: UUID
     expected_revision: int = Field(strict=True, ge=0)
@@ -2022,7 +2027,46 @@ async def mini_telegram_business(source_id: UUID, body: RequestData):
                 "owner_chat_id": row["owner_chat_id"] if not row["revoked"] else "",
                 "chat_ingestion_enabled": False,
                 "provider_chat_access_verified": False,
+                "review_available": os.getenv("KNOWLY_TELEGRAM_BUSINESS_PREVIEW") == "1"
+                and not row["revoked"],
             }
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/telegram-business/inbox")
+async def mini_telegram_business_inbox(source_id: UUID, body: RequestData):
+    if os.getenv("KNOWLY_TELEGRAM_BUSINESS_PREVIEW") != "1":
+        raise HTTPException(404, "Telegram Business preview disabled")
+
+    def work():
+        from app.db import revision
+        from app.telegram_business_inbox import context, inbox
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            revision(c, user)
+            version, connection, topics = context(c, user, str(source_id), channel)
+            result = inbox(c, user, str(source_id), connection, topics, body.page)
+            return {**result, "version": version}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/telegram-business/message")
+async def mini_telegram_business_message(source_id: UUID, body: MiniBusinessMessage):
+    if os.getenv("KNOWLY_TELEGRAM_BUSINESS_PREVIEW") != "1":
+        raise HTTPException(404, "Telegram Business preview disabled")
+
+    def work():
+        from app.db import revision
+        from app.telegram_business_inbox import context, preview
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            revision(c, user)
+            _, connection, topics = context(c, user, str(source_id), channel, body.expected_version)
+            return preview(c, user, str(source_id), connection, topics, str(body.message_id))
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 

@@ -227,6 +227,32 @@ async function showBusinessSettings(){
     ruleList.append(row);
   }
   c.append(ruleList);
+  const review=element('div','','form');
+  c.append(review);
+  async function businessPage(page){
+    review.replaceChildren();
+    const result=await call('/telegram-business/inbox',{page});
+    review.append(element('div','Только ранее полученные сообщения выбранных личных чатов. История Telegram не загружается; ИИ не получает текст.','meta'));
+    if(!result.items.length)review.append(element('div','Сообщений на этой странице нет. Доставка событий Telegram отдельно не проверена.','muted'));
+    for(const item of result.items){
+      const card=element('div','','card');
+      card.append(element('div','Чат '+item.chat_id+' · '+item.topic+' · '+item.occurred_at,'meta'));
+      const content=element('div');
+      card.append(button('Показать текст',()=>action(async()=>{
+        content.replaceChildren();
+        try{
+          const message=await call('/telegram-business/message',{message_id:item.id,expected_version:result.version});
+          content.append(element('div',message.text));
+        }catch(error){review.replaceChildren();throw error}
+      })));
+      card.append(content);review.append(card);
+    }
+    const pages=element('div','','actions');
+    if(page>0)pages.append(button('Назад',()=>action(()=>businessPage(page-1))));
+    if(result.has_more&&page<1000)pages.append(button('Дальше',()=>action(()=>businessPage(page+1))));
+    review.append(pages);
+  }
+  if(bus.review_available)c.append(button('Показать полученные сообщения',()=>action(()=>businessPage(0))));
   const row=element('div','','actions');
   row.append(button('Отозвать подключение',()=>action(async()=>{
     if(!confirm('Отозвать подключение Telegram Business? Настройки и правила будут удалены.'))return;
