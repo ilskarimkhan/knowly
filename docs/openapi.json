@@ -13183,6 +13183,11 @@
             "type": "string",
             "contentMediaType": "application/octet-stream",
             "title": "File"
+          },
+          "index_document": {
+            "type": "boolean",
+            "title": "Index Document",
+            "default": true
           }
         },
         "type": "object",

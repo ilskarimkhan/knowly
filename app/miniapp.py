@@ -1345,6 +1345,7 @@ async def document_upload(
     source_id: UUID,
     init_data: str = Form(min_length=1, max_length=8192),
     file: UploadFile = File(...),
+    index_document: bool = Form(default=True),
 ):
     from app.documents import MAX_BYTES, delete_original, parse_async, store_original
     from app.limits import parse_attempt
@@ -1404,7 +1405,7 @@ async def document_upload(
                     (str(uuid4()), user, ident, i // 1500, scrub(parsed["text"][i : i + 1700])),
                 )
             changed(c, user, "document.created", ident)
-            if embedding_configured():
+            if index_document and embedding_configured():
                 enqueue(c, user, "embed", {"document_id": ident}, "embed:" + ident)
 
     async def store_and_save():

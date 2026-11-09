@@ -71,6 +71,22 @@ async function showDocuments(ticket){
     if(!response.ok){status.textContent='Не удалось обработать файл. Проверьте формат и обновите список перед повторной отправкой.';return}
     const uploaded=await response.json();documentPage=0;await show();status.textContent=uploaded.coverage==='complete'?'Материал загружен.':'Материал загружен, но полнота чтения не гарантирована.';
   }),'primary'));upload.append(form);
+  const paste=base('Найти задания в тексте'),pasteForm=element('div','','form'),input=document.createElement('textarea');
+  input.rows=6;input.maxLength=20000;input.placeholder='Вставьте текст, который вы можете передать на обработку';
+  const inputLabel=element('label','Текст');inputLabel.append(input);pasteForm.append(inputLabel);
+  const rightsLabel=element('label',''),rights=document.createElement('input');rights.type='checkbox';rightsLabel.append(rights,document.createTextNode(' У меня есть право передать этот текст на обработку'));pasteForm.append(rightsLabel);
+  pasteForm.append(element('div','Текст сохранится в ваших материалах. При действующем разрешении облачный ИИ получит его для поиска заданий. Найденные задания нужно проверить.','meta'));
+  pasteForm.append(button('Передать агенту',()=>action(async()=>{
+    const value=input.value;if(!value.trim()){status.textContent='Вставьте текст.';return}if(value.length>20000){status.textContent='Текст слишком длинный: не более 20 000 символов.';return}if(!rights.checked){status.textContent='Подтвердите право на передачу текста.';return}
+    if(!confirm('Сохранить текст в материалах и передать его настроенному ИИ для поиска заданий? При облачной обработке текст получит провайдер.'))return;
+    const data=new FormData();data.append('init_data',tg.initData);data.append('file',new File([value],'selected-text.txt',{type:'text/plain'}));data.append('index_document','false');status.textContent='Сохраняем текст…';
+    let response;try{response=await fetch(location.pathname+'/document/upload',{method:'POST',body:data,cache:'no-store'})}catch{status.textContent='Не удалось подтвердить сохранение. Проверьте материалы перед повторной отправкой.';return}
+    if(!response.ok){status.textContent='Не удалось сохранить текст. Проверьте материалы перед повторной отправкой.';return}
+    let uploaded;try{uploaded=await response.json()}catch{status.textContent='Не удалось подтвердить сохранение. Проверьте материалы перед повторной отправкой.';return}if(!uploaded.id){status.textContent='Не удалось подтвердить сохранение. Проверьте материалы перед повторной отправкой.';return}input.value='';rights.checked=false;const request=id();extractRequests.set(uploaded.id,request);status.textContent='Ищем задания…';
+    let extracted;try{extracted=await call('/document/extract',{document_id:uploaded.id,request_id:request})}catch{documentPage=0;await show();status.textContent='Текст сохранён в материалах, но обработка не завершена. Проверьте разрешение на ИИ и попробуйте из раздела «Материалы».';return}
+    extractRequests.delete(uploaded.id);if(extracted.proposal_id){view='proposals';navigationEpoch++;await show();status.textContent='Проверьте найденные задания перед подтверждением.';return}
+    const messages={scanned:'Доступный текст просмотрен. Это не гарантия, что ИИ нашёл все задания.',completed:'Часть текста просмотрена. Новых заданий нет; можно продолжить.',split:'Текст разделён на меньшие части. Продолжите обработку в материалах.',unresolved:'Не удалось надёжно разобрать часть текста.',busy:'Материал уже обрабатывается.',needs_review:'Сначала проверьте предыдущее предложение.'};documentPage=0;await show();status.textContent='Текст сохранён. '+(messages[extracted.status]||'Проверьте состояние материала.');
+  }),'primary'));paste.append(pasteForm);
   for(const item of result.items){
     const c=base(item.name),row=element('div','','actions'),allowed=item.ai_allowed===1;
     c.append(element('div',(item.kind||'Файл')+' · '+(allowed?'ИИ может использовать материал при наличии отдельного разрешения':'Использование ИИ запрещено'),'meta'));

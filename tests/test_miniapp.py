@@ -1584,6 +1584,132 @@ class MiniAccount(CalendarFixture):
             )
             self.assertEqual(denied.status_code, 403)
 
+    async def test_text_upload_can_disable_automatic_embedding(self):
+        import os
+        from unittest.mock import patch
+
+        from app.security import encrypt
+
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        with (
+            patch.dict(os.environ, {"KNOWLY_FILE_ROOT": self.tmp.name + "/files"}),
+            patch("app.knowledge.embedding_configured", return_value=True),
+        ):
+            response = await self.client.post(
+                url + "/document/upload",
+                data={"init_data": token, "index_document": "false"},
+                files={"file": ("selected-text.txt", "Срок не указан".encode(), "text/plain")},
+            )
+            self.assertEqual(response.status_code, 201, response.text)
+            ident = response.json()["id"]
+            with db(read_only=True) as c:
+                self.assertIsNotNone(
+                    c.execute(
+                        "SELECT id FROM documents WHERE user_id=? AND id=?", (self.user, ident)
+                    ).fetchone()
+                )
+                self.assertIsNone(
+                    c.execute(
+                        "SELECT id FROM jobs WHERE user_id=? AND dedupe_key=?",
+                        (self.user, "embed:" + ident),
+                    ).fetchone()
+                )
+            normal = await self.client.post(
+                url + "/document/upload",
+                data={"init_data": token},
+                files={"file": ("ordinary.txt", b"ordinary", "text/plain")},
+            )
+            self.assertEqual(normal.status_code, 201, normal.text)
+            with db(read_only=True) as c:
+                self.assertIsNotNone(
+                    c.execute(
+                        "SELECT id FROM jobs WHERE user_id=? AND dedupe_key=?",
+                        (self.user, "embed:" + normal.json()["id"]),
+                    ).fetchone()
+                )
+
+    async def test_selected_text_requires_grant_and_confirmation_before_tasks(self):
+        import os
+        from unittest.mock import AsyncMock, patch
+
+        from app.models import AgentReply
+        from app.security import encrypt
+
+        quote = "Геометрия: решить задачу 12 к 2031-01-10 18:00, длительность 25 минут."
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            c.execute(
+                "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                (self.user, "cloud", "adult", "KZ"),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        reply = AgentReply(
+            reply="Проверьте",
+            actions=[
+                {
+                    "tool": "create_task",
+                    "task": {
+                        "title": "Геометрия: задача 12",
+                        "duration_minutes": 25,
+                        "deadline": "2031-01-10T13:00:00Z",
+                    },
+                    "evidence": quote,
+                }
+            ],
+        )
+        with (
+            patch.dict(os.environ, {"KNOWLY_FILE_ROOT": self.tmp.name + "/files"}),
+            patch("app.knowledge.embedding_configured", return_value=False),
+            patch("app.continuation_agent.ai.generate", AsyncMock(return_value=reply)) as model,
+        ):
+            uploaded = await self.client.post(
+                url + "/document/upload",
+                data={"init_data": token, "index_document": "false"},
+                files={"file": ("selected-text.txt", quote.encode(), "text/plain")},
+            )
+            self.assertEqual(uploaded.status_code, 201, uploaded.text)
+            ident = uploaded.json()["id"]
+            body = {"init_data": token, "document_id": ident, "request_id": "chosen-text"}
+            denied = await self.client.post(url + "/document/extract", json=body)
+            self.assertEqual(denied.status_code, 403, denied.text)
+            model.assert_not_awaited()
+            with db(write=True) as c:
+                c.execute(
+                    "INSERT INTO cloud_grants VALUES(?,?,?,?)",
+                    (self.user, "groq", "extraction", time.time() + 3600),
+                )
+                before = c.execute(
+                    "SELECT count(*) AS n FROM tasks WHERE user_id=?", (self.user,)
+                ).fetchone()["n"]
+            result = await self.client.post(url + "/document/extract", json=body)
+            self.assertEqual(result.status_code, 200, result.text)
+            proposal = result.json()["proposal_id"]
+            self.assertIsNotNone(proposal)
+            with db(read_only=True) as c:
+                self.assertEqual(
+                    c.execute(
+                        "SELECT count(*) AS n FROM tasks WHERE user_id=?", (self.user,)
+                    ).fetchone()["n"],
+                    before,
+                )
+            confirmed = await self.client.post(f"/api/agent/proposals/{proposal}/apply")
+            self.assertEqual(confirmed.status_code, 200, confirmed.text)
+            with db(read_only=True) as c:
+                self.assertEqual(
+                    c.execute(
+                        "SELECT count(*) AS n FROM tasks WHERE user_id=?", (self.user,)
+                    ).fetchone()["n"],
+                    before + 1,
+                )
+
     async def test_documents_are_private_and_mutations_are_versioned(self):
         from uuid import uuid4
 
