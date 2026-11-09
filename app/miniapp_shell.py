@@ -283,7 +283,7 @@ async function showProposals(ticket){
       }else c.append(element('div','Задача недоступна или её больше нельзя безопасно проверить.','meta'));
       if(a.evidence)c.append(element('div','Источник: «'+a.evidence+'»','meta'));
       if(issues.length)c.append(element('div','Нужно уточнить: '+issues.map(i=>issueLabels[i]||i).join(', '),'meta'));
-      if(matches.length){c.append(element('div','Возможно, похожие задачи уже есть:'));for(const m of matches)c.append(element('div',m.title+' · срок '+dateText(m.deadline)+' · '+(states[m.status||'scheduled']||m.status),'meta'));c.append(element('div','Проверьте их: автоматического объединения не будет.','meta'))}
+      if(matches.length){c.append(element('div','Возможно, есть похожие задачи или предложения:'));for(const m of matches)c.append(element('div',(m.proposal_action_index!=null?'Предложение '+(m.proposal_action_index+1)+': ':'Задача: ')+m.title+' · срок '+dateText(m.deadline)+(m.proposal_action_index!=null?'':' · '+(states[m.status||'scheduled']||m.status)),'meta'));c.append(element('div','Проверьте их: автоматического объединения не будет.','meta'))}
       const row=element('div','','actions');
       if(!issues.length&&(a.tool==='create_task'||(target&&(target.status==='scheduled'||(['update_task','cancel_task'].includes(a.tool)&&target.status==='needs_review'))))){
         row.append(button(matches.length?'Создать как новую':'Подтвердить',()=>action(async()=>{

@@ -825,7 +825,8 @@ def draft_card(user, ident, index, connection=None):
         origins = proposal_origins(c, user, ident)
         duplicates = [d for d in view["duplicate_suggestions"] if d["action_index"] == index]
         for duplicate in duplicates:
-            origins.extend(origins_for(c, user, "task", duplicate["task_id"]))
+            if duplicate["task_id"]:
+                origins.extend(origins_for(c, user, "task", duplicate["task_id"]))
     if view["status"] != "pending" or not 0 <= index < len(view["actions"]):
         raise HTTPException(409, "Proposal no longer pending")
     if view["action_states"][index] != "pending":
@@ -850,9 +851,14 @@ def draft_card(user, ident, index, connection=None):
     if raw.get("evidence"):
         text += "\n\nИсточник: «" + raw["evidence"][:700] + "»"
     if duplicates:
-        text += "\n\n⚠️ Похожие задачи уже есть:"
+        text += "\n\n⚠️ Найдены похожие задачи или предложения:"
         for duplicate in duplicates:
-            text += "\n• " + duplicate["title"][:100]
+            label = (
+                f"Предложение {duplicate['proposal_action_index'] + 1}: "
+                if duplicate.get("proposal_action_index") is not None
+                else "Задача: "
+            )
+            text += "\n• " + label + duplicate["title"][:100]
             text += " · до " + local_time(duplicate["deadline"], user, user_zone(user, connection))
         text += "\nПроверьте, не повторяется ли задание."
     if view["issues"][index]:
@@ -865,7 +871,7 @@ def draft_card(user, ident, index, connection=None):
                     "✅ Добавить несмотря на совпадение"
                     if duplicates
                     else "✅ Добавить только это",
-                    f"pa:{index}:{view['version']}:{ident}",
+                    f"{'pd' if duplicates else 'pa'}:{index}:{view['version']}:{ident}",
                 ),
                 button("Не добавлять", f"pr:{index}:{view['version']}:{ident}"),
             ],

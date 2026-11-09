@@ -489,6 +489,8 @@ class ProposalSelection(ProposalVersion):
     indices: list[Annotated[int, Field(strict=True, ge=0, le=7)]] = Field(
         min_length=1, max_length=8
     )
+    review_token: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    acknowledge_duplicates: bool = Field(default=False, strict=True)
 
 
 @router.post("/api/agent/proposals/{proposal_id}/apply-selected")
@@ -499,6 +501,8 @@ async def apply_selected(proposal_id: str, body: ProposalSelection, user=Depends
         proposal_id,
         indices=body.indices,
         expected_version=body.expected_version,
+        review_token=body.review_token,
+        acknowledge_duplicates=body.acknowledge_duplicates,
     )
 
 

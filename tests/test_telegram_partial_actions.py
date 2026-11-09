@@ -72,9 +72,9 @@ class PartialActionsUI(unittest.IsolatedAsyncioTestCase):
         ident = self.proposal()
         await self.callback("a:" + ident)
         await self.drain()
-        self.assertIn("Похожие задачи уже есть", self.sent.call_args.args[3])
+        self.assertIn("Найдены похожие задачи или предложения", self.sent.call_args.args[3])
         self.assertEqual(len((await self.client.get("/api/tasks")).json()), 1)
-        action = self.control("pa:")
+        action = self.control("pd:")
         self.assertIn(
             "Добавить несмотря на совпадение", str(self.sent.call_args.kwargs["reply_markup"])
         )
@@ -110,6 +110,42 @@ class PartialActionsUI(unittest.IsolatedAsyncioTestCase):
         with db(write=True) as c:
             retire_origin(c, self.user, "user", existing.json()["id"])
         self.assertFalse(delivery_allowed(self.user, screen))
+
+    async def test_api_requires_review_token_and_explicit_duplicate_confirmation(self):
+        existing = await self.client.post(
+            "/api/tasks",
+            json={"title": "Алгебра", "duration_minutes": 30, "deadline": "2030-01-10T12:00:00Z"},
+        )
+        self.assertEqual(existing.status_code, 201, existing.text)
+        ident = self.proposal()
+        url = f"/api/agent/proposals/{ident}"
+        proposal = (await self.client.get(url)).json()
+        self.assertEqual((await self.client.post(url + "/apply")).status_code, 409)
+        data = {"indices": [0], "expected_version": proposal["version"]}
+        self.assertEqual(
+            (await self.client.post(url + "/apply-selected", json=data)).status_code, 409
+        )
+        data.update(review_token=proposal["review_tokens"][0], acknowledge_duplicates=True)
+        accepted = await self.client.post(url + "/apply-selected", json=data)
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        repeated = await self.client.post(url + "/apply-selected", json=data)
+        self.assertEqual(repeated.json(), accepted.json())
+        self.assertEqual(len((await self.client.get("/api/tasks")).json()), 2)
+
+    async def test_duplicate_drafts_require_explicit_review_in_telegram(self):
+        ident = self.proposal()
+        with db(write=True) as c:
+            row = c.execute("SELECT actions FROM proposals WHERE id=?", (ident,)).fetchone()
+            data = json.loads(row["actions"])
+            data["actions"].append(data["actions"][0].copy())
+            c.execute("UPDATE proposals SET actions=? WHERE id=?", (json.dumps(data), ident))
+        await self.callback("a:" + ident)
+        await self.drain()
+        self.assertIn("Предложение 2", self.sent.call_args.args[3])
+        self.assertEqual((await self.client.get("/api/tasks")).json(), [])
+        await self.callback(self.control("pd:"))
+        await self.drain()
+        self.assertEqual(len((await self.client.get("/api/tasks")).json()), 1)
 
     async def task(self):
         response = await self.client.post(

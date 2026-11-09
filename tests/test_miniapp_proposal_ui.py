@@ -57,6 +57,12 @@ async function run(data){
   nodes=all(ambiguous.content);
   assert(nodes.some(n=>n.textContent.includes('Отмена требует уточнения')));
   assert(!nodes.some(n=>n.tag==='button'&&n.textContent==='Подтвердить'));
+  const dup=fixture({tool:'create_task',task:{title:'Алгебра',deadline:'2030-01-10T10:00:00Z',duration_minutes:30}},[]);
+  dup.items[0].duplicate_suggestions=[{action_index:0,task_id:null,proposal_action_index:1,title:'Алгебра',deadline:'2030-01-10T10:00:00Z',status:'pending'}];
+  const similar=await run(dup);nodes=all(similar.content);
+  assert(nodes.some(n=>n.textContent.includes('Предложение 2: Алгебра')));
+  await nodes.find(n=>n.tag==='button'&&n.textContent==='Создать как новую').onclick();
+  assert.equal(similar.calls.find(c=>c.path==='/proposal/apply').body.acknowledge_duplicates,true);
   process.stdout.write('ok');
 })().catch(error=>{process.stderr.write(String(error.stack||error));process.exitCode=1});
 """
@@ -74,7 +80,6 @@ class ProposalRenderer(unittest.TestCase):
             [NODE, "-e", HARNESS],
             input=json.dumps({"source": source}, ensure_ascii=False),
             text=True,
-            encoding="utf-8",
             capture_output=True,
             timeout=10,
             check=False,

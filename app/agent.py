@@ -772,10 +772,20 @@ def apply_proposal(
         selected = [
             i for i in (indices if explicit else range(len(actions))) if states[i] == "pending"
         ]
+        needs_duplicates = any(actions[i]["tool"] == "create_task" for i in selected)
+        reviewed = (
+            proposal_view(c, user, proposal_id)
+            if review_token is not None or needs_duplicates
+            else None
+        )
+        if reviewed and any(
+            d["action_index"] in selected for d in reviewed["duplicate_suggestions"]
+        ):
+            if review_token is None or acknowledge_duplicates is not True:
+                raise HTTPException(409, {"code": "DUPLICATE_REVIEW_REQUIRED"})
         if review_token is not None:
             if len(selected) != 1:
                 raise HTTPException(422, "Review one action at a time")
-            reviewed = proposal_view(c, user, proposal_id)
             index = selected[0]
             if reviewed["review_tokens"][index] != review_token:
                 raise HTTPException(409, "Proposal or task changed; review again")
@@ -1124,7 +1134,7 @@ def evidence_locator(c, user, document_id, quote):
 
 
 def proposal_view(c, user, ident, *, include_review=True):
-    from app.duplicates import suggestions
+    from app.duplicates import proposal_suggestions, suggestions
     from app.tasks import view as task_view
 
     row = c.execute("SELECT * FROM proposals WHERE id=? AND user_id=?", (ident, user)).fetchone()
@@ -1154,6 +1164,8 @@ def proposal_view(c, user, ident, *, include_review=True):
         if include_review
         else []
     )
+    if include_review:
+        duplicates += proposal_suggestions(envelope["actions"], states)
     targets = []
     reader = (
         Reader(c, user)

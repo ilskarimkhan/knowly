@@ -16405,6 +16405,23 @@
             "maxItems": 8,
             "minItems": 1,
             "title": "Indices"
+          },
+          "review_token": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Token"
+          },
+          "acknowledge_duplicates": {
+            "type": "boolean",
+            "title": "Acknowledge Duplicates",
+            "default": false
           }
         },
         "additionalProperties": false,
