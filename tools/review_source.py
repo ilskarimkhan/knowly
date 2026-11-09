@@ -8,7 +8,7 @@ import secrets
 import sys
 from pathlib import Path
 
-from tools.evaluate_source import validate_cases
+from tools.evaluate_source import resolved_fields, validate_cases
 
 VERSION = 1
 INPUT_KEYS = {"id", "language", "text", "timezone", "occurred_at", "existing_tasks"}
@@ -107,6 +107,25 @@ def labels(packet, review):
     return reviewer, result
 
 
+def field_evidence_coverage(judgments):
+    eligible = annotated = unreviewed = 0
+    for decision in judgments.values():
+        if decision is None:
+            unreviewed += 1
+            continue
+        for item in decision["expected"]:
+            fields = resolved_fields(item)
+            eligible += len(fields)
+            annotated += len(fields & set(item.get("field_evidence_support", {})))
+    return {
+        "eligible_fields": eligible,
+        "annotated_fields": annotated,
+        "missing_fields": eligible - annotated,
+        "unreviewed_cases": unreviewed,
+        "coverage": annotated / eligible if eligible else None,
+    }
+
+
 def compare(packet, first, second):
     reviewer_a, a = labels(packet, first)
     reviewer_b, b = labels(packet, second)
@@ -129,11 +148,15 @@ def compare(packet, first, second):
         "exact_agreements": matches,
         "exact_agreement": matches / comparable if comparable else None,
         "differences": differences,
+        "field_evidence_coverage": {
+            "first": field_evidence_coverage(a),
+            "second": field_evidence_coverage(b),
+        },
         "independence_verified": False,
     }
 
 
-def finalize(packet, first, second, adjudication=None):
+def finalize(packet, first, second, adjudication=None, *, require_field_evidence=False):
     summary = compare(packet, first, second)
     _, a = labels(packet, first)
     _, b = labels(packet, second)
@@ -163,6 +186,10 @@ def finalize(packet, first, second, adjudication=None):
             }
         )
     validate_cases(final)
+    if require_field_evidence:
+        decisions = {case["id"]: {"expected": case["expected"]} for case in final}
+        if field_evidence_coverage(decisions)["missing_fields"]:
+            raise ValueError("Field evidence is incomplete")
     return final
 
 
@@ -192,6 +219,7 @@ def main():
         p.add_argument("--second", required=True)
         if command == "finalize":
             p.add_argument("--adjudication")
+            p.add_argument("--require-field-evidence", action="store_true")
             p.add_argument("--output", required=True)
     args = parser.parse_args()
     try:
@@ -213,7 +241,16 @@ def main():
                 ):
                     raise ValueError("Adjudication file must be separate")
                 decision = read_json(args.adjudication) if args.adjudication else None
-                write_json(args.output, finalize(packet, first, second, decision))
+                write_json(
+                    args.output,
+                    finalize(
+                        packet,
+                        first,
+                        second,
+                        decision,
+                        require_field_evidence=args.require_field_evidence,
+                    ),
+                )
     except (ValueError, TypeError, KeyError, OSError):
         print(
             "Annotation processing failed; check packet, review, and output files.", file=sys.stderr

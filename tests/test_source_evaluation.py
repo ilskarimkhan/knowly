@@ -135,6 +135,11 @@ class SourceEvaluationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_cases([case])
 
+        case = copy.deepcopy(self.by_id["ru_missing_both"])
+        case["expected"][0]["field_evidence_support"] = {"deadline": ["Срок сдачи"]}
+        with self.assertRaises(ValueError):
+            validate_cases([case])
+
     def test_multiple_tasks_do_not_credit_the_other_tasks_quote(self):
         case = self.by_id["ru_two_tasks"]
         prediction = ideal_prediction(case)

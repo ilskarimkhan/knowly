@@ -23,6 +23,17 @@ DEFAULT_DEADLINE = "2030-01-15T13:00:00+00:00"
 FIELDS = {"deadline", "duration_minutes", "title", "subject"}
 
 
+def resolved_fields(item):
+    """Fields for which a reviewer asserts a definite value, not uncertainty."""
+    values = item if item["kind"] == "create_task" else item.get("fields", {})
+    uncertain = set(item.get("uncertain_fields", []))
+    return {
+        field
+        for field in ("deadline", "duration_minutes")
+        if values.get(field) is not None and field not in uncertain
+    }
+
+
 def instant(value):
     if value is None:
         return None
@@ -195,6 +206,8 @@ def validate_cases(raw):
                     raise ValueError("Unspecified update")
                 if any(value is None and field not in uncertain for field, value in fields.items()):
                     raise ValueError("Missing uncertainty label")
+            if not set(field_support) <= resolved_fields(item):
+                raise ValueError("Field evidence needs a definite labelled value")
         cases.append(case)
     return cases
 

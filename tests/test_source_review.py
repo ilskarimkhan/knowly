@@ -1,12 +1,14 @@
 import copy
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from tools.evaluate_source import validate_cases
 from tools.export_source_requests import export
-from tools.review_source import compare, finalize, labels, prepare, template, write_json
+from tools.review_source import compare, finalize, labels, main, prepare, template, write_json
 
 
 class SourceReviewTests(unittest.TestCase):
@@ -92,6 +94,127 @@ class SourceReviewTests(unittest.TestCase):
         ]
         with self.assertRaises(ValueError):
             labels(packet, review)
+
+    def test_field_evidence_coverage_and_strict_adjudication(self):
+        packet = prepare(self.inputs[:1])
+        first = self.review(packet, "one")
+        first["judgments"][0] = {
+            "id": packet["cases"][0]["id"],
+            "empty_status": None,
+            "expected": [
+                {
+                    "kind": "create_task",
+                    "anchor": "Литература",
+                    "accepted_titles": ["Подготовить пересказ"],
+                    "evidence_support": ["Литература", "пересказ"],
+                    "deadline": "2031-03-13T14:00:00Z",
+                    "duration_minutes": 45,
+                    "uncertain_fields": [],
+                }
+            ],
+        }
+        second = copy.deepcopy(first)
+        second["reviewer"] = "two"
+        result = compare(packet, first, second)
+        self.assertEqual(result["exact_agreement"], 1)
+        self.assertEqual(result["field_evidence_coverage"]["first"]["coverage"], 0)
+        self.assertEqual(result["field_evidence_coverage"]["first"]["missing_fields"], 2)
+        with self.assertRaises(ValueError):
+            finalize(packet, first, second, require_field_evidence=True)
+        self.assertEqual(len(finalize(packet, first, second)), 1)
+
+        first["judgments"][0]["expected"][0]["field_evidence_support"] = {
+            "deadline": ["2031-03-13", "19:00"],
+            "duration_minutes": ["45 минут"],
+        }
+        result = compare(packet, first, second)
+        self.assertEqual(result["field_evidence_coverage"]["first"]["coverage"], 1)
+        self.assertEqual(len(result["differences"]), 1)
+        adjudication = copy.deepcopy(first)
+        adjudication["reviewer"] = "three"
+        self.assertEqual(
+            len(finalize(packet, first, second, adjudication, require_field_evidence=True)), 1
+        )
+        adjudication["judgments"][0]["expected"][0]["field_evidence_support"].pop("deadline")
+        with self.assertRaises(ValueError):
+            finalize(packet, first, second, adjudication, require_field_evidence=True)
+
+    def test_no_definite_field_does_not_create_fake_evidence_coverage(self):
+        packet = prepare(self.inputs[:1])
+        first = self.review(packet, "one")
+        second = self.review(packet, "two")
+        coverage = compare(packet, first, second)["field_evidence_coverage"]["first"]
+        self.assertEqual(coverage["eligible_fields"], 0)
+        self.assertIsNone(coverage["coverage"])
+        self.assertEqual(len(finalize(packet, first, second, require_field_evidence=True)), 1)
+
+        first["judgments"][0]["expected"] = None
+        first["judgments"][0]["empty_status"] = None
+        result = compare(packet, first, second)
+        self.assertEqual(result["field_evidence_coverage"]["first"]["unreviewed_cases"], 1)
+        with self.assertRaises(ValueError):
+            finalize(packet, first, second, require_field_evidence=True)
+
+    def test_strict_cli_does_not_write_incomplete_results(self):
+        packet = prepare(self.inputs[:1])
+        first = self.review(packet, "one")
+        first["judgments"][0] = {
+            "id": packet["cases"][0]["id"],
+            "empty_status": None,
+            "expected": [
+                {
+                    "kind": "create_task",
+                    "anchor": "Литература",
+                    "accepted_titles": ["Пересказ"],
+                    "evidence_support": ["Литература", "пересказ"],
+                    "deadline": "2031-03-13T14:00:00Z",
+                    "duration_minutes": 45,
+                    "uncertain_fields": [],
+                }
+            ],
+        }
+        second = copy.deepcopy(first)
+        second["reviewer"] = "two"
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name, content in (
+                ("packet.json", packet),
+                ("first.json", first),
+                ("second.json", second),
+            ):
+                write_json(root / name, content)
+            output = root / "final.json"
+            args = [
+                "review_source",
+                "finalize",
+                "--packet",
+                str(root / "packet.json"),
+                "--first",
+                str(root / "first.json"),
+                "--second",
+                str(root / "second.json"),
+                "--output",
+                str(output),
+                "--require-field-evidence",
+            ]
+            with patch.object(sys, "argv", args), patch("sys.stderr"):
+                self.assertEqual(main(), 1)
+            self.assertFalse(output.exists())
+            for review in (first, second):
+                review["judgments"][0]["expected"][0]["field_evidence_support"] = {
+                    "deadline": ["2031-03-13", "19:00"],
+                    "duration_minutes": ["45 минут"],
+                }
+            (root / "first.json").unlink()
+            (root / "second.json").unlink()
+            write_json(root / "first.json", first)
+            write_json(root / "second.json", second)
+            with patch.object(sys, "argv", args):
+                self.assertEqual(main(), 0)
+            self.assertEqual(
+                json.loads(output.read_text("utf-8"))[0]["expected"],
+                first["judgments"][0]["expected"],
+            )
 
     def test_output_files_are_not_overwritten(self):
         with tempfile.TemporaryDirectory() as directory:
