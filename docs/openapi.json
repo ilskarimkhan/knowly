@@ -8644,6 +8644,57 @@
         }
       }
     },
+    "/api/personal/telegram/events/dismiss": {
+      "post": {
+        "tags": [
+          "personal-source"
+        ],
+        "summary": "Dismiss Event",
+        "operationId": "dismiss_event_api_personal_telegram_events_dismiss_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DismissEvent"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/personal/telegram/session": {
       "delete": {
         "tags": [
@@ -14027,6 +14078,28 @@
           "bullets"
         ],
         "title": "DigestSlide"
+      },
+      "DismissEvent": {
+        "properties": {
+          "buffer_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Buffer Id"
+          },
+          "sequence": {
+            "type": "integer",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Sequence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "buffer_id",
+          "sequence"
+        ],
+        "title": "DismissEvent"
       },
       "DocumentExtract": {
         "properties": {

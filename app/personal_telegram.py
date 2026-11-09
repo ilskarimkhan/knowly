@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -144,6 +145,7 @@ class Session:
     selected: set = field(default_factory=set)
     dialogs: set = field(default_factory=set)
     rules: dict | None = None
+    buffer_id: str = field(default_factory=lambda: secrets.token_hex(16))
     events: deque = field(default_factory=lambda: deque(maxlen=50))
     sequence: int = 0
     dropped: int = 0
@@ -726,10 +728,23 @@ class PersonalTelegram:
             self._pause_disconnected(session)
             await self._require_policy(user, session)
             return {
+                "buffer_id": session.buffer_id,
                 "items": list(session.events),
                 "dropped": session.dropped,
                 "coverage": "live_best_effort_no_history_or_gap_reconciliation",
             }
+
+    async def dismiss(self, user, buffer_id, sequence):
+        """Remove one volatile snapshot, never touching Telegram or persistent stores."""
+        async with self.lock:
+            session = self._ready(user)
+            if not secrets.compare_digest(session.buffer_id, buffer_id):
+                raise HTTPException(409, "Personal buffer changed; refresh it")
+            before = len(session.events)
+            session.events = deque(
+                (event for event in session.events if event["sequence"] != sequence), maxlen=50
+            )
+            return {"removed": len(session.events) != before}
 
     def detach_locked(self, user):
         session = self.sessions.pop(user, None)

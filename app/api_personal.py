@@ -85,6 +85,11 @@ class Monitoring(Model):
     acknowledges_rights_and_platform_terms: Literal[True] | None = None
 
 
+class DismissEvent(Model):
+    buffer_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    sequence: int = Field(strict=True, ge=1, le=2**63 - 1)
+
+
 @router.get("/status")
 async def status(user=Depends(local_owner)):
     return private(manager.status(user))
@@ -182,6 +187,11 @@ async def update_rules(body: Rules, user=Depends(local_owner)):
 @router.get("/events")
 async def events(user=Depends(local_owner)):
     return private(await manager.read(user))
+
+
+@router.post("/events/dismiss")
+async def dismiss_event(body: DismissEvent, user=Depends(local_owner)):
+    return private(await manager.dismiss(user, body.buffer_id, body.sequence))
 
 
 @router.delete("/session")
