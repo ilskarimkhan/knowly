@@ -189,6 +189,16 @@ async def events(user=Depends(local_owner)):
     return private(await manager.read(user))
 
 
+@router.get("/events/index")
+async def event_index(user=Depends(local_owner)):
+    return private(await manager.index(user))
+
+
+@router.post("/events/preview")
+async def preview_event(body: DismissEvent, user=Depends(local_owner)):
+    return private(await manager.preview(user, body.buffer_id, body.sequence))
+
+
 @router.post("/events/dismiss")
 async def dismiss_event(body: DismissEvent, user=Depends(local_owner)):
     return private(await manager.dismiss(user, body.buffer_id, body.sequence))

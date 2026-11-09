@@ -265,11 +265,63 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((await self.client.post(path, json=body)).status_code, 409)
         self.assertEqual(
+            (await self.client.post(self.path + "/events/preview", json=body)).status_code, 409
+        )
+        self.assertEqual(
             (await self.client.get(self.path + "/events")).json()["items"][0]["text"], "new session"
         )
         with db(read_only=True) as c:
             for table in ("messages", "documents", "jobs", "conversations"):
                 self.assertEqual(c.execute("SELECT count(*) AS n FROM " + table).fetchone()["n"], 0)
+
+    async def test_index_and_preview_are_selected_local_and_recheck_access(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.allow_selected_for_test()
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        first = SimpleNamespace(chat_id=123, message=SimpleNamespace(id=1, message="private first"))
+        second = SimpleNamespace(
+            chat_id=123, message=SimpleNamespace(id=2, message="private second")
+        )
+        await self.manager._event(self.user, session, first, False)
+        await self.manager._event(self.user, session, second, False)
+        index = await self.client.get(self.path + "/events/index")
+        self.assertEqual(index.status_code, 200)
+        self.assertEqual(index.headers["cache-control"], "no-store")
+        self.assertNotIn("private first", index.text)
+        self.assertNotIn("private second", index.text)
+        data = index.json()
+        self.assertEqual(len(data["items"]), 2)
+        body = {"buffer_id": data["buffer_id"], "sequence": data["items"][0]["sequence"]}
+        path = self.path + "/events/preview"
+        preview = await self.client.post(path, json=body)
+        self.assertEqual(preview.headers["cache-control"], "no-store")
+        self.assertEqual(preview.json()["item"]["text"], "private first")
+        self.assertNotIn("private second", preview.text)
+        self.assertEqual(
+            (
+                await self.client.post(
+                    path, json=body, headers={"Authorization": "Bearer " + self.other}
+                )
+            ).status_code,
+            404,
+        )
+
+        await self.manager._event(self.user, session, first, True)
+        self.assertEqual((await self.client.post(path, json=body)).status_code, 404)
+        latest = (await self.client.get(self.path + "/events/index")).json()
+        current = {"buffer_id": latest["buffer_id"], "sequence": latest["items"][-1]["sequence"]}
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE runtime_preferences SET age_group='minor' WHERE user_id=?", (self.user,)
+            )
+        blocked = await self.client.post(path, json=current)
+        self.assertEqual(blocked.status_code, 403)
+        self.assertNotIn("private first", blocked.text)
+        self.assertFalse(session.monitoring)
+        self.assertEqual(list(session.events), [])
 
     async def test_local_guard_and_no_insecure_vault_fallback(self):
         with patch.dict(os.environ, {"KNOWLY_PERSONAL_QR_EXPERIMENT": "0"}):

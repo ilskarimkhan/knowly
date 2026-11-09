@@ -734,6 +734,39 @@ class PersonalTelegram:
                 "coverage": "live_best_effort_no_history_or_gap_reconciliation",
             }
 
+    async def index(self, user):
+        """List local event metadata without revealing message text."""
+        async with self.lock:
+            session = self._ready(user)
+            self._pause_disconnected(session)
+            await self._require_policy(user, session)
+            return {
+                "buffer_id": session.buffer_id,
+                "items": [
+                    {
+                        key: event[key]
+                        for key in ("sequence", "chat_id", "topic", "edited", "truncated")
+                        if key in event
+                    }
+                    for event in session.events
+                ],
+                "dropped": session.dropped,
+                "coverage": "live_best_effort_no_history_or_gap_reconciliation",
+            }
+
+    async def preview(self, user, buffer_id, sequence):
+        """Read just the selected live snapshot after checking current policy."""
+        async with self.lock:
+            session = self._ready(user)
+            self._pause_disconnected(session)
+            await self._require_policy(user, session)
+            if not secrets.compare_digest(session.buffer_id, buffer_id):
+                raise HTTPException(409, "Personal buffer changed; refresh it")
+            item = next((item for item in session.events if item["sequence"] == sequence), None)
+            if not item:
+                raise HTTPException(404, "Personal event is no longer available")
+            return {"item": dict(item)}
+
     async def dismiss(self, user, buffer_id, sequence):
         """Remove one volatile snapshot, never touching Telegram or persistent stores."""
         async with self.lock:

@@ -31,7 +31,8 @@ global.window = {
   knowly:{request:async(path,options)=>{
     calls.push({path,options});
     const body=path.endsWith('/status')?{state:'ready',monitoring:true}:
-      path.endsWith('/events')?{buffer_id:'a'.repeat(32),items:[{sequence:7,topic:'study',chat_id:'123',text:'<img src=x onerror=alert(1)>',truncated:false}],dropped:0}:
+      path.endsWith('/events/index')?{buffer_id:'a'.repeat(32),items:[{sequence:7,topic:'study',chat_id:'123',truncated:false}],dropped:0}:
+      path.endsWith('/events/preview')?{item:{sequence:7,text:'<img src=x onerror=alert(1)>',truncated:false}}:
       path.endsWith('/events/dismiss')?{removed:true}:{};
     return {ok:true,status:200,json:async()=>body};
   }}
@@ -44,9 +45,18 @@ vm.runInThisContext(source);
   const target=document.getElementById('personal-events');
   assert.equal(target.children.length,1);
   const item=target.children[0];
-  assert(item.children[0].textContent.includes('<img src=x onerror=alert(1)>'));
-  assert.equal(item.children[1].textContent,'Убрать из буфера');
-  await item.children[1].onclick();
+  assert.equal(item.children[1].textContent,'');
+  assert.equal(item.children[1].hidden,true);
+  assert.equal(item.children[2].textContent,'Показать текст');
+  await item.children[2].onclick();
+  assert(item.children[1].textContent.includes('<img src=x onerror=alert(1)>'));
+  const preview=calls.find(c=>c.path.endsWith('/events/preview'));
+  assert.deepEqual(JSON.parse(preview.options.body),{buffer_id:'a'.repeat(32),sequence:7});
+  await item.children[2].onclick();
+  assert.equal(item.children[1].textContent,'');
+  assert.equal(item.children[1].hidden,true);
+  assert.equal(item.children[3].textContent,'Убрать из буфера');
+  await item.children[3].onclick();
   assert.equal(target.children.length,0);
   const request=calls.find(c=>c.path.endsWith('/events/dismiss'));
   assert.equal(request.options.method,'POST');
