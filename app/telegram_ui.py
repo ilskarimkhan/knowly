@@ -818,10 +818,14 @@ def remember_effect(c, user, job_id):
 
 def draft_card(user, ident, index, connection=None):
     from app.agent import proposal_view
+    from app.provenance import origins_for
 
     with nullcontext(connection) if connection is not None else db() as c:
         view = proposal_view(c, user, ident)
         origins = proposal_origins(c, user, ident)
+        duplicates = [d for d in view["duplicate_suggestions"] if d["action_index"] == index]
+        for duplicate in duplicates:
+            origins.extend(origins_for(c, user, "task", duplicate["task_id"]))
     if view["status"] != "pending" or not 0 <= index < len(view["actions"]):
         raise HTTPException(409, "Proposal no longer pending")
     if view["action_states"][index] != "pending":
@@ -845,13 +849,24 @@ def draft_card(user, ident, index, connection=None):
     text = f"Задание {index + 1}: {task['title']}\n{duration_label}: {task.get('duration_minutes') or 'не указана'} мин\n{deadline_label}: {deadline}\nЧасовой пояс: {user_zone(user, connection).key}"
     if raw.get("evidence"):
         text += "\n\nИсточник: «" + raw["evidence"][:700] + "»"
+    if duplicates:
+        text += "\n\n⚠️ Похожие задачи уже есть:"
+        for duplicate in duplicates:
+            text += "\n• " + duplicate["title"][:100]
+            text += " · до " + local_time(duplicate["deadline"], user, user_zone(user, connection))
+        text += "\nПроверьте, не повторяется ли задание."
     if view["issues"][index]:
         text += "\n\nПеред подтверждением уточните срок или длительность отмеченных заданий."
     return DraftScreen(
         text,
         inline(
             [
-                button("✅ Добавить только это", f"pa:{index}:{view['version']}:{ident}"),
+                button(
+                    "✅ Добавить несмотря на совпадение"
+                    if duplicates
+                    else "✅ Добавить только это",
+                    f"pa:{index}:{view['version']}:{ident}",
+                ),
                 button("Не добавлять", f"pr:{index}:{view['version']}:{ident}"),
             ],
             [
@@ -1029,10 +1044,20 @@ def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
             remember_effect(c, user, job_id)
         return draft_card(user, pending["proposal_id"], pending["action_index"])
     if action.startswith(("a:", "c:")):
-        from app.agent import apply_proposal
+        from app.agent import apply_proposal, proposal_view
 
         kind, ident = action.split(":")
         if kind == "a":
+            with db() as c:
+                check_binding(c, user, binding)
+                row = c.execute(
+                    "SELECT status FROM proposals WHERE user_id=? AND id=?", (user, ident)
+                ).fetchone()
+                if row and row["status"] == "pending":
+                    view = proposal_view(c, user, ident)
+                    duplicate = next(iter(view["duplicate_suggestions"]), None)
+                    if duplicate:
+                        return draft_card(user, ident, duplicate["action_index"], c)
             apply_proposal(user, ident, binding=binding)
             return "✅ Изменения применены. Задачи доступны в списке.", inline()
         with db(write=True) as c:
@@ -1158,7 +1183,11 @@ def process(user, payload, key):
 
             with db() as c:
                 markup = continuation_markup(c, user, action[2:], markup)
-            screen = (text, markup)
+            screen = (
+                DraftScreen(text, markup, screen.context_origins)
+                if isinstance(screen, DraftScreen)
+                else (text, markup)
+            )
     except HTTPException as error:
         messages = {
             403: "Действие недоступно. Проверьте разрешения и настройки аккаунта.",
