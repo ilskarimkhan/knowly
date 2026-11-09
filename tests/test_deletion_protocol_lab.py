@@ -95,7 +95,7 @@ class ProtocolLab(unittest.TestCase):
             self.protocol.record(self.event, crash)
         with self.assertRaises(ValueError):
             self.protocol.record({**self.event, "entity_id": str(uuid4())})
-        with closing(sqlite3.connect(self.protocol.path)) as c:
+        with closing(sqlite3.connect(self.protocol.path)) as c, c:
             c.execute("UPDATE intent SET ciphertext=?", (b"forged",))
         with self.assertRaises(ValueError):
             self.protocol.record(self.event)
