@@ -42,7 +42,10 @@ class ConnectorRegressions(unittest.IsolatedAsyncioTestCase):
                 (self.user, hashlib.sha256(self.user.encode()).hexdigest()),
             )
         self.client = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
+            # The application's ingress counters live across test cases.
+            # Each fixture represents a distinct peer, while requests within
+            # a case still share one address and exercise the real limiter.
+            transport=httpx.ASGITransport(app=app, client=("test-" + self.user, 12345)),
             base_url="http://test",
             headers={"Authorization": "Bearer " + self.user},
         )

@@ -24,7 +24,9 @@ class SourceReviewTests(unittest.TestCase):
 
     def test_blinding_excludes_original_ids_and_labels(self):
         packet = prepare(self.inputs)
-        self.assertEqual(len(packet["cases"]), 12)
+        self.assertEqual(len(packet["cases"]), 20)
+        self.assertEqual(sum(case["language"] == "ru" for case in packet["cases"]), 10)
+        self.assertEqual(sum(case["language"] == "kk" for case in packet["cases"]), 10)
         self.assertTrue(all(case["id"].startswith("case_") for case in packet["cases"]))
         self.assertTrue(all("expected" not in case for case in packet["cases"]))
         with self.assertRaises(ValueError):
