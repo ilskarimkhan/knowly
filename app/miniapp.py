@@ -2065,6 +2065,9 @@ async def mini_telegram_business_rules(source_id: UUID, body: MiniBusinessRules)
                 raise HTTPException(409, "Business binding requires re-verification")
             rules = [rule.model_dump() for rule in body.rules]
             new_version = row["version"] + 1
+            from app.telegram_business_binding import retire_business_messages
+
+            retire_business_messages(c, user, str(source_id))
             c.execute(
                 "UPDATE telegram_business_bindings SET rules_cipher=?,version=?,updated_at=? WHERE user_id=? AND source_id=?",
                 (

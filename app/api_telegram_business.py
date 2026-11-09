@@ -192,6 +192,9 @@ async def bind_connection(body: Bind, user=Depends(owner)):
             ).fetchone()
             if (row["version"] if row else 0) != body.expected_version:
                 raise HTTPException(409, "Business settings changed; refresh")
+            from app.telegram_business_binding import retire_business_messages
+
+            retire_business_messages(c, user, source_id)
             new_version = body.expected_version + 1
             c.execute(
                 "INSERT INTO telegram_business_bindings VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,source_id) DO UPDATE SET connection_hash=excluded.connection_hash,connection_cipher=excluded.connection_cipher,rules_cipher=excluded.rules_cipher,owner_chat_id=excluded.owner_chat_id,source_secret_hash=excluded.source_secret_hash,version=excluded.version,revoked=0,updated_at=excluded.updated_at",
@@ -258,6 +261,9 @@ async def save_rules(source_id: UUID, body: RuleUpdate, user=Depends(owner)):
             ):
                 raise HTTPException(409, "Business binding requires re-verification")
             rules = [rule.model_dump() for rule in body.rules]
+            from app.telegram_business_binding import retire_business_messages
+
+            retire_business_messages(c, user, str(source_id))
             c.execute(
                 "UPDATE telegram_business_bindings SET rules_cipher=?,version=version+1,updated_at=? WHERE user_id=? AND source_id=?",
                 (encrypt(json.dumps(rules, ensure_ascii=False)), time.time(), user, str(source_id)),
@@ -279,10 +285,9 @@ async def revoke_binding(source_id: UUID, body: Version, user=Depends(owner)):
             if row["version"] != body.expected_version:
                 raise HTTPException(409, "Business settings changed; refresh")
             if not row["revoked"]:
-                c.execute(
-                    "UPDATE telegram_business_bindings SET connection_hash='',connection_cipher='',rules_cipher='',owner_chat_id='',source_secret_hash='',revoked=1,version=version+1,updated_at=? WHERE user_id=? AND source_id=?",
-                    (time.time(), user, str(source_id)),
-                )
+                from app.telegram_business_binding import revoke_for_source
+
+                revoke_for_source(c, user, str(source_id))
                 changed(c, user, "telegram_business.revoked", str(source_id))
             return _public(_binding(c, user, str(source_id)))
 

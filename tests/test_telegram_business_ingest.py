@@ -410,7 +410,7 @@ class BusinessIngestTests(unittest.IsolatedAsyncioTestCase):
         )
         msg_id = create_res.json()["results"][0]["id"]
 
-        # Edit still matches rule -> updated
+        # Even a matching edit retires the old origin until ordering is supported.
         edit_ok = await self.post_hook(
             source,
             creds,
@@ -425,10 +425,10 @@ class BusinessIngestTests(unittest.IsolatedAsyncioTestCase):
                 },
             },
         )
-        self.assertEqual(edit_ok.json()["results"][0]["status"], "updated")
+        self.assertEqual(edit_ok.json()["results"][0]["status"], "revoked_by_edit")
         with db(read_only=True) as c:
             row = c.execute("SELECT text FROM messages WHERE id=?", (msg_id,)).fetchone()
-            self.assertEqual(row["text"], "алгебра задание 1 и 2")
+            self.assertIsNone(row)
 
         # Edit violates rule (adds "спойлер") -> revoked_by_edit and purged from DB
         edit_violates = await self.post_hook(
@@ -458,6 +458,133 @@ class BusinessIngestTests(unittest.IsolatedAsyncioTestCase):
                 (msg_id,),
             ).fetchone()
             self.assertIsNotNone(tomb)
+
+        late_original = await self.post_hook(
+            source,
+            creds,
+            {
+                "update_id": 1,
+                "business_message": {
+                    "business_connection_id": "private-conn-1",
+                    "chat": {"id": 123, "type": "private"},
+                    "from": {"id": 888},
+                    "message_id": 50,
+                    "text": "алгебра задание 1",
+                },
+            },
+        )
+        self.assertEqual(late_original.json()["results"][0]["status"], "retired")
+
+    async def test_delete_before_delivery_blocks_late_original(self):
+        source, creds = await self.source("telegram", ["77"])
+        await self.bind_and_rules(
+            source, rules=[{"chat_id": "123", "topic": "study", "match_all": True}]
+        )
+        deleted = {
+            "business_connection_id": "private-conn-1",
+            "chat": {"id": 123, "type": "private"},
+            "message_ids": [99],
+        }
+        result = await self.post_hook(
+            source, creds, {"update_id": 2, "deleted_business_messages": deleted}
+        )
+        self.assertEqual(result.json()["results"][0]["status"], "deleted")
+        msg = {
+            "business_connection_id": "private-conn-1",
+            "chat": {"id": 123, "type": "private"},
+            "message_id": 99,
+            "text": "late",
+        }
+        result = await self.post_hook(source, creds, {"update_id": 1, "business_message": msg})
+        self.assertEqual(result.json()["results"][0]["status"], "retired")
+        with db(read_only=True) as c:
+            self.assertIsNone(
+                c.execute("SELECT id FROM messages WHERE source_id=?", (source,)).fetchone()
+            )
+
+    async def test_rule_change_and_revoke_retire_existing_messages(self):
+        source, creds = await self.source("telegram", ["77"])
+        rules = [{"chat_id": "123", "topic": "study", "match_all": True}]
+        await self.bind_and_rules(source, rules=rules)
+        message = {
+            "business_connection_id": "private-conn-1",
+            "chat": {"id": 123, "type": "private"},
+            "from": {"id": 888},
+            "message_id": 101,
+            "text": "private",
+        }
+        accepted = await self.post_hook(
+            source, creds, {"update_id": 1, "business_message": message}
+        )
+        ident = accepted.json()["results"][0]["id"]
+        with db(read_only=True) as c:
+            version = c.execute(
+                "SELECT version FROM telegram_business_bindings WHERE source_id=?", (source,)
+            ).fetchone()["version"]
+        with patch.dict(os.environ, {"KNOWLY_TELEGRAM_BUSINESS_PREVIEW": "1"}):
+            response = await self.client.put(
+                f"/api/telegram-business/binding/{source}/rules",
+                json={"expected_version": version, "rules": rules},
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        retry = await self.post_hook(source, creds, {"update_id": 1, "business_message": message})
+        self.assertEqual(retry.json()["results"][0]["status"], "retired")
+        with db(read_only=True) as c:
+            self.assertIsNone(c.execute("SELECT id FROM messages WHERE id=?", (ident,)).fetchone())
+            self.assertIsNotNone(
+                c.execute(
+                    "SELECT 1 FROM origin_tombstones WHERE user_id=? AND origin_kind='message' AND origin_id=?",
+                    (self.user, ident),
+                ).fetchone()
+            )
+
+        message["message_id"] = 102
+        second = await self.post_hook(source, creds, {"update_id": 2, "business_message": message})
+        second_id = second.json()["results"][0]["id"]
+        response = await self.client.post(
+            f"/api/telegram-business/binding/{source}/revoke",
+            json={"expected_version": version + 1},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        with db(read_only=True) as c:
+            self.assertIsNone(
+                c.execute("SELECT id FROM messages WHERE id=?", (second_id,)).fetchone()
+            )
+            self.assertIsNotNone(
+                c.execute(
+                    "SELECT 1 FROM origin_tombstones WHERE user_id=? AND origin_kind='message' AND origin_id=?",
+                    (self.user, second_id),
+                ).fetchone()
+            )
+
+    async def test_miniapp_rules_change_retires_messages(self):
+        source, creds = await self.source("telegram", ["77"])
+        rules = [{"chat_id": "123", "topic": "study", "match_all": True}]
+        await self.bind_and_rules(source, rules=rules)
+        message = {
+            "business_connection_id": "private-conn-1",
+            "chat": {"id": 123, "type": "private"},
+            "message_id": 103,
+            "text": "private",
+        }
+        saved = await self.post_hook(source, creds, {"update_id": 1, "business_message": message})
+        ident = saved.json()["results"][0]["id"]
+        with db(read_only=True) as c:
+            version = c.execute(
+                "SELECT version FROM telegram_business_bindings WHERE source_id=?", (source,)
+            ).fetchone()["version"]
+        with patch.dict(os.environ, {"KNOWLY_TELEGRAM_BUSINESS_PREVIEW": "1"}):
+            result = await self.client.post(
+                f"/mini/{source}/telegram-business/rules",
+                json={
+                    "init_data": signed(creds["bot_token"]),
+                    "expected_version": version,
+                    "rules": rules,
+                },
+            )
+        self.assertEqual(result.status_code, 200, result.text)
+        with db(read_only=True) as c:
+            self.assertIsNone(c.execute("SELECT id FROM messages WHERE id=?", (ident,)).fetchone())
 
     async def test_deleted_business_messages(self):
         source, creds = await self.source("telegram", ["77"])

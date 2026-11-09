@@ -8,8 +8,8 @@ Enforces:
 - Decryption and enforcement of user-configured ChatRules (chat_id, direction,
   exclude, include / match_all).
 - Deduplication and idempotency on (source_id, event_id).
-- Edit handling: updates text if still matching; purges and retires origin if edited text
-  violates rules.
+- Edits retire the stored message and prevent re-ingestion until ordered update
+  processing is implemented.
 - Deletion handling: purges deleted messages from messages and message_details and
   retires origin so AI/prompts cannot access them.
 """
@@ -25,6 +25,28 @@ from app.provenance import retire_origin
 from app.security import decrypt, scrub
 from app.telegram_business_binding import revoke_for_source
 from app.telegram_business_events import parse_business_update
+
+
+def _event_marker(source_id, event_id):
+    # Hash identifiers rather than retaining chat and connection IDs in tombstones.
+    return hashlib.sha256(
+        json.dumps([source_id, event_id], separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _retire_event(c, user, source_id, event_id):
+    retire_origin(c, user, "telegram_business_event", _event_marker(source_id, event_id))
+    row = c.execute(
+        "SELECT id FROM messages WHERE user_id=? AND source_id=? AND event_id=?",
+        (user, source_id, event_id),
+    ).fetchone()
+    if not row:
+        return False
+    ident = row["id"]
+    retire_origin(c, user, "message", ident)
+    c.execute("DELETE FROM message_details WHERE message_id=? AND user_id=?", (ident, user))
+    c.execute("DELETE FROM messages WHERE id=? AND user_id=?", (ident, user))
+    return True
 
 
 def process_business_update(c, source, payload):
@@ -67,7 +89,13 @@ def process_business_update(c, source, payload):
 
     try:
         agent_channels = json.loads(options["agent_channels"])
-        source_channels = json.loads(source["channels"])
+        current_source = c.execute(
+            "SELECT channels FROM sources WHERE id=? AND user_id=? AND platform='telegram'",
+            (source_id, user_id),
+        ).fetchone()
+        if not current_source:
+            return {"status": "discarded"}
+        source_channels = json.loads(current_source["channels"])
         if (
             binding["owner_chat_id"] not in agent_channels
             or binding["owner_chat_id"] not in source_channels
@@ -100,24 +128,9 @@ def process_business_update(c, source, payload):
         deleted_count = 0
         for msg_id in event.message_ids:
             event_id = f"tb:{event.connection_id}:{event.chat_id}:{msg_id}"
-            row = c.execute(
-                "SELECT id FROM messages WHERE source_id=? AND event_id=?",
-                (source_id, event_id),
-            ).fetchone()
-            if row:
-                message_id = row["id"]
-                retire_origin(c, user_id, "message", message_id)
-                c.execute(
-                    "DELETE FROM message_details WHERE message_id=? AND user_id=?",
-                    (message_id, user_id),
-                )
-                c.execute(
-                    "DELETE FROM messages WHERE id=? AND user_id=?",
-                    (message_id, user_id),
-                )
+            if _retire_event(c, user_id, source_id, event_id):
                 deleted_count += 1
-        if deleted_count:
-            changed(c, user_id, "telegram_business.deleted", source_id)
+        changed(c, user_id, "telegram_business.deleted", source_id)
         return {"status": "deleted", "count": deleted_count}
 
     msg = payload[event.kind]
@@ -134,6 +147,18 @@ def process_business_update(c, source, payload):
     msg_id = event.message_ids[0]
     event_id = f"tb:{event.connection_id}:{event.chat_id}:{msg_id}"
 
+    # Until edit ordering is durable, discard edited content and invalidate all
+    # derived data. A late original or edit must never revive the old message.
+    if event.kind == "edited_business_message":
+        _retire_event(c, user_id, source_id, event_id)
+        changed(c, user_id, "telegram_business.revoked_by_edit", source_id)
+        return {"status": "revoked_by_edit"}
+    if c.execute(
+        "SELECT 1 FROM origin_tombstones WHERE user_id=? AND origin_kind=? AND origin_id=?",
+        (user_id, "telegram_business_event", _event_marker(source_id, event_id)),
+    ).fetchone():
+        return {"status": "retired"}
+
     try:
         rules = json.loads(decrypt(binding["rules_cipher"]))
     except Exception:
@@ -147,41 +172,6 @@ def process_business_update(c, source, payload):
     outgoing = sender_id == binding["owner_chat_id"]
 
     matches_rule = matches(rule, raw_text, outgoing)
-
-    if event.kind == "edited_business_message":
-        existing = c.execute(
-            "SELECT id FROM messages WHERE source_id=? AND event_id=?",
-            (source_id, event_id),
-        ).fetchone()
-        if existing:
-            message_id = existing["id"]
-            if not matches_rule:
-                retire_origin(c, user_id, "message", message_id)
-                c.execute(
-                    "DELETE FROM message_details WHERE message_id=? AND user_id=?",
-                    (message_id, user_id),
-                )
-                c.execute(
-                    "DELETE FROM messages WHERE id=? AND user_id=?",
-                    (message_id, user_id),
-                )
-                changed(c, user_id, "telegram_business.revoked_by_edit", source_id)
-                return {"id": message_id, "status": "revoked_by_edit"}
-            else:
-                scrubbed = scrub(raw_text)
-                c.execute(
-                    "UPDATE messages SET text=? WHERE id=? AND user_id=?",
-                    (scrubbed, message_id, user_id),
-                )
-                c.execute(
-                    "UPDATE message_details SET occurred_at=? WHERE message_id=? AND user_id=?",
-                    (occurred_at.isoformat(), message_id, user_id),
-                )
-                changed(c, user_id, "telegram_business.edited", source_id)
-                return {"id": message_id, "status": "updated"}
-        else:
-            if not matches_rule:
-                return {"status": "rule_mismatch"}
 
     if not matches_rule:
         return {"status": "rule_mismatch"}
