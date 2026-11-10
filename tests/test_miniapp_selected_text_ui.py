@@ -32,7 +32,7 @@ async function scenario(failExtract,failUpload=false){
   const make=new Function('document','content','status','base','element','button','call','fetch','FormData','File','location','tg','action','show','confirm','extractRequests','id','navVersion','documentPage','view','navigationEpoch','return '+input.source);
   const showDocuments=make(document,content,status,base,element,button,call,fetch,MockForm,MockFile,{pathname:'/mini/bot'},{initData:'signed'},action,show,confirm,requests,()=> 'req-1',1,0,'documents',0);
   await showDocuments(1);
-  const nodes=all(content), inputNode=nodes.find(n=>n.tag==='textarea'), checkbox=nodes.find(n=>n.tag==='input'&&n.type==='checkbox'), send=nodes.find(n=>n.tag==='button'&&n.textContent==='Передать агенту');
+  const nodes=all(content), inputNode=nodes.find(n=>n.tag==='textarea'), checkbox=all(content.children.find(section=>all(section).includes(inputNode))).find(n=>n.tag==='input'&&n.type==='checkbox'), send=nodes.find(n=>n.tag==='button'&&n.textContent==='Передать агенту');
   assert(inputNode&&checkbox&&send);inputNode.value='Сделать задачу 1';
   await send.onclick();assert.equal(calls.filter(c=>c.options).length,0);
   checkbox.checked=true;await send.onclick();assert.equal(calls.filter(c=>c.options).length,0);

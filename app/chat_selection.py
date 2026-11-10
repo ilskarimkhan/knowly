@@ -1,0 +1,121 @@
+"""Offline selection prototype; deliberately disconnected from live chat and AI.
+
+The caller owns the input and must already have a lawful basis for processing it.
+Scores are simple review hints, never classifications of truth or intent.
+"""
+
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from app.personal_rules import Rules, matches
+
+
+@dataclass(frozen=True)
+class Message:
+    chat_id: str
+    message_id: int
+    timestamp: datetime
+    text: str
+    outgoing: bool
+    reply_to: int | None = None
+
+
+@dataclass(frozen=True)
+class Candidate:
+    chat_id: str
+    message_id: int
+    priority: str
+    reasons: tuple[str, ...]
+    context_ids: tuple[int, ...]
+
+
+_ACK = re.compile(r"^(?:ок(?:ей)?|ага|да|нет|спасибо|ясно|понятно|ok|thanks)[.!?\s]*$", re.I)
+
+
+def select(messages, *, rules, now, window_hours=24, limit=20):
+    """Rank explicitly allowed messages; return IDs only, including low-priority items.
+
+    Context is restricted to one explicitly linked parent in the same chat, inside
+    the same time window and permitted by direction/exclusion rules. No history is
+    fetched. This function performs no semantic or fact verification.
+    """
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must have a timezone")
+    if type(window_hours) is not int or type(limit) is not int:
+        raise ValueError("invalid window or limit")
+    if not 1 <= window_hours <= 168 or not 1 <= limit <= 50:
+        raise ValueError("invalid window or limit")
+    if len(messages) > 500 or len(rules) > 30:
+        raise ValueError("input too large")
+    parsed_rules = Rules.model_validate({"rules": list(rules.values())})
+    if set(rules) != {rule.chat_id for rule in parsed_rules.rules}:
+        raise ValueError("rule keys must match selected chat ids")
+    rules = {rule.chat_id: rule.model_dump() for rule in parsed_rules.rules}
+    now = now.astimezone(timezone.utc)
+    cutoff = now - timedelta(hours=window_hours)
+    allowed = {}
+    keys = set()
+    for message in messages:
+        if not isinstance(message, Message) or not isinstance(message.text, str):
+            raise ValueError("invalid message")
+        key = (message.chat_id, message.message_id)
+        if key in keys:
+            raise ValueError("duplicate message identity")
+        keys.add(key)
+        if (
+            not isinstance(message.message_id, int)
+            or isinstance(message.message_id, bool)
+            or message.message_id <= 0
+            or type(message.outgoing) is not bool
+            or not isinstance(message.timestamp, datetime)
+            or message.timestamp.tzinfo is None
+            or message.timestamp.utcoffset() is None
+            or not message.text.strip()
+            or len(message.text) > 10000
+        ):
+            raise ValueError("invalid message")
+        rule = rules.get(message.chat_id)
+        when = message.timestamp.astimezone(timezone.utc)
+        if not rule or not cutoff <= when <= now:
+            continue
+        # Context can omit a topic keyword, but never bypass exclusions/direction.
+        context_rule = {**rule, "include": [], "match_all": True}
+        if matches(context_rule, message.text, message.outgoing):
+            allowed[key] = message
+
+    ordered = sorted(allowed.values(), key=lambda m: (m.timestamp, m.chat_id, m.message_id))
+    seen = set()
+    ranked = []
+    for message in ordered:
+        rule = rules[message.chat_id]
+        parent = allowed.get((message.chat_id, message.reply_to))
+        if parent and parent.timestamp > message.timestamp:
+            parent = None
+        direct_match = matches(rule, message.text, message.outgoing)
+        parent_match = bool(parent and matches(rule, parent.text, parent.outgoing))
+        if not direct_match and not parent_match:
+            continue
+        normalized = " ".join(message.text.casefold().split())
+        duplicate = (message.chat_id, normalized) in seen
+        seen.add((message.chat_id, normalized))
+        reasons = []
+        if duplicate:
+            reasons.append("repeated_text")
+        if _ACK.fullmatch(normalized):
+            reasons.append("short_acknowledgement")
+        if not direct_match:
+            reasons.append("reply_to_matching_message")
+        context = (parent.message_id,) if parent else ()
+        if context:
+            reasons.append("reply_context")
+        candidate = Candidate(
+            message.chat_id,
+            message.message_id,
+            "low" if duplicate or _ACK.fullmatch(normalized) else "normal",
+            tuple(reasons),
+            context,
+        )
+        ranked.append((candidate, message.timestamp))
+    ranked.sort(key=lambda item: (item[0].priority == "normal", item[1]), reverse=True)
+    return [candidate for candidate, _ in ranked[:limit]]
