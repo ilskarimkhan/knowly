@@ -145,6 +145,15 @@ async def telegram_hook(source_id: str, request: Request):
             "ok": True,
             "results": [result],
         }
+    raw_message = payload.get("message")
+    if isinstance(raw_message, dict) and "voice" in raw_message:
+        from app.telegram_voice import accept, parse
+
+        event = parse(payload)
+        return {
+            "ok": True,
+            "results": [await run(accept, source, event) if event else {"status": "discarded"}],
+        }
     results = []
     for message in connectors.telegram_messages(payload):
         raw = payload.get("message", {})

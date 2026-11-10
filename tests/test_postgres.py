@@ -16,6 +16,107 @@ from uuid import uuid4
     "Disposable PostgreSQL not configured",
 )
 class PostgreSQL(unittest.TestCase):
+    def test_voice_queue_preserves_authorization_and_clears_file_handle(self):
+        import json
+
+        from cryptography.fernet import Fernet
+
+        from app import worker
+        from app.db import db
+        from app.security import encrypt
+        from app.telegram_voice import accept
+        from tests import test_telegram_voice as voice_fixture
+
+        user, source = str(uuid4()), str(uuid4())
+        with patch.dict(os.environ, {"KNOWLY_ENCRYPTION_KEY": Fernet.generate_key().decode()}):
+            try:
+                with db(write=True) as c:
+                    c.execute("INSERT INTO users VALUES(?,?)", (user, user))
+                    c.execute(
+                        "INSERT INTO sources VALUES(?,?,?,?)", (source, user, "telegram", '["77"]')
+                    )
+                    c.execute(
+                        "INSERT INTO source_options VALUES(?,?,?,?)", (source, user, '["77"]', 1)
+                    )
+                    c.execute(
+                        "INSERT INTO source_secrets VALUES(?,?,?)",
+                        (source, user, encrypt(json.dumps({"bot_token": "synthetic"}))),
+                    )
+                    c.execute(
+                        "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                        (user, "cloud", "adult", "KZ"),
+                    )
+                    excluded = tuple(
+                        row["user_id"]
+                        for row in c.execute(
+                            "SELECT DISTINCT user_id FROM jobs WHERE user_id<>?", (user,)
+                        ).fetchall()
+                    )
+                event = {
+                    "event_id": "901",
+                    "external_id": "901",
+                    "channel": "77",
+                    "occurred_at": "2030-01-01T00:00:00+00:00",
+                    "file_id": "synthetic_voice",
+                    "caption": "",
+                    "too_large": False,
+                }
+                accepted = accept({"id": source, "user_id": user}, event)
+                self.assertEqual(accepted["status"], "accepted")
+                job = worker.claim("work", excluded)
+                self.assertEqual(job["id"], accepted["job_id"])
+
+                async def run_voice():
+                    with (
+                        patch(
+                            "app.connectors.download_attachment",
+                            AsyncMock(return_value=voice_fixture.VOICE_OGG),
+                        ),
+                        patch(
+                            "app.local_media.transcribe",
+                            AsyncMock(return_value={"text": "Повторить физику"}),
+                        ),
+                    ):
+                        return await worker.dispatch(job)
+
+                result = asyncio.run(run_voice())
+                self.assertEqual(result["status"], "transcribed")
+                self.assertTrue(worker.complete(job, result))
+                with db(read_only=True) as c:
+                    self.assertEqual(
+                        c.execute(
+                            "SELECT text FROM messages WHERE id=?", (accepted["id"],)
+                        ).fetchone()["text"],
+                        "Повторить физику",
+                    )
+                    self.assertEqual(
+                        c.execute("SELECT payload FROM jobs WHERE id=?", (job["id"],)).fetchone()[
+                            "payload"
+                        ],
+                        "{}",
+                    )
+                    self.assertIsNotNone(
+                        c.execute(
+                            "SELECT id FROM jobs WHERE user_id=? AND kind='chat'", (user,)
+                        ).fetchone()
+                    )
+            finally:
+                with db(write=True) as c:
+                    for table in (
+                        "jobs",
+                        "message_details",
+                        "messages",
+                        "source_options",
+                        "source_secrets",
+                        "sources",
+                        "runtime_preferences",
+                        "user_state",
+                        "queue_turns",
+                    ):
+                        c.execute(f"DELETE FROM {table} WHERE user_id=?", (user,))
+                    c.execute("DELETE FROM quota_counters WHERE subject=?", ("user:" + user,))
+                    c.execute("DELETE FROM users WHERE id=?", (user,))
+
     def test_business_settings_are_backend_only_and_owner_scoped(self):
         import psycopg
 

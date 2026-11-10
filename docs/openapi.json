@@ -12933,6 +12933,57 @@
         }
       }
     },
+    "/mini/{source_id}/settings/voice-consent": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Voice Consent",
+        "operationId": "voice_consent_mini__source_id__settings_voice_consent_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConsentAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/mini/{source_id}/settings/reminder": {
       "post": {
         "tags": [
@@ -14289,11 +14340,12 @@
                 "extraction",
                 "timetable",
                 "study",
-                "embedding"
+                "embedding",
+                "voice_stt"
               ]
             },
             "type": "array",
-            "maxItems": 5,
+            "maxItems": 6,
             "minItems": 1,
             "title": "Purposes"
           },

@@ -82,7 +82,7 @@ def active_chats():
             for row in c.execute(
                 "SELECT DISTINCT j.user_id,m.source_id,d.channel_id FROM jobs j JOIN messages m ON m.id="
                 + message_id
-                + " AND m.user_id=j.user_id JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id JOIN sources s ON s.id=m.source_id AND s.user_id=m.user_id WHERE s.platform='telegram' AND d.mode='agent' AND j.kind IN ('chat','attachment') AND ((j.status='running' AND j.lease_until>?) OR (j.status='pending' AND j.available_at<=?)) LIMIT 20",
+                + " AND m.user_id=j.user_id JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id JOIN sources s ON s.id=m.source_id AND s.user_id=m.user_id WHERE s.platform='telegram' AND d.mode='agent' AND j.kind IN ('chat','attachment','voice_transcribe') AND ((j.status='running' AND j.lease_until>?) OR (j.status='pending' AND j.available_at<=?)) LIMIT 20",
                 (time.time(), time.time()),
             ).fetchall()
         ]

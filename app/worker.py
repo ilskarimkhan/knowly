@@ -22,6 +22,9 @@ _metrics = logging.getLogger("knowly.performance")
 _REDACT_DRAFT_PAYLOAD = (
     "CASE WHEN kind='reply' AND substr(dedupe_key,1,14)='agent-message:' THEN '{}' ELSE payload END"
 )
+_REDACT_TERMINAL_PAYLOAD = (
+    "CASE WHEN kind='voice_transcribe' THEN '{}' ELSE " + _REDACT_DRAFT_PAYLOAD + " END"
+)
 
 
 def delivery_concurrency():
@@ -168,13 +171,13 @@ def claim(lane=None, exclude_users=()):
             "CASE WHEN j.kind='reply' THEN 0 WHEN j.kind IN ('telegram_ui','telegram_edit') THEN 1 "
             "WHEN j.kind='telegram_typing' THEN 2 WHEN j.kind='erase_account' THEN 0 "
             "WHEN j.kind='delete_original' THEN 1 WHEN j.kind='renew' THEN 2 WHEN j.kind='replan' THEN 3 "
-            "WHEN j.kind IN ('chat','attachment','document_next','extract') THEN 0 WHEN j.kind='study' THEN 1 ELSE 2 END,j.available_at,j.id"
+            "WHEN j.kind IN ('chat','attachment','voice_transcribe','document_next','extract') THEN 0 WHEN j.kind='study' THEN 1 ELSE 2 END,j.available_at,j.id"
         )
         token = str(uuid4())
         if c.postgres:
             row = c.execute(
                 "WITH expired AS (UPDATE jobs SET status=CASE WHEN kind='reply' THEN 'delivery_unknown' ELSE 'failed' END,error='LeaseExpired',payload="
-                + _REDACT_DRAFT_PAYLOAD
+                + _REDACT_TERMINAL_PAYLOAD
                 + " WHERE status='running' AND lease_until<? AND (attempts>=5 OR kind='reply') RETURNING user_id,kind), erasures AS (UPDATE account_erasure SET status='failed' WHERE status<>'completed' AND user_id IN (SELECT user_id FROM expired WHERE kind='erase_account')), picked AS (SELECT j.id FROM jobs j WHERE "
                 + eligible
                 + " ORDER BY "
@@ -223,7 +226,7 @@ def claim(lane=None, exclude_users=()):
             return job
         c.execute(
             "UPDATE jobs SET status=CASE WHEN kind='reply' THEN 'delivery_unknown' ELSE 'failed' END,error='LeaseExpired',payload="
-            + _REDACT_DRAFT_PAYLOAD
+            + _REDACT_TERMINAL_PAYLOAD
             + " WHERE status='running' AND lease_until<? AND (attempts>=5 OR kind='reply')",
             (now,),
         )
@@ -449,6 +452,10 @@ async def dispatch(job):
         from app.knowledge import index_chunk
 
         return await index_chunk(user, payload["chunk_id"])
+    if job["kind"] == "voice_transcribe":
+        from app.telegram_voice import process
+
+        return await process(user, payload, job)
     if job["kind"] == "attachment":
         from app.service import process_attachment
 
@@ -492,7 +499,11 @@ async def dispatch(job):
             ):
                 return {"status": "discarded"}
         # Explicit confirmation command, processed only in a bound private agent chat.
-        if source["platform"] == "telegram" and not payload.get("document_id"):
+        if (
+            source["platform"] == "telegram"
+            and not payload.get("document_id")
+            and not payload.get("voice_input")
+        ):
             from app.telegram_ui import command_action, process
 
             action = command_action(m["text"])
@@ -660,11 +671,19 @@ async def dispatch(job):
                     "reply:" + m["id"],
                 )
         entities = []
-        if m["text"].startswith("/apply ") and not payload.get("document_id"):
+        if (
+            m["text"].startswith("/apply ")
+            and not payload.get("document_id")
+            and not payload.get("voice_input")
+        ):
             r = await asyncio.to_thread(apply_proposal, user, m["text"][7:].strip())
             reply = "Изменения применены."
         else:
-            search_documents = m["text"].startswith("/find ") and not payload.get("document_id")
+            search_documents = (
+                m["text"].startswith("/find ")
+                and not payload.get("document_id")
+                and not payload.get("voice_input")
+            )
             r = await chat(
                 user,
                 Chat(
@@ -830,7 +849,7 @@ async def dispatch(job):
 
 def notify_failure(c, job, error, terminal):
     """Queue safe diagnostics only for a still-bound private chat; no raw exception text."""
-    if job["kind"] not in ("attachment", "chat", "document_next", "study") or (
+    if job["kind"] not in ("attachment", "chat", "voice_transcribe", "document_next", "study") or (
         not terminal and job["attempts"] != 1
     ):
         return
@@ -877,6 +896,25 @@ def notify_failure(c, job, error, terminal):
         text = "Достигнут суточный лимит обращений к ИИ. Повторите запрос после обновления лимита."
     else:
         text = "Обработку завершить не удалось. Проверьте подключение сервисов и повторите запрос. Задачи автоматически не добавлены."
+    if job["kind"] == "voice_transcribe":
+        detail = (
+            error.detail
+            if isinstance(error, HTTPException) and isinstance(error.detail, dict)
+            else {}
+        )
+        code = detail.get("code")
+        if code == "LOCAL_SPEECH_NOT_CONFIGURED":
+            text = "Локальное распознавание голоса не настроено. Можно разрешить Groq обработку аудио в настройках Knowly или отправить текст."
+        elif code in ("CLOUD_CONSENT_REQUIRED", "CLOUD_PROFILE_REQUIRED", "SOURCE_CONTEXT_CHANGED"):
+            text = "Распознавание остановлено: разрешение или настройки доступа изменились. Проверьте настройки и отправьте голосовое заново."
+        elif code == "VOICE_PROVIDER_NOT_CONFIGURED":
+            text = "Распознавание Groq пока не настроено. Отправьте текст или попробуйте позже."
+        elif code == "VOICE_TOO_LONG":
+            text = "Голосовое длиннее 3 минут. Разделите запись на несколько частей или отправьте текст."
+        elif terminal:
+            text = (
+                "Не удалось распознать голосовое. Попробуйте короткую запись или отправьте текст."
+            )
     retry_markup = {}
     if job["kind"] == "study":
         from app.telegram_ui import button, inline
@@ -945,7 +983,7 @@ def complete(job, result):
     with db(write=True) as c:
         updated = c.execute(
             "UPDATE jobs SET status='completed',result=?,error=NULL,lease_until=NULL,payload="
-            + _REDACT_DRAFT_PAYLOAD
+            + _REDACT_TERMINAL_PAYLOAD
             + " WHERE id=? AND lease_token=? AND status='running'",
             (json.dumps(result), job["id"], job["lease_token"]),
         )
@@ -995,13 +1033,22 @@ def fail(job, error):
         429,
     )
     permanent = permanent and not is_capacity_error(error)
+    if (
+        job["kind"] == "voice_transcribe"
+        and isinstance(error, HTTPException)
+        and isinstance(error.detail, dict)
+    ):
+        permanent = permanent or error.detail.get("code") in (
+            "LOCAL_SPEECH_NOT_CONFIGURED",
+            "VOICE_PROVIDER_NOT_CONFIGURED",
+        )
     terminal = permanent or job["attempts"] >= 5
     # Never resend after an ambiguous outbound result, even after lease loss.
     status = "delivery_unknown" if job["kind"] == "reply" else ("failed" if terminal else "pending")
     with db(write=True) as c:
         updated = c.execute(
             "UPDATE jobs SET status=?,error=?,available_at=?,lease_until=NULL,payload="
-            + _REDACT_DRAFT_PAYLOAD
+            + (_REDACT_TERMINAL_PAYLOAD if terminal else _REDACT_DRAFT_PAYLOAD)
             + " WHERE id=? AND lease_token=? AND status='running'",
             (
                 status,

@@ -13,7 +13,7 @@ from app.db import db
 MODES = ("local", "hybrid", "cloud")
 LOCAL_PROVIDERS = ("ollama", "llamacpp")
 CLOUD_PROVIDERS = ("groq", "gemini")
-PURPOSES = ("chat", "extraction", "timetable", "study", "embedding")
+PURPOSES = ("chat", "extraction", "timetable", "study", "embedding", "voice_stt")
 
 
 def deployment_mode():

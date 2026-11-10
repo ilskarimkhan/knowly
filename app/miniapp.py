@@ -1769,7 +1769,7 @@ async def settings(source_id: UUID, body: RequestData):
         with db(read_only=True) as c:
             user, _ = authenticate(c, str(source_id), body.init_data)
             grants = c.execute(
-                "SELECT purpose,expires_at FROM cloud_grants WHERE user_id=? AND provider='groq' AND purpose IN ('chat','extraction','study')",
+                "SELECT purpose,expires_at FROM cloud_grants WHERE user_id=? AND provider='groq' AND purpose IN ('chat','extraction','study','voice_stt')",
                 (user,),
             ).fetchall()
             reminder = c.execute(
@@ -1985,6 +1985,50 @@ async def study_consent(source_id: UUID, body: ConsentAction):
                 )
                 changed(c, user, "privacy.cloud-revoked")
             return {"enabled": body.enabled}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/settings/voice-consent")
+async def voice_consent(source_id: UUID, body: ConsentAction):
+    def work():
+        from app.db import changed, revision
+        from app.limits import paired
+        from app.telegram_navigation import access
+
+        if body.enabled and not body.confirms_data_processing:
+            raise HTTPException(422, "Explicit consent is required")
+        with db(write=True) as c:
+            source = str(source_id)
+            user, channel = authenticate(c, source, body.init_data)
+            revision(c, user)
+            if not access(c, user, source, channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            if body.enabled:
+                profile = c.execute(
+                    "SELECT mode,age_group,country FROM runtime_preferences WHERE user_id=?",
+                    (user,),
+                ).fetchone()
+                if (
+                    not profile
+                    or profile["mode"] == "local"
+                    or profile["age_group"] != "adult"
+                    or profile["country"] == "unknown"
+                ):
+                    raise HTTPException(403, {"code": "CLOUD_PROFILE_REQUIRED"})
+                c.execute(
+                    "INSERT INTO cloud_grants VALUES(?,?,?,?) ON CONFLICT(user_id,provider,purpose) DO UPDATE SET expires_at=excluded.expires_at",
+                    (user, "groq", "voice_stt", time.time() + 3600),
+                )
+                changed(c, user, "privacy.cloud-granted")
+            else:
+                c.execute(
+                    "DELETE FROM cloud_grants WHERE user_id=? AND provider=? AND purpose=?",
+                    (user, "groq", "voice_stt"),
+                )
+                changed(c, user, "privacy.cloud-revoked")
+        return {"enabled": body.enabled}
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 

@@ -4,7 +4,7 @@ import time
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from app.blocking import run, snapshot
 from app.db import changed, db
@@ -132,11 +132,18 @@ async def set_preferences(body: Preferences, user=Depends(owner)):
 
 class Consent(Model):
     provider: Literal["groq", "gemini"]
-    purposes: list[Literal["chat", "extraction", "timetable", "study", "embedding"]] = Field(
-        min_length=1, max_length=len(PURPOSES)
-    )
+    purposes: list[
+        Literal["chat", "extraction", "timetable", "study", "embedding", "voice_stt"]
+    ] = Field(min_length=1, max_length=len(PURPOSES))
     expires_in_seconds: int = Field(default=3600, ge=60, le=86400)
     acknowledged_external_processing: Literal[True]
+
+    @field_validator("acknowledged_external_processing", mode="before")
+    @classmethod
+    def explicit_consent(cls, value):
+        if value is not True:
+            raise ValueError("Explicit consent is required")
+        return value
 
 
 @router.post("/cloud-consent")
