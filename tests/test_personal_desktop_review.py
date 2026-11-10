@@ -1,0 +1,75 @@
+"""Desktop review uses the local index and revalidates an opened snapshot."""
+
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+
+NODE = shutil.which("node")
+SCRIPT = Path(__file__).resolve().parents[1] / "app/desktop_assets/personal.js"
+HARNESS = r"""
+const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm');
+class Element {
+  constructor(tag) { this.tag = tag; this.children = []; this.textContent = ''; this.className = ''; this.hidden = false; }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children = nodes; }
+  addEventListener() {}
+  getContext() { return {clearRect(){}}; }
+  querySelectorAll(q) { const cls = q.slice(1); return this.children.flatMap(n => [ ...(n.className === cls ? [n] : []), ...n.querySelectorAll(q) ]); }
+}
+const elements = new Map(), calls = [], listeners = {}, timers = new Map();
+let timerId = 0, exists = true, deferPreview = false, finishPreview;
+const document = {hidden:false, getElementById(id) { if (!elements.has(id)) elements.set(id,new Element('div')); return elements.get(id); }, createElement:tag=>new Element(tag), createTextNode:s=>{const n=new Element('text');n.textContent=s;return n;}, addEventListener(name,fn){listeners[name]=fn}};
+const window = {addEventListener(name,fn){listeners[name]=fn;}, knowly: {async request(path, options){
+  calls.push([path,options]); let status=200, data={};
+  if(path.endsWith('/status')) data={state:'ready',monitoring:true};
+  else if(path.endsWith('/events/index')) data={buffer_id:'a'.repeat(32),items:exists?[{sequence:7,chat_id:'123',topic:'study'}]:[],dropped:2};
+  else if(path.endsWith('/events/preview')) {if(deferPreview)await new Promise(resolve=>finishPreview=resolve);if(exists)data={item:{text:'Секретный тестовый текст',truncated:false}};else status=404;}
+  else if(path.endsWith('/events/dismiss')) {exists=false;data={removed:true};}
+  else throw Error('Unexpected request '+path);
+  return {ok:status===200,status,async json(){return data;}};
+}}};
+const context={window,document,confirm:()=>true,console,setInterval:fn=>{let id=++timerId;timers.set(id,fn);return id;},clearInterval:id=>timers.delete(id)};
+vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),context);
+function find(root,tag,label){if(root.tag===tag&&root.textContent===label)return root;for(const c of root.children){const x=find(c,tag,label);if(x)return x;}return null;}
+(async()=>{
+  await listeners.knowlyready();
+  await document.getElementById('personal-events-button').onclick();
+  const target=document.getElementById('personal-events');
+  assert(!find(target,'p','Секретный тестовый текст'));
+  assert(!calls.some(([p])=>p.endsWith('/events')));
+  await find(target,'button','Открыть').onclick();
+  assert(find(target,'p','Секретный тестовый текст'));
+  assert.equal(timers.size,1);
+  exists=false;
+  await [...timers.values()][0]();
+  assert(!find(target,'p','Секретный тестовый текст'));
+  assert.equal(timers.size,0);
+  exists=true;
+  await find(target,'button','Убрать из буфера').onclick();
+  assert(calls.some(([p])=>p.endsWith('/events/dismiss')));
+  assert(find(target,'p','Буфер пуст.'));
+  exists=true;
+  await document.getElementById('personal-events-button').onclick();
+  await find(target,'button','Открыть').onclick();
+  document.hidden=true; listeners.visibilitychange();
+  assert.equal(target.children.length,0); assert.equal(timers.size,0);
+  document.hidden=false;
+  await document.getElementById('personal-events-button').onclick();
+  deferPreview=true;
+  const pending=find(target,'button','Открыть').onclick();
+  assert(finishPreview);
+  document.hidden=true; listeners.visibilitychange();
+  finishPreview(); await pending;
+  assert.equal(target.children.length,0); assert.equal(timers.size,0);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+
+
+@unittest.skipUnless(NODE, "Node.js is not installed")
+class PersonalDesktopReview(unittest.TestCase):
+    def test_review_opens_one_snapshot_and_revalidates(self):
+        result = subprocess.run(
+            [NODE, "-e", HARNESS, str(SCRIPT)], capture_output=True, text=True, timeout=10
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)

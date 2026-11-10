@@ -4,6 +4,7 @@ window.addEventListener('knowlyready', async () => {
   const panel = document.getElementById('personal');
   const prefix = '/api/personal/telegram';
   let polling = null, pollGeneration = 0, working = false, rulesApplied = false;
+  let reviewGeneration = 0, previewTimer = null;
   const text = (tag, value) => { const node = document.createElement(tag); node.textContent = value; return node; };
   async function api(path, method = 'GET', data) {
     const response = await window.knowly.request(prefix + path, {
@@ -27,10 +28,16 @@ window.addEventListener('knowlyready', async () => {
     const canvas = $('canvas'); canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
     $('qr').hidden = true;
   }
+  function clearReview() {
+    reviewGeneration++;
+    if (previewTimer) clearInterval(previewTimer);
+    previewTimer = null;
+    $('events').replaceChildren();
+  }
   function showStatus(data) {
     $('ready').hidden = data.state !== 'ready';
     $('password-box').hidden = data.state !== 'password_required';
-    if (data.state !== 'ready' || !data.monitoring) $('events').replaceChildren();
+    if (data.state !== 'ready' || !data.monitoring) clearReview();
     if (data.state === 'ready') {
       clearQR();
       $('refresh-qr').hidden = true;
@@ -110,16 +117,66 @@ window.addEventListener('knowlyready', async () => {
     if (rules.some(rule => rule.match_all === !!rule.include.length)) throw new Error('Для каждого чата укажите слова или явно выберите весь текст.');
     if (rules.some(rule => [...rule.include, ...rule.exclude].length > 40 || rule.include.length > 20 || rule.exclude.length > 20 || [...rule.include, ...rule.exclude].some(word => word.length > 80 || /[\x00-\x1f\x7f]/.test(word)))) throw new Error('Проверьте слова: не более 20 в каждом списке и 80 символов в слове.');
     if (!confirm('Заменить выбранные чаты и правила? Наблюдение остановится, буфер будет очищен.')) return;
-    rulesApplied = false; $('events').replaceChildren();
+    rulesApplied = false; clearReview();
     await api('/chats', 'PUT', {chat_ids: rules.map(rule => rule.chat_id)});
     await api('/rules', 'PUT', {rules});
     rulesApplied = true;
     $('status').textContent = 'Правила сохранены. Наблюдение на паузе; включите его отдельно.';
   });
   $('start').onclick = () => run(async () => { if (!$('monitor-ack').checked) throw new Error('Подтвердите права участников и условия платформы.'); const status = await api('/status'); if (!rulesApplied || status.filtering !== 'per_chat_rules' || !status.rules_ready) throw new Error('Сначала загрузите чаты и сохраните правила для каждого выбранного чата.'); showStatus(await api('/monitoring', 'PUT', {enabled:true, acknowledges_rights_and_platform_terms:true})); });
-  $('pause').onclick = () => run(async () => { $('events').replaceChildren(); const state = await api('/monitoring', 'PUT', {enabled:false}); showStatus(state); });
-  $('events-button').onclick = () => run(async () => { const target = $('events'); target.replaceChildren(); const data = await api('/events/index'); if (!data.items.length) target.append(text('p','Буфер пуст.')); for (const event of data.items) { const item = document.createElement('div'); item.className = 'personal-event'; item.append(text('p', (event.topic || 'Чат') + ' · ' + event.chat_id + (event.edited ? ' · изменено' : ''))); const content = text('p',''); content.hidden = true; const show = text('button','Показать текст'); show.type = 'button'; show.onclick = () => run(async () => { if (!content.hidden) { content.textContent = ''; content.hidden = true; show.textContent = 'Показать текст'; return; } const result = await api('/events/preview', 'POST', {buffer_id:data.buffer_id, sequence:event.sequence}); content.textContent = result.item.text + (result.item.truncated ? '\n[текст сокращён]' : ''); content.hidden = false; show.textContent = 'Скрыть текст'; }); const hide = text('button','Убрать из буфера'); hide.type = 'button'; hide.onclick = () => run(async () => { const result = await api('/events/dismiss', 'POST', {buffer_id:data.buffer_id, sequence:event.sequence}); item.remove(); $('status').textContent = result.removed ? 'Убрано из локального буфера. В Telegram сообщение не изменено.' : 'Сообщение уже исчезло из буфера. Обновите список.'; }); item.append(content, show, hide); target.append(item); } $('status').textContent = 'Локальный буфер: ' + data.items.length + '; пропущено при переполнении: ' + data.dropped + '.'; });
-  $('disconnect').onclick = () => run(async () => { if (!confirm('Отключить личную сессию?')) return; rulesApplied = false; clearQR(); $('events').replaceChildren(); const result = await api('/session', 'DELETE'); $('chats').replaceChildren(); $('save').hidden = true; $('ready').hidden = true; $('status').textContent = result.local_removed && result.provider_revoked ? 'Сессия отключена.' : 'Отключение подтверждено не полностью. Проверьте Telegram → Настройки → Устройства.'; });
+  $('pause').onclick = () => run(async () => { clearReview(); const state = await api('/monitoring', 'PUT', {enabled:false}); showStatus(state); });
+  async function loadIndex() {
+    clearReview();
+    const generation = reviewGeneration, target = $('events');
+    const data = await api('/events/index');
+    if (generation !== reviewGeneration) return;
+    if (!data.items.length) target.append(text('p','Буфер пуст.'));
+    for (const event of data.items) {
+      const item = document.createElement('div'); item.className = 'personal-event';
+      item.append(text('p', (event.topic || 'Чат') + ' · ' + event.chat_id + (event.edited ? ' · изменено' : '') + (event.truncated ? ' · текст сокращён' : '')));
+      const preview = text('p', '');
+      const open = text('button', 'Открыть'); open.type = 'button'; open.className = 'personal-preview-toggle';
+      const remove = text('button', 'Убрать из буфера'); remove.type = 'button';
+      const body = {buffer_id: data.buffer_id, sequence: event.sequence};
+      open.onclick = () => run(async () => {
+        if (previewTimer) clearInterval(previewTimer);
+        previewTimer = null; reviewGeneration++;
+        const current = reviewGeneration;
+        let previewBusy = false;
+        const wasOpen = !!preview.textContent;
+        // Hide every previously opened snapshot before requesting a fresh one.
+        for (const node of target.querySelectorAll('.personal-preview')) node.textContent = '';
+        for (const node of target.querySelectorAll('.personal-preview-toggle')) node.textContent = 'Открыть';
+        if (wasOpen) return;
+        async function updatePreview() {
+          if (previewBusy || current !== reviewGeneration) return;
+          previewBusy = true;
+          try {
+            const result = await api('/events/preview', 'POST', body);
+            if (current !== reviewGeneration) return;
+            preview.textContent = result.item.text + (result.item.truncated ? '\n[текст сокращён]' : '');
+            open.textContent = 'Скрыть';
+          } catch {
+            if (current === reviewGeneration) { preview.textContent = ''; open.textContent = 'Открыть'; if (previewTimer) clearInterval(previewTimer); previewTimer = null; $('status').textContent = 'Не удалось перепроверить сообщение. Обновите список.'; }
+          } finally { previewBusy = false; }
+        }
+        await updatePreview();
+        if (current === reviewGeneration && preview.textContent) previewTimer = setInterval(updatePreview, 5000);
+      });
+      remove.onclick = () => run(async () => {
+        if (!confirm('Убрать сообщение из локального буфера? В Telegram оно останется.')) return;
+        clearReview();
+        const result = await api('/events/dismiss', 'POST', body);
+        await loadIndex();
+        $('status').textContent = (result.removed ? 'Убрано из локального буфера. В Telegram сообщение не изменено. ' : 'Сообщение уже исчезло из буфера. ') + $('status').textContent;
+      });
+      preview.className = 'personal-preview'; item.append(open, remove, preview); target.append(item);
+    }
+    $('status').textContent = 'Локальный буфер: ' + data.items.length + '; потеряно при переполнении: ' + data.dropped + '. Отфильтрованные сообщения сюда не попадают.';
+  }
+  $('events-button').onclick = () => run(loadIndex);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) clearReview(); });
+  $('disconnect').onclick = () => run(async () => { if (!confirm('Отключить личную сессию?')) return; rulesApplied = false; clearQR(); clearReview(); const result = await api('/session', 'DELETE'); $('chats').replaceChildren(); $('save').hidden = true; $('ready').hidden = true; $('status').textContent = result.local_removed && result.provider_revoked ? 'Сессия отключена.' : 'Отключение подтверждено не полностью. Проверьте Telegram → Настройки → Устройства.'; });
   $('profile').onclick = () => run(async () => {
     const country = $('country').value.trim().toUpperCase();
     if (!$('adult').checked || !/^[A-Z]{2}$/.test(country)) throw new Error('Подтвердите возраст 18+ и укажите код страны.');
