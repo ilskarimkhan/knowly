@@ -68,9 +68,36 @@ class ChatSelectionTests(unittest.TestCase):
             msg("2", 4, "Подробности без ключа", 1, reply=2),
         ]
         items = {item.message_id: item for item in select(events, rules=RULES, now=NOW)}
-        self.assertEqual(set(items), {1, 2})
+        self.assertEqual(set(items), {1, 2, 4})
         self.assertEqual(items[2].context_ids, (1,))
+        self.assertEqual(items[4].context_ids, (1, 2))
         self.assertIn("reply_to_matching_message", items[2].reasons)
+
+    def test_contextual_yes_is_not_demoted_and_cycles_are_bounded(self):
+        events = [
+            msg("2", 1, "Срок перенесли?", 2),
+            msg("2", 2, "Да", 1, reply=1),
+            msg("2", 3, "петля", 1, reply=3),
+        ]
+        items = {item.message_id: item for item in select(events, rules=RULES, now=NOW)}
+        self.assertEqual(items[2].priority, "normal")
+        self.assertEqual(items[2].context_ids, (1,))
+        self.assertNotIn(3, items)
+
+    def test_context_has_bounded_depth_and_never_crosses_exclusions(self):
+        events = [
+            msg("2", 1, "срок завтра", 5),
+            msg("2", 2, "подробности", 4, reply=1),
+            msg("2", 3, "обновление", 3, reply=2),
+            msg("2", 4, "новое время", 2, reply=3),
+            msg("2", 5, "подтверждение", 1, reply=4),
+            msg("2", 6, "секрет", 4, reply=1),
+            msg("2", 7, "переход", 1, reply=6),
+        ]
+        items = {item.message_id: item for item in select(events, rules=RULES, now=NOW)}
+        self.assertEqual(items[4].context_ids, (1, 2, 3))
+        self.assertNotIn(5, items)
+        self.assertNotIn(7, items)
 
     def test_ambiguous_identity_and_bad_bounds_rejected(self):
         with self.assertRaises(ValueError):

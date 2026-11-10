@@ -36,7 +36,7 @@ _ACK = re.compile(r"^(?:ок(?:ей)?|ага|да|нет|спасибо|ясно
 def select(messages, *, rules, now, window_hours=24, limit=20):
     """Rank explicitly allowed messages; return IDs only, including low-priority items.
 
-    Context is restricted to one explicitly linked parent in the same chat, inside
+    Context is restricted to at most three explicitly linked parents in the same chat, inside
     the same time window and permitted by direction/exclusion rules. No history is
     fetched. This function performs no semantic or fact verification.
     """
@@ -89,11 +89,18 @@ def select(messages, *, rules, now, window_hours=24, limit=20):
     ranked = []
     for message in ordered:
         rule = rules[message.chat_id]
-        parent = allowed.get((message.chat_id, message.reply_to))
-        if parent and parent.timestamp > message.timestamp:
-            parent = None
+        ancestors = []
+        visited = {message.message_id}
+        current = message
+        for _ in range(3):
+            parent = allowed.get((message.chat_id, current.reply_to))
+            if not parent or parent.message_id in visited or parent.timestamp > current.timestamp:
+                break
+            ancestors.append(parent)
+            visited.add(parent.message_id)
+            current = parent
         direct_match = matches(rule, message.text, message.outgoing)
-        parent_match = bool(parent and matches(rule, parent.text, parent.outgoing))
+        parent_match = any(matches(rule, parent.text, parent.outgoing) for parent in ancestors)
         if not direct_match and not parent_match:
             continue
         normalized = " ".join(message.text.casefold().split())
@@ -102,17 +109,18 @@ def select(messages, *, rules, now, window_hours=24, limit=20):
         reasons = []
         if duplicate:
             reasons.append("repeated_text")
-        if _ACK.fullmatch(normalized):
+        acknowledgement = bool(_ACK.fullmatch(normalized))
+        if acknowledgement and not ancestors:
             reasons.append("short_acknowledgement")
         if not direct_match:
             reasons.append("reply_to_matching_message")
-        context = (parent.message_id,) if parent else ()
+        context = tuple(parent.message_id for parent in reversed(ancestors))
         if context:
             reasons.append("reply_context")
         candidate = Candidate(
             message.chat_id,
             message.message_id,
-            "low" if duplicate or _ACK.fullmatch(normalized) else "normal",
+            "low" if duplicate or (acknowledgement and not context) else "normal",
             tuple(reasons),
             context,
         )
