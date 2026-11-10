@@ -1097,9 +1097,12 @@ def notify_failure(c, job, error, terminal):
         text = "Возникла временная ошибка обработки. Попробую повторно; задачи пока не добавлены."
     elif isinstance(error, HTTPException) and error.status_code == 403:
         detail = error.detail if isinstance(error.detail, dict) else {}
+        code = detail.get("code")
         text = (
-            "Обработка остановлена: нет разрешения на использование документа. Проверьте доступ к документу в Knowly."
-            if detail.get("code") == "DOCUMENT_PERMISSION_REQUIRED"
+            "Загрузите файл субтитров в разделе «Материалы» Mini App и подтвердите право на его обработку."
+            if code == "CAPTION_RIGHTS_CONFIRMATION_REQUIRED"
+            else "Обработка остановлена: нет разрешения на использование документа. Проверьте доступ к документу в Knowly."
+            if code == "DOCUMENT_PERMISSION_REQUIRED"
             else "Обработка остановлена: разрешение на облачный ИИ отсутствует или истекло. Продлите разрешение в Knowly и отправьте запрос заново. Для файлов требуется отдельное разрешение на извлечение задач."
         )
     elif isinstance(error, HTTPException) and error.status_code == 413:

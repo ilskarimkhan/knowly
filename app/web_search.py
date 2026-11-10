@@ -99,11 +99,11 @@ def consent_locked(c, user, body, *, provider="brave", purpose="web_search"):
             "DELETE FROM cloud_grants WHERE user_id=? AND provider=? AND purpose=?",
             (user, provider, purpose),
         )
-    changed(
-        c,
-        user,
-        "privacy.page-read-consent" if purpose == "page_read" else "privacy.web-search-consent",
-    )
+    event = {
+        "page_read": "privacy.page-read-consent",
+        "youtube_metadata": "privacy.youtube-metadata-consent",
+    }.get(purpose, "privacy.web-search-consent")
+    changed(c, user, event)
     return {"enabled": body.enabled}
 
 
@@ -139,10 +139,11 @@ def check(
         or not row["expires_at"]
         or row["expires_at"] <= time.time()
     ):
-        raise HTTPException(
-            403,
-            {"code": "PAGE_CONSENT_REQUIRED" if purpose == "page_read" else "WEB_CONSENT_REQUIRED"},
-        )
+        code = {
+            "page_read": "PAGE_CONSENT_REQUIRED",
+            "youtube_metadata": "YOUTUBE_CONSENT_REQUIRED",
+        }.get(purpose, "WEB_CONSENT_REQUIRED")
+        raise HTTPException(403, {"code": code})
     stamp = {"revision": row["revision"], "expires_at": row["expires_at"]}
     if expected is not None and stamp != expected:
         raise HTTPException(409, {"code": "WEB_CONTEXT_CHANGED"})

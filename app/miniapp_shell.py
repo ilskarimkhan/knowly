@@ -61,12 +61,16 @@ async function showDocuments(ticket){
   const result=await call('/documents',{page:documentPage});if(ticket!==navVersion)return;
   status.textContent=result.items.length?'Ваши материалы':'Материалов пока нет.';
   const upload=base('Добавить материал'),form=element('div','','form'),picker=document.createElement('input');
-  picker.type='file';picker.accept='.txt,.pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg';form.append(picker);
+  picker.type='file';picker.accept='.txt,.pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg,.vtt,.srt';form.append(picker);
   form.append(element('div','До 10 МиБ. ИИ сможет использовать материал только при наличии разрешения на обработку; доступ к отдельному материалу можно отключить ниже.','meta'));
+  const captionRightsLabel=element('label',''),captionRights=document.createElement('input');captionRights.type='checkbox';captionRightsLabel.hidden=true;captionRightsLabel.append(captionRights,document.createTextNode(' У меня есть право загрузить и передать эти субтитры на обработку'));form.append(captionRightsLabel);
+  picker.onchange=()=>{captionRights.checked=false;captionRightsLabel.hidden=!/\.(vtt|srt)$/i.test(picker.files[0]?.name||'')};
   form.append(button('Загрузить',()=>action(async()=>{
     if(!picker.files.length){status.textContent='Выберите файл.';return}const file=picker.files[0];
     if(file.size>10*1024*1024){status.textContent='Размер файла больше 10 МиБ.';return}
+    const isCaptions=/\.(vtt|srt)$/i.test(file.name);if(isCaptions&&file.size>1024*1024){status.textContent='Файл субтитров должен быть не больше 1 МиБ.';return}if(isCaptions&&!captionRights.checked){status.textContent='Подтвердите право на обработку субтитров.';return}
     const data=new FormData();data.append('init_data',tg.initData);data.append('file',file);status.textContent='Загружаем и обрабатываем материал…';
+    if(isCaptions)data.append('confirmed_caption_rights','true');
     const response=await fetch(location.pathname+'/document/upload',{method:'POST',body:data,cache:'no-store'});
     if(!response.ok){status.textContent='Не удалось обработать файл. Проверьте формат и обновите список перед повторной отправкой.';return}
     const uploaded=await response.json();documentPage=0;await show();status.textContent=uploaded.coverage==='complete'?'Материал загружен.':'Материал загружен, но полнота чтения не гарантирована.';

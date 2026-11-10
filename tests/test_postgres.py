@@ -16,6 +16,46 @@ from uuid import uuid4
     "Disposable PostgreSQL not configured",
 )
 class PostgreSQL(unittest.TestCase):
+    def test_youtube_metadata_consent_is_separate_and_revocable(self):
+        from fastapi import HTTPException
+
+        from app.db import db, revision
+        from app.page_reader import check_page
+        from app.web_search import SearchConsent, consent_locked
+        from app.youtube_metadata import check_youtube
+
+        user = str(uuid4())
+        with patch.dict(os.environ, {"KNOWLY_MODE": "cloud", "KNOWLY_OFFLINE": "0"}):
+            with db(write=True) as c:
+                c.execute("SAVEPOINT youtube_consent_test")
+                c.execute("INSERT INTO users VALUES(?,?)", (user, user))
+                c.execute(
+                    "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                    (user, "cloud", "adult", "KZ"),
+                )
+                revision(c, user)
+                consent_locked(
+                    c,
+                    user,
+                    SearchConsent(enabled=True, confirms_data_processing=True),
+                    provider="youtube",
+                    purpose="youtube_metadata",
+                )
+                stamp, _, _ = check_youtube(c, user)
+                with self.assertRaises(HTTPException):
+                    check_page(c, user)
+                consent_locked(
+                    c,
+                    user,
+                    SearchConsent(enabled=False, confirms_data_processing=False),
+                    provider="youtube",
+                    purpose="youtube_metadata",
+                )
+                with self.assertRaises(HTTPException):
+                    check_youtube(c, user, expected=stamp)
+                c.execute("ROLLBACK TO SAVEPOINT youtube_consent_test")
+                c.execute("RELEASE SAVEPOINT youtube_consent_test")
+
     def test_page_read_consent_is_independent_and_revocable(self):
         from fastapi import HTTPException
 

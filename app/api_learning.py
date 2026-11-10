@@ -6,7 +6,7 @@ import time
 from typing import Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse, Response
 from pydantic import Field, StrictInt
 
@@ -47,13 +47,19 @@ async def document_extract_next(
 
 
 @router.post("/api/documents", status_code=201)
-async def upload_document(file: UploadFile = File(...), user=Depends(owner)):
+async def upload_document(
+    file: UploadFile = File(...), confirmed_caption_rights: bool = Form(False), user=Depends(owner)
+):
+    from app.documents import require_caption_rights
     from app.limits import parse_attempt
 
+    name = (file.filename or "document").replace("\\", "/").split("/")[-1][:200]
+    require_caption_rights(name, confirmed_caption_rights)
     parse_attempt(user)
     data = await file.read(MAX_BYTES + 1)
-    name = (file.filename or "document").replace("\\", "/").split("/")[-1][:200]
     parsed = await parse_async(name, data)
+    if name.rsplit(".", 1)[-1].lower() in ("vtt", "srt"):
+        parsed["caption_rights_confirmed"] = True
     if parsed["needs_ocr"]:
         raise HTTPException(422, {"code": "OCR_REQUIRED", "fields": ["file"]})
     ident = str(uuid4())

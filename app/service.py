@@ -903,6 +903,8 @@ async def process_attachment(user, payload):
         ):
             return {"status": "discarded"}
     attachment = payload["attachment"]
+    if attachment["filename"].rsplit(".", 1)[-1].lower() in ("vtt", "srt"):
+        raise HTTPException(403, {"code": "CAPTION_RIGHTS_CONFIRMATION_REQUIRED"})
     agent = m["mode"] == "agent"
     ident = str(uuid5(NAMESPACE_URL, "knowly:" + user + ":" + payload["message_id"]))
     with db() as c:

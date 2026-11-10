@@ -64,6 +64,8 @@ async def parse_schedule(body: TextParse, user=Depends(owner)):
 
 @router.post("/api/timetable/parse")
 async def parse_schedule_file(file: UploadFile = File(...), user=Depends(owner)):
+    if (file.filename or "").rsplit(".", 1)[-1].lower() in ("vtt", "srt"):
+        raise HTTPException(415, "Upload captions as a document with rights confirmation")
     from app.limits import parse_attempt
 
     await run(parse_attempt, user)

@@ -20,6 +20,8 @@ MIMES = {
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "pdf": "application/pdf",
     "txt": "text/plain",
+    "vtt": "text/vtt",
+    "srt": "application/x-subrip",
     "png": "image/png",
     "jpg": "image/jpeg",
     "jpeg": "image/jpeg",
@@ -43,7 +45,9 @@ def inspect_file(name, data):
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "Maximum file size is 10 MiB")
     if ext not in MIMES:
-        raise HTTPException(415, "Supported: PDF, DOCX, PPTX, XLSX, TXT, PNG, JPEG")
+        raise HTTPException(415, "Supported: PDF, DOCX, PPTX, XLSX, TXT, VTT, SRT, PNG, JPEG")
+    if ext in ("vtt", "srt") and len(data) > 1024 * 1024:
+        raise HTTPException(413, "Caption file must be at most 1 MiB")
     if ext == "png" and not data.startswith(b"\x89PNG\r\n\x1a\n"):
         raise HTTPException(415, "Invalid PNG signature")
     if ext in ("jpg", "jpeg") and not data.startswith(b"\xff\xd8\xff"):
@@ -92,6 +96,11 @@ def inspect_file(name, data):
     return ext
 
 
+def require_caption_rights(name, confirmed):
+    if name.rsplit(".", 1)[-1].lower() in ("vtt", "srt") and confirmed is not True:
+        raise HTTPException(403, {"code": "CAPTION_RIGHTS_CONFIRMATION_REQUIRED"})
+
+
 def parse_isolated(name, data):
     import tempfile
 
@@ -130,6 +139,10 @@ def parse_bytes(ext, data):
 
     if ext == "txt":
         pages = [{"title": "Text", "blocks": [{"type": "paragraph", "text": data.decode("utf-8")}]}]
+    elif ext in ("vtt", "srt"):
+        from app.captions import parse
+
+        pages = parse(data, ext)
     elif ext == "docx":
         from docx import Document
         from docx.table import Table

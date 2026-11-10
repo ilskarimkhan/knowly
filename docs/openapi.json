@@ -1005,6 +1005,54 @@
         }
       }
     },
+    "/api/agent/youtube-metadata": {
+      "post": {
+        "summary": "Youtube Video Metadata",
+        "operationId": "youtube_video_metadata_api_agent_youtube_metadata_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/agent/search-evidence/verify": {
       "post": {
         "summary": "Verify Search Evidence",
@@ -5059,6 +5107,57 @@
         ],
         "summary": "Set Page Read Consent",
         "operationId": "set_page_read_consent_api_runtime_page_read_consent_put",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchConsent"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runtime/youtube-metadata-consent": {
+      "put": {
+        "tags": [
+          "local runtime"
+        ],
+        "summary": "Set Youtube Metadata Consent",
+        "operationId": "set_youtube_metadata_consent_api_runtime_youtube_metadata_consent_put",
         "parameters": [
           {
             "name": "authorization",
@@ -14126,6 +14225,11 @@
             "type": "boolean",
             "title": "Index Document",
             "default": true
+          },
+          "confirmed_caption_rights": {
+            "type": "boolean",
+            "title": "Confirmed Caption Rights",
+            "default": false
           }
         },
         "type": "object",
@@ -14315,6 +14419,11 @@
             "type": "string",
             "contentMediaType": "application/octet-stream",
             "title": "File"
+          },
+          "confirmed_caption_rights": {
+            "type": "boolean",
+            "title": "Confirmed Caption Rights",
+            "default": false
           }
         },
         "type": "object",
@@ -19337,6 +19446,22 @@
           "expected_version"
         ],
         "title": "Version"
+      },
+      "VideoRequest": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "title": "VideoRequest"
       },
       "VoiceAudioChunk": {
         "properties": {

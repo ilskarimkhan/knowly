@@ -20,6 +20,7 @@ from app.security import encrypt, owner
 from app.service import add_task, ingest_message, set_status, source_owned
 from app.tasks import TaskCorrection
 from app.web_search import SearchRequest
+from app.youtube_metadata import VideoRequest
 
 router = APIRouter()
 
@@ -415,6 +416,13 @@ async def agent_read_page(body: PageRequest, user=Depends(owner)):
         {key: value for key, value in result.items() if key not in ("guard", "context_origins")},
         headers={"Cache-Control": "private, no-store"},
     )
+
+
+@router.post("/api/agent/youtube-metadata")
+async def youtube_video_metadata(body: VideoRequest, user=Depends(owner)):
+    from app.youtube_metadata import perform
+
+    return JSONResponse(await perform(user, body), headers={"Cache-Control": "private, no-store"})
 
 
 class LiteralEvidenceRequest(Model):

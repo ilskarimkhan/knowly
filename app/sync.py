@@ -15,13 +15,13 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import HTTPException
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, ValidationError, field_validator, model_validator
 
 from app.db import changed, db, revision
 from app.models import Model, Schedule, StudyPack, Task
 from app.runtime import node_role, require_network
 
-PROTOCOL = 4
+PROTOCOL = 5
 
 Entity = Literal["task", "timetable", "document", "resource", "subject", "topic", "card"]
 
@@ -62,11 +62,26 @@ class TaskData(Model):
 
 class DocumentData(Model):
     name: str = Field(min_length=1, max_length=200)
-    kind: Literal["txt", "pdf", "docx", "pptx", "xlsx", "png", "jpg", "jpeg"]
+    kind: Literal["txt", "pdf", "docx", "pptx", "xlsx", "png", "jpg", "jpeg", "vtt", "srt"]
     text: str = Field(max_length=200000)
     preview: dict
     ai_allowed: bool = True
     provenance: dict | None = None
+
+    @model_validator(mode="after")
+    def caption_rights(self):
+        if self.kind in ("vtt", "srt") and self.preview.get("caption_rights_confirmed") is not True:
+            raise ValueError("Caption rights confirmation is required")
+        return self
+
+
+def validate_document(payload):
+    try:
+        return DocumentData.model_validate(payload)
+    except ValidationError:
+        raise HTTPException(
+            422, "Invalid document data or missing caption rights confirmation"
+        ) from None
 
 
 class ResourceData(Model):
@@ -646,7 +661,7 @@ def apply_data(c, user, kind, ident, payload, deleted):
             c, user, "task", ident, body.provenance, authoritative=node_role() == "device"
         )
     elif kind == "document":
-        body = DocumentData.model_validate(payload)
+        body = validate_document(payload)
         if len(dumps(body.preview)) > 2 * 1024 * 1024:
             raise HTTPException(413, "Preview too large")
         c.execute(
@@ -768,7 +783,7 @@ async def receive(user, op):
             if receipt:
                 return generation, body, data, cleanup_job, receipt
             if op.entity_type == "document" and not op.deleted:
-                body = DocumentData.model_validate(op.payload)
+                body = validate_document(op.payload)
                 if (
                     current["version"]
                     and not current["deleted"]

@@ -1378,8 +1378,15 @@ async def document_upload(
     init_data: str = Form(min_length=1, max_length=8192),
     file: UploadFile = File(...),
     index_document: bool = Form(default=True),
+    confirmed_caption_rights: bool = Form(default=False),
 ):
-    from app.documents import MAX_BYTES, delete_original, parse_async, store_original
+    from app.documents import (
+        MAX_BYTES,
+        delete_original,
+        parse_async,
+        require_caption_rights,
+        store_original,
+    )
     from app.limits import parse_attempt
 
     def authenticate_upload():
@@ -1391,10 +1398,13 @@ async def document_upload(
             return user, channel
 
     user, channel = await run(authenticate_upload)
+    name = (file.filename or "document").replace("\\", "/").split("/")[-1][:200]
+    require_caption_rights(name, confirmed_caption_rights)
     await run(parse_attempt, user)
     data = await file.read(MAX_BYTES + 1)
-    name = (file.filename or "document").replace("\\", "/").split("/")[-1][:200]
     parsed = await parse_async(name, data)
+    if name.rsplit(".", 1)[-1].lower() in ("vtt", "srt"):
+        parsed["caption_rights_confirmed"] = True
     if parsed["needs_ocr"]:
         raise HTTPException(422, {"code": "OCR_REQUIRED", "fields": ["file"]})
     ident = str(uuid4())

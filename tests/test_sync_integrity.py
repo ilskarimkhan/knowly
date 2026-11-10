@@ -864,6 +864,12 @@ class SyncIntegrity(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.get("/api/sync/pull")).status_code, 409)
                 self.assertEqual(
                     (
+                        await client.get("/api/sync/pull", headers={"X-Knowly-Sync-Protocol": "4"})
+                    ).status_code,
+                    409,
+                )
+                self.assertEqual(
+                    (
                         await client.get("/api/sync/pull", headers={"X-Knowly-Sync-Protocol": "3"})
                     ).status_code,
                     409,
