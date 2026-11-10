@@ -5598,6 +5598,177 @@
         }
       }
     },
+    "/api/telegram-business/binding/{source_id}/collection-consent": {
+      "get": {
+        "tags": [
+          "telegram-business"
+        ],
+        "summary": "Collection Consent State",
+        "operationId": "collection_consent_state_api_telegram_business_binding__source_id__collection_consent_get",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "telegram-business"
+        ],
+        "summary": "Collection Consent Grant",
+        "operationId": "collection_consent_grant_api_telegram_business_binding__source_id__collection_consent_put",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionConsent"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/telegram-business/binding/{source_id}/collection-consent/revoke": {
+      "post": {
+        "tags": [
+          "telegram-business"
+        ],
+        "summary": "Collection Consent Revoke",
+        "operationId": "collection_consent_revoke_api_telegram_business_binding__source_id__collection_consent_revoke_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionConsentRevoke"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/learning/export": {
       "get": {
         "tags": [
@@ -12864,6 +13035,261 @@
         }
       }
     },
+    "/mini/{source_id}/telegram-business/collection-consent": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Mini Business Consent State",
+        "operationId": "mini_business_consent_state_mini__source_id__telegram_business_collection_consent_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestData"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mini/{source_id}/telegram-business/collection-consent/grant": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Mini Business Consent Grant",
+        "operationId": "mini_business_consent_grant_mini__source_id__telegram_business_collection_consent_grant_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MiniBusinessConsent"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mini/{source_id}/telegram-business/collection-consent/revoke": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Mini Business Consent Revoke",
+        "operationId": "mini_business_consent_revoke_mini__source_id__telegram_business_collection_consent_revoke_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MiniBusinessConsentRevoke"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mini/{source_id}/telegram-business/inbox": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Mini Telegram Business Inbox",
+        "operationId": "mini_telegram_business_inbox_mini__source_id__telegram_business_inbox_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestData"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mini/{source_id}/telegram-business/message": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Mini Telegram Business Message",
+        "operationId": "mini_telegram_business_message_mini__source_id__telegram_business_message_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MiniBusinessMessage"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/mini/{source_id}/telegram-business/rules": {
       "post": {
         "tags": [
@@ -13041,108 +13467,6 @@
           }
         }
       }
-    },
-    "/mini/{source_id}/telegram-business/inbox": {
-      "post": {
-        "tags": [
-          "telegram-miniapp"
-        ],
-        "summary": "Mini Telegram Business Inbox",
-        "operationId": "mini_telegram_business_inbox_mini__source_id__telegram_business_inbox_post",
-        "parameters": [
-          {
-            "name": "source_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "title": "Source Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RequestData"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/mini/{source_id}/telegram-business/message": {
-      "post": {
-        "tags": [
-          "telegram-miniapp"
-        ],
-        "summary": "Mini Telegram Business Message",
-        "operationId": "mini_telegram_business_message_mini__source_id__telegram_business_message_post",
-        "parameters": [
-          {
-            "name": "source_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "title": "Source Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/MiniBusinessMessage"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
     }
   },
   "components": {
@@ -13155,7 +13479,7 @@
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 1,
+            "minimum": 1.0,
             "title": "Expected Version"
           }
         },
@@ -13206,7 +13530,7 @@
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Version"
           },
           "acknowledges_no_monitoring": {
@@ -13315,7 +13639,7 @@
           },
           "expected_revision": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Revision"
           },
           "request_id": {
@@ -13565,8 +13889,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -13577,7 +13901,7 @@
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 1,
+            "minimum": 1.0,
             "title": "Expected Version"
           },
           "rating": {
@@ -13613,8 +13937,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -13625,7 +13949,7 @@
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 1,
+            "minimum": 1.0,
             "title": "Expected Version"
           }
         },
@@ -13648,8 +13972,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -13706,8 +14030,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -13715,7 +14039,7 @@
             "anyOf": [
               {
                 "type": "number",
-                "minimum": 0
+                "minimum": 0.0
               },
               {
                 "type": "null"
@@ -13753,8 +14077,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -13870,6 +14194,68 @@
         ],
         "title": "ChatRule"
       },
+      "CollectionConsent": {
+        "properties": {
+          "expected_binding_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Binding Version"
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Version"
+          },
+          "duration_hours": {
+            "type": "integer",
+            "maximum": 168.0,
+            "minimum": 1.0,
+            "title": "Duration Hours"
+          },
+          "retention_hours": {
+            "type": "integer",
+            "maximum": 168.0,
+            "minimum": 1.0,
+            "title": "Retention Hours"
+          },
+          "acknowledges_scope": {
+            "type": "boolean",
+            "const": true,
+            "title": "Acknowledges Scope"
+          },
+          "acknowledges_not_active": {
+            "type": "boolean",
+            "const": true,
+            "title": "Acknowledges Not Active"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_binding_version",
+          "expected_version",
+          "duration_hours",
+          "retention_hours",
+          "acknowledges_scope",
+          "acknowledges_not_active"
+        ],
+        "title": "CollectionConsent"
+      },
+      "CollectionConsentRevoke": {
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_version"
+        ],
+        "title": "CollectionConsentRevoke"
+      },
       "Confirmation": {
         "properties": {
           "digest": {
@@ -13913,8 +14299,8 @@
           },
           "expires_in_seconds": {
             "type": "integer",
-            "maximum": 86400,
-            "minimum": 60,
+            "maximum": 86400.0,
+            "minimum": 60.0,
             "title": "Expires In Seconds",
             "default": 3600
           },
@@ -13943,8 +14329,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -13995,15 +14381,15 @@
           },
           "max_duration_seconds": {
             "type": "integer",
-            "maximum": 1800,
-            "minimum": 60,
+            "maximum": 1800.0,
+            "minimum": 60.0,
             "title": "Max Duration Seconds",
             "default": 600
           },
           "max_turns": {
             "type": "integer",
-            "maximum": 50,
-            "minimum": 1,
+            "maximum": 50.0,
+            "minimum": 1.0,
             "title": "Max Turns",
             "default": 20
           },
@@ -14287,8 +14673,8 @@
           },
           "sequence": {
             "type": "integer",
-            "maximum": 9223372036854776000,
-            "minimum": 1,
+            "maximum": 9.223372036854776e+18,
+            "minimum": 1.0,
             "title": "Sequence"
           }
         },
@@ -14310,8 +14696,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -14374,8 +14760,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -14386,7 +14772,7 @@
           },
           "expected_revision": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Revision"
           }
         },
@@ -14409,8 +14795,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -14436,7 +14822,7 @@
           },
           "answer_index": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Answer Index"
           },
           "request_id": {
@@ -14502,7 +14888,7 @@
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 1,
+            "minimum": 1.0,
             "title": "Expected Version"
           }
         },
@@ -14660,8 +15046,8 @@
           },
           "interval_minutes": {
             "type": "integer",
-            "maximum": 1440,
-            "minimum": 15,
+            "maximum": 1440.0,
+            "minimum": 15.0,
             "title": "Interval Minutes",
             "default": 15
           },
@@ -14688,12 +15074,12 @@
           },
           "expected_watch_version": {
             "type": "integer",
-            "minimum": 1,
+            "minimum": 1.0,
             "title": "Expected Watch Version"
           },
           "expected_policy_version": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Policy Version"
           },
           "acknowledges_expanded_access": {
@@ -14703,22 +15089,22 @@
           },
           "lookback_days": {
             "type": "integer",
-            "maximum": 30,
-            "minimum": 0,
+            "maximum": 30.0,
+            "minimum": 0.0,
             "title": "Lookback Days",
             "default": 7
           },
           "ahead_days": {
             "type": "integer",
-            "maximum": 90,
-            "minimum": 14,
+            "maximum": 90.0,
+            "minimum": 14.0,
             "title": "Ahead Days",
             "default": 84
           },
           "trigger_days": {
             "type": "integer",
-            "maximum": 30,
-            "minimum": 1,
+            "maximum": 30.0,
+            "minimum": 1.0,
             "title": "Trigger Days",
             "default": 21
           }
@@ -14843,8 +15229,8 @@
         "properties": {
           "api_id": {
             "type": "integer",
-            "maximum": 2147483647,
-            "minimum": 1,
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
             "title": "Api Id"
           },
           "api_hash": {
@@ -15037,8 +15423,8 @@
           },
           "interval_minutes": {
             "type": "integer",
-            "maximum": 1440,
-            "minimum": 15,
+            "maximum": 1440.0,
+            "minimum": 15.0,
             "title": "Interval Minutes",
             "default": 15
           },
@@ -15058,6 +15444,131 @@
         ],
         "title": "MicrosoftStart"
       },
+      "MiniBusinessConsent": {
+        "properties": {
+          "init_data": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Init Data"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "default": 0
+          },
+          "expected_binding_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Binding Version"
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Version"
+          },
+          "duration_hours": {
+            "type": "integer",
+            "maximum": 168.0,
+            "minimum": 1.0,
+            "title": "Duration Hours"
+          },
+          "retention_hours": {
+            "type": "integer",
+            "maximum": 168.0,
+            "minimum": 1.0,
+            "title": "Retention Hours"
+          },
+          "acknowledges_scope": {
+            "type": "boolean",
+            "const": true,
+            "title": "Acknowledges Scope"
+          },
+          "acknowledges_not_active": {
+            "type": "boolean",
+            "const": true,
+            "title": "Acknowledges Not Active"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "init_data",
+          "expected_binding_version",
+          "expected_version",
+          "duration_hours",
+          "retention_hours",
+          "acknowledges_scope",
+          "acknowledges_not_active"
+        ],
+        "title": "MiniBusinessConsent"
+      },
+      "MiniBusinessConsentRevoke": {
+        "properties": {
+          "init_data": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Init Data"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "default": 0
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "init_data",
+          "expected_version"
+        ],
+        "title": "MiniBusinessConsentRevoke"
+      },
+      "MiniBusinessMessage": {
+        "properties": {
+          "init_data": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Init Data"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "default": 0
+          },
+          "message_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Message Id"
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "init_data",
+          "message_id",
+          "expected_version"
+        ],
+        "title": "MiniBusinessMessage"
+      },
       "MiniBusinessRevoke": {
         "properties": {
           "init_data": {
@@ -15068,14 +15579,14 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 1,
+            "minimum": 1.0,
             "title": "Expected Version"
           }
         },
@@ -15097,14 +15608,14 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 1,
+            "minimum": 1.0,
             "title": "Expected Version"
           },
           "rules": {
@@ -15135,8 +15646,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15176,8 +15687,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15203,8 +15714,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15214,13 +15725,13 @@
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Version"
           },
           "lead_minutes": {
             "type": "integer",
-            "maximum": 1440,
-            "minimum": 5,
+            "maximum": 1440.0,
+            "minimum": 5.0,
             "title": "Lead Minutes",
             "default": 15
           },
@@ -15249,8 +15760,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15261,7 +15772,7 @@
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Version"
           },
           "enabled": {
@@ -15289,8 +15800,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15311,8 +15822,8 @@
           },
           "answer_index": {
             "type": "integer",
-            "maximum": 5,
-            "minimum": 0,
+            "maximum": 5.0,
+            "minimum": 0.0,
             "title": "Answer Index"
           },
           "request_id": {
@@ -15344,8 +15855,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15360,12 +15871,12 @@
           },
           "expected_watch_version": {
             "type": "integer",
-            "minimum": 1,
+            "minimum": 1.0,
             "title": "Expected Watch Version"
           },
           "expected_policy_version": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Policy Version"
           },
           "acknowledges_expanded_access": {
@@ -15395,8 +15906,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15464,8 +15975,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15499,8 +16010,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15543,8 +16054,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15572,8 +16083,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15607,8 +16118,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15636,8 +16147,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15665,8 +16176,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15701,8 +16212,8 @@
           },
           "interval_minutes": {
             "type": "integer",
-            "maximum": 1440,
-            "minimum": 15,
+            "maximum": 1440.0,
+            "minimum": 15.0,
             "title": "Interval Minutes",
             "default": 15
           },
@@ -15734,8 +16245,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15776,8 +16287,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15818,8 +16329,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15859,8 +16370,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15907,8 +16418,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15919,7 +16430,7 @@
           },
           "expected_revision": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Revision"
           },
           "channels": {
@@ -15951,8 +16462,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -15963,7 +16474,7 @@
           },
           "expected_revision": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Revision"
           },
           "enabled": {
@@ -15991,8 +16502,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -16020,8 +16531,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -16032,7 +16543,7 @@
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Version"
           }
         },
@@ -16267,7 +16778,7 @@
           },
           "base_version": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Base Version"
           },
           "payload": {
@@ -16412,8 +16923,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -16424,14 +16935,14 @@
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Version"
           },
           "indices": {
             "items": {
               "type": "integer",
-              "maximum": 7,
-              "minimum": 0
+              "maximum": 7.0,
+              "minimum": 0.0
             },
             "type": "array",
             "maxItems": 1,
@@ -16464,7 +16975,7 @@
         "properties": {
           "expected_version": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Version"
           },
           "title": {
@@ -16497,8 +17008,8 @@
             "anyOf": [
               {
                 "type": "integer",
-                "maximum": 480,
-                "minimum": 5
+                "maximum": 480.0,
+                "minimum": 5.0
               },
               {
                 "type": "null"
@@ -16536,8 +17047,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -16548,13 +17059,13 @@
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Version"
           },
           "index": {
             "type": "integer",
-            "maximum": 7,
-            "minimum": 0,
+            "maximum": 7.0,
+            "minimum": 0.0,
             "title": "Index"
           }
         },
@@ -16578,8 +17089,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -16590,13 +17101,13 @@
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Version"
           },
           "index": {
             "type": "integer",
-            "maximum": 7,
-            "minimum": 0,
+            "maximum": 7.0,
+            "minimum": 0.0,
             "title": "Index"
           },
           "title": {
@@ -16628,8 +17139,8 @@
             "anyOf": [
               {
                 "type": "integer",
-                "maximum": 480,
-                "minimum": 5
+                "maximum": 480.0,
+                "minimum": 5.0
               },
               {
                 "type": "null"
@@ -16664,14 +17175,14 @@
         "properties": {
           "expected_version": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Version"
           },
           "indices": {
             "items": {
               "type": "integer",
-              "maximum": 7,
-              "minimum": 0
+              "maximum": 7.0,
+              "minimum": 0.0
             },
             "type": "array",
             "maxItems": 8,
@@ -16708,7 +17219,7 @@
         "properties": {
           "expected_version": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Version"
           }
         },
@@ -16886,8 +17397,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -16897,7 +17408,7 @@
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Version"
           }
         },
@@ -16961,7 +17472,7 @@
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Version"
           },
           "acknowledges_notifications": {
@@ -16986,7 +17497,7 @@
         "properties": {
           "expected_version": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Version"
           }
         },
@@ -17054,8 +17565,8 @@
           },
           "lead_minutes": {
             "type": "integer",
-            "maximum": 1440,
-            "minimum": 5,
+            "maximum": 1440.0,
+            "minimum": 5.0,
             "title": "Lead Minutes"
           },
           "notify_changes": {
@@ -17085,7 +17596,7 @@
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 1,
+            "minimum": 1.0,
             "title": "Expected Version"
           }
         },
@@ -17123,8 +17634,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           }
@@ -17188,7 +17699,7 @@
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 1,
+            "minimum": 1.0,
             "title": "Expected Version"
           },
           "request_id": {
@@ -17219,7 +17730,7 @@
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 1,
+            "minimum": 1.0,
             "title": "Expected Version"
           }
         },
@@ -17274,12 +17785,12 @@
           },
           "expected_version": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Version"
           },
           "expected_revision": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Revision"
           }
         },
@@ -17341,14 +17852,14 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
           "expected_revision": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Revision"
           },
           "schedule": {
@@ -17415,8 +17926,8 @@
         "properties": {
           "weekday": {
             "type": "integer",
-            "maximum": 6,
-            "minimum": 0,
+            "maximum": 6.0,
+            "minimum": 0.0,
             "title": "Weekday",
             "description": "Monday=0"
           },
@@ -17562,8 +18073,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -17591,8 +18102,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -17603,7 +18114,7 @@
           },
           "expected_revision": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Revision"
           },
           "request_id": {
@@ -17614,8 +18125,8 @@
           },
           "minutes": {
             "type": "integer",
-            "maximum": 480,
-            "minimum": 1,
+            "maximum": 480.0,
+            "minimum": 1.0,
             "title": "Minutes"
           }
         },
@@ -17634,13 +18145,13 @@
         "properties": {
           "minutes": {
             "type": "integer",
-            "maximum": 480,
-            "minimum": 1,
+            "maximum": 480.0,
+            "minimum": 1.0,
             "title": "Minutes"
           },
           "expected_revision": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Revision"
           },
           "request_id": {
@@ -17669,8 +18180,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -17681,7 +18192,7 @@
           },
           "expected_revision": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Revision"
           }
         },
@@ -17704,8 +18215,8 @@
           },
           "duration_minutes": {
             "type": "integer",
-            "maximum": 480,
-            "minimum": 5,
+            "maximum": 480.0,
+            "minimum": 5.0,
             "title": "Duration Minutes"
           },
           "deadline": {
@@ -17732,8 +18243,8 @@
           },
           "exam_weight": {
             "type": "number",
-            "maximum": 1,
-            "minimum": 0,
+            "maximum": 1.0,
+            "minimum": 0.0,
             "title": "Exam Weight",
             "default": 0
           }
@@ -17757,8 +18268,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -17769,7 +18280,7 @@
           },
           "expected_revision": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Revision"
           },
           "request_id": {
@@ -17803,7 +18314,7 @@
           },
           "expected_revision": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Revision"
           },
           "request_id": {
@@ -17838,7 +18349,7 @@
         "properties": {
           "expected_revision": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Revision"
           },
           "title": {
@@ -17858,8 +18369,8 @@
             "anyOf": [
               {
                 "type": "integer",
-                "maximum": 480,
-                "minimum": 5
+                "maximum": 480.0,
+                "minimum": 5.0
               },
               {
                 "type": "null"
@@ -17895,8 +18406,8 @@
             "anyOf": [
               {
                 "type": "number",
-                "maximum": 1,
-                "minimum": 0
+                "maximum": 1.0,
+                "minimum": 0.0
               },
               {
                 "type": "null"
@@ -17934,8 +18445,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -17947,8 +18458,8 @@
           },
           "duration_minutes": {
             "type": "integer",
-            "maximum": 480,
-            "minimum": 5,
+            "maximum": 480.0,
+            "minimum": 5.0,
             "title": "Duration Minutes"
           },
           "deadline": {
@@ -17965,16 +18476,16 @@
           },
           "exam_weight": {
             "type": "number",
-            "maximum": 1,
-            "minimum": 0,
+            "maximum": 1.0,
+            "minimum": 0.0,
             "title": "Exam Weight",
-            "default": 0
+            "default": 0.0
           },
           "expected_revision": {
             "anyOf": [
               {
                 "type": "integer",
-                "minimum": 0
+                "minimum": 0.0
               },
               {
                 "type": "null"
@@ -18010,8 +18521,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -18022,7 +18533,7 @@
           },
           "expected_revision": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Revision"
           },
           "request_id": {
@@ -18103,7 +18614,7 @@
         "properties": {
           "expected_revision": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Revision"
           }
         },
@@ -18158,7 +18669,7 @@
         "properties": {
           "expected_version": {
             "type": "integer",
-            "minimum": 1,
+            "minimum": 1.0,
             "title": "Expected Version"
           }
         },
@@ -18369,7 +18880,7 @@
           "audio_duration_seconds": {
             "type": "number",
             "title": "Audio Duration Seconds",
-            "default": 0
+            "default": 0.0
           },
           "audio_chunks": {
             "items": {
@@ -18403,8 +18914,8 @@
             "anyOf": [
               {
                 "type": "number",
-                "maximum": 120,
-                "minimum": 0
+                "maximum": 120.0,
+                "minimum": 0.0
               },
               {
                 "type": "null"
@@ -18429,7 +18940,7 @@
         "properties": {
           "expected_revision": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Revision"
           }
         },
@@ -18464,8 +18975,8 @@
           },
           "page": {
             "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
+            "maximum": 1000.0,
+            "minimum": 0.0,
             "title": "Page",
             "default": 0
           },
@@ -18476,7 +18987,7 @@
           },
           "expected_revision": {
             "type": "integer",
-            "minimum": 0,
+            "minimum": 0.0,
             "title": "Expected Revision"
           },
           "ai_allowed": {
@@ -18493,41 +19004,6 @@
           "ai_allowed"
         ],
         "title": "DocumentPermission"
-      },
-      "MiniBusinessMessage": {
-        "properties": {
-          "init_data": {
-            "type": "string",
-            "maxLength": 8192,
-            "minLength": 1,
-            "title": "Init Data"
-          },
-          "page": {
-            "type": "integer",
-            "maximum": 1000,
-            "minimum": 0,
-            "title": "Page",
-            "default": 0
-          },
-          "message_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Message Id"
-          },
-          "expected_version": {
-            "type": "integer",
-            "minimum": 1,
-            "title": "Expected Version"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "init_data",
-          "message_id",
-          "expected_version"
-        ],
-        "title": "MiniBusinessMessage"
       }
     }
   }

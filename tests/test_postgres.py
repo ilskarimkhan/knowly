@@ -52,6 +52,57 @@ class PostgreSQL(unittest.TestCase):
             c.execute("ROLLBACK TO SAVEPOINT business_test")
             c.execute("RELEASE SAVEPOINT business_test")
 
+    def test_business_collection_consent_is_private_and_cascades(self):
+        import psycopg
+
+        from app.db import db
+
+        user, other, source = str(uuid4()), str(uuid4()), str(uuid4())
+        with db(write=True) as c:
+            c.execute("SAVEPOINT business_consent_test")
+            c.execute("INSERT INTO sources VALUES(?,?,?,?)", (source, user, "telegram", "[]"))
+            c.execute(
+                "INSERT INTO telegram_business_bindings VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (user, source, "h", "c", "r", "77", "s", 1, 0, 0.0),
+            )
+            self.assertTrue(
+                c.execute(
+                    "SELECT relrowsecurity FROM pg_class WHERE oid='public.telegram_business_collection_consent'::regclass"
+                ).fetchone()["relrowsecurity"]
+            )
+            for role in ("anon", "authenticated"):
+                for permission in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                    self.assertFalse(
+                        c.execute(
+                            "SELECT has_table_privilege(?, 'public.telegram_business_collection_consent', ?) AS allowed",
+                            (role, permission),
+                        ).fetchone()["allowed"]
+                    )
+            values = (user, source, 1, 1, 1, 1000.0, 2000.0, 24, 0)
+            c.execute(
+                "INSERT INTO telegram_business_collection_consent VALUES(?,?,?,?,?,?,?,?,?)", values
+            )
+            c.execute("SAVEPOINT wrong_owner")
+            with self.assertRaises(psycopg.errors.ForeignKeyViolation):
+                c.execute(
+                    "INSERT INTO telegram_business_collection_consent VALUES(?,?,?,?,?,?,?,?,?)",
+                    (other, *values[1:]),
+                )
+            c.execute("ROLLBACK TO SAVEPOINT wrong_owner")
+            c.execute("RELEASE SAVEPOINT wrong_owner")
+            c.execute(
+                "DELETE FROM telegram_business_bindings WHERE user_id=? AND source_id=?",
+                (user, source),
+            )
+            self.assertIsNone(
+                c.execute(
+                    "SELECT user_id FROM telegram_business_collection_consent WHERE user_id=?",
+                    (user,),
+                ).fetchone()
+            )
+            c.execute("ROLLBACK TO SAVEPOINT business_consent_test")
+            c.execute("RELEASE SAVEPOINT business_consent_test")
+
     def test_public_study_preview_respects_owner_and_revocation(self):
         import json
 

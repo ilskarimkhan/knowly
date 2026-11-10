@@ -270,6 +270,28 @@ class MiniBusinessRevoke(RequestData):
     expected_version: int = Field(strict=True, ge=1)
 
 
+class MiniBusinessConsent(RequestData):
+    expected_binding_version: int = Field(strict=True, ge=1)
+    expected_version: int = Field(strict=True, ge=0)
+    duration_hours: int = Field(strict=True, ge=1, le=168)
+    retention_hours: int = Field(strict=True, ge=1, le=168)
+    acknowledges_scope: Literal[True]
+    acknowledges_not_active: Literal[True]
+
+    @model_validator(mode="before")
+    @classmethod
+    def explicit_acknowledgements(cls, value):
+        if not isinstance(value, dict) or any(
+            value.get(key) is not True for key in ("acknowledges_scope", "acknowledges_not_active")
+        ):
+            raise ValueError("Explicit acknowledgement required")
+        return value
+
+
+class MiniBusinessConsentRevoke(RequestData):
+    expected_version: int = Field(strict=True, ge=1)
+
+
 class MiniBusinessMessage(RequestData):
     message_id: UUID
     expected_version: int = Field(strict=True, ge=1)
@@ -2029,7 +2051,74 @@ async def mini_telegram_business(source_id: UUID, body: RequestData):
                 "provider_chat_access_verified": False,
                 "review_available": os.getenv("KNOWLY_TELEGRAM_BUSINESS_PREVIEW") == "1"
                 and not row["revoked"],
+                "consent_preview_available": os.getenv("KNOWLY_TELEGRAM_BUSINESS_CONSENT_PREVIEW")
+                == "1"
+                and not row["revoked"],
             }
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/telegram-business/collection-consent")
+async def mini_business_consent_state(source_id: UUID, body: RequestData):
+    from app.api_telegram_business import _binding, require_consent_preview
+
+    require_consent_preview()
+
+    def work():
+        from app.telegram_business_consent import state
+
+        with db(read_only=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            binding = _binding(c, user, str(source_id))
+            if binding["revoked"] or binding["owner_chat_id"] != channel:
+                raise HTTPException(403, "Business connection unavailable")
+            return state(c, user, str(source_id))
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/telegram-business/collection-consent/grant")
+async def mini_business_consent_grant(source_id: UUID, body: MiniBusinessConsent):
+    from app.api_telegram_business import require_consent_preview
+
+    require_consent_preview()
+
+    def work():
+        from app.db import revision
+        from app.telegram_business_consent import grant
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            revision(c, user)
+            return grant(
+                c,
+                user,
+                str(source_id),
+                body.expected_binding_version,
+                body.expected_version,
+                body.duration_hours,
+                body.retention_hours,
+                channel,
+            )
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/telegram-business/collection-consent/revoke")
+async def mini_business_consent_revoke(source_id: UUID, body: MiniBusinessConsentRevoke):
+    from app.api_telegram_business import require_consent_preview
+
+    require_consent_preview()
+
+    def work():
+        from app.db import revision
+        from app.telegram_business_consent import revoke
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            revision(c, user)
+            return revoke(c, user, str(source_id), body.expected_version, channel)
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 

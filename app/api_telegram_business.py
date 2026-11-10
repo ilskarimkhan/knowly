@@ -50,6 +50,31 @@ class Version(Model):
     expected_version: int = Field(strict=True, ge=1)
 
 
+class CollectionConsent(Model):
+    expected_binding_version: int = Field(strict=True, ge=1)
+    expected_version: int = Field(strict=True, ge=0)
+    duration_hours: int = Field(strict=True, ge=1, le=168)
+    retention_hours: int = Field(strict=True, ge=1, le=168)
+    acknowledges_scope: Literal[True]
+    acknowledges_not_active: Literal[True]
+
+    @field_validator("acknowledges_scope", "acknowledges_not_active", mode="before")
+    @classmethod
+    def explicit_acknowledgement(cls, value):
+        if value is not True:
+            raise ValueError("Explicit acknowledgement required")
+        return value
+
+
+class CollectionConsentRevoke(Model):
+    expected_version: int = Field(strict=True, ge=1)
+
+
+def require_consent_preview():
+    if os.getenv("KNOWLY_TELEGRAM_BUSINESS_CONSENT_PREVIEW") != "1":
+        raise HTTPException(404, "Business consent preview disabled")
+
+
 def snapshot_locked(c, user, source_id):
     active(c, user)
     profile = c.execute("SELECT mode FROM runtime_preferences WHERE user_id=?", (user,)).fetchone()
@@ -294,3 +319,55 @@ async def revoke_binding(source_id: UUID, body: Version, user=Depends(owner)):
     return JSONResponse(
         await run(revoke), headers={"Cache-Control": "no-store", "Pragma": "no-cache"}
     )
+
+
+@router.get("/binding/{source_id}/collection-consent")
+async def collection_consent_state(source_id: UUID, user=Depends(owner)):
+    require_consent_preview()
+
+    def work():
+        from app.telegram_business_consent import state
+
+        with db(read_only=True) as c:
+            active(c, user)
+            return state(c, user, str(source_id))
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.put("/binding/{source_id}/collection-consent")
+async def collection_consent_grant(source_id: UUID, body: CollectionConsent, user=Depends(owner)):
+    require_consent_preview()
+
+    def work():
+        from app.telegram_business_consent import grant
+
+        with db(write=True) as c:
+            revision(c, user)
+            return grant(
+                c,
+                user,
+                str(source_id),
+                body.expected_binding_version,
+                body.expected_version,
+                body.duration_hours,
+                body.retention_hours,
+            )
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/binding/{source_id}/collection-consent/revoke")
+async def collection_consent_revoke(
+    source_id: UUID, body: CollectionConsentRevoke, user=Depends(owner)
+):
+    require_consent_preview()
+
+    def work():
+        from app.telegram_business_consent import revoke
+
+        with db(write=True) as c:
+            revision(c, user)
+            return revoke(c, user, str(source_id), body.expected_version)
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})

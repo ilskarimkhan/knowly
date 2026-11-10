@@ -228,6 +228,33 @@ async function showBusinessSettings(){
     ruleList.append(row);
   }
   c.append(ruleList);
+  if(bus.consent_preview_available){
+    const consent=await call('/telegram-business/collection-consent');
+    const box=element('div','','form');
+    box.append(element('div','Предварительное согласие на выбранные чаты','section-title'));
+    box.append(element('div','Это настройка для будущего пилота: сбор сообщений и ИИ сейчас выключены. Она не подтверждает согласие собеседников.','meta'));
+    const states={not_granted:'Не сохранено',recorded:'Сохранено',expired:'Истекло',settings_changed:'Настройки изменились',revoked:'Отозвано'};
+    box.append(element('div','Статус: '+(states[consent.status]||'Недоступно'),'meta'));
+    if(consent.expires_at)box.append(element('div','Истекает: '+new Date(consent.expires_at*1000).toLocaleString()+' · будущий срок хранения: '+consent.retention_hours+' ч','meta'));
+    const duration=document.createElement('select'),retention=document.createElement('select');
+    for(const hours of [24,72,168])for(const select of [duration,retention]){const option=element('option',hours===24?'1 день':hours===72?'3 дня':'7 дней');option.value=String(hours);select.append(option)}
+    const durationLabel=element('label','Срок согласия');durationLabel.append(duration);box.append(durationLabel);
+    const retentionLabel=element('label','Будущий срок хранения (пока не применяется)');retentionLabel.append(retention);box.append(retentionLabel);
+    const ack=document.createElement('input');ack.type='checkbox';
+    const ackLabel=element('label','Понимаю, что настройка относится к выбранным чатам и пока не включает сбор.');ackLabel.append(ack);box.append(ackLabel);
+    box.append(button('Сохранить предварительное согласие',()=>action(async()=>{
+      if(!ack.checked){status.textContent='Подтвердите, что понимаете условия.';return}
+      if(!confirm('Сохранить предварительное согласие? Сбор сообщений и ИИ останутся выключены.'))return;
+      await call('/telegram-business/collection-consent/grant',{expected_binding_version:bus.version,expected_version:consent.version,duration_hours:Number(duration.value),retention_hours:Number(retention.value),acknowledges_scope:true,acknowledges_not_active:true});
+      await show();status.textContent='Предварительное согласие сохранено. Сбор выключен.';
+    })));
+    if(consent.version>0&&consent.status!=='revoked')box.append(button('Отозвать согласие и удалить сообщения',()=>action(async()=>{
+      if(!confirm('Отозвать согласие и удалить сохранённые сообщения этого подключения?'))return;
+      await call('/telegram-business/collection-consent/revoke',{expected_version:consent.version});
+      await show();status.textContent='Согласие отозвано, сохранённые сообщения удалены.';
+    })));
+    c.append(box);
+  }
   const review=element('div','','form');
   c.append(review);
   async function businessPage(page){
@@ -433,3 +460,4 @@ if(view==='tasks'){let row=element('div','','actions');if(page>0)row.append(butt
 function applyTheme(){document.documentElement.dataset.theme=tg?.colorScheme==='dark'?'dark':'light'}applyTheme();tg?.onEvent?.('themeChanged',applyTheme);document.querySelector('#reload').onclick=()=>{if(tg?.initData)action(refresh)};document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{if(!tg?.initData)return;view=b.dataset.view;document.querySelector('#more-nav').open=false;navigationEpoch++;const ticket=++navVersion;show(ticket).catch(e=>{if(ticket===navVersion)status.textContent=e.message})});if(!tg?.initData){status.textContent='Откройте приложение из личного чата с ботом.'}else{tg.ready();tg.expand();action(refresh)}
 </script></body></html>"""
     return template.replace("NONCE", nonce)
+
