@@ -18,6 +18,7 @@ from app.models import Chat, Message, Model, Source, Task
 from app.security import encrypt, owner
 from app.service import add_task, ingest_message, set_status, source_owned
 from app.tasks import TaskCorrection
+from app.web_search import SearchRequest
 
 router = APIRouter()
 
@@ -391,6 +392,17 @@ async def task_status(task_id: str, body: Status, user=Depends(owner)):
 @router.post("/api/agent/chat")
 async def agent_chat(body: Chat, user=Depends(owner)):
     return await chat(user, body)
+
+
+@router.post("/api/agent/web-search")
+async def agent_web_search(body: SearchRequest, user=Depends(owner)):
+    from app.web_search import perform
+
+    result = await perform(user, body)
+    return JSONResponse(
+        {key: value for key, value in result.items() if key not in ("guard", "context_origins")},
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 class LiteralEvidenceRequest(Model):

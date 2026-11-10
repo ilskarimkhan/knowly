@@ -67,6 +67,13 @@ def schedule(user, payload, reply_job, credentials):
             return None
         if not allowed(c, user, payload.get("context_origins", [])):
             return None
+        if "web_search_guard" in payload:
+            from app.web_search import check as check_web
+
+            try:
+                check_web(c, user, expected=payload["web_search_guard"])
+            except HTTPException:
+                return None
         row = c.execute(
             "SELECT s.platform,k.ciphertext FROM sources s JOIN source_secrets k ON k.source_id=s.id AND k.user_id=s.user_id WHERE s.user_id=? AND s.id=?",
             (user, source),
@@ -95,6 +102,11 @@ def schedule(user, payload, reply_job, credentials):
             "state_revision": rev,
             "secret_hash": hashlib.sha256(row["ciphertext"].encode()).hexdigest(),
             "requested_at": time.time(),
+            **(
+                {"web_search_guard": payload["web_search_guard"]}
+                if "web_search_guard" in payload
+                else {}
+            ),
         }
         return enqueue(c, user, "voice_reply", work, "voice-reply:" + reply_job["id"])
 
@@ -121,6 +133,13 @@ def _current(c, user, payload, job):
     state = c.execute("SELECT revision FROM user_state WHERE user_id=?", (user,)).fetchone()
     if not state or state["revision"] != payload["state_revision"]:
         return None
+    if "web_search_guard" in payload:
+        from app.web_search import check as check_web
+
+        try:
+            check_web(c, user, expected=payload["web_search_guard"])
+        except HTTPException:
+            return None
     source, channel = payload["source_id"], payload["channel_id"]
     if not access(c, user, source, channel) or not allowed(c, user, payload["context_origins"]):
         return None

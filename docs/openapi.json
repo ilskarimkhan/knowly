@@ -909,6 +909,54 @@
         }
       }
     },
+    "/api/agent/web-search": {
+      "post": {
+        "summary": "Agent Web Search",
+        "operationId": "agent_web_search_api_agent_web_search_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/agent/search-evidence/verify": {
       "post": {
         "summary": "Verify Search Evidence",
@@ -4883,6 +4931,57 @@
             }
           }
         ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runtime/web-search-consent": {
+      "put": {
+        "tags": [
+          "local runtime"
+        ],
+        "summary": "Set Web Search Consent",
+        "operationId": "set_web_search_consent_api_runtime_web_search_consent_put",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchConsent"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -13094,6 +13193,57 @@
         }
       }
     },
+    "/mini/{source_id}/settings/web-search-consent": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Web Search Consent",
+        "operationId": "web_search_consent_mini__source_id__settings_web_search_consent_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConsentAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/mini/{source_id}/settings/voice-reply": {
       "post": {
         "tags": [
@@ -18155,6 +18305,55 @@
           "schedule"
         ],
         "title": "ScheduleAction"
+      },
+      "SearchConsent": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "confirms_data_processing": {
+            "type": "boolean",
+            "title": "Confirms Data Processing"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "enabled",
+          "confirms_data_processing"
+        ],
+        "title": "SearchConsent"
+      },
+      "SearchRequest": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 550,
+            "minLength": 1,
+            "title": "Query"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "web",
+              "video"
+            ],
+            "title": "Scope",
+            "default": "web"
+          },
+          "summarize": {
+            "type": "boolean",
+            "title": "Summarize",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "title": "SearchRequest"
       },
       "Selection": {
         "properties": {

@@ -14,8 +14,22 @@ from app.models import Model
 from app.runtime import PURPOSES, deployment_mode, hardware, mode, node_role, preferences
 from app.security import owner
 from app.telegram_voice_settings import VoiceReplySettings
+from app.web_search import SearchConsent
 
 router = APIRouter(prefix="/api/runtime", tags=["local runtime"])
+
+
+@router.put("/web-search-consent")
+async def set_web_search_consent(body: SearchConsent, user=Depends(owner)):
+    from app.db import revision
+    from app.web_search import consent_locked
+
+    def save():
+        with db(write=True) as c:
+            revision(c, user)
+            return consent_locked(c, user, body)
+
+    return JSONResponse(await run(save), headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/telegram-latency")

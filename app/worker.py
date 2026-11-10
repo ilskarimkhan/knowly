@@ -20,7 +20,8 @@ LEASE_SECONDS = 420
 HEARTBEAT_SECONDS = 30
 _metrics = logging.getLogger("knowly.performance")
 _REDACT_DRAFT_PAYLOAD = (
-    "CASE WHEN kind='reply' AND substr(dedupe_key,1,14)='agent-message:' THEN '{}' ELSE payload END"
+    "CASE WHEN kind='reply' AND (substr(dedupe_key,1,14)='agent-message:' "
+    "OR substr(dedupe_key,1,10)='reply:web:') THEN '{}' ELSE payload END"
 )
 _REDACT_TERMINAL_PAYLOAD = (
     "CASE WHEN kind IN ('voice_transcribe','voice_reply') THEN '{}' ELSE "
@@ -59,6 +60,15 @@ def reply_context(user, payload):
             return None
         if not allowed(c, user, payload.get("context_origins", [])):
             return None
+        if "web_search_guard" in payload:
+            from app.web_search import check as check_web
+
+            try:
+                check_web(c, user, expected=payload["web_search_guard"])
+            except HTTPException as error:
+                if error.status_code in (403, 409):
+                    return None
+                raise
         if "calendar_reminder" in payload:
             from app.calendar_reminders import decision as calendar_decision
 
@@ -685,21 +695,75 @@ async def dispatch(job):
             r = await asyncio.to_thread(apply_proposal, user, m["text"][7:].strip())
             reply = "Изменения применены."
         else:
+            from app.web_search import intent as web_intent
+
+            web = (
+                web_intent(m["text"])
+                if source["platform"] == "telegram"
+                and not payload.get("document_id")
+                and not payload.get("voice_input")
+                else None
+            )
             search_documents = (
                 m["text"].startswith("/find ")
                 and not payload.get("document_id")
                 and not payload.get("voice_input")
             )
-            r = await chat(
-                user,
-                Chat(
-                    text=m["text"][6:8000] if search_documents else m["text"][:8000],
-                    request_id="message:" + m["id"],
-                    search_documents=search_documents,
-                ),
-                document_id=payload.get("document_id"),
-                message_id=m["id"],
-            )
+            if web:
+                from pydantic import ValidationError
+
+                from app.provenance import origins_for
+                from app.web_search import SearchRequest, display, perform
+
+                try:
+                    request = SearchRequest(query=web[1], scope=web[0])
+                    found = await perform(
+                        user, request, binding=(source["id"], m["channel_id"]), message_id=m["id"]
+                    )
+                    r = {
+                        "reply": display(found, web[0]),
+                        "actions": [],
+                        "proposal_id": None,
+                        "context_origins": found["context_origins"],
+                        "web_search_guard": found["guard"],
+                    }
+                except (HTTPException, ValidationError) as error:
+                    code = (
+                        error.detail.get("code")
+                        if isinstance(error, HTTPException) and isinstance(error.detail, dict)
+                        else None
+                    )
+                    if code not in (
+                        "WEB_CONSENT_REQUIRED",
+                        "WEB_PROVIDER_NOT_CONFIGURED",
+                    ) and not isinstance(error, ValidationError):
+                        raise
+                    with db(read_only=True) as c:
+                        origins = origins_for(c, user, "message", m["id"])
+                    message = (
+                        "Разрешите поиск через Brave на час в настройках Mini App и повторите запрос."
+                        if code == "WEB_CONSENT_REQUIRED"
+                        else "Поиск пока не настроен."
+                        if code == "WEB_PROVIDER_NOT_CONFIGURED"
+                        else "Уточните запрос: до 550 символов и 65 слов в одной строке."
+                    )
+                    r = {
+                        "reply": message,
+                        "actions": [],
+                        "proposal_id": None,
+                        "context_origins": origins,
+                    }
+            else:
+                r = await chat(
+                    user,
+                    Chat(
+                        text=m["text"][6:8000] if search_documents else m["text"][:8000],
+                        request_id="message:" + m["id"],
+                        search_documents=search_documents,
+                    ),
+                    document_id=payload.get("document_id"),
+                    message_id=m["id"],
+                )
             reply = r["reply"][:1500]
             if source["platform"] == "telegram":
                 from app.telegram_format import format_reply
@@ -787,6 +851,10 @@ async def dispatch(job):
                     reply += "\n\nПодтвердить: /apply " + r["proposal_id"]
         voice_request = None
         with db(write=True) as c:
+            if "web_search_guard" in r:
+                from app.web_search import check as check_web
+
+                check_web(c, user, expected=r["web_search_guard"])
             if source["platform"] == "telegram" and "context_origins" in r:
                 from app.telegram_voice_reply import requested, wants
 
@@ -818,11 +886,16 @@ async def dispatch(job):
                     "text": reply,
                     "ai_response": "context_origins" in r,
                     "context_origins": r.get("context_origins", []),
+                    **(
+                        {"web_search_guard": r["web_search_guard"]}
+                        if "web_search_guard" in r
+                        else {}
+                    ),
                     **({"voice_request": voice_request} if voice_request is not None else {}),
                     **({"entities": entities} if entities else {}),
                     **({"reply_markup": markup} if markup else {}),
                 },
-                "reply:" + m["id"],
+                ("reply:web:" if "web_search_guard" in r else "reply:") + m["id"],
             )
         return {"status": "reply_queued"}
     if job["kind"] == "reply":
@@ -961,7 +1034,13 @@ def notify_failure(c, job, error, terminal):
     elif is_capacity_error(error):
         text = "Очередь обработки заполнена. Повторите запрос позже; задачи автоматически не добавлены."
     elif isinstance(error, HTTPException) and error.status_code == 429:
-        text = "Достигнут суточный лимит обращений к ИИ. Повторите запрос после обновления лимита."
+        detail = error.detail if isinstance(error.detail, dict) else {}
+        text = (
+            "Достигнут лимит интернет-поиска. Попробуйте позже."
+            if detail.get("resource") == "web_search"
+            or detail.get("code") == "WEB_PROVIDER_RATE_LIMITED"
+            else "Достигнут суточный лимит обращений к ИИ. Повторите запрос после обновления лимита."
+        )
     else:
         text = "Обработку завершить не удалось. Проверьте подключение сервисов и повторите запрос. Задачи автоматически не добавлены."
     if job["kind"] == "voice_transcribe":
