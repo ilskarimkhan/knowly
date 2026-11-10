@@ -1078,9 +1078,9 @@ def fail(job, error):
         with db(write=True) as c:
             updated = c.execute(
                 "UPDATE jobs SET status=?,error='OutboundDeferred',available_at=?,lease_until=NULL,"
-                "attempts=CASE WHEN ?=0 AND attempts>0 THEN attempts-1 ELSE attempts END,payload=CASE WHEN ?=1 THEN "
-                + _REDACT_TERMINAL_PAYLOAD
-                + " ELSE payload END WHERE id=? AND lease_token=? AND status='running'",
+                "attempts=CASE WHEN ?=0 AND attempts>0 THEN attempts-1 ELSE attempts END,"
+                "payload=CASE WHEN ?=1 AND kind IN ('voice_transcribe','voice_reply') "
+                "THEN '{}' ELSE payload END WHERE id=? AND lease_token=? AND status='running'",
                 (
                     "failed" if terminal else "pending",
                     time.time() + error.retry_after,

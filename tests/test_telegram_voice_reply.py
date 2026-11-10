@@ -289,6 +289,24 @@ class VoiceReply(unittest.IsolatedAsyncioTestCase):
             row = c.execute("SELECT status,payload FROM jobs WHERE id=?", (job["id"],)).fetchone()
             self.assertEqual((row["status"], row["payload"]), ("delivery_unknown", "{}"))
 
+    async def test_terminal_deferral_clears_voice_payload_only_after_final_attempt(self):
+        source, creds = await self.source("telegram", ["77"])
+        await self.settings(source, creds)
+        parent, _ = await self.prepare_reply(source)
+        self.assertTrue(worker.complete(parent, await self.deliver_text(parent)))
+        job = self.claim("voice_reply")
+        self.assertTrue(worker.fail(job, OutboundDeferred(1)))
+        with db(write=True) as c:
+            row = c.execute("SELECT status,payload FROM jobs WHERE id=?", (job["id"],)).fetchone()
+            self.assertEqual(row["status"], "pending")
+            self.assertIn("text_cipher", row["payload"])
+            c.execute("UPDATE jobs SET available_at=0,attempts=4 WHERE id=?", (job["id"],))
+        job = self.claim("voice_reply")
+        self.assertTrue(worker.fail(job, OutboundDeferred(1, charge_attempt=True)))
+        with db(read_only=True) as c:
+            row = c.execute("SELECT status,payload FROM jobs WHERE id=?", (job["id"],)).fetchone()
+            self.assertEqual((row["status"], row["payload"]), ("failed", "{}"))
+
     async def test_failed_text_delivery_never_schedules_voice(self):
         source, creds = await self.source("telegram", ["77"])
         await self.settings(source, creds)
