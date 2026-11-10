@@ -460,4 +460,3 @@ if(view==='tasks'){let row=element('div','','actions');if(page>0)row.append(butt
 function applyTheme(){document.documentElement.dataset.theme=tg?.colorScheme==='dark'?'dark':'light'}applyTheme();tg?.onEvent?.('themeChanged',applyTheme);document.querySelector('#reload').onclick=()=>{if(tg?.initData)action(refresh)};document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{if(!tg?.initData)return;view=b.dataset.view;document.querySelector('#more-nav').open=false;navigationEpoch++;const ticket=++navVersion;show(ticket).catch(e=>{if(ticket===navVersion)status.textContent=e.message})});if(!tg?.initData){status.textContent='Откройте приложение из личного чата с ботом.'}else{tg.ready();tg.expand();action(refresh)}
 </script></body></html>"""
     return template.replace("NONCE", nonce)
-
