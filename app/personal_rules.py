@@ -36,6 +36,10 @@ class ChatRule(Model):
         return self
 
 
+class PersonalChatRule(ChatRule):
+    review_unmatched: bool = Field(default=False, strict=True)
+
+
 class Rules(Model):
     rules: list[ChatRule] = Field(max_length=30)
 
@@ -44,6 +48,10 @@ class Rules(Model):
         if len({rule.chat_id for rule in self.rules}) != len(self.rules):
             raise ValueError("Each chat can have only one rule")
         return self
+
+
+class PersonalRules(Rules):
+    rules: list[PersonalChatRule] = Field(max_length=30)
 
 
 def matches(rule, text, outgoing):

@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from app.personal_rules import Rules, matches
+from app.personal_rules import PersonalRules, matches
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,7 @@ def review(messages, *, rules, now, window_hours=24, limit=20):
         raise ValueError("invalid window or limit")
     if len(messages) > 500 or len(rules) > 30:
         raise ValueError("input too large")
-    parsed_rules = Rules.model_validate({"rules": list(rules.values())})
+    parsed_rules = PersonalRules.model_validate({"rules": list(rules.values())})
     if set(rules) != {rule.chat_id for rule in parsed_rules.rules}:
         raise ValueError("rule keys must match selected chat ids")
     rules = {rule.chat_id: rule.model_dump() for rule in parsed_rules.rules}

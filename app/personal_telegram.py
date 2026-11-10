@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from app.personal_rules import Rules, matches
+from app.personal_rules import PersonalRules, matches
 
 
 def check_network(user):
@@ -470,7 +470,7 @@ class PersonalTelegram:
             rules = None
             if "rules" in data:
                 try:
-                    parsed = Rules.model_validate({"rules": data["rules"]})
+                    parsed = PersonalRules.model_validate({"rules": data["rules"]})
                     rules = {rule.chat_id: rule.model_dump() for rule in parsed.rules}
                     if not set(rules) <= set(data["selected"]):
                         raise ValueError("Rules reference an unselected chat")
@@ -582,7 +582,7 @@ class PersonalTelegram:
             }
 
     async def set_rules(self, user, rules):
-        parsed = Rules.model_validate({"rules": rules})
+        parsed = PersonalRules.model_validate({"rules": rules})
         normalized = {rule.chat_id: rule.model_dump() for rule in parsed.rules}
         async with self.lock:
             session = self._ready(user)
@@ -685,9 +685,26 @@ class PersonalTelegram:
                     maxlen=50,
                 )
             rule = session.rules.get(chat_id)
-            if not rule or not matches(rule, text, getattr(msg, "out", None)):
+            if not rule:
                 return
-            if len(session.events) == 50:
+            matched = matches(rule, text, getattr(msg, "out", None))
+            if not matched and not (
+                rule.get("review_unmatched", False)
+                and matches({**rule, "include": []}, text, getattr(msg, "out", None))
+            ):
+                return
+            unmatched = [
+                event for event in session.events if event.get("match_category") == "unmatched"
+            ]
+            if not matched and len(unmatched) >= 10:
+                session.events.remove(unmatched[0])
+                session.dropped += 1
+            elif len(session.events) == 50:
+                if unmatched:
+                    session.events.remove(unmatched[0])
+                elif not matched:
+                    session.dropped += 1
+                    return
                 session.dropped += 1
             session.sequence += 1
             session.events.append(
@@ -698,6 +715,7 @@ class PersonalTelegram:
                     "text": text[:2000],
                     "truncated": len(text) > 2000,
                     "edited": edited,
+                    **({"match_category": "unmatched"} if not matched else {}),
                     **({"topic": rule["topic"]} if rule else {}),
                 }
             )
@@ -745,7 +763,14 @@ class PersonalTelegram:
                 "items": [
                     {
                         key: event[key]
-                        for key in ("sequence", "chat_id", "topic", "edited", "truncated")
+                        for key in (
+                            "sequence",
+                            "chat_id",
+                            "topic",
+                            "edited",
+                            "truncated",
+                            "match_category",
+                        )
                         if key in event
                     }
                     for event in session.events

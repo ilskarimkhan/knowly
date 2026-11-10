@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import Field, SecretStr, field_validator
 
 from app.models import Model
-from app.personal_rules import Rules
+from app.personal_rules import PersonalRules
 from app.personal_telegram import PersonalTelegram
 from app.runtime import require_network
 from app.security import owner
@@ -180,7 +180,7 @@ async def read_rules(user=Depends(local_owner)):
 
 
 @router.put("/rules")
-async def update_rules(body: Rules, user=Depends(local_owner)):
+async def update_rules(body: PersonalRules, user=Depends(local_owner)):
     return private(await manager.set_rules(user, [rule.model_dump() for rule in body.rules]))
 
 

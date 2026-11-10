@@ -2,10 +2,24 @@ import unittest
 
 from pydantic import ValidationError
 
+from app.personal_rules import PersonalRules as PersonalRuleSet
 from app.personal_rules import Rules, matches
 
 
 class PersonalRules(unittest.TestCase):
+    def test_unmatched_opt_in_is_personal_only_and_defaults_off(self):
+        item = {"chat_id": "1", "topic": "study", "include": ["math"]}
+        self.assertFalse(
+            PersonalRuleSet.model_validate({"rules": [item]}).rules[0].review_unmatched
+        )
+        self.assertTrue(
+            PersonalRuleSet.model_validate({"rules": [{**item, "review_unmatched": True}]})
+            .rules[0]
+            .review_unmatched
+        )
+        with self.assertRaises(ValidationError):
+            Rules.model_validate({"rules": [{**item, "review_unmatched": True}]})
+
     def test_match_all_must_be_explicit(self):
         with self.assertRaises(ValidationError):
             Rules.model_validate({"rules": [{"chat_id": "1", "topic": "study"}]})

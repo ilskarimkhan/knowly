@@ -9154,7 +9154,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Rules"
+                "$ref": "#/components/schemas/PersonalRules"
               }
             }
           }
@@ -17549,6 +17549,87 @@
         ],
         "title": "Password"
       },
+      "PersonalChatRule": {
+        "properties": {
+          "chat_id": {
+            "type": "string",
+            "pattern": "^-?[0-9]{1,20}$",
+            "title": "Chat Id"
+          },
+          "topic": {
+            "type": "string",
+            "enum": [
+              "study",
+              "work",
+              "leisure",
+              "competitions",
+              "other"
+            ],
+            "title": "Topic"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "incoming",
+              "outgoing",
+              "all"
+            ],
+            "title": "Direction",
+            "default": "incoming"
+          },
+          "match_all": {
+            "type": "boolean",
+            "title": "Match All",
+            "default": false
+          },
+          "include": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Include"
+          },
+          "exclude": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Exclude"
+          },
+          "review_unmatched": {
+            "type": "boolean",
+            "title": "Review Unmatched",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "chat_id",
+          "topic"
+        ],
+        "title": "PersonalChatRule"
+      },
+      "PersonalRules": {
+        "properties": {
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/PersonalChatRule"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Rules"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "rules"
+        ],
+        "title": "PersonalRules"
+      },
       "Preferences": {
         "properties": {
           "mode": {
@@ -18459,24 +18540,6 @@
           "expected_version"
         ],
         "title": "RuleUpdate"
-      },
-      "Rules": {
-        "properties": {
-          "rules": {
-            "items": {
-              "$ref": "#/components/schemas/ChatRule"
-            },
-            "type": "array",
-            "maxItems": 30,
-            "title": "Rules"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "rules"
-        ],
-        "title": "Rules"
       },
       "Run": {
         "properties": {

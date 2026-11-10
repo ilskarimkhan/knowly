@@ -522,6 +522,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
                     "topic": "study",
                     "direction": "incoming",
                     "match_all": False,
+                    "review_unmatched": False,
                     "include": ["алгебра"],
                     "exclude": ["спойлер"],
                 },
@@ -530,6 +531,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
                     "topic": "competitions",
                     "direction": "all",
                     "match_all": False,
+                    "review_unmatched": False,
                     "include": ["конкурс"],
                     "exclude": [],
                 },
@@ -574,6 +576,61 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             (await self.client.put(self.path + "/monitoring", json=consent)).status_code, 409
         )
+
+    async def test_unmatched_review_is_opt_in_bounded_and_respects_exclusions(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.client.put(self.path + "/chats", json={"chat_ids": ["123"]})
+        rule = {"chat_id": "123", "topic": "study", "include": ["алгебра"], "exclude": ["личное"]}
+        await self.client.put(self.path + "/rules", json={"rules": [rule]})
+        consent = {"enabled": True, "acknowledges_rights_and_platform_terms": True}
+        await self.client.put(self.path + "/monitoring", json=consent)
+        session = self.manager.sessions[self.user]
+
+        def event(ident, text, outgoing=False):
+            return SimpleNamespace(
+                chat_id=123, message=SimpleNamespace(id=ident, message=text, out=outgoing)
+            )
+
+        await self.manager._event(self.user, session, event(1, "без ключевого слова"), False)
+        self.assertEqual(len(session.events), 0)
+        rule["review_unmatched"] = True
+        await self.client.put(self.path + "/rules", json={"rules": [rule]})
+        await self.client.put(self.path + "/monitoring", json=consent)
+        await self.manager._event(self.user, session, event(2, "личное сообщение"), False)
+        await self.manager._event(self.user, session, event(3, "исходящее", True), False)
+        await self.manager._event(self.user, session, event(4, "алгебра задание"), False)
+        for ident in range(10, 22):
+            await self.manager._event(
+                self.user, session, event(ident, f"не совпало {ident}"), False
+            )
+        data = (await self.client.get(self.path + "/events/index")).json()
+        self.assertEqual(len(data["items"]), 11)
+        self.assertEqual(sum(e.get("match_category") == "unmatched" for e in data["items"]), 10)
+        self.assertEqual(data["dropped"], 2)
+        self.assertTrue(all("text" not in item for item in data["items"]))
+        unmatched = next(
+            item for item in data["items"] if item.get("match_category") == "unmatched"
+        )
+        selected = {"buffer_id": data["buffer_id"], "sequence": unmatched["sequence"]}
+        self.assertEqual(
+            (await self.client.post(self.path + "/events/preview", json=selected)).status_code, 200
+        )
+        await self.manager._deleted(
+            self.user, session, SimpleNamespace(chat_id=123, deleted_ids=[12])
+        )
+        self.assertEqual(
+            (await self.client.post(self.path + "/events/preview", json=selected)).status_code, 404
+        )
+        for ident in range(100, 150):
+            await self.manager._event(self.user, session, event(ident, f"алгебра {ident}"), False)
+        self.assertEqual(len(session.events), 50)
+        self.assertFalse(any(e.get("match_category") == "unmatched" for e in session.events))
+        await self.manager._event(self.user, session, event(200, "не совпало"), False)
+        self.assertEqual(len(session.events), 50)
+        self.assertFalse(any(e.get("match_category") == "unmatched" for e in session.events))
+        await self.client.put(self.path + "/monitoring", json={"enabled": False})
+        self.assertEqual((await self.client.get(self.path + "/events/index")).json()["items"], [])
 
     async def test_rules_are_account_scoped_and_failed_vault_write_stops_monitoring(self):
         await self.authorized()

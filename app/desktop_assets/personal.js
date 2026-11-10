@@ -89,7 +89,8 @@ window.addEventListener('knowlyready', async () => {
       const include = document.createElement('input'); include.value = (existing?.include || []).join(', '); label(card, 'Искать слова или фразы через запятую', include);
       const exclude = document.createElement('input'); exclude.value = (existing?.exclude || []).join(', '); label(card, 'Исключить слова или фразы через запятую', exclude);
       const all = document.createElement('input'); all.type = 'checkbox'; all.checked = !!existing?.match_all; const allLabel = document.createElement('label'); allLabel.append(all, document.createTextNode(' Показывать весь подходящий текст этого чата')); card.append(allLabel);
-      card.rule = () => chosen.checked ? {chat_id: chat.id, topic: topic.value, direction: direction.value, match_all: all.checked, include: words(include.value), exclude: words(exclude.value)} : null;
+      const review = document.createElement('input'); review.type = 'checkbox'; review.checked = !!existing?.review_unmatched; const reviewLabel = document.createElement('label'); reviewLabel.append(review, document.createTextNode(' Локально сохранять до 10 сообщений без совпадения слов для ручной проверки (общий лимит на все чаты). Действуют направление и исключения.')); card.append(reviewLabel);
+      card.rule = () => chosen.checked ? {chat_id: chat.id, topic: topic.value, direction: direction.value, match_all: all.checked, review_unmatched: review.checked, include: words(include.value), exclude: words(exclude.value)} : null;
       list.append(card);
     }
     $('save').hidden = !dialogs.items.length;
@@ -133,7 +134,7 @@ window.addEventListener('knowlyready', async () => {
     if (!data.items.length) target.append(text('p','Буфер пуст.'));
     for (const event of data.items) {
       const item = document.createElement('div'); item.className = 'personal-event';
-      item.append(text('p', (event.topic || 'Чат') + ' · ' + event.chat_id + (event.edited ? ' · изменено' : '') + (event.truncated ? ' · текст сокращён' : '')));
+      item.append(text('p', (event.topic || 'Чат') + ' · ' + event.chat_id + (event.match_category === 'unmatched' ? ' · без совпадения слов' : '') + (event.edited ? ' · изменено' : '') + (event.truncated ? ' · текст сокращён' : '')));
       const preview = text('p', '');
       const open = text('button', 'Открыть'); open.type = 'button'; open.className = 'personal-preview-toggle';
       const remove = text('button', 'Убрать из буфера'); remove.type = 'button';
@@ -172,7 +173,7 @@ window.addEventListener('knowlyready', async () => {
       });
       preview.className = 'personal-preview'; item.append(open, remove, preview); target.append(item);
     }
-    $('status').textContent = 'Локальный буфер: ' + data.items.length + '; потеряно при переполнении: ' + data.dropped + '. Отфильтрованные сообщения сюда не попадают.';
+    $('status').textContent = 'Локальный буфер: ' + data.items.length + '; потеряно при переполнении: ' + data.dropped + '. Не все сообщения сохраняются: проверьте правила и состояние соединения.';
   }
   $('events-button').onclick = () => run(loadIndex);
   document.addEventListener('visibilitychange', () => { if (document.hidden) clearReview(); });
