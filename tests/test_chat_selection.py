@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from app.chat_selection import Message, select
+from app.chat_selection import Message, review, select
 
 NOW = datetime(2026, 11, 10, 12, tzinfo=timezone.utc)
 RULES = {
@@ -110,6 +110,47 @@ class ChatSelectionTests(unittest.TestCase):
             select([], rules={"99": RULES["1"]}, now=NOW)
         with self.assertRaises(ValueError):
             select([msg("1", i + 1, "a") for i in range(501)], rules=RULES, now=NOW)
+        with self.assertRaises(ValueError):
+            review([msg("1", 1, "a", reply=[])], rules=RULES, now=NOW)
+        with self.assertRaises(ValueError):
+            review([msg("1", [], "a")], rules=RULES, now=NOW)
+
+    def test_review_shows_allowed_unmatched_but_never_excluded_or_stale(self):
+        events = [
+            msg("2", 1, "срок в пятницу", 1),
+            msg("2", 2, "возможно, важное без ключевого слова", 2),
+            msg("2", 3, "секретный текст", 1),
+            msg("2", 4, "давнее сообщение", 25),
+            msg("3", 5, "невыбранный чат", 1),
+            msg("2", 6, "исходящее сообщение", 1, outgoing=True),
+        ]
+        result = review(events, rules=RULES, now=NOW)
+        self.assertEqual([x.message_id for x in result["normal"]["items"]], [1])
+        self.assertEqual([x.message_id for x in result["unmatched"]["items"]], [2])
+        self.assertEqual(result["unmatched"]["items"][0].reasons, ("no_match",))
+        self.assertEqual(sum(group["total"] for group in result.values()), 2)
+
+    def test_review_reports_overflow_for_each_category(self):
+        events = [msg("1", 1, "задание", 4), msg("1", 2, "ок", 3)]
+        events += [msg("2", 3 + i, f"без ключа {i}", i) for i in range(3)]
+        result = review(events, rules=RULES, now=NOW, limit=1)
+        self.assertEqual(result["normal"]["total"], 1)
+        self.assertEqual(result["low"]["total"], 1)
+        self.assertEqual(result["unmatched"]["total"], 3)
+        self.assertEqual(result["unmatched"]["omitted"], 2)
+        self.assertEqual(len(result["unmatched"]["items"]), 1)
+        self.assertEqual(select(events, rules=RULES, now=NOW, limit=1), result["normal"]["items"])
+
+    def test_recompute_after_parent_edit_or_deletion_removes_inherited_context(self):
+        original = [msg("2", 1, "срок завтра", 2), msg("2", 2, "перенесли", 1, reply=1)]
+        self.assertEqual({x.message_id for x in select(original, rules=RULES, now=NOW)}, {1, 2})
+        edited = [msg("2", 1, "другой разговор", 2), original[1]]
+        after_edit = review(edited, rules=RULES, now=NOW)
+        self.assertEqual(after_edit["normal"]["total"], 0)
+        self.assertEqual({x.message_id for x in after_edit["unmatched"]["items"]}, {1, 2})
+        after_delete = review([original[1]], rules=RULES, now=NOW)
+        self.assertEqual(after_delete["normal"]["total"], 0)
+        self.assertEqual(after_delete["unmatched"]["items"][0].message_id, 2)
 
 
 if __name__ == "__main__":

@@ -33,14 +33,14 @@ class Candidate:
 _ACK = re.compile(r"^(?:ок(?:ей)?|ага|да|нет|спасибо|ясно|понятно|ok|thanks)[.!?\s]*$", re.I)
 
 
-def select(messages, *, rules, now, window_hours=24, limit=20):
-    """Rank explicitly allowed messages; return IDs only, including low-priority items.
+def review(messages, *, rules, now, window_hours=24, limit=20):
+    """Review allowed IDs, including unmatched items and explicit overflow counts.
 
     Context is restricted to at most three explicitly linked parents in the same chat, inside
     the same time window and permitted by direction/exclusion rules. No history is
     fetched. This function performs no semantic or fact verification.
     """
-    if now.tzinfo is None or now.utcoffset() is None:
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must have a timezone")
     if type(window_hours) is not int or type(limit) is not int:
         raise ValueError("invalid window or limit")
@@ -57,16 +57,20 @@ def select(messages, *, rules, now, window_hours=24, limit=20):
     allowed = {}
     keys = set()
     for message in messages:
-        if not isinstance(message, Message) or not isinstance(message.text, str):
+        if (
+            not isinstance(message, Message)
+            or not isinstance(message.text, str)
+            or not isinstance(message.chat_id, str)
+        ):
             raise ValueError("invalid message")
-        key = (message.chat_id, message.message_id)
-        if key in keys:
-            raise ValueError("duplicate message identity")
-        keys.add(key)
         if (
             not isinstance(message.message_id, int)
             or isinstance(message.message_id, bool)
             or message.message_id <= 0
+            or (
+                message.reply_to is not None
+                and (type(message.reply_to) is not int or message.reply_to <= 0)
+            )
             or type(message.outgoing) is not bool
             or not isinstance(message.timestamp, datetime)
             or message.timestamp.tzinfo is None
@@ -75,6 +79,10 @@ def select(messages, *, rules, now, window_hours=24, limit=20):
             or len(message.text) > 10000
         ):
             raise ValueError("invalid message")
+        key = (message.chat_id, message.message_id)
+        if key in keys:
+            raise ValueError("duplicate message identity")
+        keys.add(key)
         rule = rules.get(message.chat_id)
         when = message.timestamp.astimezone(timezone.utc)
         if not rule or not cutoff <= when <= now:
@@ -87,6 +95,7 @@ def select(messages, *, rules, now, window_hours=24, limit=20):
     ordered = sorted(allowed.values(), key=lambda m: (m.timestamp, m.chat_id, m.message_id))
     seen = set()
     ranked = []
+    unmatched = []
     for message in ordered:
         rule = rules[message.chat_id]
         ancestors = []
@@ -102,6 +111,12 @@ def select(messages, *, rules, now, window_hours=24, limit=20):
         direct_match = matches(rule, message.text, message.outgoing)
         parent_match = any(matches(rule, parent.text, parent.outgoing) for parent in ancestors)
         if not direct_match and not parent_match:
+            unmatched.append(
+                (
+                    Candidate(message.chat_id, message.message_id, "unmatched", ("no_match",), ()),
+                    message.timestamp,
+                )
+            )
             continue
         normalized = " ".join(message.text.casefold().split())
         duplicate = (message.chat_id, normalized) in seen
@@ -126,4 +141,19 @@ def select(messages, *, rules, now, window_hours=24, limit=20):
         )
         ranked.append((candidate, message.timestamp))
     ranked.sort(key=lambda item: (item[0].priority == "normal", item[1]), reverse=True)
-    return [candidate for candidate, _ in ranked[:limit]]
+    unmatched.sort(key=lambda item: item[1], reverse=True)
+    categories = {
+        "normal": [item for item, _ in ranked if item.priority == "normal"],
+        "low": [item for item, _ in ranked if item.priority == "low"],
+        "unmatched": [item for item, _ in unmatched],
+    }
+    return {
+        key: {"items": items[:limit], "total": len(items), "omitted": max(0, len(items) - limit)}
+        for key, items in categories.items()
+    }
+
+
+def select(messages, *, rules, now, window_hours=24, limit=20):
+    """Compatibility view of ranked matches; use review() to inspect unmatched IDs."""
+    result = review(messages, rules=rules, now=now, window_hours=window_hours, limit=limit)
+    return (result["normal"]["items"] + result["low"]["items"])[:limit]
