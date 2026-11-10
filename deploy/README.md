@@ -20,7 +20,7 @@ Caddy получит HTTPS certificate после корректного DNS и 
 
 ## Состав
 
-- `Dockerfile`: Python 3.12, API/worker, Poppler и Tesseract eng/rus/kaz, непривилегированный UID 10001. Desktop/GPU binaries и модели не устанавливаются.
+- `Dockerfile`: Python 3.12, API/worker, Poppler, Tesseract eng/rus/kaz, eSpeak NG и FFmpeg для локальных голосовых ответов, непривилегированный UID 10001. Desktop/GPU binaries и модели не устанавливаются.
 - `compose.yaml`: API + worker + отдельный parser без application credentials + Caddy. Parser подключён только к internal network без интернет-маршрута. Наружу только 80/443, read-only rootfs, tmpfs, process/memory limits, ограниченные Docker logs. Для deploy/.env требуется отдельный случайный KNOWLY_PARSER_TOKEN; в parser не передаётся общий env_file.
 - `Caddyfile`: автоматический HTTPS; docs/openapi endpoints не публикуются; webhook routes идут в API и проверяются адаптерами.
 - `preflight.py`: проверка конфигурации без вывода credential values; `--database` добавляет read-only readiness check миграций/RLS/bucket.
@@ -110,3 +110,4 @@ worker). Миграции применяются перед запуском н�
 с одной БД задавайте одинаковый `KNOWLY_DEPLOYMENT_ID` у API/worker каждой установки
 и разные значения между установками. Подробности, TTL и границы:
 [WORKER-HEALTH-2026-10-27](../docs/reviews/WORKER-HEALTH-2026-10-27.md).
+

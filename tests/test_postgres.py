@@ -117,6 +117,161 @@ class PostgreSQL(unittest.TestCase):
                     c.execute("DELETE FROM quota_counters WHERE subject=?", ("user:" + user,))
                     c.execute("DELETE FROM users WHERE id=?", (user,))
 
+    def test_voice_reply_queue_isolated_on_postgres(self):
+        import json
+
+        from cryptography.fernet import Fernet
+
+        from app import worker
+        from app.db import db, revision
+        from app.security import encrypt
+        from app.service import enqueue
+        from app.telegram_voice_settings import VoiceReplySettings, save_locked
+        from tests import test_telegram_voice as voice_fixture
+
+        user, source = str(uuid4()), str(uuid4())
+        with patch.dict(os.environ, {"KNOWLY_ENCRYPTION_KEY": Fernet.generate_key().decode()}):
+            try:
+                with db(write=True) as c:
+                    c.execute("INSERT INTO users VALUES(?,?)", (user, user))
+                    c.execute(
+                        "INSERT INTO sources VALUES(?,?,?,?)", (source, user, "telegram", '["77"]')
+                    )
+                    c.execute(
+                        "INSERT INTO source_options VALUES(?,?,?,?)", (source, user, '["77"]', 1)
+                    )
+                    c.execute(
+                        "INSERT INTO source_secrets VALUES(?,?,?)",
+                        (source, user, encrypt(json.dumps({"bot_token": "synthetic"}))),
+                    )
+                    c.execute(
+                        "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                        (user, "cloud", "adult", "KZ"),
+                    )
+                    revision(c, user)
+                    save_locked(
+                        c, user, source, VoiceReplySettings(mode="always", expected_version=0)
+                    )
+                    parent_id = enqueue(
+                        c,
+                        user,
+                        "reply",
+                        {
+                            "source_id": source,
+                            "channel_id": "77",
+                            "text": "Синтетический ответ",
+                            "ai_response": True,
+                            "context_origins": [],
+                            "voice_request": {"is_voice": False, "asked": False},
+                        },
+                        "reply:voice-postgres",
+                    )
+                    excluded = tuple(
+                        row["user_id"]
+                        for row in c.execute(
+                            "SELECT DISTINCT user_id FROM jobs WHERE user_id<>?", (user,)
+                        ).fetchall()
+                    )
+                parent = worker.claim("fast", excluded)
+                self.assertEqual(parent["id"], parent_id)
+
+                async def send_text():
+                    with patch(
+                        "app.connectors.send_reply", AsyncMock(return_value={"status": "sent"})
+                    ):
+                        return await worker.dispatch(parent)
+
+                self.assertTrue(worker.complete(parent, asyncio.run(send_text())))
+                job = worker.claim("work", excluded)
+                self.assertEqual(job["kind"], "voice_reply")
+                self.assertNotIn("Синтетический ответ", job["payload"])
+
+                async def fake_send(source, credentials, channel, audio, *, caption, before_send):
+                    self.assertTrue(before_send())
+                    return {"status": "sent"}
+
+                async def send_voice():
+                    with (
+                        patch(
+                            "app.local_media.speak_ogg",
+                            AsyncMock(return_value=voice_fixture.VOICE_OGG),
+                        ),
+                        patch("app.connectors.send_telegram_voice", fake_send),
+                    ):
+                        return await worker.dispatch(job)
+
+                self.assertEqual(asyncio.run(send_voice()), {"status": "sent"})
+                self.assertTrue(worker.complete(job, {"status": "sent"}))
+                with db(read_only=True) as c:
+                    self.assertEqual(
+                        c.execute("SELECT payload FROM jobs WHERE id=?", (job["id"],)).fetchone()[
+                            "payload"
+                        ],
+                        "{}",
+                    )
+            finally:
+                with db(write=True) as c:
+                    for table in (
+                        "jobs",
+                        "telegram_voice_reply_settings",
+                        "source_options",
+                        "source_secrets",
+                        "sources",
+                        "runtime_preferences",
+                        "changes",
+                        "user_state",
+                        "queue_turns",
+                    ):
+                        c.execute(f"DELETE FROM {table} WHERE user_id=?", (user,))
+                    c.execute("DELETE FROM quota_counters WHERE subject=?", ("user:" + user,))
+                    c.execute("DELETE FROM users WHERE id=?", (user,))
+
+    def test_voice_reply_settings_are_backend_only_and_owner_scoped(self):
+        import psycopg
+
+        from app.db import db, revision
+        from app.telegram_voice_settings import VoiceReplySettings, get, save_locked
+
+        user, other, source = str(uuid4()), str(uuid4()), str(uuid4())
+        with db(write=True) as c:
+            c.execute("SAVEPOINT voice_settings_test")
+            c.execute("INSERT INTO sources VALUES(?,?,?,?)", (source, user, "telegram", "[]"))
+            self.assertTrue(
+                c.execute(
+                    "SELECT relrowsecurity FROM pg_class WHERE oid='public.telegram_voice_reply_settings'::regclass"
+                ).fetchone()["relrowsecurity"]
+            )
+            for role in ("anon", "authenticated"):
+                for permission in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                    self.assertFalse(
+                        c.execute(
+                            "SELECT has_table_privilege(?, 'public.telegram_voice_reply_settings', ?) AS allowed",
+                            (role, permission),
+                        ).fetchone()["allowed"]
+                    )
+            revision(c, user)
+            self.assertEqual(get(c, user, source)["mode"], "text")
+            saved = save_locked(
+                c, user, source, VoiceReplySettings(mode="always", expected_version=0)
+            )
+            self.assertEqual(saved["version"], 1)
+            c.execute("SAVEPOINT wrong_owner")
+            with self.assertRaises(psycopg.errors.ForeignKeyViolation):
+                c.execute(
+                    "INSERT INTO telegram_voice_reply_settings VALUES(?,?,?,?,?,?,?)",
+                    (other, source, "always", "ru", "default", 175, 1),
+                )
+            c.execute("ROLLBACK TO SAVEPOINT wrong_owner")
+            c.execute("RELEASE SAVEPOINT wrong_owner")
+            c.execute("DELETE FROM sources WHERE user_id=? AND id=?", (user, source))
+            self.assertIsNone(
+                c.execute(
+                    "SELECT user_id FROM telegram_voice_reply_settings WHERE user_id=?", (user,)
+                ).fetchone()
+            )
+            c.execute("ROLLBACK TO SAVEPOINT voice_settings_test")
+            c.execute("RELEASE SAVEPOINT voice_settings_test")
+
     def test_business_settings_are_backend_only_and_owner_scoped(self):
         import psycopg
 

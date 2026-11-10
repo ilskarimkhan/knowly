@@ -113,6 +113,47 @@ if __name__ == "__main__":
         if not text or len(text) > 20000:
             raise ValueError("Invalid transcript")
         print(json.dumps({"text": text, "engine": "whisper.cpp-local", "audio_stored": False}))
+    elif action == "tts_ogg":
+        binary, ffmpeg, voice, speed = sys.argv[2:6]
+        if voice not in ("ru", "kk", "en", "ru+f3", "ru+m3", "kk+f3", "kk+m3", "en+f3", "en+m3"):
+            raise ValueError("Invalid voice")
+        if not 110 <= int(speed) <= 240:
+            raise ValueError("Invalid speech rate")
+        with Path("voice.wav").open("wb") as wav:
+            execute(
+                [binary, "-v", voice, "-s", speed, "--stdin", "--stdout"],
+                input=data,
+                stdout=wav,
+                timeout=20,
+            )
+        execute(
+            [
+                ffmpeg,
+                "-nostdin",
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file,pipe",
+                "-i",
+                "voice.wav",
+                "-vn",
+                "-sn",
+                "-dn",
+                "-ac",
+                "1",
+                "-ar",
+                "24000",
+                "-c:a",
+                "libopus",
+                "-b:a",
+                "24k",
+                "-f",
+                "ogg",
+                "pipe:1",
+            ],
+            stdout=sys.stdout.buffer,
+            timeout=20,
+        )
     elif action == "tts":
         execute(
             [sys.argv[2], "-v", sys.argv[3], "--stdin", "--stdout"],

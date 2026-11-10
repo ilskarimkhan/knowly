@@ -261,6 +261,50 @@ async def edit_telegram_message(source, credentials, channel, message_id, text, 
 
 
 @limited_output
+async def send_telegram_voice(source, credentials, channel, audio, *, caption=None, before_send):
+    """One guarded Telegram audio delivery; uncertain sends must not be replayed."""
+    from app.blocking import run
+    from app.http_client import ResponseTooLarge, UnexpectedContentEncoding, read_bounded
+    from app.outbound import OutputDiscarded
+
+    if (
+        source["platform"] != "telegram"
+        or not audio.startswith(b"OggS")
+        or len(audio) > 4 * 1024 * 1024
+    ):
+        raise HTTPException(422, "Invalid Telegram voice output")
+    try:
+        async with http_client() as client:
+            await preflight()
+            if not await run(before_send):
+                raise OutputDiscarded()
+            await preflight()
+            async with client.stream(
+                "POST",
+                f"https://api.telegram.org/bot{credentials['bot_token']}/sendVoice",
+                headers={"Accept-Encoding": "identity"},
+                data={"chat_id": channel, **({"caption": caption} if caption else {})},
+                files={"voice": ("knowly.ogg", audio, "audio/ogg")},
+                timeout=30,
+            ) as response:
+                body = await read_bounded(response, 100_000)
+                result_response = httpx.Response(
+                    response.status_code, headers=response.headers, content=body
+                )
+                await rejected(result_response)
+                if response.status_code >= 400:
+                    raise HTTPException(502, "Telegram voice delivery failed")
+        result = json.loads(body)
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            raise HTTPException(502, "Telegram voice delivery failed")
+        if context() is not None:
+            context()["sent"] += 1
+        return {"status": "sent"}
+    except (httpx.HTTPError, ValueError, ResponseTooLarge, UnexpectedContentEncoding):
+        raise HTTPException(502, "Telegram voice delivery unavailable") from None
+
+
+@limited_output
 async def send_reply(
     source, credentials, channel, text, reply_markup=None, reset_keyboard=False, entities=None
 ):

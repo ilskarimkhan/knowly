@@ -80,3 +80,26 @@ async def speak(text):
     return await run(
         "media_process.py", ["tts", binary, os.getenv("KNOWLY_TTS_VOICE", "en")], text.encode(), 20
     )
+
+
+async def speak_ogg(text, language, variant, speed):
+    if not isinstance(text, str) or not text.strip() or len(text) > 700:
+        raise HTTPException(422, {"code": "VOICE_OUTPUT_INVALID"})
+    if (
+        language not in ("ru", "kk", "en")
+        or variant not in ("default", "f3", "m3")
+        or type(speed) is not int
+        or not 110 <= speed <= 240
+    ):
+        raise HTTPException(422, {"code": "VOICE_OUTPUT_INVALID"})
+    binary, ffmpeg = shutil.which("espeak-ng"), shutil.which("ffmpeg")
+    if not binary or not ffmpeg:
+        raise HTTPException(503, {"code": "LOCAL_TTS_NOT_CONFIGURED"})
+    voice = language if variant == "default" else language + "+" + variant
+    data = await run(
+        "media_process.py", ["tts_ogg", binary, ffmpeg, voice, str(speed)], text.encode("utf-8"), 45
+    )
+    from app.ogg_opus import validate
+
+    validate(data, 180)
+    return data

@@ -25,6 +25,7 @@ from app.db import db
 from app.models import Model, Schedule
 from app.personal_rules import ChatRule
 from app.security import decrypt, encrypt
+from app.telegram_voice_settings import VoiceReplySettings
 
 router = APIRouter(tags=["telegram-miniapp"])
 
@@ -199,6 +200,10 @@ class ProposalEdit(RequestData):
 class ConsentAction(RequestData):
     enabled: bool = Field(strict=True)
     confirms_data_processing: bool = Field(strict=True)
+
+
+class MiniVoiceReplySettings(RequestData, VoiceReplySettings):
+    pass
 
 
 class ReminderAction(RequestData):
@@ -1783,7 +1788,10 @@ async def settings(source_id: UUID, body: RequestData):
                 "SELECT s.id,s.platform,s.channels,o.enabled,COALESCE(st.revision,0) AS snapshot_revision FROM sources s JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id LEFT JOIN user_state st ON st.user_id=s.user_id WHERE s.user_id=? ORDER BY s.id LIMIT 101",
                 (user,),
             ).fetchall()
+            from app.telegram_voice_settings import get as voice_reply_settings
+
             return {
+                "voice_reply": voice_reply_settings(c, user, str(source_id)),
                 "grants": {
                     row["purpose"]: row["expires_at"]
                     for row in grants
@@ -2029,6 +2037,26 @@ async def voice_consent(source_id: UUID, body: ConsentAction):
                 )
                 changed(c, user, "privacy.cloud-revoked")
         return {"enabled": body.enabled}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/settings/voice-reply")
+async def mini_voice_reply_settings(source_id: UUID, body: MiniVoiceReplySettings):
+    def work():
+        from app.db import revision
+        from app.limits import paired
+        from app.telegram_navigation import access
+        from app.telegram_voice_settings import save_locked
+
+        with db(write=True) as c:
+            source = str(source_id)
+            user, channel = authenticate(c, source, body.init_data)
+            revision(c, user)
+            if not access(c, user, source, channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            return save_locked(c, user, source, body)
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 

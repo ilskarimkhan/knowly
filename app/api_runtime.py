@@ -2,8 +2,10 @@ import os
 import shutil
 import time
 from typing import Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import Field, field_validator
 
 from app.blocking import run, snapshot
@@ -11,6 +13,7 @@ from app.db import changed, db
 from app.models import Model
 from app.runtime import PURPOSES, deployment_mode, hardware, mode, node_role, preferences
 from app.security import owner
+from app.telegram_voice_settings import VoiceReplySettings
 
 router = APIRouter(prefix="/api/runtime", tags=["local runtime"])
 
@@ -169,6 +172,26 @@ async def revoke(user=Depends(owner)):
         c.execute("DELETE FROM cloud_grants WHERE user_id=?", (user,))
         changed(c, user, "privacy.cloud-revoked")
     return {"status": "revoked"}
+
+
+@router.get("/voice-reply/{source_id}")
+async def voice_reply_settings(source_id: UUID, user=Depends(owner)):
+    from app.telegram_voice_settings import read
+
+    return JSONResponse(
+        await run(read, user, source_id), headers={"Cache-Control": "private, no-store"}
+    )
+
+
+@router.put("/voice-reply/{source_id}")
+async def update_voice_reply_settings(
+    source_id: UUID, body: VoiceReplySettings, user=Depends(owner)
+):
+    from app.telegram_voice_settings import save
+
+    return JSONResponse(
+        await run(save, user, source_id, body), headers={"Cache-Control": "private, no-store"}
+    )
 
 
 @router.post("/ocr")

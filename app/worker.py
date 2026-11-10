@@ -23,7 +23,9 @@ _REDACT_DRAFT_PAYLOAD = (
     "CASE WHEN kind='reply' AND substr(dedupe_key,1,14)='agent-message:' THEN '{}' ELSE payload END"
 )
 _REDACT_TERMINAL_PAYLOAD = (
-    "CASE WHEN kind='voice_transcribe' THEN '{}' ELSE " + _REDACT_DRAFT_PAYLOAD + " END"
+    "CASE WHEN kind IN ('voice_transcribe','voice_reply') THEN '{}' ELSE "
+    + _REDACT_DRAFT_PAYLOAD
+    + " END"
 )
 
 
@@ -456,6 +458,10 @@ async def dispatch(job):
         from app.telegram_voice import process
 
         return await process(user, payload, job)
+    if job["kind"] == "voice_reply":
+        from app.telegram_voice_reply import process
+
+        return await process(user, payload, job)
     if job["kind"] == "attachment":
         from app.service import process_attachment
 
@@ -779,7 +785,29 @@ async def dispatch(job):
                         )
                 else:
                     reply += "\n\nПодтвердить: /apply " + r["proposal_id"]
+        voice_request = None
         with db(write=True) as c:
+            if source["platform"] == "telegram" and "context_origins" in r:
+                from app.telegram_voice_reply import requested, wants
+
+                # Optional audio selection must not block delivery of the text.
+                c.execute("SAVEPOINT voice_selection")
+                try:
+                    row = c.execute(
+                        "SELECT mode FROM telegram_voice_reply_settings WHERE user_id=? AND source_id=?",
+                        (user, source["id"]),
+                    ).fetchone()
+                    candidate = {
+                        "is_voice": payload.get("voice_input") is True,
+                        "asked": requested(m["text"]),
+                    }
+                    if row and wants(row["mode"], candidate["is_voice"], candidate["asked"]):
+                        voice_request = candidate
+                except Exception as error:
+                    c.execute("ROLLBACK TO SAVEPOINT voice_selection")
+                    _metrics.warning("voice_reply selection_failed type=%s", type(error).__name__)
+                finally:
+                    c.execute("RELEASE SAVEPOINT voice_selection")
             enqueue(
                 c,
                 user,
@@ -790,6 +818,7 @@ async def dispatch(job):
                     "text": reply,
                     "ai_response": "context_origins" in r,
                     "context_origins": r.get("context_origins", []),
+                    **({"voice_request": voice_request} if voice_request is not None else {}),
                     **({"entities": entities} if entities else {}),
                     **({"reply_markup": markup} if markup else {}),
                 },
@@ -835,7 +864,7 @@ async def dispatch(job):
                     payload["text"],
                     payload.get("reply_markup", {"inline_keyboard": []}),
                 )
-            return await send_reply(
+            result = await send_reply(
                 source,
                 credentials,
                 payload["channel_id"],
@@ -844,11 +873,50 @@ async def dispatch(job):
                 **({"reset_keyboard": True} if payload.get("reset_keyboard") else {}),
                 **({"entities": payload["entities"]} if payload.get("entities") else {}),
             )
+        if (
+            source["platform"] == "telegram"
+            and result.get("status") == "sent"
+            and payload.get("voice_request")
+        ):
+            try:
+                from app.telegram_voice_reply import schedule
+
+                await asyncio.to_thread(schedule, user, payload, job, credentials)
+            except Exception as error:
+                # The text has already been sent. Failure of optional audio must
+                # never cause that message to be resent or logged with content.
+                _metrics.warning("voice_reply enqueue_failed type=%s", type(error).__name__)
+        return result
     raise HTTPException(422, "Unknown job kind")
 
 
 def notify_failure(c, job, error, terminal):
     """Queue safe diagnostics only for a still-bound private chat; no raw exception text."""
+    if job["kind"] == "voice_reply":
+        detail = (
+            error.detail
+            if isinstance(error, HTTPException) and isinstance(error.detail, dict)
+            else {}
+        )
+        if not terminal or detail.get("code") == "VOICE_DELIVERY_UNKNOWN":
+            return
+        from app.service import enqueue
+        from app.telegram_navigation import access
+
+        payload = json.loads(job["payload"])
+        if access(c, job["user_id"], payload["source_id"], payload["channel_id"]):
+            enqueue(
+                c,
+                job["user_id"],
+                "reply",
+                {
+                    "source_id": payload["source_id"],
+                    "channel_id": payload["channel_id"],
+                    "text": "Текстовый ответ готов. Голосовой ответ не удалось подготовить; проверьте настройки синтеза или оставьте режим текста.",
+                },
+                "voice-reply-error:" + job["id"],
+            )
+        return
     if job["kind"] not in ("attachment", "chat", "voice_transcribe", "document_next", "study") or (
         not terminal and job["attempts"] != 1
     ):
@@ -1010,12 +1078,14 @@ def fail(job, error):
         with db(write=True) as c:
             updated = c.execute(
                 "UPDATE jobs SET status=?,error='OutboundDeferred',available_at=?,lease_until=NULL,"
-                "attempts=CASE WHEN ?=0 AND attempts>0 THEN attempts-1 ELSE attempts END "
-                "WHERE id=? AND lease_token=? AND status='running'",
+                "attempts=CASE WHEN ?=0 AND attempts>0 THEN attempts-1 ELSE attempts END,payload=CASE WHEN ?=1 THEN "
+                + _REDACT_TERMINAL_PAYLOAD
+                + " ELSE payload END WHERE id=? AND lease_token=? AND status='running'",
                 (
                     "failed" if terminal else "pending",
                     time.time() + error.retry_after,
                     int(error.charge_attempt),
+                    int(terminal),
                     job["id"],
                     job["lease_token"],
                 ),
@@ -1042,9 +1112,25 @@ def fail(job, error):
             "LOCAL_SPEECH_NOT_CONFIGURED",
             "VOICE_PROVIDER_NOT_CONFIGURED",
         )
+    if (
+        job["kind"] == "voice_reply"
+        and isinstance(error, HTTPException)
+        and isinstance(error.detail, dict)
+    ):
+        permanent = permanent or error.detail.get("code") == "LOCAL_TTS_NOT_CONFIGURED"
     terminal = permanent or job["attempts"] >= 5
     # Never resend after an ambiguous outbound result, even after lease loss.
-    status = "delivery_unknown" if job["kind"] == "reply" else ("failed" if terminal else "pending")
+    unknown_voice = (
+        job["kind"] == "voice_reply"
+        and isinstance(error, HTTPException)
+        and isinstance(error.detail, dict)
+        and error.detail.get("code") == "VOICE_DELIVERY_UNKNOWN"
+    )
+    status = (
+        "delivery_unknown"
+        if job["kind"] == "reply" or unknown_voice
+        else ("failed" if terminal else "pending")
+    )
     with db(write=True) as c:
         updated = c.execute(
             "UPDATE jobs SET status=?,error=?,available_at=?,lease_until=NULL,payload="

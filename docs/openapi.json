@@ -5170,6 +5170,116 @@
         }
       }
     },
+    "/api/runtime/voice-reply/{source_id}": {
+      "get": {
+        "tags": [
+          "local runtime"
+        ],
+        "summary": "Voice Reply Settings",
+        "operationId": "voice_reply_settings_api_runtime_voice_reply__source_id__get",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "local runtime"
+        ],
+        "summary": "Update Voice Reply Settings",
+        "operationId": "update_voice_reply_settings_api_runtime_voice_reply__source_id__put",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoiceReplySettings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/runtime/ocr": {
       "post": {
         "tags": [
@@ -12984,6 +13094,57 @@
         }
       }
     },
+    "/mini/{source_id}/settings/voice-reply": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Mini Voice Reply Settings",
+        "operationId": "mini_voice_reply_settings_mini__source_id__settings_voice_reply_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MiniVoiceReplySettings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/mini/{source_id}/settings/reminder": {
       "post": {
         "tags": [
@@ -16573,6 +16734,74 @@
         ],
         "title": "MiniStudyJob"
       },
+      "MiniVoiceReplySettings": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "text",
+              "voice",
+              "always",
+              "request"
+            ],
+            "title": "Mode"
+          },
+          "language": {
+            "type": "string",
+            "enum": [
+              "ru",
+              "kk",
+              "en"
+            ],
+            "title": "Language",
+            "default": "ru"
+          },
+          "variant": {
+            "type": "string",
+            "enum": [
+              "default",
+              "f3",
+              "m3"
+            ],
+            "title": "Variant",
+            "default": "default"
+          },
+          "speed": {
+            "type": "integer",
+            "maximum": 240.0,
+            "minimum": 110.0,
+            "title": "Speed",
+            "default": 175
+          },
+          "expected_version": {
+            "type": "integer",
+            "maximum": 2147483646.0,
+            "minimum": 0.0,
+            "title": "Expected Version"
+          },
+          "init_data": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Init Data"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "expected_version",
+          "init_data"
+        ],
+        "title": "MiniVoiceReplySettings"
+      },
       "MiniWatchDisable": {
         "properties": {
           "init_data": {
@@ -18784,6 +19013,60 @@
           "acknowledged_audio_processing"
         ],
         "title": "VoiceConsent"
+      },
+      "VoiceReplySettings": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "text",
+              "voice",
+              "always",
+              "request"
+            ],
+            "title": "Mode"
+          },
+          "language": {
+            "type": "string",
+            "enum": [
+              "ru",
+              "kk",
+              "en"
+            ],
+            "title": "Language",
+            "default": "ru"
+          },
+          "variant": {
+            "type": "string",
+            "enum": [
+              "default",
+              "f3",
+              "m3"
+            ],
+            "title": "Variant",
+            "default": "default"
+          },
+          "speed": {
+            "type": "integer",
+            "maximum": 240.0,
+            "minimum": 110.0,
+            "title": "Speed",
+            "default": 175
+          },
+          "expected_version": {
+            "type": "integer",
+            "maximum": 2147483646.0,
+            "minimum": 0.0,
+            "title": "Expected Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "expected_version"
+        ],
+        "title": "VoiceReplySettings"
       },
       "VoiceSessionDetail": {
         "properties": {
