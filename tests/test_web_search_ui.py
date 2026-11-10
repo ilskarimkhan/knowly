@@ -34,7 +34,7 @@ class WebSearchUI(unittest.TestCase):
     def test_consent_is_explicit(self):
         html = render("synthetic")
         source = html.split("function webSearchConsent(cfg){", 1)[1].split(
-            "\nfunction voiceReplySettings(", 1
+            "\nfunction pageReadConsent(", 1
         )[0]
         result = subprocess.run(
             [NODE, "-e", HARNESS],

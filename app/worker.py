@@ -21,7 +21,7 @@ HEARTBEAT_SECONDS = 30
 _metrics = logging.getLogger("knowly.performance")
 _REDACT_DRAFT_PAYLOAD = (
     "CASE WHEN kind='reply' AND (substr(dedupe_key,1,14)='agent-message:' "
-    "OR substr(dedupe_key,1,10)='reply:web:') THEN '{}' ELSE payload END"
+    "OR substr(dedupe_key,1,10)='reply:web:' OR substr(dedupe_key,1,11)='reply:page:') THEN '{}' ELSE payload END"
 )
 _REDACT_TERMINAL_PAYLOAD = (
     "CASE WHEN kind IN ('voice_transcribe','voice_reply') THEN '{}' ELSE "
@@ -65,6 +65,15 @@ def reply_context(user, payload):
 
             try:
                 check_web(c, user, expected=payload["web_search_guard"])
+            except HTTPException as error:
+                if error.status_code in (403, 409):
+                    return None
+                raise
+        if "page_read_guard" in payload:
+            from app.page_reader import check_page
+
+            try:
+                check_page(c, user, expected=payload["page_read_guard"])
             except HTTPException as error:
                 if error.status_code in (403, 409):
                     return None
@@ -695,8 +704,16 @@ async def dispatch(job):
             r = await asyncio.to_thread(apply_proposal, user, m["text"][7:].strip())
             reply = "Изменения применены."
         else:
+            from app.page_reader import intent as page_intent
             from app.web_search import intent as web_intent
 
+            page = (
+                page_intent(m["text"])
+                if source["platform"] == "telegram"
+                and not payload.get("document_id")
+                and not payload.get("voice_input")
+                else None
+            )
             web = (
                 web_intent(m["text"])
                 if source["platform"] == "telegram"
@@ -709,7 +726,60 @@ async def dispatch(job):
                 and not payload.get("document_id")
                 and not payload.get("voice_input")
             )
-            if web:
+            if page:
+                from pydantic import ValidationError
+
+                from app.page_reader import PageRequest, display, perform
+                from app.provenance import origins_for
+
+                try:
+                    request = PageRequest(url=page)
+                    found = await perform(
+                        user, request, binding=(source["id"], m["channel_id"]), message_id=m["id"]
+                    )
+                    r = {
+                        "reply": display(found),
+                        "actions": [],
+                        "proposal_id": None,
+                        "context_origins": found["context_origins"],
+                        "page_read_guard": found["guard"],
+                    }
+                except (HTTPException, ValidationError) as error:
+                    code = (
+                        error.detail.get("code")
+                        if isinstance(error, HTTPException) and isinstance(error.detail, dict)
+                        else None
+                    )
+                    messages = {
+                        "PAGE_CONSENT_REQUIRED": "Разрешите чтение страниц на час в настройках Mini App и повторите запрос.",
+                        "PAGE_URL_INVALID": "Отправьте публичную HTTPS-ссылку без параметров, паролей и якоря.",
+                        "PAGE_ADDRESS_FORBIDDEN": "Адрес страницы недоступен для безопасного чтения.",
+                        "PAGE_ROBOTS_BLOCKED": "Сайт запретил автоматическое чтение этой страницы.",
+                        "PAGE_ROBOTS_UNAVAILABLE": "Не удалось проверить правила сайта; страница не открыта.",
+                        "PAGE_SITE_RESTRICTED": "Настройки сайта ограничивают обработку этой страницы.",
+                        "PAGE_TOO_LARGE": "Страница слишком большая. Попробуйте более короткий материал.",
+                        "PAGE_TYPE_UNSUPPORTED": "Поддерживаются только обычные текстовые и HTML-страницы.",
+                        "PAGE_ENCODING_UNSUPPORTED": "Не удалось прочитать кодировку страницы.",
+                        "PAGE_NO_TEXT": "На странице не найден доступный текст.",
+                        "PAGE_FORMAT_INVALID": "Не удалось прочитать формат страницы.",
+                        "PAGE_DNS_UNAVAILABLE": "Не удалось найти сайт. Попробуйте позже.",
+                        "PAGE_NETWORK_UNAVAILABLE": "Не удалось связаться с сайтом. Попробуйте позже.",
+                        "PAGE_BUSY": "Сейчас читается много страниц. Попробуйте немного позже.",
+                        "PAGE_HTTP_UNAVAILABLE": "Сайт недоступен или перенаправляет на другой адрес.",
+                    }
+                    if code not in messages and not isinstance(error, ValidationError):
+                        raise
+                    with db(read_only=True) as c:
+                        origins = origins_for(c, user, "message", m["id"])
+                    r = {
+                        "reply": messages.get(
+                            code, "Отправьте одну публичную HTTPS-ссылку без параметров."
+                        ),
+                        "actions": [],
+                        "proposal_id": None,
+                        "context_origins": origins,
+                    }
+            elif web:
                 from pydantic import ValidationError
 
                 from app.provenance import origins_for
@@ -855,6 +925,10 @@ async def dispatch(job):
                 from app.web_search import check as check_web
 
                 check_web(c, user, expected=r["web_search_guard"])
+            if "page_read_guard" in r:
+                from app.page_reader import check_page
+
+                check_page(c, user, expected=r["page_read_guard"])
             if source["platform"] == "telegram" and "context_origins" in r:
                 from app.telegram_voice_reply import requested, wants
 
@@ -891,11 +965,19 @@ async def dispatch(job):
                         if "web_search_guard" in r
                         else {}
                     ),
+                    **({"page_read_guard": r["page_read_guard"]} if "page_read_guard" in r else {}),
                     **({"voice_request": voice_request} if voice_request is not None else {}),
                     **({"entities": entities} if entities else {}),
                     **({"reply_markup": markup} if markup else {}),
                 },
-                ("reply:web:" if "web_search_guard" in r else "reply:") + m["id"],
+                (
+                    "reply:page:"
+                    if "page_read_guard" in r
+                    else "reply:web:"
+                    if "web_search_guard" in r
+                    else "reply:"
+                )
+                + m["id"],
             )
         return {"status": "reply_queued"}
     if job["kind"] == "reply":
@@ -1036,8 +1118,8 @@ def notify_failure(c, job, error, terminal):
     elif isinstance(error, HTTPException) and error.status_code == 429:
         detail = error.detail if isinstance(error.detail, dict) else {}
         text = (
-            "Достигнут лимит интернет-поиска. Попробуйте позже."
-            if detail.get("resource") == "web_search"
+            "Достигнут лимит интернет-запросов. Попробуйте позже."
+            if detail.get("resource") in ("web_search", "page_read", "page_read_host")
             or detail.get("code") == "WEB_PROVIDER_RATE_LIMITED"
             else "Достигнут суточный лимит обращений к ИИ. Повторите запрос после обновления лимита."
         )

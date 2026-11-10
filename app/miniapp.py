@@ -1776,7 +1776,8 @@ async def settings(source_id: UUID, body: RequestData):
             grants = c.execute(
                 "SELECT purpose,expires_at FROM cloud_grants WHERE user_id=? AND "
                 "((provider='groq' AND purpose IN ('chat','extraction','study','voice_stt')) "
-                "OR (provider='brave' AND purpose='web_search'))",
+                "OR (provider='brave' AND purpose='web_search') "
+                "OR (provider='web' AND purpose='page_read'))",
                 (user,),
             ).fetchall()
             reminder = c.execute(
@@ -2064,6 +2065,34 @@ async def web_search_consent(source_id: UUID, body: ConsentAction):
                 SearchConsent(
                     enabled=body.enabled, confirms_data_processing=body.confirms_data_processing
                 ),
+            )
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/settings/page-read-consent")
+async def page_read_consent(source_id: UUID, body: ConsentAction):
+    def work():
+        from app.db import revision
+        from app.limits import paired
+        from app.telegram_navigation import access
+        from app.web_search import SearchConsent, consent_locked
+
+        with db(write=True) as c:
+            source = str(source_id)
+            user, channel = authenticate(c, source, body.init_data)
+            revision(c, user)
+            if not access(c, user, source, channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            return consent_locked(
+                c,
+                user,
+                SearchConsent(
+                    enabled=body.enabled, confirms_data_processing=body.confirms_data_processing
+                ),
+                provider="web",
+                purpose="page_read",
             )
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})

@@ -15,6 +15,7 @@ from app.agent import apply_proposal, chat, edit_proposal, proposal_view
 from app.blocking import run
 from app.db import changed, db, revision
 from app.models import Chat, Message, Model, Source, Task
+from app.page_reader import PageRequest
 from app.security import encrypt, owner
 from app.service import add_task, ingest_message, set_status, source_owned
 from app.tasks import TaskCorrection
@@ -397,6 +398,17 @@ async def agent_chat(body: Chat, user=Depends(owner)):
 @router.post("/api/agent/web-search")
 async def agent_web_search(body: SearchRequest, user=Depends(owner)):
     from app.web_search import perform
+
+    result = await perform(user, body)
+    return JSONResponse(
+        {key: value for key, value in result.items() if key not in ("guard", "context_origins")},
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@router.post("/api/agent/read-page")
+async def agent_read_page(body: PageRequest, user=Depends(owner)):
+    from app.page_reader import perform
 
     result = await perform(user, body)
     return JSONResponse(

@@ -957,6 +957,54 @@
         }
       }
     },
+    "/api/agent/read-page": {
+      "post": {
+        "summary": "Agent Read Page",
+        "operationId": "agent_read_page_api_agent_read_page_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PageRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/agent/search-evidence/verify": {
       "post": {
         "summary": "Verify Search Evidence",
@@ -4960,6 +5008,57 @@
         ],
         "summary": "Set Web Search Consent",
         "operationId": "set_web_search_consent_api_runtime_web_search_consent_put",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchConsent"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runtime/page-read-consent": {
+      "put": {
+        "tags": [
+          "local runtime"
+        ],
+        "summary": "Set Page Read Consent",
+        "operationId": "set_page_read_consent_api_runtime_page_read_consent_put",
         "parameters": [
           {
             "name": "authorization",
@@ -13244,6 +13343,57 @@
         }
       }
     },
+    "/mini/{source_id}/settings/page-read-consent": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Page Read Consent",
+        "operationId": "page_read_consent_mini__source_id__settings_page_read_consent_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConsentAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/mini/{source_id}/settings/voice-reply": {
       "post": {
         "tags": [
@@ -17245,6 +17395,34 @@
           "payload"
         ],
         "title": "Operation"
+      },
+      "PageRequest": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Url"
+          },
+          "question": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Question",
+            "default": "Кратко объясни содержание страницы"
+          },
+          "summarize": {
+            "type": "boolean",
+            "title": "Summarize",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "title": "PageRequest"
       },
       "Password": {
         "properties": {

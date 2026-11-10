@@ -16,6 +16,45 @@ from uuid import uuid4
     "Disposable PostgreSQL not configured",
 )
 class PostgreSQL(unittest.TestCase):
+    def test_page_read_consent_is_independent_and_revocable(self):
+        from fastapi import HTTPException
+
+        from app.db import db, revision
+        from app.page_reader import check_page
+        from app.web_search import SearchConsent, check, consent_locked
+
+        user = str(uuid4())
+        with patch.dict(os.environ, {"KNOWLY_MODE": "cloud", "KNOWLY_OFFLINE": "0"}):
+            with db(write=True) as c:
+                c.execute("SAVEPOINT page_consent_test")
+                c.execute("INSERT INTO users VALUES(?,?)", (user, user))
+                c.execute(
+                    "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                    (user, "cloud", "adult", "KZ"),
+                )
+                revision(c, user)
+                consent_locked(
+                    c,
+                    user,
+                    SearchConsent(enabled=True, confirms_data_processing=True),
+                    provider="web",
+                    purpose="page_read",
+                )
+                stamp, _, _ = check_page(c, user)
+                with self.assertRaises(HTTPException):
+                    check(c, user)
+                consent_locked(
+                    c,
+                    user,
+                    SearchConsent(enabled=False, confirms_data_processing=False),
+                    provider="web",
+                    purpose="page_read",
+                )
+                with self.assertRaises(HTTPException):
+                    check_page(c, user, expected=stamp)
+                c.execute("ROLLBACK TO SAVEPOINT page_consent_test")
+                c.execute("RELEASE SAVEPOINT page_consent_test")
+
     def test_web_search_consent_is_isolated_and_revocable(self):
         from fastapi import HTTPException
 

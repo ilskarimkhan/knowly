@@ -74,6 +74,13 @@ def schedule(user, payload, reply_job, credentials):
                 check_web(c, user, expected=payload["web_search_guard"])
             except HTTPException:
                 return None
+        if "page_read_guard" in payload:
+            from app.page_reader import check_page
+
+            try:
+                check_page(c, user, expected=payload["page_read_guard"])
+            except HTTPException:
+                return None
         row = c.execute(
             "SELECT s.platform,k.ciphertext FROM sources s JOIN source_secrets k ON k.source_id=s.id AND k.user_id=s.user_id WHERE s.user_id=? AND s.id=?",
             (user, source),
@@ -107,6 +114,11 @@ def schedule(user, payload, reply_job, credentials):
                 if "web_search_guard" in payload
                 else {}
             ),
+            **(
+                {"page_read_guard": payload["page_read_guard"]}
+                if "page_read_guard" in payload
+                else {}
+            ),
         }
         return enqueue(c, user, "voice_reply", work, "voice-reply:" + reply_job["id"])
 
@@ -138,6 +150,13 @@ def _current(c, user, payload, job):
 
         try:
             check_web(c, user, expected=payload["web_search_guard"])
+        except HTTPException:
+            return None
+    if "page_read_guard" in payload:
+        from app.page_reader import check_page
+
+        try:
+            check_page(c, user, expected=payload["page_read_guard"])
         except HTTPException:
             return None
     source, channel = payload["source_id"], payload["channel_id"]

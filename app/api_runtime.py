@@ -32,6 +32,19 @@ async def set_web_search_consent(body: SearchConsent, user=Depends(owner)):
     return JSONResponse(await run(save), headers={"Cache-Control": "private, no-store"})
 
 
+@router.put("/page-read-consent")
+async def set_page_read_consent(body: SearchConsent, user=Depends(owner)):
+    from app.db import revision
+    from app.web_search import consent_locked
+
+    def save():
+        with db(write=True) as c:
+            revision(c, user)
+            return consent_locked(c, user, body, provider="web", purpose="page_read")
+
+    return JSONResponse(await run(save), headers={"Cache-Control": "private, no-store"})
+
+
 @router.get("/telegram-latency")
 async def telegram_latency(user=Depends(owner)):
     from app.telegram_metrics import TTL, recent

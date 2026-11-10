@@ -70,12 +70,12 @@ def intent(text):
     return None
 
 
-def consent_locked(c, user, body):
+def consent_locked(c, user, body, *, provider="brave", purpose="web_search"):
     """Caller holds the per-user revision lock and has authenticated the user."""
     from app.runtime import deployment_mode
 
     if body.enabled and not body.confirms_data_processing:
-        raise HTTPException(422, "Explicit search consent is required")
+        raise HTTPException(422, "Explicit external access consent is required")
     if body.enabled:
         profile = c.execute(
             "SELECT mode,age_group,country FROM runtime_preferences WHERE user_id=?", (user,)
@@ -92,18 +92,31 @@ def consent_locked(c, user, body):
         c.execute(
             "INSERT INTO cloud_grants VALUES(?,?,?,?) ON CONFLICT(user_id,provider,purpose) "
             "DO UPDATE SET expires_at=excluded.expires_at",
-            (user, "brave", "web_search", time.time() + 3600),
+            (user, provider, purpose, time.time() + 3600),
         )
     else:
         c.execute(
             "DELETE FROM cloud_grants WHERE user_id=? AND provider=? AND purpose=?",
-            (user, "brave", "web_search"),
+            (user, provider, purpose),
         )
-    changed(c, user, "privacy.web-search-consent")
+    changed(
+        c,
+        user,
+        "privacy.page-read-consent" if purpose == "page_read" else "privacy.web-search-consent",
+    )
     return {"enabled": body.enabled}
 
 
-def check(c, user, *, expected=None, binding=None, message_id=None):
+def check(
+    c,
+    user,
+    *,
+    expected=None,
+    binding=None,
+    message_id=None,
+    provider="brave",
+    purpose="web_search",
+):
     from app.privacy import active
     from app.provenance import origins_for, require
     from app.runtime import deployment_mode
@@ -112,9 +125,9 @@ def check(c, user, *, expected=None, binding=None, message_id=None):
     active(c, user)
     row = c.execute(
         "SELECT r.mode,r.age_group,r.country,g.expires_at,s.revision FROM runtime_preferences r "
-        "LEFT JOIN cloud_grants g ON g.user_id=r.user_id AND g.provider='brave' AND g.purpose='web_search' "
+        "LEFT JOIN cloud_grants g ON g.user_id=r.user_id AND g.provider=? AND g.purpose=? "
         "LEFT JOIN user_state s ON s.user_id=r.user_id WHERE r.user_id=?",
-        (user,),
+        (provider, purpose, user),
     ).fetchone()
     if (
         deployment_mode() == "local"
@@ -126,7 +139,10 @@ def check(c, user, *, expected=None, binding=None, message_id=None):
         or not row["expires_at"]
         or row["expires_at"] <= time.time()
     ):
-        raise HTTPException(403, {"code": "WEB_CONSENT_REQUIRED"})
+        raise HTTPException(
+            403,
+            {"code": "PAGE_CONSENT_REQUIRED" if purpose == "page_read" else "WEB_CONSENT_REQUIRED"},
+        )
     stamp = {"revision": row["revision"], "expires_at": row["expires_at"]}
     if expected is not None and stamp != expected:
         raise HTTPException(409, {"code": "WEB_CONTEXT_CHANGED"})
