@@ -42,6 +42,7 @@ window.addEventListener('knowlyready', async () => {
       clearQR();
       $('refresh-qr').hidden = true;
       $('status').textContent = data.monitoring ? 'Наблюдение включено. Данные остаются только в локальном буфере.' : 'Подключено. Наблюдение на паузе.';
+      if (data.error === 'ordering_guard_full') $('status').textContent = 'Наблюдение остановлено: достигнут предел защиты от запоздавших сообщений. Отключите и снова подключите сессию; пропущенные события не восстанавливаются.';
       if (data.filtering === 'all_selected_text' && data.selected_count) $('status').textContent += ' В старой сессии фильтры не настроены: сохраните правила до запуска.';
     } else if (data.state === 'password_required') {
       clearQR(); $('refresh-qr').hidden = true; $('status').textContent = 'Введите пароль двухэтапной проверки Telegram.';

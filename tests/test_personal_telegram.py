@@ -186,6 +186,70 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
             [{"chat_id": "123", "topic": "study", "direction": "all", "match_all": True}],
         )
 
+    async def test_out_of_order_deletions_and_edits_do_not_restore_stale_text(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123", "-456"])
+        await self.manager.set_rules(
+            self.user,
+            [
+                {"chat_id": "123", "topic": "study", "direction": "all", "match_all": True},
+                {"chat_id": "-456", "topic": "study", "direction": "all", "match_all": True},
+            ],
+        )
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        now = datetime.now(timezone.utc)
+
+        def event(chat, ident, text, edited_at=None):
+            return SimpleNamespace(
+                chat_id=chat, message=SimpleNamespace(id=ident, message=text, edit_date=edited_at)
+            )
+
+        await self.manager._deleted(
+            self.user, session, SimpleNamespace(chat_id=123, deleted_ids=[1])
+        )
+        await self.manager._event(self.user, session, event(123, 1, "late original"), False)
+        await self.manager._event(self.user, session, event(123, 1, "late edit", now), True)
+        self.assertEqual(list(session.events), [])
+        await self.manager._event(self.user, session, event(123, 2, "first"), False)
+        await self.manager._event(self.user, session, event(123, 2, "new edit", now), True)
+        await self.manager._event(self.user, session, event(123, 2, "late original"), False)
+        await self.manager._event(
+            self.user, session, event(123, 2, "older edit", now - timedelta(seconds=1)), True
+        )
+        self.assertEqual([e["text"] for e in session.events], ["new edit"])
+        await self.manager._event(self.user, session, event(123, 2, "ambiguous", now), True)
+        self.assertEqual(list(session.events), [])
+        await self.manager._event(
+            self.user, session, event(123, 2, "later", now + timedelta(seconds=1)), True
+        )
+        self.assertEqual(list(session.events), [])
+        await self.manager._event(self.user, session, event(-456, 3, "other chat"), False)
+        await self.manager._deleted(
+            self.user, session, SimpleNamespace(chat_id=None, deleted_ids=[3])
+        )
+        await self.manager._event(self.user, session, event(123, 3, "ambiguous peer"), False)
+        self.assertEqual(list(session.events), [])
+
+    async def test_ordering_guard_limit_pauses_and_refuses_resume(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.allow_selected_for_test()
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        session.deleted = {("123", i) for i in range(1, 1001)}
+        await self.manager._deleted(
+            self.user, session, SimpleNamespace(chat_id=123, deleted_ids=[1001])
+        )
+        self.assertFalse(session.monitoring)
+        self.assertEqual(session.error, "ordering_guard_full")
+        self.assertEqual(list(session.events), [])
+        with self.assertRaises(HTTPException) as error:
+            await self.manager.monitoring(self.user, True)
+        self.assertEqual(error.exception.status_code, 409)
+
     async def test_legacy_session_cannot_monitor_without_explicit_rules(self):
         await self.authorized()
         await self.client.get(self.path + "/chats")
@@ -216,7 +280,12 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.monitoring(self.user, True)
 
         def event(ident, value):
-            return SimpleNamespace(chat_id=123, message=SimpleNamespace(id=ident, message=value))
+            return SimpleNamespace(
+                chat_id=123,
+                message=SimpleNamespace(
+                    id=ident, message=value, edit_date=datetime.now(timezone.utc)
+                ),
+            )
 
         session = self.manager.sessions[self.user]
         await self.manager._event(self.user, session, event(1, "first"), False)
@@ -453,6 +522,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
                     media=kwargs.get("media"),
                     ttl_period=kwargs.get("ttl"),
                     fwd_from=kwargs.get("forward"),
+                    edit_date=datetime.now(timezone.utc),
                 ),
             )
 
@@ -930,7 +1000,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
             json={"enabled": True, "acknowledges_rights_and_platform_terms": True},
         )
         session = self.manager.sessions[self.user]
-        for ident in range(55):
+        for ident in range(1, 56):
             msg = SimpleNamespace(
                 id=ident, message=f"item-{ident}", media=None, ttl_period=None, fwd_from=None
             )

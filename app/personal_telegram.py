@@ -15,6 +15,7 @@ import secrets
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -147,6 +148,9 @@ class Session:
     rules: dict | None = None
     buffer_id: str = field(default_factory=lambda: secrets.token_hex(16))
     events: deque = field(default_factory=lambda: deque(maxlen=50))
+    deleted: set = field(default_factory=set)
+    edit_versions: dict = field(default_factory=dict)
+    ordering_guard_full: bool = False
     sequence: int = 0
     dropped: int = 0
     monitoring: bool = False
@@ -200,6 +204,13 @@ class PersonalTelegram:
         session.events.clear()
         session.error = "policy_unavailable"
 
+    @staticmethod
+    def _pause_for_ordering(session):
+        session.monitoring = False
+        session.events.clear()
+        session.ordering_guard_full = True
+        session.error = "ordering_guard_full"
+
     async def _require_policy(self, user, session):
         try:
             await asyncio.to_thread(check_network, user)
@@ -223,7 +234,7 @@ class PersonalTelegram:
             and set(session.rules) == session.selected,
             "buffered": len(session.events),
             "dropped": session.dropped,
-            "error": session.error,
+            "error": "ordering_guard_full" if session.ordering_guard_full else session.error,
             "coverage": "live_best_effort_no_history_or_gap_reconciliation",
         }
 
@@ -620,6 +631,8 @@ class PersonalTelegram:
                 raise HTTPException(409, "Configure rules for all selected chats first")
             if enabled and not session.client.is_connected():
                 raise HTTPException(409, "Telegram connection is unavailable")
+            if enabled and session.ordering_guard_full:
+                raise HTTPException(409, "Reconnect after ordering protection reached its limit")
             session.monitoring = enabled
             if enabled and session.error in ("connection_lost", "policy_unavailable"):
                 session.error = None
@@ -655,7 +668,35 @@ class PersonalTelegram:
                 return
             msg = getattr(event, "message", None)
             ident = getattr(msg, "id", None) if msg else None
-            if edited and isinstance(ident, int):
+            if type(ident) is not int or ident <= 0:
+                return
+            key = (chat_id, ident)
+            if key in session.deleted or ("*", ident) in session.deleted:
+                return
+            if not edited and key in session.edit_versions:
+                return
+            if edited:
+                if (
+                    key not in session.edit_versions
+                    and len(session.deleted) + len(session.edit_versions) >= 1000
+                ):
+                    self._pause_for_ordering(session)
+                    return
+                value = getattr(msg, "edit_date", None)
+                valid = (
+                    isinstance(value, datetime)
+                    and value.tzinfo is not None
+                    and value.utcoffset() is not None
+                )
+                current = value.astimezone(timezone.utc) if valid else None
+                previous = session.edit_versions.get(key)
+                if key in session.edit_versions and previous is None:
+                    return
+                if previous is not None and current is not None and current < previous:
+                    return
+                if previous is not None and current == previous:
+                    current = None  # Indistinguishable versions cannot safely be ordered.
+                session.edit_versions[key] = current
                 session.events = deque(
                     (
                         e
@@ -664,6 +705,8 @@ class PersonalTelegram:
                     ),
                     maxlen=50,
                 )
+                if current is None:
+                    return
             if (
                 not msg
                 or getattr(msg, "media", None)
@@ -673,7 +716,7 @@ class PersonalTelegram:
             ):
                 return
             text = getattr(msg, "message", None)
-            if not isinstance(text, str) or not text.strip() or not isinstance(ident, int):
+            if not isinstance(text, str) or not text.strip():
                 return
             if not edited:
                 session.events = deque(
@@ -726,11 +769,29 @@ class PersonalTelegram:
             if self.sessions.get(user) is not session or not session.monitoring:
                 return
             chat = getattr(event, "chat_id", None)
-            ids = set(getattr(event, "deleted_ids", []) or [])
+            if chat is not None and str(chat) not in session.selected:
+                return
+            ids = getattr(event, "deleted_ids", None)
+            if (
+                not isinstance(ids, (list, tuple, set))
+                or len(ids) > 1000
+                or any(type(i) is not int or i <= 0 for i in ids)
+            ):
+                self._pause_for_ordering(session)
+                return
+            ids = set(ids)
+            chat_key = "*" if chat is None else str(chat)
+            new_keys = {(chat_key, ident) for ident in ids} - session.deleted
+            if len(session.deleted) + len(session.edit_versions) + len(new_keys) > 1000:
+                self._pause_for_ordering(session)
+                return
+            session.deleted.update(new_keys)
             if chat is None:
-                session.dropped += len(session.events)
-                session.events.clear()  # Provider does not always identify the chat.
-            elif str(chat) in session.selected:
+                # Telegram can omit the peer; conservatively remove these IDs from all chats.
+                session.events = deque(
+                    (e for e in session.events if e["message_id"] not in ids), maxlen=50
+                )
+            else:
                 session.events = deque(
                     (
                         e
