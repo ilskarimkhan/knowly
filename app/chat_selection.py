@@ -4,10 +4,10 @@ The caller owns the input and must already have a lawful basis for processing it
 Scores are simple review hints, never classifications of truth or intent.
 """
 
-import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from app.personal_review_hints import is_short_reply
 from app.personal_rules import PersonalRules, matches
 
 
@@ -28,9 +28,6 @@ class Candidate:
     priority: str
     reasons: tuple[str, ...]
     context_ids: tuple[int, ...]
-
-
-_ACK = re.compile(r"^(?:ок(?:ей)?|ага|да|нет|спасибо|ясно|понятно|ok|thanks)[.!?\s]*$", re.I)
 
 
 def review(messages, *, rules, now, window_hours=24, limit=20):
@@ -130,7 +127,7 @@ def review(messages, *, rules, now, window_hours=24, limit=20):
         reasons = []
         if duplicate:
             reasons.append("repeated_text")
-        acknowledgement = bool(_ACK.fullmatch(normalized))
+        acknowledgement = is_short_reply(normalized)
         if acknowledgement and not ancestors:
             reasons.append("short_acknowledgement")
         if not direct_match:

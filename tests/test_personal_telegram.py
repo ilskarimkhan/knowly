@@ -800,6 +800,65 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.allow_selected_for_test()
         self.assertTrue((await self.manager.monitoring(self.user, True))["monitoring"])
 
+    async def test_index_hints_are_local_bounded_and_never_hide_messages(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123", "-456"])
+        await self.manager.set_rules(
+            self.user,
+            [
+                {
+                    "chat_id": chat,
+                    "topic": "study",
+                    "direction": "all",
+                    "match_all": True,
+                    "exclude": ["секрет"],
+                }
+                for chat in ("123", "-456")
+            ],
+        )
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        now = datetime.now(timezone.utc)
+
+        async def send(chat, ident, value):
+            message = SimpleNamespace(id=ident, message=value, date=now)
+            await self.manager._event(
+                self.user, session, SimpleNamespace(chat_id=chat, message=message), False
+            )
+
+        await send(123, 1, "Задание на завтра")
+        await send(123, 2, " задание   НА завтра ")
+        await send(123, 3, "Да!")
+        await send(-456, 4, "Задание на завтра")
+        await send(123, 5, "д" * 2001)
+        await send(123, 6, "д" * 2001)
+        await send(123, 7, "секретная информация")
+        response = await self.client.get(self.path + "/events/index")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        data = response.json()
+        self.assertEqual(len(data["items"]), 6)
+        self.assertNotIn("Задание на завтра", response.text)
+        self.assertTrue(
+            all("text" not in item and "message_id" not in item for item in data["items"])
+        )
+        first, second, short, other, long1, long2 = data["items"]
+        self.assertNotIn("review_hints", first)
+        self.assertEqual(second["review_hints"], ["repeated_text"])
+        self.assertEqual(short["review_hints"], ["short_reply"])
+        for item in (other, long1, long2):
+            self.assertNotIn("review_hints", item)
+
+        # A dismissed/expired prior snapshot is not used for later hints.
+        await self.manager.dismiss(self.user, session.buffer_id, first["sequence"])
+        data = (await self.client.get(self.path + "/events/index")).json()
+        self.assertNotIn("review_hints", data["items"][0])
+        short_event = next(e for e in session.events if e["sequence"] == short["sequence"])
+        short_event["_expires_at"] = 0
+        data = (await self.client.get(self.path + "/events/index")).json()
+        self.assertNotIn(short["sequence"], [item["sequence"] for item in data["items"]])
+
     async def test_dismiss_is_local_idempotent_and_rejects_old_buffer_after_restore(self):
         await self.authorized()
         await self.client.get(self.path + "/chats")

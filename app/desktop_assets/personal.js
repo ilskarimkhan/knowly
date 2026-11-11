@@ -160,9 +160,11 @@ window.addEventListener('knowlyready', async () => {
       target.append(catchUp);
     }
     if (!data.items.length) target.append(text('p','Буфер пуст.'));
+    if (data.items.some(event => Array.isArray(event.review_hints) && (event.review_hints.includes('short_reply') || event.review_hints.includes('repeated_text')))) target.append(text('p','Подсказки основаны на тексте текущего буфера. Повтор или короткий ответ могут быть важными.'));
     for (const event of data.items) {
       const item = document.createElement('div'); item.className = 'personal-event';
-      item.append(text('p', (event.topic || 'Чат') + ' · ' + event.chat_id + (event.source_time ? ' · ' + new Date(event.source_time).toLocaleString() : '') + (event.match_category === 'unmatched' ? ' · без совпадения слов' : '') + (event.edited ? ' · изменено' : '') + (event.truncated ? ' · текст сокращён' : '')));
+      const hints = Array.isArray(event.review_hints) ? event.review_hints : [];
+      item.append(text('p', (event.topic || 'Чат') + ' · ' + event.chat_id + (event.source_time ? ' · ' + new Date(event.source_time).toLocaleString() : '') + (event.match_category === 'unmatched' ? ' · без совпадения слов' : '') + (event.edited ? ' · изменено' : '') + (event.truncated ? ' · текст сокращён' : '') + (hints.includes('short_reply') ? ' · короткий ответ' : '') + (hints.includes('repeated_text') ? ' · похожий текст уже в буфере' : '')));
       const preview = text('p', '');
       const open = text('button', 'Открыть'); open.type = 'button'; open.className = 'personal-preview-toggle';
       const remove = text('button', 'Убрать из буфера'); remove.type = 'button';

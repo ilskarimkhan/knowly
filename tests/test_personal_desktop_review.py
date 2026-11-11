@@ -25,7 +25,7 @@ const window = {addEventListener(name,fn){listeners[name]=fn;}, knowly: {async r
   if(path.endsWith('/status')) data={state:'ready',monitoring:true};
   else if(path.endsWith('/chats')) data={items:[{id:'123',title:'Тестовый чат'}]};
   else if(path.endsWith('/rules')) data={rules:[{chat_id:'123',topic:'study',direction:'incoming',match_all:false,review_unmatched:true,include:['алгебра'],exclude:[]}],selected_count:1};
-  else if(path.endsWith('/events/index')) data={buffer_id:'a'.repeat(32),items:exists?[{sequence:7,chat_id:'123',topic:'study',match_category:'unmatched'}]:[],dropped:2,coverage_gap:true,gap_log:{items:[{reason:'connection_lost',detected_at:'2026-11-10T10:00:00+00:00',resumed_at:'2026-11-10T10:10:00+00:00'}],omitted:0}};
+  else if(path.endsWith('/events/index')) data={buffer_id:'a'.repeat(32),items:exists?[{sequence:7,chat_id:'123',topic:'study',match_category:'unmatched',review_hints:['short_reply','repeated_text','unknown']}]:[],dropped:2,coverage_gap:true,gap_log:{items:[{reason:'connection_lost',detected_at:'2026-11-10T10:00:00+00:00',resumed_at:'2026-11-10T10:10:00+00:00'}],omitted:0}};
   else if(path.endsWith('/events/preview')) {if(deferPreview)await new Promise(resolve=>finishPreview=resolve);if(exists)data={item:{text:'Секретный тестовый текст',truncated:false}};else status=404;}
   else if(path.endsWith('/events/dismiss')) {exists=false;data={removed:true,...(guardFull?{monitoring_paused:true}:{})};}
   else if(path.endsWith('/catch-up')) data={status:'requested',coverage:'unverified',account_wide:true};
@@ -45,7 +45,8 @@ function find(root,tag,label){if(root.tag===tag&&root.textContent===label)return
   const target=document.getElementById('personal-events');
   assert(find(target,'p','Обнаруженные паузы в этой сессии:'));
   assert(find(target,'p','Время начала — момент обнаружения, не обязательно момент разрыва. Пропущенные сообщения не восстанавливаются.'));
-  assert(find(target,'p','study · 123 · без совпадения слов'));
+  assert(find(target,'p','study · 123 · без совпадения слов · короткий ответ · похожий текст уже в буфере'));
+  assert(find(target,'p','Подсказки основаны на тексте текущего буфера. Повтор или короткий ответ могут быть важными.'));
   const catchUp=find(target,'button','Запросить повторную проверку обновлений');
   await catchUp.onclick(); assert(!calls.some(([p])=>p.endsWith('/catch-up')));
   approved=true; await catchUp.onclick();

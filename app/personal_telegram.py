@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from app.personal_review_hints import review_hints
 from app.personal_rules import PersonalRules, matches
 
 
@@ -1042,6 +1043,7 @@ class PersonalTelegram:
             self._pause_disconnected(session)
             await self._require_policy(user, session)
             self._expire(session)
+            hints = review_hints(session.events)
             return {
                 "buffer_id": session.buffer_id,
                 "items": [
@@ -1058,6 +1060,11 @@ class PersonalTelegram:
                         )
                         if key in event
                     }
+                    | (
+                        {"review_hints": hints[event["sequence"]]}
+                        if event["sequence"] in hints
+                        else {}
+                    )
                     for event in session.events
                 ],
                 "dropped": session.dropped,
