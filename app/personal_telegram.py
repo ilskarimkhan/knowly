@@ -1089,16 +1089,26 @@ class PersonalTelegram:
             }
 
     async def dismiss(self, user, buffer_id, sequence):
-        """Remove one volatile snapshot, never touching Telegram or persistent stores."""
+        """Hide a snapshot for this session without modifying Telegram or disk."""
         async with self.lock:
             session = self._ready(user)
             if not secrets.compare_digest(session.buffer_id, buffer_id):
                 raise HTTPException(409, "Personal buffer changed; refresh it")
-            before = len(session.events)
+            item = next((item for item in session.events if item["sequence"] == sequence), None)
+            if item is None:
+                return {"removed": False}
+            key = (item["chat_id"], item["message_id"])
+            # Use the existing in-memory tombstone guard, which also prevents
+            # later original and edit events from restoring dismissed content.
+            if key not in session.deleted:
+                if len(session.deleted) + len(session.edit_versions) >= 1000:
+                    self._pause_for_ordering(session)
+                    return {"removed": True, "monitoring_paused": True}
+                session.deleted.add(key)
             session.events = deque(
                 (event for event in session.events if event["sequence"] != sequence), maxlen=50
             )
-            return {"removed": len(session.events) != before}
+            return {"removed": True}
 
     def detach_locked(self, user):
         session = self.sessions.pop(user, None)

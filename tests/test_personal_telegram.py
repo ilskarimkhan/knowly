@@ -840,6 +840,9 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(removed.json(), {"removed": True})
         self.assertEqual(removed.headers["cache-control"], "no-store")
         self.assertEqual((await self.client.post(path, json=body)).json(), {"removed": False})
+        # A removed event stays hidden for the session, including new edits.
+        await self.manager._event(self.user, session, event(1, "first replay"), False)
+        await self.manager._event(self.user, session, event(1, "first edit", edited=True), True)
         self.assertEqual(
             [x["text"] for x in (await self.client.get(self.path + "/events")).json()["items"]],
             ["second"],
@@ -855,6 +858,12 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
             (await self.client.get(self.path + "/events")).json()["items"][0]["text"],
             "second edited",
         )
+
+        await self.manager.monitoring(self.user, False)
+        await self.allow_selected_for_test()
+        await self.manager.monitoring(self.user, True)
+        await self.manager._event(self.user, session, event(1, "after pause"), False)
+        self.assertEqual((await self.client.get(self.path + "/events")).json()["items"], [])
 
         await self.manager.close()
         await self.manager.restore(self.user)
@@ -872,6 +881,45 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         with db(read_only=True) as c:
             for table in ("messages", "documents", "jobs", "conversations"):
                 self.assertEqual(c.execute("SELECT count(*) AS n FROM " + table).fetchone()["n"], 0)
+
+    async def test_dismiss_is_scoped_to_chat_and_guard_exhaustion_pauses(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123", "-456"])
+        await self.manager.set_rules(
+            self.user,
+            [
+                {"chat_id": chat, "topic": "study", "direction": "all", "match_all": True}
+                for chat in ("123", "-456")
+            ],
+        )
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        now = datetime.now(timezone.utc)
+
+        def event(chat, ident, text):
+            return SimpleNamespace(
+                chat_id=chat, message=SimpleNamespace(id=ident, message=text, date=now)
+            )
+
+        await self.manager._event(self.user, session, event(123, 1, "one"), False)
+        first = {"buffer_id": session.buffer_id, "sequence": session.events[0]["sequence"]}
+        self.assertEqual(await self.manager.dismiss(self.user, **first), {"removed": True})
+        await self.manager._event(self.user, session, event(-456, 1, "other chat"), False)
+        self.assertEqual([item["text"] for item in session.events], ["other chat"])
+
+        session.deleted = {("123", ident) for ident in range(1000, 2000)}
+        second = {"buffer_id": session.buffer_id, "sequence": session.events[0]["sequence"]}
+        self.assertEqual(
+            await self.manager.dismiss(self.user, **second),
+            {"removed": True, "monitoring_paused": True},
+        )
+        self.assertFalse(session.monitoring)
+        self.assertTrue(session.ordering_guard_full)
+        self.assertEqual(list(session.events), [])
+        with self.assertRaises(HTTPException) as error:
+            await self.manager.monitoring(self.user, True)
+        self.assertEqual(error.exception.status_code, 409)
 
     async def test_index_and_preview_are_selected_local_and_recheck_access(self):
         await self.authorized()

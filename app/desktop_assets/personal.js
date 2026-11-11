@@ -193,11 +193,11 @@ window.addEventListener('knowlyready', async () => {
         if (current === reviewGeneration && preview.textContent) previewTimer = setInterval(updatePreview, 5000);
       });
       remove.onclick = () => run(async () => {
-        if (!confirm('Убрать сообщение из локального буфера? В Telegram оно останется.')) return;
+        if (!confirm('Скрыть сообщение до завершения локальной сессии? В Telegram оно останется.')) return;
         clearReview();
         const result = await api('/events/dismiss', 'POST', body);
         await loadIndex();
-        $('status').textContent = (result.removed ? 'Убрано из локального буфера. В Telegram сообщение не изменено. ' : 'Сообщение уже исчезло из буфера. ') + $('status').textContent;
+        $('status').textContent = (result.monitoring_paused ? 'Сообщение скрыто, наблюдение остановлено: память защиты заполнена. Переподключитесь для продолжения. ' : result.removed ? 'Скрыто до завершения локальной сессии. В Telegram сообщение не изменено. ' : 'Сообщение уже исчезло из буфера. ') + $('status').textContent;
       });
       preview.className = 'personal-preview'; item.append(open, remove, preview); target.append(item);
     }

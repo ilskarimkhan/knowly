@@ -18,7 +18,7 @@ class Element {
   querySelectorAll(q) { const cls = q.slice(1); return this.children.flatMap(n => [ ...(n.className === cls ? [n] : []), ...n.querySelectorAll(q) ]); }
 }
 const elements = new Map(), calls = [], listeners = {}, timers = new Map();
-let timerId = 0, exists = true, deferPreview = false, finishPreview, approved = false;
+let timerId = 0, exists = true, deferPreview = false, finishPreview, approved = false, guardFull = false;
 const document = {hidden:false, getElementById(id) { if (!elements.has(id)) elements.set(id,new Element('div')); return elements.get(id); }, createElement:tag=>new Element(tag), createTextNode:s=>{const n=new Element('text');n.textContent=s;return n;}, addEventListener(name,fn){listeners[name]=fn}};
 const window = {addEventListener(name,fn){listeners[name]=fn;}, knowly: {async request(path, options){
   calls.push([path,options]); let status=200, data={};
@@ -27,7 +27,7 @@ const window = {addEventListener(name,fn){listeners[name]=fn;}, knowly: {async r
   else if(path.endsWith('/rules')) data={rules:[{chat_id:'123',topic:'study',direction:'incoming',match_all:false,review_unmatched:true,include:['алгебра'],exclude:[]}],selected_count:1};
   else if(path.endsWith('/events/index')) data={buffer_id:'a'.repeat(32),items:exists?[{sequence:7,chat_id:'123',topic:'study',match_category:'unmatched'}]:[],dropped:2,coverage_gap:true,gap_log:{items:[{reason:'connection_lost',detected_at:'2026-11-10T10:00:00+00:00',resumed_at:'2026-11-10T10:10:00+00:00'}],omitted:0}};
   else if(path.endsWith('/events/preview')) {if(deferPreview)await new Promise(resolve=>finishPreview=resolve);if(exists)data={item:{text:'Секретный тестовый текст',truncated:false}};else status=404;}
-  else if(path.endsWith('/events/dismiss')) {exists=false;data={removed:true};}
+  else if(path.endsWith('/events/dismiss')) {exists=false;data={removed:true,...(guardFull?{monitoring_paused:true}:{})};}
   else if(path.endsWith('/catch-up')) data={status:'requested',coverage:'unverified',account_wide:true};
   else throw Error('Unexpected request '+path);
   return {ok:status===200,status,async json(){return data;}};
@@ -65,6 +65,12 @@ function find(root,tag,label){if(root.tag===tag&&root.textContent===label)return
   await find(target,'button','Убрать из буфера').onclick();
   assert(calls.some(([p])=>p.endsWith('/events/dismiss')));
   assert(find(target,'p','Буфер пуст.'));
+  assert(document.getElementById('personal-status').textContent.includes('Скрыто до завершения локальной сессии'));
+  exists=true; guardFull=true;
+  await document.getElementById('personal-events-button').onclick();
+  await find(target,'button','Убрать из буфера').onclick();
+  assert(document.getElementById('personal-status').textContent.includes('наблюдение остановлено'));
+  guardFull=false;
   exists=true;
   await document.getElementById('personal-events-button').onclick();
   await find(target,'button','Открыть').onclick();
