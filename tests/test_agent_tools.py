@@ -413,6 +413,222 @@ class AgentTools(unittest.IsolatedAsyncioTestCase):
                 )
             self.assertEqual(error.exception.status_code, 403)
 
+    async def test_cached_search_rechecks_text_title_coverage_and_permission(self):
+        document, chunk = self.make_document()
+        body = Chat(text="алгебра", request_id="cache-snapshot", search_documents=True)
+        model = AsyncMock(return_value=AgentReply(reply="Ответ"))
+        with patch("app.agent.ai.generate", model):
+            original = await chat(self.user, body)
+            self.assertEqual((await chat(self.user, body))["reply"], original["reply"])
+            self.assertEqual(model.await_count, 1)
+            for sql, changed, restored in (
+                ("UPDATE chunks SET text=? WHERE id=?", "другой текст", "алгебра примеры"),
+                ("UPDATE documents SET name=? WHERE id=?", "Новое.txt", "Synthetic.txt"),
+                ("UPDATE documents SET preview=? WHERE id=?", '{"partial": true}', "{}"),
+            ):
+                ident = chunk if "chunks" in sql else document
+                with db(write=True) as c:
+                    c.execute(sql, (changed, ident))
+                with self.assertRaises(HTTPException) as error:
+                    await chat(self.user, body)
+                self.assertEqual(error.exception.status_code, 409)
+                with db(write=True) as c:
+                    c.execute(sql, (restored, ident))
+            with db(write=True) as c:
+                c.execute(
+                    "UPDATE document_policy SET ai_allowed=0 WHERE document_id=?", (document,)
+                )
+            with self.assertRaises(HTTPException) as error:
+                await chat(self.user, body)
+            self.assertEqual(error.exception.status_code, 403)
+            self.assertEqual(model.await_count, 1)
+
+    async def test_search_reply_snapshot_checked_on_enqueue_and_before_delivery(self):
+        from app.models import Message
+        from app.outbound import OutputDiscarded, _guards
+        from app.service import ingest_message
+
+        document, chunk = self.make_document()
+        message = ingest_message(
+            self.source,
+            Message(event_id="search-event", channel_id="77", text="/find алгебра"),
+            self.user,
+        )
+        job = {
+            "id": str(uuid4()),
+            "kind": "chat",
+            "user_id": self.user,
+            "payload": json.dumps({"message_id": message["id"]}),
+        }
+        with patch("app.agent.ai.generate", AsyncMock(return_value=AgentReply(reply="Ответ"))):
+            self.assertEqual((await dispatch(job))["status"], "reply_queued")
+        with db(read_only=True) as c:
+            queued = dict(
+                c.execute(
+                    "SELECT * FROM jobs WHERE user_id=? AND dedupe_key=?",
+                    (self.user, "reply:" + message["id"]),
+                ).fetchone()
+            )
+        data = json.loads(queued["payload"])
+        self.assertTrue(data["document_search"])
+        self.assertEqual(data["search_snapshot"]["sources"][0]["chunk_id"], chunk)
+        self.assertNotIn("алгебра примеры", json.dumps(data["search_snapshot"], ensure_ascii=False))
+        self.assertIn("Проверьте, что источники подтверждают ответ", data["text"])
+        with patch("app.connectors.send_reply", AsyncMock(return_value={"status": "sent"})) as send:
+            self.assertEqual((await dispatch(queued))["status"], "sent")
+            send.assert_awaited_once()
+
+        async def change_before_wire(*args, **kwargs):
+            with db(write=True) as c:
+                c.execute("UPDATE chunks SET text=? WHERE id=?", ("изменено", chunk))
+            self.assertFalse(_guards.get()[-1]())
+            raise OutputDiscarded()
+
+        with patch("app.connectors.send_reply", side_effect=change_before_wire):
+            with self.assertRaises(OutputDiscarded):
+                await dispatch(queued)
+        with patch("app.connectors.send_reply", AsyncMock()) as send:
+            self.assertEqual((await dispatch(queued))["status"], "discarded")
+            send.assert_not_awaited()
+
+        with db(write=True) as c:
+            c.execute("UPDATE chunks SET text=? WHERE id=?", ("алгебра примеры", chunk))
+        data.pop("search_snapshot")
+        queued["payload"] = json.dumps(data)
+        with patch("app.connectors.send_reply", AsyncMock()) as send:
+            self.assertEqual((await dispatch(queued))["status"], "discarded")
+            send.assert_not_awaited()
+
+    async def test_search_derived_draft_rechecks_snapshot_through_delivery(self):
+        _, chunk = self.make_document()
+        with patch("app.agent.ai.generate", AsyncMock(return_value=AgentReply(reply="Ответ"))):
+            await chat(
+                self.user, Chat(text="алгебра", request_id="draft-source", search_documents=True)
+            )
+        draft, body = await self.draft(text="Ответ", conversation_request_id="draft-source")
+        url = "/api/agent/message-drafts/" + draft["id"]
+        with db(write=True) as c:
+            c.execute("UPDATE chunks SET text=? WHERE id=?", ("изменённый материал", chunk))
+        self.assertEqual((await self.client.get(url)).status_code, 409)
+        self.assertEqual(
+            (
+                await self.client.post(url + "/confirm", json={"digest": draft["digest"]})
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            (
+                await self.client.post(
+                    "/api/agent/message-drafts", json={**body, "request_id": str(uuid4())}
+                )
+            ).status_code,
+            409,
+        )
+        with db(write=True) as c:
+            c.execute("UPDATE chunks SET text=? WHERE id=?", ("алгебра примеры", chunk))
+        self.assertEqual((await self.client.get(url)).status_code, 200)
+        self.assertEqual(
+            (
+                await self.client.post(url + "/confirm", json={"digest": draft["digest"]})
+            ).status_code,
+            200,
+        )
+        job = claim()
+        with db(write=True) as c:
+            c.execute("UPDATE chunks SET text=? WHERE id=?", ("изменено перед отправкой", chunk))
+        with patch("app.connectors.send_reply", AsyncMock()) as send:
+            self.assertEqual((await dispatch(job))["status"], "discarded")
+            send.assert_not_awaited()
+
+    async def test_legacy_search_derived_draft_without_snapshot_fails_closed(self):
+        from app.security import decrypt
+
+        self.make_document()
+        with patch("app.agent.ai.generate", AsyncMock(return_value=AgentReply(reply="Ответ"))):
+            await chat(
+                self.user, Chat(text="алгебра", request_id="legacy-draft", search_documents=True)
+            )
+        draft, _ = await self.draft(text="Ответ", conversation_request_id="legacy-draft")
+        with db(write=True) as c:
+            row = c.execute("SELECT actions FROM proposals WHERE id=?", (draft["id"],)).fetchone()
+            envelope = json.loads(row["actions"])
+            saved = json.loads(decrypt(envelope["message_draft_ciphertext"]))
+            saved.pop("search_snapshot")
+            envelope["message_draft_ciphertext"] = encrypt(json.dumps(saved))
+            c.execute(
+                "UPDATE proposals SET actions=? WHERE id=?", (json.dumps(envelope), draft["id"])
+            )
+        url = "/api/agent/message-drafts/" + draft["id"]
+        self.assertEqual((await self.client.get(url)).status_code, 409)
+        self.assertEqual(
+            (
+                await self.client.post(url + "/confirm", json={"digest": draft["digest"]})
+            ).status_code,
+            409,
+        )
+
+    async def test_search_snapshot_rejects_invalid_foreign_and_deleted_sources(self):
+        from app.search_snapshot import current, make
+
+        _, chunk = self.make_document()
+        with patch("app.agent.ai.generate", AsyncMock(return_value=AgentReply(reply="Ответ"))):
+            result = await chat(
+                self.user, Chat(text="алгебра", request_id="guard-test", search_documents=True)
+            )
+        source = result["search_sources"][0]
+        guard = make([source])
+        with db(read_only=True) as c:
+            self.assertTrue(current(c, self.user, guard))
+            self.assertFalse(current(c, self.other, guard))
+            self.assertFalse(current(c, self.user, {"version": 1, "sources": [], "extra": True}))
+            self.assertFalse(current(c, self.user, {"version": True, "sources": []}))
+            self.assertTrue(current(c, self.user, make([])))
+        for sources in ([source, source], [source | {"fingerprint": "broken"}], None):
+            with self.assertRaises(HTTPException):
+                make(sources)
+        with db(write=True) as c:
+            c.execute("DELETE FROM chunks WHERE id=? AND user_id=?", (chunk, self.user))
+        with db(read_only=True) as c:
+            self.assertFalse(current(c, self.user, guard))
+
+    async def test_changed_search_source_is_not_queued(self):
+        from app.models import Message
+        from app.service import ingest_message
+
+        _, chunk = self.make_document()
+        message = ingest_message(
+            self.source,
+            Message(event_id="search-race", channel_id="77", text="/find алгебра"),
+            self.user,
+        )
+        job = {
+            "id": str(uuid4()),
+            "kind": "chat",
+            "user_id": self.user,
+            "payload": json.dumps({"message_id": message["id"]}),
+        }
+
+        async def changed_after_response(*args, **kwargs):
+            result = await chat(*args, **kwargs)
+            with db(write=True) as c:
+                c.execute("UPDATE chunks SET text=? WHERE id=?", ("уже изменено", chunk))
+            return result
+
+        with (
+            patch("app.agent.ai.generate", AsyncMock(return_value=AgentReply(reply="Ответ"))),
+            patch("app.agent.chat", side_effect=changed_after_response),
+            self.assertRaises(HTTPException) as error,
+        ):
+            await dispatch(job)
+        self.assertEqual(error.exception.status_code, 409)
+        with db(read_only=True) as c:
+            self.assertIsNone(
+                c.execute(
+                    "SELECT id FROM jobs WHERE user_id=? AND dedupe_key=?",
+                    (self.user, "reply:" + message["id"]),
+                ).fetchone()
+            )
+
     async def test_search_fragment_requires_owner_permission_and_unchanged_content(self):
         document, chunk = self.make_document()
         with patch("app.agent.ai.generate", AsyncMock(return_value=AgentReply(reply="Ответ"))):

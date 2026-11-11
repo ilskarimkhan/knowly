@@ -89,7 +89,7 @@ def check_context_documents(c, user, related):
     require_origins(c, user, [document_origin(ident, "source") for ident in related])
 
 
-def cached_response(c, user, value, fingerprint):
+def cached_response(c, user, value, fingerprint, *, expect_search=False):
     result = decode_response(value)
     if result.get("request_fingerprint", fingerprint) != fingerprint:
         raise HTTPException(409, "Request ID already used for different input")
@@ -97,6 +97,11 @@ def cached_response(c, user, value, fingerprint):
     # Old responses without provenance cannot safely be replayed after revocation.
     check_context_documents(c, user, related)
     require_origins(c, user, response_origins(result))
+    if expect_search or "search_sources" in result:
+        from app.search_snapshot import current, make
+
+        if not current(c, user, make(result.get("search_sources"))):
+            raise HTTPException(409, {"code": "SEARCH_SOURCE_CHANGED"})
     return result
 
 
@@ -327,7 +332,15 @@ async def chat(user, body, document_id=None, message_id=None):
                 (user, body.request_id),
             ).fetchone()
             if existing:
-                return {"cached": cached_response(c, user, existing["response"], fingerprint)}
+                return {
+                    "cached": cached_response(
+                        c,
+                        user,
+                        existing["response"],
+                        fingerprint,
+                        expect_search=body.search_documents,
+                    )
+                }
             base = revision(c, user)
             policies = Reader(c, user)
             planning_tasks = tasks_for(c, user)
@@ -544,7 +557,9 @@ async def chat(user, body, document_id=None, message_id=None):
                 (user, body.request_id),
             ).fetchone()
             if existing:
-                return cached_response(c, user, existing["response"], fingerprint)
+                return cached_response(
+                    c, user, existing["response"], fingerprint, expect_search=body.search_documents
+                )
             if body.search_documents and response.actions:
                 raise HTTPException(
                     422, "Document search is read-only; request task changes separately"

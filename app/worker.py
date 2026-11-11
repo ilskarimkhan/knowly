@@ -60,6 +60,15 @@ def reply_context(user, payload):
             return None
         if not allowed(c, user, payload.get("context_origins", [])):
             return None
+        if "document_search" in payload and (
+            payload["document_search"] is not True or "search_snapshot" not in payload
+        ):
+            return None
+        if "search_snapshot" in payload:
+            from app.search_snapshot import current as search_current
+
+            if not search_current(c, user, payload["search_snapshot"]):
+                return None
         if "web_search_guard" in payload:
             from app.web_search import check as check_web
 
@@ -696,6 +705,7 @@ async def dispatch(job):
                     "reply:" + m["id"],
                 )
         entities = []
+        search_documents = False
         if (
             m["text"].startswith("/apply ")
             and not payload.get("document_id")
@@ -849,6 +859,7 @@ async def dispatch(job):
                     reply += "\n\nНекоторые документы прочитаны не полностью."
                 if "unknown" in coverage:
                     reply += "\n\nПолнота разбора некоторых документов неизвестна."
+                reply += "\n\nПроверьте, что источники подтверждают ответ."
             elif search_documents and r.get("search_status") == "no_matches_found":
                 reply += "\n\nСовпадающие фрагменты не найдены. Попробуйте уточнить запрос."
             elif search_documents and r.get("search_status") == "scan_incomplete":
@@ -919,8 +930,18 @@ async def dispatch(job):
                         )
                 else:
                     reply += "\n\nПодтвердить: /apply " + r["proposal_id"]
+        search_guard = None
+        if search_documents:
+            from app.search_snapshot import make as make_search_snapshot
+
+            search_guard = make_search_snapshot(r.get("search_sources"))
         voice_request = None
         with db(write=True) as c:
+            if search_guard is not None:
+                from app.search_snapshot import current as search_current
+
+                if not search_current(c, user, search_guard):
+                    raise HTTPException(409, {"code": "SEARCH_SOURCE_CHANGED"})
             if "web_search_guard" in r:
                 from app.web_search import check as check_web
 
@@ -960,6 +981,11 @@ async def dispatch(job):
                     "text": reply,
                     "ai_response": "context_origins" in r,
                     "context_origins": r.get("context_origins", []),
+                    **(
+                        {"document_search": True, "search_snapshot": search_guard}
+                        if search_guard is not None
+                        else {}
+                    ),
                     **(
                         {"web_search_guard": r["web_search_guard"]}
                         if "web_search_guard" in r

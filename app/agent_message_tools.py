@@ -50,6 +50,37 @@ def _load(c, user, ident):
         raise HTTPException(404, "Message draft not found") from None
 
 
+def _conversation_current(c, user, draft):
+    """Revalidate a derived reply without trusting the draft's copy of its sources."""
+    content = draft["content"]
+    request_id = content.get("conversation_request_id")
+    if not request_id:
+        return True
+    from app.agent import decode_response
+
+    row = c.execute(
+        "SELECT response FROM conversations WHERE user_id=? AND request_id=?", (user, request_id)
+    ).fetchone()
+    if not row:
+        return False
+    try:
+        response = decode_response(row["response"])
+        if response.get("reply") != content.get("text"):
+            return False
+        if "search_sources" in response:
+            from app.search_snapshot import current, make
+
+            guard = make(response["search_sources"])
+            return draft.get("search_snapshot") == guard and current(c, user, guard)
+        return "search_snapshot" not in draft
+    except HTTPException as error:
+        if error.status_code in (403, 404, 409):
+            return False
+        raise
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
 def create(user, body, *, binding=None, message_id=None):
     from app.agent import check_context_documents, decode_response
 
@@ -78,6 +109,7 @@ def create(user, body, *, binding=None, message_id=None):
             return view(c, user, ident)
         destination = target(c, user, body.source_id, body.channel_id)
         origins = []
+        search_guard = None
         if message_id:
             from app.provenance import origins_for
 
@@ -109,6 +141,12 @@ def create(user, body, *, binding=None, message_id=None):
 
             origins = normalize(origins + response_origins(response))
             require(c, user, origins)
+            if "search_sources" in response:
+                from app.search_snapshot import current, make
+
+                search_guard = make(response["search_sources"])
+                if not current(c, user, search_guard):
+                    raise HTTPException(409, {"code": "SEARCH_SOURCE_CHANGED"})
         now = time.time()
         draft = {
             "content": content,
@@ -117,6 +155,7 @@ def create(user, body, *, binding=None, message_id=None):
             "platform": destination["platform"],
             "created_at": now,
             "expires_at": now + 600,
+            **({"search_snapshot": search_guard} if search_guard is not None else {}),
         }
         c.execute(
             "INSERT INTO proposals VALUES(?,?,?,?,?)",
@@ -136,6 +175,8 @@ def create(user, body, *, binding=None, message_id=None):
 def view(c, user, ident):
     row, draft = _load(c, user, ident)
     require(c, user, draft["origins"])
+    if not _conversation_current(c, user, draft):
+        raise HTTPException(409, {"code": "SEARCH_SOURCE_CHANGED"})
     job = None
     if draft.get("job_id"):
         job = c.execute(
@@ -180,6 +221,8 @@ def confirm(user, ident, expected_digest, *, binding=None):
             raise HTTPException(409, "Draft expired or cancelled")
         require(c, user, draft["origins"])
         content = draft["content"]
+        if not _conversation_current(c, user, draft):
+            raise HTTPException(409, {"code": "SEARCH_SOURCE_CHANGED"})
         destination = target(c, user, content["source_id"], content["channel_id"])
         if destination["platform"] != draft["platform"]:
             raise HTTPException(409, "Destination changed; review again")
@@ -328,6 +371,7 @@ def delivery_context(user, payload, job_id):
                 or draft.get("job_id") != job_id
                 or draft["expires_at"] <= time.time()
                 or not allowed(c, user, draft["origins"])
+                or not _conversation_current(c, user, draft)
                 or (
                     not compact
                     and any(
