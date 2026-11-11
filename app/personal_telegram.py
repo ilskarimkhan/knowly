@@ -24,6 +24,43 @@ from app.personal_review_hints import review_hints
 from app.personal_rules import PersonalRules, matches
 
 
+def _local_reply_id(message):
+    """Extract only an unambiguous in-chat reply ID, without loading a parent."""
+    header = getattr(message, "reply_to", None)
+    if (
+        header is None
+        or any(
+            getattr(header, name, None) is not None
+            for name in ("reply_to_peer_id", "reply_from", "reply_media")
+        )
+        or any(
+            getattr(header, name, None) is not None and getattr(header, name) is not False
+            for name in ("reply_to_scheduled", "reply_to_ephemeral")
+        )
+    ):
+        return None
+    parent = getattr(header, "reply_to_msg_id", None)
+    child = getattr(message, "id", None)
+    return parent if type(parent) is int and type(child) is int and 0 < parent < child else None
+
+
+def _buffer_context(events):
+    """Map child sequences to available in-chat parent sequences only."""
+    by_id = {(event["chat_id"], event["message_id"]): event for event in events}
+    result = {}
+    for event in events:
+        parent = by_id.get((event["chat_id"], event.get("_reply_to_id")))
+        if parent:
+            try:
+                if datetime.fromisoformat(parent["source_time"]) <= datetime.fromisoformat(
+                    event["source_time"]
+                ):
+                    result[event["sequence"]] = parent["sequence"]
+            except (ValueError, TypeError):
+                continue
+    return result
+
+
 def check_network(user):
     from app.db import db
     from app.privacy import active
@@ -318,6 +355,8 @@ class PersonalTelegram:
             or len(text) > 2000
             or text != item["text"]
         ):
+            return False
+        if item.get("_reply_to_id") != _local_reply_id(msg):
             return False
         matched = matches(rule, text, direction)
         eligible = matched or (
@@ -969,6 +1008,7 @@ class PersonalTelegram:
                     "source_time": source_date.isoformat(),
                     "_expires_at": expiry.timestamp(),
                     "_outgoing": getattr(msg, "out", None),
+                    "_reply_to_id": _local_reply_id(msg),
                     **({"match_category": "unmatched"} if not matched else {}),
                     **({"topic": rule["topic"]} if rule else {}),
                 }
@@ -1024,7 +1064,7 @@ class PersonalTelegram:
                     {
                         key: value
                         for key, value in event.items()
-                        if key not in ("_expires_at", "_outgoing")
+                        if key not in ("_expires_at", "_outgoing", "_reply_to_id")
                     }
                     for event in session.events
                 ],
@@ -1044,6 +1084,7 @@ class PersonalTelegram:
             await self._require_policy(user, session)
             self._expire(session)
             hints = review_hints(session.events)
+            contexts = _buffer_context(session.events)
             return {
                 "buffer_id": session.buffer_id,
                 "items": [
@@ -1063,6 +1104,11 @@ class PersonalTelegram:
                     | (
                         {"review_hints": hints[event["sequence"]]}
                         if event["sequence"] in hints
+                        else {}
+                    )
+                    | (
+                        {"reply_to_sequence": contexts[event["sequence"]]}
+                        if event["sequence"] in contexts
                         else {}
                     )
                     for event in session.events
@@ -1091,7 +1137,7 @@ class PersonalTelegram:
                 "item": {
                     key: value
                     for key, value in item.items()
-                    if key not in ("_expires_at", "_outgoing")
+                    if key not in ("_expires_at", "_outgoing", "_reply_to_id")
                 }
             }
 

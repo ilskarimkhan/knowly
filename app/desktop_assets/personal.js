@@ -161,6 +161,7 @@ window.addEventListener('knowlyready', async () => {
     }
     if (!data.items.length) target.append(text('p','Буфер пуст.'));
     if (data.items.some(event => Array.isArray(event.review_hints) && (event.review_hints.includes('short_reply') || event.review_hints.includes('repeated_text')))) target.append(text('p','Подсказки основаны на тексте текущего буфера. Повтор или короткий ответ могут быть важными.'));
+    const previewBySequence = new Map();
     for (const event of data.items) {
       const item = document.createElement('div'); item.className = 'personal-event';
       const hints = Array.isArray(event.review_hints) ? event.review_hints : [];
@@ -169,7 +170,7 @@ window.addEventListener('knowlyready', async () => {
       const open = text('button', 'Открыть'); open.type = 'button'; open.className = 'personal-preview-toggle';
       const remove = text('button', 'Убрать из буфера'); remove.type = 'button';
       const body = {buffer_id: data.buffer_id, sequence: event.sequence};
-      open.onclick = () => run(async () => {
+      async function togglePreview() {
         if (previewTimer) clearInterval(previewTimer);
         previewTimer = null; reviewGeneration++;
         const current = reviewGeneration;
@@ -193,7 +194,8 @@ window.addEventListener('knowlyready', async () => {
         }
         await updatePreview();
         if (current === reviewGeneration && preview.textContent) previewTimer = setInterval(updatePreview, 5000);
-      });
+      }
+      open.onclick = () => run(togglePreview);
       remove.onclick = () => run(async () => {
         if (!confirm('Скрыть сообщение до завершения локальной сессии? В Telegram оно останется.')) return;
         clearReview();
@@ -202,6 +204,18 @@ window.addEventListener('knowlyready', async () => {
         $('status').textContent = (result.monitoring_paused ? 'Сообщение скрыто, наблюдение остановлено: память защиты заполнена. Переподключитесь для продолжения. ' : result.removed ? 'Скрыто до завершения локальной сессии. В Telegram сообщение не изменено. ' : 'Сообщение уже исчезло из буфера. ') + $('status').textContent;
       });
       preview.className = 'personal-preview'; item.append(open, remove, preview); target.append(item);
+      previewBySequence.set(event.sequence, {item, togglePreview, preview});
+      if (Number.isSafeInteger(event.reply_to_sequence)) {
+        const context = text('button', 'Открыть исходное сообщение'); context.type = 'button';
+        context.onclick = () => run(async () => {
+          const parent = previewBySequence.get(event.reply_to_sequence);
+          if (!parent) throw new Error('Исходное сообщение больше не доступно. Обновите список.');
+          if (parent.preview.textContent) await parent.togglePreview();
+          await parent.togglePreview();
+          if (parent.preview.textContent && typeof parent.item.scrollIntoView === 'function') parent.item.scrollIntoView({behavior:'smooth', block:'center'});
+        });
+        item.append(context);
+      }
     }
     $('status').textContent = 'Локальный буфер: ' + data.items.length + '; потеряно при переполнении: ' + data.dropped + '; истекло: ' + (data.expired || 0) + '; отклонено по дате: ' + (data.stale_rejected || 0) + '. ' + (data.coverage_gap ? 'Были паузы: пропущенные сообщения не восстанавливаются.' : 'Не все сообщения сохраняются: проверьте правила и состояние соединения.');
   }

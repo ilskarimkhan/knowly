@@ -800,6 +800,83 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.allow_selected_for_test()
         self.assertTrue((await self.manager.monitoring(self.user, True))["monitoring"])
 
+    async def test_index_context_only_links_allowed_live_in_chat_snapshots(self):
+        from telethon.tl.types import MessageReplyHeader, PeerChannel
+
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123", "-456"])
+        await self.manager.set_rules(
+            self.user,
+            [
+                {
+                    "chat_id": chat,
+                    "topic": "study",
+                    "direction": "all",
+                    "match_all": True,
+                    "exclude": ["секрет"],
+                }
+                for chat in ("123", "-456")
+            ],
+        )
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        now = datetime.now(timezone.utc)
+
+        async def send(chat, ident, text, header=None, at=now):
+            message = SimpleNamespace(id=ident, message=text, date=at, reply_to=header)
+            await self.manager._event(
+                self.user, session, SimpleNamespace(chat_id=chat, message=message), False
+            )
+
+        await send(123, 1, "родитель")
+        await send(123, 2, "ответ", MessageReplyHeader(reply_to_msg_id=1))
+        await send(
+            123,
+            3,
+            "другой чат",
+            MessageReplyHeader(reply_to_msg_id=1, reply_to_peer_id=PeerChannel(42)),
+        )
+        await send(
+            123, 4, "отложенный", MessageReplyHeader(reply_to_msg_id=1, reply_to_scheduled=True)
+        )
+        await send(123, 5, "секретный родитель")
+        await send(123, 6, "нет разрешённого родителя", MessageReplyHeader(reply_to_msg_id=5))
+        await send(-456, 7, "родитель только в другом чате")
+        await send(123, 8, "чужой номер", MessageReplyHeader(reply_to_msg_id=7))
+        await send(123, 9, "поздний родитель", at=now)
+        await send(
+            123,
+            10,
+            "ранний ответ",
+            MessageReplyHeader(reply_to_msg_id=9),
+            at=now - timedelta(seconds=1),
+        )
+        data = (await self.client.get(self.path + "/events/index")).json()
+        self.assertEqual(len(data["items"]), 9)
+        parent, child = data["items"][:2]
+        self.assertEqual(child["reply_to_sequence"], parent["sequence"])
+        self.assertTrue(all("reply_to_sequence" not in x for x in data["items"][2:]))
+        raw = (await self.client.get(self.path + "/events")).json()
+        self.assertTrue(all("_reply_to_id" not in item for item in raw["items"]))
+        body = {"buffer_id": data["buffer_id"], "sequence": child["sequence"]}
+        self.assertNotIn(
+            "_reply_to_id",
+            (await self.client.post(self.path + "/events/preview", json=body)).json()["item"],
+        )
+
+        # An indistinguishable replay with a changed reference is hidden.
+        await send(123, 2, "ответ")
+        self.assertEqual(
+            (await self.client.post(self.path + "/events/preview", json=body)).status_code, 404
+        )
+
+        # Removing a parent invalidates the relationship without fetching history.
+        await send(123, 11, "другой ответ", MessageReplyHeader(reply_to_msg_id=1))
+        await self.manager.dismiss(self.user, session.buffer_id, parent["sequence"])
+        after = (await self.client.get(self.path + "/events/index")).json()
+        self.assertTrue(all("reply_to_sequence" not in item for item in after["items"]))
+
     async def test_index_hints_are_local_bounded_and_never_hide_messages(self):
         await self.authorized()
         await self.client.get(self.path + "/chats")
