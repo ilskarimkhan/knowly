@@ -18,20 +18,21 @@ class Element {
   querySelectorAll(q) { const cls = q.slice(1); return this.children.flatMap(n => [ ...(n.className === cls ? [n] : []), ...n.querySelectorAll(q) ]); }
 }
 const elements = new Map(), calls = [], listeners = {}, timers = new Map();
-let timerId = 0, exists = true, deferPreview = false, finishPreview;
+let timerId = 0, exists = true, deferPreview = false, finishPreview, approved = false;
 const document = {hidden:false, getElementById(id) { if (!elements.has(id)) elements.set(id,new Element('div')); return elements.get(id); }, createElement:tag=>new Element(tag), createTextNode:s=>{const n=new Element('text');n.textContent=s;return n;}, addEventListener(name,fn){listeners[name]=fn}};
 const window = {addEventListener(name,fn){listeners[name]=fn;}, knowly: {async request(path, options){
   calls.push([path,options]); let status=200, data={};
   if(path.endsWith('/status')) data={state:'ready',monitoring:true};
   else if(path.endsWith('/chats')) data={items:[{id:'123',title:'Тестовый чат'}]};
   else if(path.endsWith('/rules')) data={rules:[{chat_id:'123',topic:'study',direction:'incoming',match_all:false,review_unmatched:true,include:['алгебра'],exclude:[]}],selected_count:1};
-  else if(path.endsWith('/events/index')) data={buffer_id:'a'.repeat(32),items:exists?[{sequence:7,chat_id:'123',topic:'study',match_category:'unmatched'}]:[],dropped:2,gap_log:{items:[{reason:'connection_lost',detected_at:'2026-11-10T10:00:00+00:00',resumed_at:'2026-11-10T10:10:00+00:00'}],omitted:0}};
+  else if(path.endsWith('/events/index')) data={buffer_id:'a'.repeat(32),items:exists?[{sequence:7,chat_id:'123',topic:'study',match_category:'unmatched'}]:[],dropped:2,coverage_gap:true,gap_log:{items:[{reason:'connection_lost',detected_at:'2026-11-10T10:00:00+00:00',resumed_at:'2026-11-10T10:10:00+00:00'}],omitted:0}};
   else if(path.endsWith('/events/preview')) {if(deferPreview)await new Promise(resolve=>finishPreview=resolve);if(exists)data={item:{text:'Секретный тестовый текст',truncated:false}};else status=404;}
   else if(path.endsWith('/events/dismiss')) {exists=false;data={removed:true};}
+  else if(path.endsWith('/catch-up')) data={status:'requested',coverage:'unverified',account_wide:true};
   else throw Error('Unexpected request '+path);
   return {ok:status===200,status,async json(){return data;}};
 }}};
-const context={window,document,confirm:()=>true,console,setInterval:fn=>{let id=++timerId;timers.set(id,fn);return id;},clearInterval:id=>timers.delete(id)};
+const context={window,document,confirm:()=>approved,console,setInterval:fn=>{let id=++timerId;timers.set(id,fn);return id;},clearInterval:id=>timers.delete(id)};
 vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),context);
 function find(root,tag,label){if(root.tag===tag&&root.textContent===label)return root;for(const c of root.children){const x=find(c,tag,label);if(x)return x;}return null;}
 (async()=>{
@@ -45,6 +46,12 @@ function find(root,tag,label){if(root.tag===tag&&root.textContent===label)return
   assert(find(target,'p','Обнаруженные паузы в этой сессии:'));
   assert(find(target,'p','Время начала — момент обнаружения, не обязательно момент разрыва. Пропущенные сообщения не восстанавливаются.'));
   assert(find(target,'p','study · 123 · без совпадения слов'));
+  const catchUp=find(target,'button','Запросить повторную проверку обновлений');
+  await catchUp.onclick(); assert(!calls.some(([p])=>p.endsWith('/catch-up')));
+  approved=true; await catchUp.onclick();
+  const request=calls.find(([p])=>p.endsWith('/catch-up'));
+  assert.deepEqual(JSON.parse(request[1].body),{acknowledges_account_wide:true,acknowledges_unverified:true});
+  assert(document.getElementById('personal-status').textContent.includes('полнота не подтверждены'));
   assert(!find(target,'p','Секретный тестовый текст'));
   assert(!calls.some(([p])=>p.endsWith('/events')));
   await find(target,'button','Открыть').onclick();

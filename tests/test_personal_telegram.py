@@ -75,6 +75,7 @@ class FakeClient:
         self.authorized = bool(session)
         self.identity = SimpleNamespace(id=8080)
         self.logout_error = False
+        self.catch_up_calls = 0
 
     async def connect(self):
         return None
@@ -89,6 +90,9 @@ class FakeClient:
 
     async def is_user_authorized(self):
         return self.authorized
+
+    async def catch_up(self):
+        self.catch_up_calls += 1
 
     async def get_me(self):
         return self.identity
@@ -194,6 +198,98 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
             self.user,
             [{"chat_id": "123", "topic": "study", "direction": "all", "match_all": True}],
         )
+
+    async def test_catch_up_requires_explicit_consent_gap_and_active_local_session(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.allow_selected_for_test()
+        await self.manager.monitoring(self.user, True)
+        path = self.path + "/catch-up"
+        consent = {"acknowledges_account_wide": True, "acknowledges_unverified": True}
+        self.assertEqual(
+            (
+                await self.client.post(path, json={**consent, "acknowledges_account_wide": False})
+            ).status_code,
+            422,
+        )
+        self.assertEqual(
+            (
+                await self.client.post(path, json={**consent, "acknowledges_unverified": 1})
+            ).status_code,
+            422,
+        )
+        self.assertEqual((await self.client.post(path, json=consent)).status_code, 409)
+        self.assertEqual(self.clients[-1].catch_up_calls, 0)
+        await self.manager.monitoring(self.user, False)
+        self.assertEqual((await self.client.post(path, json=consent)).status_code, 409)
+        await self.manager.monitoring(self.user, True)
+        denied = await self.client.post(
+            path, json=consent, headers={"Authorization": "Bearer " + self.other}
+        )
+        self.assertEqual(denied.status_code, 404)
+        with patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}):
+            self.assertEqual((await self.client.post(path, json=consent)).status_code, 403)
+        with patch("app.personal_telegram.check_network", side_effect=HTTPException(403)):
+            self.assertEqual((await self.client.post(path, json=consent)).status_code, 403)
+        self.assertEqual(self.clients[-1].catch_up_calls, 0)
+        await self.manager.monitoring(self.user, True)
+        response = await self.client.post(path, json=consent)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(
+            response.json(), {"status": "requested", "coverage": "unverified", "account_wide": True}
+        )
+        self.assertEqual(self.clients[-1].catch_up_calls, 1)
+        self.assertEqual((await self.client.post(path, json=consent)).status_code, 429)
+        self.assertTrue(self.manager.status(self.user)["coverage_gap"])
+
+    async def test_catch_up_failure_does_not_retry_automatically(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.allow_selected_for_test()
+        await self.manager.monitoring(self.user, True)
+        await self.manager.monitoring(self.user, False)
+        await self.manager.monitoring(self.user, True)
+        client = self.clients[-1]
+
+        async def fail():
+            client.catch_up_calls += 1
+            raise RuntimeError("provider details must not escape")
+
+        client.catch_up = fail
+        path = self.path + "/catch-up"
+        consent = {"acknowledges_account_wide": True, "acknowledges_unverified": True}
+        response = await self.client.post(path, json=consent)
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn("provider details", response.text)
+        self.assertEqual((await self.client.post(path, json=consent)).status_code, 429)
+        self.assertEqual(client.catch_up_calls, 1)
+
+    async def test_cancelled_catch_up_remains_rate_limited(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.allow_selected_for_test()
+        await self.manager.monitoring(self.user, True)
+        await self.manager.monitoring(self.user, False)
+        await self.manager.monitoring(self.user, True)
+        entered = asyncio.Event()
+
+        async def waiting():
+            entered.set()
+            await asyncio.Event().wait()
+
+        self.clients[-1].catch_up = waiting
+        task = asyncio.create_task(self.manager.request_catch_up(self.user))
+        await asyncio.wait_for(entered.wait(), 2)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        with self.assertRaises(HTTPException) as error:
+            await self.manager.request_catch_up(self.user)
+        self.assertEqual(error.exception.status_code, 429)
 
     async def test_gap_log_tracks_pauses_without_claiming_completeness(self):
         await self.authorized()

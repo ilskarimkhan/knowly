@@ -160,6 +160,7 @@ class Session:
     coverage_gap: bool = False
     gaps: deque = field(default_factory=lambda: deque(maxlen=10))
     gaps_omitted: int = 0
+    last_catch_up: float | None = None
     uri: str | None = None
     expires: float | None = None
     task: asyncio.Task | None = None
@@ -706,6 +707,37 @@ class PersonalTelegram:
             elif not session.health_task or session.health_task.done():
                 session.health_task = asyncio.create_task(self._watch_connection(user, session))
             return self.status(user)
+
+    async def request_catch_up(self, user):
+        """Ask Telethon to enqueue a catch-up, without claiming it has completed."""
+        async with self.lock:
+            session = self._ready(user)
+            self._pause_disconnected(session)
+            await self._require_policy(user, session)
+            self._pause_disconnected(session)
+            if (
+                not session.monitoring
+                or not session.coverage_gap
+                or not session.selected
+                or session.rules is None
+                or set(session.rules) != session.selected
+                or session.ordering_guard_full
+            ):
+                raise HTTPException(
+                    409, "Catch-up requires active monitoring after an observed gap"
+                )
+            now = time.monotonic()
+            if session.last_catch_up is not None and now - session.last_catch_up < 60:
+                raise HTTPException(429, "Wait before requesting catch-up again")
+            # A timeout or cancellation can happen after enqueueing. Never retry automatically.
+            session.last_catch_up = now
+            try:
+                await asyncio.wait_for(session.client.catch_up(), timeout=3)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                raise HTTPException(502, {"code": "CATCH_UP_REQUEST_UNCONFIRMED"}) from None
+            return {"status": "requested", "coverage": "unverified", "account_wide": True}
 
     async def _event(self, user, session, event, edited):
         async with self.lock:

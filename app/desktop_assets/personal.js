@@ -12,7 +12,7 @@ window.addEventListener('knowlyready', async () => {
       ...(data === undefined ? {} : {body: JSON.stringify(data)}), cache: 'no-store'
     });
     if (!response.ok) {
-      const messages = {403: 'Доступ запрещён. Проверьте локальный профиль 18+, сетевой режим и разрешения.', 404: path === '/events/preview' ? 'Сообщение изменилось или исчезло. Обновите список.' : 'Личная сессия недоступна или эксперимент отключён.', 409: 'Состояние изменилось. Проверьте подключение и правила.', 422: 'Проверьте заполненные данные и выбранные чаты.', 503: 'Не найдены зависимости или защищённое хранилище устройства.'};
+      const messages = {403: 'Доступ запрещён. Проверьте локальный профиль 18+, сетевой режим и разрешения.', 404: path === '/events/preview' ? 'Сообщение изменилось или исчезло. Обновите список.' : 'Личная сессия недоступна или эксперимент отключён.', 409: 'Состояние изменилось. Проверьте подключение и правила.', 422: 'Проверьте заполненные данные и выбранные чаты.', 429: 'Подождите минуту перед повторным запросом.', 502: 'Не удалось подтвердить запрос Telegram. Он мог быть поставлен в очередь; проверьте список позже.', 503: 'Не найдены зависимости или защищённое хранилище устройства.'};
       throw new Error(messages[response.status] || 'Не удалось выполнить действие. Повторите позже.');
     }
     return response.json();
@@ -150,6 +150,15 @@ window.addEventListener('knowlyready', async () => {
       target.append(section);
     }
     if (gaps && Array.isArray(gaps.items) && !gaps.items.length) target.append(text('p', 'Обнаруженных пауз нет. История до текущей сессии неизвестна; полнота не подтверждена.'));
+    if (data.coverage_gap) {
+      const catchUp = text('button', 'Запросить повторную проверку обновлений'); catchUp.type = 'button';
+      catchUp.onclick = () => run(async () => {
+        if (!confirm('Telegram и его библиотека могут получить обновления всего аккаунта. В локальном буфере останутся только выбранные чаты с действующими фильтрами. Полнота не гарантируется, ИИ данные не получает. Продолжить?')) return;
+        await api('/catch-up', 'POST', {acknowledges_account_wide:true, acknowledges_unverified:true});
+        $('status').textContent = 'Запрос поставлен в очередь. Результат и полнота не подтверждены; обновите список позже.';
+      });
+      target.append(catchUp);
+    }
     if (!data.items.length) target.append(text('p','Буфер пуст.'));
     for (const event of data.items) {
       const item = document.createElement('div'); item.className = 'personal-event';

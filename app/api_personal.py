@@ -85,6 +85,11 @@ class Monitoring(Model):
     acknowledges_rights_and_platform_terms: Literal[True] | None = None
 
 
+class CatchUp(Model):
+    acknowledges_account_wide: bool = Field(strict=True)
+    acknowledges_unverified: bool = Field(strict=True)
+
+
 class DismissEvent(Model):
     buffer_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     sequence: int = Field(strict=True, ge=1, le=2**63 - 1)
@@ -177,6 +182,13 @@ async def monitoring(body: Monitoring, user=Depends(local_owner)):
 @router.get("/rules")
 async def read_rules(user=Depends(local_owner)):
     return private(await manager.rules(user))
+
+
+@router.post("/catch-up")
+async def catch_up(body: CatchUp, user=Depends(local_owner)):
+    if not body.acknowledges_account_wide or not body.acknowledges_unverified:
+        raise HTTPException(422, "Confirm account-wide scope and unverified coverage")
+    return private(await manager.request_catch_up(user))
 
 
 @router.put("/rules")

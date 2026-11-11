@@ -9181,6 +9181,57 @@
         }
       }
     },
+    "/api/personal/telegram/catch-up": {
+      "post": {
+        "tags": [
+          "personal-source"
+        ],
+        "summary": "Catch Up",
+        "operationId": "catch_up_api_personal_telegram_catch_up_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatchUp"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/personal/telegram/events": {
       "get": {
         "tags": [
@@ -14716,6 +14767,25 @@
           "card_id"
         ],
         "title": "CardRead"
+      },
+      "CatchUp": {
+        "properties": {
+          "acknowledges_account_wide": {
+            "type": "boolean",
+            "title": "Acknowledges Account Wide"
+          },
+          "acknowledges_unverified": {
+            "type": "boolean",
+            "title": "Acknowledges Unverified"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "acknowledges_account_wide",
+          "acknowledges_unverified"
+        ],
+        "title": "CatchUp"
       },
       "Chat": {
         "properties": {
