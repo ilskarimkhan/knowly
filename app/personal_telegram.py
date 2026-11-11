@@ -768,9 +768,12 @@ class PersonalTelegram:
             key = (chat_id, ident)
             if key in session.deleted or ("*", ident) in session.deleted:
                 return
-            if not edited and key in session.edit_versions:
+            # Telethon wraps difference.new_messages as NewMessage even when the
+            # message already has an edit_date. Preserve that revision boundary.
+            revision = edited or getattr(msg, "edit_date", None) is not None
+            if not revision and key in session.edit_versions:
                 return
-            if edited:
+            if revision:
                 if (
                     key not in session.edit_versions
                     and len(session.deleted) + len(session.edit_versions) >= 1000
@@ -823,7 +826,7 @@ class PersonalTelegram:
             if expiry <= now or source_date > now + timedelta(minutes=2):
                 session.stale_rejected += 1
                 return
-            if edited and current > now + timedelta(minutes=2):
+            if revision and current > now + timedelta(minutes=2):
                 session.edit_versions[key] = None
                 session.stale_rejected += 1
                 return
@@ -838,7 +841,7 @@ class PersonalTelegram:
             text = getattr(msg, "message", None)
             if not isinstance(text, str) or not text.strip():
                 return
-            if not edited:
+            if not revision:
                 session.events = deque(
                     (
                         e
@@ -875,7 +878,7 @@ class PersonalTelegram:
                     "message_id": ident,
                     "text": text[:2000],
                     "truncated": len(text) > 2000,
-                    "edited": edited,
+                    "edited": revision,
                     "source_time": source_date.isoformat(),
                     "_expires_at": expiry.timestamp(),
                     **({"match_category": "unmatched"} if not matched else {}),

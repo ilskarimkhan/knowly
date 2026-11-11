@@ -2,7 +2,9 @@
 
 import asyncio
 import hashlib
+import importlib.util
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -198,6 +200,120 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
             self.user,
             [{"chat_id": "123", "topic": "study", "direction": "all", "match_all": True}],
         )
+
+    @unittest.skipUnless(importlib.util.find_spec("telethon"), "Telethon is not installed")
+    async def test_telethon_difference_new_message_preserves_edit_version(self):
+        from telethon import events, types
+        from telethon._updates.entitycache import EntityCache
+        from telethon._updates.messagebox import ENTRY_ACCOUNT, MessageBox
+
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.allow_selected_for_test()
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        handler = dict((kind, handler) for handler, kind in self.clients[-1].handlers)["new"]
+        now = datetime.now(timezone.utc)
+        message = types.Message(
+            id=17,
+            peer_id=types.PeerUser(123),
+            date=now,
+            message="edited snapshot",
+            edit_date=now,
+            out=False,
+        )
+        state = types.updates.State(pts=1, qts=0, date=now, seq=1, unread_count=0)
+        diff = types.updates.Difference(
+            new_messages=[message],
+            new_encrypted_messages=[],
+            other_updates=[],
+            chats=[],
+            users=[],
+            state=state,
+        )
+        updates, _, _ = MessageBox(
+            logging.getLogger("synthetic-test"), getting_diff_for={ENTRY_ACCOUNT}
+        ).apply_difference(diff, EntityCache())
+        new_update = next(
+            update for update in updates if isinstance(update, types.UpdateNewMessage)
+        )
+        incoming = events.NewMessage.build(new_update)
+        self.assertEqual(incoming.chat_id, 123)
+        await handler(incoming)
+        await handler(
+            SimpleNamespace(
+                chat_id=123, message=SimpleNamespace(id=17, message="older original", out=False)
+            )
+        )
+        self.assertEqual([entry["text"] for entry in session.events], ["edited snapshot"])
+        self.assertTrue(session.events[0]["edited"])
+
+    async def test_synthetic_catch_up_dispatch_respects_versions_deletions_and_permissions(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.manager.set_rules(
+            self.user,
+            [
+                {
+                    "chat_id": "123",
+                    "topic": "study",
+                    "include": ["алгебра"],
+                    "exclude": ["секрет"],
+                    "max_age_hours": 1,
+                }
+            ],
+        )
+        await self.manager.monitoring(self.user, True)
+        await self.manager.monitoring(self.user, False)
+        await self.manager.monitoring(self.user, True)
+        client, session = self.clients[-1], self.manager.sessions[self.user]
+        handlers = {kind: handler for handler, kind in client.handlers}
+        path = self.path + "/catch-up"
+        consent = {"acknowledges_account_wide": True, "acknowledges_unverified": True}
+        response = await self.client.post(path, json=consent)
+        self.assertEqual(response.json()["coverage"], "unverified")
+        now = datetime.now(timezone.utc)
+
+        def event(chat, ident, text, revision=None, date=None):
+            return SimpleNamespace(
+                chat_id=chat,
+                message=SimpleNamespace(
+                    id=ident, message=text, edit_date=revision, date=date or now, out=False
+                ),
+            )
+
+        # Telethon's difference.new_messages can dispatch an already edited message as new.
+        await handlers["new"](event(123, 1, "алгебра: новый срок", revision=now))
+        await handlers["new"](event(123, 1, "алгебра: старый срок"))
+        await handlers["edit"](
+            event(123, 1, "алгебра: старая правка", revision=now - timedelta(seconds=1))
+        )
+        self.assertEqual([e["text"] for e in session.events], ["алгебра: новый срок"])
+        self.assertTrue(session.events[0]["edited"])
+        await handlers["delete"](SimpleNamespace(chat_id=123, deleted_ids=[1]))
+        await handlers["new"](event(123, 1, "алгебра: поздний оригинал"))
+        await handlers["new"](event(123, 2, "алгебра секрет"))
+        await handlers["new"](event(123, 3, "алгебра устарела", date=now - timedelta(hours=2)))
+
+        class Unselected:
+            @property
+            def message(self):
+                raise AssertionError("Unselected chat text must not be read")
+
+        await handlers["new"](SimpleNamespace(chat_id=-456, message=Unselected()))
+        self.assertEqual(list(session.events), [])
+        await handlers["new"](event(123, 4, "алгебра: подходящее"))
+        self.assertEqual(len(session.events), 1)
+        with patch("app.personal_telegram.check_network", side_effect=HTTPException(403)):
+            await handlers["new"](event(123, 5, "алгебра: после отзыва"))
+        self.assertFalse(session.monitoring)
+        self.assertEqual(list(session.events), [])
+        self.assertTrue(self.manager.status(self.user)["coverage_gap"])
+        with db(read_only=True) as c:
+            for table in ("messages", "documents", "jobs", "conversations"):
+                self.assertEqual(c.execute("SELECT count(*) AS n FROM " + table).fetchone()["n"], 0)
 
     async def test_catch_up_requires_explicit_consent_gap_and_active_local_session(self):
         await self.authorized()
@@ -489,11 +605,13 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.allow_selected_for_test()
         await self.manager.monitoring(self.user, True)
 
-        def event(ident, value):
+        def event(ident, value, edited=False):
             return SimpleNamespace(
                 chat_id=123,
                 message=SimpleNamespace(
-                    id=ident, message=value, edit_date=datetime.now(timezone.utc)
+                    id=ident,
+                    message=value,
+                    edit_date=datetime.now(timezone.utc) if edited else None,
                 ),
             )
 
@@ -527,7 +645,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
 
         # An edit has a new sequence; a stale selection cannot hide it.
         second_body = {"buffer_id": data["buffer_id"], "sequence": data["items"][1]["sequence"]}
-        await self.manager._event(self.user, session, event(2, "second edited"), True)
+        await self.manager._event(self.user, session, event(2, "second edited", edited=True), True)
         self.assertEqual(
             (await self.client.post(path, json=second_body)).json(), {"removed": False}
         )
@@ -732,7 +850,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
                     media=kwargs.get("media"),
                     ttl_period=kwargs.get("ttl"),
                     fwd_from=kwargs.get("forward"),
-                    edit_date=datetime.now(timezone.utc),
+                    edit_date=datetime.now(timezone.utc) if kwargs.get("edited") else None,
                 ),
             )
 
@@ -751,11 +869,13 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.manager._deleted(
             self.user, session, SimpleNamespace(chat_id=123, deleted_ids=[10])
         )
-        await self.manager._event(self.user, session, event(123, "edited"), True)
+        await self.manager._event(self.user, session, event(123, "edited", edited=True), True)
         self.assertEqual(
             (await self.client.get(self.path + "/events")).json()["items"][0]["text"], "edited"
         )
-        await self.manager._event(self.user, session, event(123, "unsupported", media=True), True)
+        await self.manager._event(
+            self.user, session, event(123, "unsupported", media=True, edited=True), True
+        )
         self.assertEqual((await self.client.get(self.path + "/events")).json()["items"], [])
         await self.manager._event(self.user, session, event(123, "edited"), False)
         await self.manager._deleted(
