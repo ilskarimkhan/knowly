@@ -26,6 +26,7 @@ const window = {addEventListener(name,fn){listeners[name]=fn;}, knowly: {async r
   else if(path.endsWith('/chats')) data={items:[{id:'123',title:'Тестовый чат'}]};
   else if(path.endsWith('/rules')) data={rules:[{chat_id:'123',topic:'study',direction:'incoming',match_all:false,review_unmatched:true,include:['алгебра'],exclude:[]}],selected_count:1};
   else if(path.endsWith('/events/index')) data={buffer_id:'a'.repeat(32),items:exists?[{sequence:7,chat_id:'123',topic:'study',match_category:'unmatched',review_hints:['short_reply','repeated_text','unknown']},...(withContext?[{sequence:8,chat_id:'123',reply_to_sequence:7}]:[])]:[],dropped:2,coverage_gap:true,gap_log:{items:[{reason:'connection_lost',detected_at:'2026-11-10T10:00:00+00:00',resumed_at:'2026-11-10T10:10:00+00:00'}],omitted:0}};
+  else if(path.endsWith('/events/search')) data={buffer_id:'a'.repeat(32),items:[],dropped:2,coverage_gap:false,gap_log:{items:[],omitted:0}};
   else if(path.endsWith('/events/preview')) {if(deferPreview)await new Promise(resolve=>finishPreview=resolve);if(exists)data={item:{text:'Секретный тестовый текст',truncated:false}};else status=404;}
   else if(path.endsWith('/events/dismiss')) {exists=false;data={removed:true,...(guardFull?{monitoring_paused:true}:{})};}
   else if(path.endsWith('/catch-up')) data={status:'requested',coverage:'unverified',account_wide:true};
@@ -41,7 +42,15 @@ function find(root,tag,label){if(root.tag===tag&&root.textContent===label)return
   const card=document.getElementById('personal-chats').children[0];
   assert.equal(card.rule().review_unmatched,true);
   assert.equal(card.rule().max_age_hours,24);
+  document.getElementById('personal-search-query').value=' алгебра ';
+  document.getElementById('personal-search-topic').value='study';
+  await document.getElementById('personal-search-button').onclick();
+  const searchCall=calls.find(([p])=>p.endsWith('/events/search'));
+  assert.equal(searchCall[1].method,'POST');
+  assert.deepEqual(JSON.parse(searchCall[1].body),{query:'алгебра',topic:'study'});
+  assert(find(document.getElementById('personal-events'),'p','Ничего не найдено в текущем буфере.'));
   await document.getElementById('personal-events-button').onclick();
+  assert.equal(document.getElementById('personal-search-query').value,'');
   const target=document.getElementById('personal-events');
   assert(find(target,'p','Обнаруженные паузы в этой сессии:'));
   assert(find(target,'p','Время начала — момент обнаружения, не обязательно момент разрыва. Пропущенные сообщения не восстанавливаются.'));

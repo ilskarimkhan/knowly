@@ -800,6 +800,96 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         await self.allow_selected_for_test()
         self.assertTrue((await self.manager.monitoring(self.user, True))["monitoring"])
 
+    async def test_search_only_current_permitted_buffer_without_text_or_network(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123", "-456"])
+        await self.manager.set_rules(
+            self.user,
+            [
+                {
+                    "chat_id": "123",
+                    "topic": "study",
+                    "direction": "all",
+                    "match_all": True,
+                    "exclude": ["секрет"],
+                },
+                {"chat_id": "-456", "topic": "work", "direction": "all", "match_all": True},
+            ],
+        )
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        now = datetime.now(timezone.utc)
+
+        async def send(chat, ident, text, date=now):
+            message = SimpleNamespace(id=ident, message=text, date=date)
+            await self.manager._event(
+                self.user, session, SimpleNamespace(chat_id=chat, message=message), False
+            )
+
+        await send(123, 1, "Алгебра: домашнее задание")
+        await send(-456, 2, "АЛГЕБРА на работе")
+        await send(123, 3, "секрет алгебра")
+        await send(123, 4, "алгебра старая", date=now - timedelta(days=2))
+        await send(123, 5, "x" * 2000 + " алгебра")
+        path = self.path + "/events/search"
+        response = await self.client.post(path, json={"query": "  алгебра ", "topic": "study"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        data = response.json()
+        self.assertEqual(len(data["items"]), 1)
+        self.assertEqual(data["items"][0]["chat_id"], "123")
+        self.assertNotIn("Алгебра", response.text)
+        self.assertNotIn("алгебра", response.text)
+        self.assertNotIn("message_id", response.text)
+        self.assertEqual(
+            len((await self.client.post(path, json={"query": "АЛГЕБРА"})).json()["items"]), 2
+        )
+        self.assertEqual(
+            len(
+                (await self.client.post(path, json={"query": "алгебра", "chat_id": "-456"})).json()[
+                    "items"
+                ]
+            ),
+            1,
+        )
+        self.assertEqual(
+            (await self.client.post(path, json={"query": "алгебра", "chat_id": "777"})).status_code,
+            422,
+        )
+        for query in ("", " ", "x", "x" * 121, "bad\nquery"):
+            self.assertEqual((await self.client.post(path, json={"query": query})).status_code, 422)
+        self.assertEqual(
+            (
+                await self.client.post(
+                    path,
+                    json={"query": "алгебра"},
+                    headers={"Authorization": "Bearer " + self.other},
+                )
+            ).status_code,
+            404,
+        )
+
+        body = {"buffer_id": data["buffer_id"], "sequence": data["items"][0]["sequence"]}
+        await self.manager.dismiss(self.user, **body)
+        self.assertEqual(
+            (await self.client.post(path, json={"query": "алгебра", "topic": "study"})).json()[
+                "items"
+            ],
+            [],
+        )
+        for event in session.events:
+            if event["chat_id"] == "-456":
+                event["_expires_at"] = 0
+        self.assertEqual(
+            (await self.client.post(path, json={"query": "алгебра"})).json()["items"], []
+        )
+        with patch("app.personal_telegram.check_network", side_effect=HTTPException(403)):
+            self.assertEqual(
+                (await self.client.post(path, json={"query": "алгебра"})).status_code, 403
+            )
+        self.assertFalse(session.monitoring)
+
     async def test_index_context_only_links_allowed_live_in_chat_snapshots(self):
         from telethon.tl.types import MessageReplyHeader, PeerChannel
 
@@ -857,6 +947,11 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         parent, child = data["items"][:2]
         self.assertEqual(child["reply_to_sequence"], parent["sequence"])
         self.assertTrue(all("reply_to_sequence" not in x for x in data["items"][2:]))
+        search = (
+            await self.client.post(self.path + "/events/search", json={"query": "ответ"})
+        ).json()
+        found = next(item for item in search["items"] if item["sequence"] == child["sequence"])
+        self.assertNotIn("reply_to_sequence", found)
         raw = (await self.client.get(self.path + "/events")).json()
         self.assertTrue(all("_reply_to_id" not in item for item in raw["items"]))
         body = {"buffer_id": data["buffer_id"], "sequence": child["sequence"]}

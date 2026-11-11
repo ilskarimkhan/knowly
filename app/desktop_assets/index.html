@@ -34,6 +34,11 @@
       <button id="personal-start" type="button">Начать наблюдение</button>
       <button id="personal-pause" type="button">Приостановить и очистить просмотр</button>
       <button id="personal-events-button" type="button">Открыть список сообщений</button>
+      <div>
+        <label>Найти в текущем буфере <input id="personal-search-query" type="search" minlength="2" maxlength="120" autocomplete="off"></label>
+        <label>Тема <select id="personal-search-topic"><option value="">Все темы</option><option value="study">Учёба</option><option value="work">Работа</option><option value="leisure">Развлечения</option><option value="competitions">Конкурсы</option><option value="other">Другое</option></select></label>
+        <button id="personal-search-button" type="button">Найти</button>
+      </div>
       <div id="personal-events"></div>
       <p>Список содержит только сообщения, прошедшие выбранные правила. Текст открывается отдельно и обновляется примерно каждые 5 секунд. Правки или удаление могут отображаться с задержкой. История и сообщения во время отключения не загружаются.</p>
     </div>

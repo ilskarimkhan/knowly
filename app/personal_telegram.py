@@ -1083,43 +1083,67 @@ class PersonalTelegram:
             self._pause_disconnected(session)
             await self._require_policy(user, session)
             self._expire(session)
-            hints = review_hints(session.events)
-            contexts = _buffer_context(session.events)
-            return {
-                "buffer_id": session.buffer_id,
-                "items": [
-                    {
-                        key: event[key]
-                        for key in (
-                            "sequence",
-                            "chat_id",
-                            "topic",
-                            "edited",
-                            "truncated",
-                            "match_category",
-                            "source_time",
-                        )
-                        if key in event
-                    }
-                    | (
-                        {"review_hints": hints[event["sequence"]]}
-                        if event["sequence"] in hints
-                        else {}
+            return self._index_response(session, list(session.events))
+
+    async def search(self, user, query, *, chat_id=None, topic=None):
+        """Search only the current permitted snapshots, never contacting Telegram."""
+        if (
+            not isinstance(query, str)
+            or not 2 <= len(query.strip()) <= 120
+            or re.search(r"[\x00-\x1f\x7f]", query)
+        ):
+            raise ValueError("Invalid search")
+        async with self.lock:
+            session = self._ready(user)
+            self._pause_disconnected(session)
+            await self._require_policy(user, session)
+            self._expire(session)
+            if chat_id is not None and chat_id not in session.selected:
+                raise HTTPException(422, "Select a currently enabled chat")
+            needle = " ".join(query.casefold().split())
+            matches = [
+                event
+                for event in session.events
+                if (chat_id is None or event["chat_id"] == chat_id)
+                and (topic is None or event.get("topic") == topic)
+                and needle in " ".join(event["text"].casefold().split())
+            ]
+            return self._index_response(session, matches)
+
+    def _index_response(self, session, events):
+        hints = review_hints(events)
+        contexts = _buffer_context(events)
+        return {
+            "buffer_id": session.buffer_id,
+            "items": [
+                {
+                    key: event[key]
+                    for key in (
+                        "sequence",
+                        "chat_id",
+                        "topic",
+                        "edited",
+                        "truncated",
+                        "match_category",
+                        "source_time",
                     )
-                    | (
-                        {"reply_to_sequence": contexts[event["sequence"]]}
-                        if event["sequence"] in contexts
-                        else {}
-                    )
-                    for event in session.events
-                ],
-                "dropped": session.dropped,
-                "expired": session.expired,
-                "stale_rejected": session.stale_rejected,
-                "coverage_gap": session.coverage_gap,
-                "gap_log": self._gap_log(session),
-                "coverage": "live_best_effort_no_history_or_gap_reconciliation",
-            }
+                    if key in event
+                }
+                | ({"review_hints": hints[event["sequence"]]} if event["sequence"] in hints else {})
+                | (
+                    {"reply_to_sequence": contexts[event["sequence"]]}
+                    if event["sequence"] in contexts
+                    else {}
+                )
+                for event in events
+            ],
+            "dropped": session.dropped,
+            "expired": session.expired,
+            "stale_rejected": session.stale_rejected,
+            "coverage_gap": session.coverage_gap,
+            "gap_log": self._gap_log(session),
+            "coverage": "live_best_effort_no_history_or_gap_reconciliation",
+        }
 
     async def preview(self, user, buffer_id, sequence):
         """Read just the selected live snapshot after checking current policy."""

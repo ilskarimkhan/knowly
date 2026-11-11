@@ -6,6 +6,57 @@
     "version": "0.3.0"
   },
   "paths": {
+    "/api/personal/telegram/events/search": {
+      "post": {
+        "tags": [
+          "personal-source"
+        ],
+        "summary": "Search Events",
+        "operationId": "search_events_api_personal_telegram_events_search_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BufferSearch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/privacy/erase": {
       "post": {
         "summary": "Erase Data",
@@ -14133,6 +14184,54 @@
   },
   "components": {
     "schemas": {
+      "BufferSearch": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 2,
+            "format": "password",
+            "title": "Query",
+            "writeOnly": true
+          },
+          "chat_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?[0-9]{1,20}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chat Id"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "study",
+                  "work",
+                  "leisure",
+                  "competitions",
+                  "other"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "title": "BufferSearch"
+      },
       "Archive": {
         "properties": {
           "archived": {

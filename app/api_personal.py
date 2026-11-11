@@ -95,6 +95,20 @@ class DismissEvent(Model):
     sequence: int = Field(strict=True, ge=1, le=2**63 - 1)
 
 
+class BufferSearch(Model):
+    query: SecretStr = Field(min_length=2, max_length=120)
+    chat_id: str | None = Field(default=None, pattern=r"^-?[0-9]{1,20}$")
+    topic: Literal["study", "work", "leisure", "competitions", "other"] | None = None
+
+    @field_validator("query")
+    @classmethod
+    def valid_query(cls, value):
+        query = value.get_secret_value().strip()
+        if not 2 <= len(query) <= 120 or re.search(r"[\x00-\x1f\x7f]", query):
+            raise ValueError("Search must be 2–120 printable characters")
+        return SecretStr(query)
+
+
 @router.get("/status")
 async def status(user=Depends(local_owner)):
     return private(manager.status(user))
@@ -204,6 +218,15 @@ async def events(user=Depends(local_owner)):
 @router.get("/events/index")
 async def event_index(user=Depends(local_owner)):
     return private(await manager.index(user))
+
+
+@router.post("/events/search")
+async def search_events(body: BufferSearch, user=Depends(local_owner)):
+    return private(
+        await manager.search(
+            user, body.query.get_secret_value(), chat_id=body.chat_id, topic=body.topic
+        )
+    )
 
 
 @router.post("/events/preview")

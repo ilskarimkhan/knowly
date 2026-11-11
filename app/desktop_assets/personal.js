@@ -37,7 +37,7 @@ window.addEventListener('knowlyready', async () => {
   function showStatus(data) {
     $('ready').hidden = data.state !== 'ready';
     $('password-box').hidden = data.state !== 'password_required';
-    if (data.state !== 'ready' || !data.monitoring) clearReview();
+    if (data.state !== 'ready' || !data.monitoring) { clearReview(); $('search-query').value = ''; $('search-topic').value = ''; }
     if (data.state === 'ready') {
       clearQR();
       $('refresh-qr').hidden = true;
@@ -130,10 +130,10 @@ window.addEventListener('knowlyready', async () => {
   });
   $('start').onclick = () => run(async () => { if (!$('monitor-ack').checked) throw new Error('Подтвердите права участников и условия платформы.'); const status = await api('/status'); if (!rulesApplied || status.filtering !== 'per_chat_rules' || !status.rules_ready) throw new Error('Сначала загрузите чаты и сохраните правила для каждого выбранного чата.'); showStatus(await api('/monitoring', 'PUT', {enabled:true, acknowledges_rights_and_platform_terms:true})); });
   $('pause').onclick = () => run(async () => { clearReview(); const state = await api('/monitoring', 'PUT', {enabled:false}); showStatus(state); });
-  async function loadIndex() {
+  async function loadIndex(search = null) {
     clearReview();
     const generation = reviewGeneration, target = $('events');
-    const data = await api('/events/index');
+    const data = search ? await api('/events/search', 'POST', search) : await api('/events/index');
     if (generation !== reviewGeneration) return;
     const gaps = data.gap_log;
     if (gaps && Array.isArray(gaps.items) && gaps.items.length) {
@@ -159,7 +159,7 @@ window.addEventListener('knowlyready', async () => {
       });
       target.append(catchUp);
     }
-    if (!data.items.length) target.append(text('p','Буфер пуст.'));
+    if (!data.items.length) target.append(text('p',search ? 'Ничего не найдено в текущем буфере.' : 'Буфер пуст.'));
     if (data.items.some(event => Array.isArray(event.review_hints) && (event.review_hints.includes('short_reply') || event.review_hints.includes('repeated_text')))) target.append(text('p','Подсказки основаны на тексте текущего буфера. Повтор или короткий ответ могут быть важными.'));
     const previewBySequence = new Map();
     for (const event of data.items) {
@@ -200,6 +200,7 @@ window.addEventListener('knowlyready', async () => {
         if (!confirm('Скрыть сообщение до завершения локальной сессии? В Telegram оно останется.')) return;
         clearReview();
         const result = await api('/events/dismiss', 'POST', body);
+        $('search-query').value = ''; $('search-topic').value = '';
         await loadIndex();
         $('status').textContent = (result.monitoring_paused ? 'Сообщение скрыто, наблюдение остановлено: память защиты заполнена. Переподключитесь для продолжения. ' : result.removed ? 'Скрыто до завершения локальной сессии. В Telegram сообщение не изменено. ' : 'Сообщение уже исчезло из буфера. ') + $('status').textContent;
       });
@@ -217,10 +218,15 @@ window.addEventListener('knowlyready', async () => {
         item.append(context);
       }
     }
-    $('status').textContent = 'Локальный буфер: ' + data.items.length + '; потеряно при переполнении: ' + data.dropped + '; истекло: ' + (data.expired || 0) + '; отклонено по дате: ' + (data.stale_rejected || 0) + '. ' + (data.coverage_gap ? 'Были паузы: пропущенные сообщения не восстанавливаются.' : 'Не все сообщения сохраняются: проверьте правила и состояние соединения.');
+    $('status').textContent = (search ? 'Найдено в текущем локальном буфере: ' : 'Локальный буфер: ') + data.items.length + '; потеряно при переполнении: ' + data.dropped + '; истекло: ' + (data.expired || 0) + '; отклонено по дате: ' + (data.stale_rejected || 0) + '. ' + (data.coverage_gap ? 'Были паузы: пропущенные сообщения не восстанавливаются.' : 'Не все сообщения сохраняются: проверьте правила и состояние соединения.');
   }
-  $('events-button').onclick = () => run(loadIndex);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) clearReview(); });
+  $('events-button').onclick = () => run(async () => { $('search-query').value = ''; $('search-topic').value = ''; await loadIndex(); });
+  $('search-button').onclick = () => run(async () => {
+    const query = $('search-query').value.trim(), topic = $('search-topic').value;
+    if (query.length < 2 || query.length > 120) throw new Error('Введите от 2 до 120 символов.');
+    await loadIndex({query, ...(topic ? {topic} : {})});
+  });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { clearReview(); $('search-query').value = ''; $('search-topic').value = ''; } });
   $('disconnect').onclick = () => run(async () => { if (!confirm('Отключить личную сессию?')) return; rulesApplied = false; clearQR(); clearReview(); const result = await api('/session', 'DELETE'); $('chats').replaceChildren(); $('save').hidden = true; $('ready').hidden = true; $('status').textContent = result.local_removed && result.provider_revoked ? 'Сессия отключена.' : 'Отключение подтверждено не полностью. Проверьте Telegram → Настройки → Устройства.'; });
   $('profile').onclick = () => run(async () => {
     const country = $('country').value.trim().toUpperCase();
