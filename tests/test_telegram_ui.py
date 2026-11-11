@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -571,9 +572,25 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(edit.await_count, 1)
 
     async def test_new_screen_supersedes_old_screen_waiting_to_retry(self):
+        from app import telegram_navigation as navigation
         from app.outbound import OutboundDeferred
 
         entered = asyncio.Event()
+        release_retry = asyncio.Event()
+        original_run = navigation.run
+
+        async def synchronized_run(function, *args, **kwargs):
+            # open_screen increments the newer version before it renders.
+            if function is navigation.screen and args[-1] == "settings":
+                release_retry.set()
+            return await original_run(function, *args, **kwargs)
+
+        async def wait_for_new_screen(_delay):
+            await release_retry.wait()
+
+        navigation_asyncio = SimpleNamespace(
+            get_running_loop=asyncio.get_running_loop, Lock=asyncio.Lock, sleep=wait_for_new_screen
+        )
 
         async def edit(*args):
             if "Настройки ИИ" not in args[4]:
@@ -581,11 +598,18 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
                 raise OutboundDeferred(0.1)
             return {"status": "updated"}
 
-        with patch("app.connectors.edit_telegram_message", side_effect=edit) as edit_mock:
+        with (
+            patch("app.connectors.edit_telegram_message", side_effect=edit) as edit_mock,
+            patch.object(navigation, "asyncio", navigation_asyncio),
+            patch.object(navigation, "run", side_effect=synchronized_run),
+        ):
             first = asyncio.create_task(self.callback("tasks"))
-            await asyncio.wait_for(entered.wait(), 2)
-            second = asyncio.create_task(self.callback("settings"))
-            result, later = await asyncio.gather(first, second)
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                second = asyncio.create_task(self.callback("settings"))
+                result, later = await asyncio.wait_for(asyncio.gather(first, second), 5)
+            finally:
+                release_retry.set()
         self.assertEqual(result["status"], "superseded")
         self.assertEqual(later["status"], "updated")
         self.assertEqual(edit_mock.await_count, 2)

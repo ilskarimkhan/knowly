@@ -9,6 +9,9 @@ from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
 
+# New source modes require their own permission design before AI use.
+AI_MESSAGE_MODES = frozenset({"source", "agent"})
+
 
 def normalize(origins):
     if not isinstance(origins, list) or len(origins) > 4096:
@@ -144,12 +147,12 @@ def origin_allowed(c, user, origin, checking=None):
         ).fetchone()
         if authority:
             if kind == "message":
-                # Device sync authorization is not Business-message consent.
+                # A synced grant does not authorize a new or unknown source mode.
                 detail = c.execute(
                     "SELECT mode FROM message_details WHERE user_id=? AND message_id=?",
                     (user, ident),
                 ).fetchone()
-                if detail and detail["mode"] == "business":
+                if detail and detail["mode"] not in AI_MESSAGE_MODES:
                     return False
             if kind == "document":
                 local = c.execute(
@@ -188,9 +191,9 @@ def origin_allowed(c, user, origin, checking=None):
         "SELECT m.source_id,d.channel_id,d.mode FROM messages m JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id WHERE m.id=? AND m.user_id=?",
         (ident, user),
     ).fetchone()
-    # Business participants have not granted source-message AI authorization.
-    # Ordinary bot channel membership must not accidentally authorize their data.
-    if row and row["mode"] == "business":
+    # New connector modes need explicit permission handling, not implicit
+    # authorization inherited from ordinary source/channel membership.
+    if row and row["mode"] not in AI_MESSAGE_MODES:
         return False
     if not row or not source_allowed(
         c, user, row["source_id"], row["channel_id"], "agent" if row["mode"] == "agent" else scope

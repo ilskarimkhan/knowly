@@ -79,7 +79,7 @@ async function showDocuments(ticket){
   input.rows=6;input.maxLength=20000;input.placeholder='Вставьте текст, который вы можете передать на обработку';
   const inputLabel=element('label','Текст');inputLabel.append(input);pasteForm.append(inputLabel);
   const rightsLabel=element('label',''),rights=document.createElement('input');rights.type='checkbox';rightsLabel.append(rights,document.createTextNode(' У меня есть право передать этот текст на обработку'));pasteForm.append(rightsLabel);
-  pasteForm.append(element('div','Текст сохранится в ваших материалах. При действующем разрешении облачный ИИ получит его для поиска заданий. Найденные задания нужно проверить.','meta'));
+  pasteForm.append(element('div','Текст сохранится в ваших материалах. При действующем разрешении облачный ИИ получит его для поиска заданий. Для переписок учитывайте права участников и условия сервиса. Найденные задания нужно проверить.','meta'));
   pasteForm.append(button('Передать агенту',()=>action(async()=>{
     const value=input.value;if(!value.trim()){status.textContent='Вставьте текст.';return}if(value.length>20000){status.textContent='Текст слишком длинный: не более 20 000 символов.';return}if(!rights.checked){status.textContent='Подтвердите право на передачу текста.';return}
     if(!confirm('Сохранить текст в материалах и передать его настроенному ИИ для поиска заданий? При облачной обработке текст получит провайдер.'))return;
