@@ -5,8 +5,14 @@ from app.chat_selection import Message, review, select
 
 NOW = datetime(2026, 11, 10, 12, tzinfo=timezone.utc)
 RULES = {
-    "1": {"chat_id": "1", "topic": "study", "match_all": True},
-    "2": {"chat_id": "2", "topic": "work", "include": ["срок"], "exclude": ["секрет"]},
+    "1": {"chat_id": "1", "topic": "study", "match_all": True, "max_age_hours": 48},
+    "2": {
+        "chat_id": "2",
+        "topic": "work",
+        "include": ["срок"],
+        "exclude": ["секрет"],
+        "review_unmatched": True,
+    },
 }
 
 
@@ -140,6 +146,62 @@ class ChatSelectionTests(unittest.TestCase):
         self.assertEqual(result["unmatched"]["omitted"], 2)
         self.assertEqual(len(result["unmatched"]["items"]), 1)
         self.assertEqual(select(events, rules=RULES, now=NOW, limit=1), result["normal"]["items"])
+
+    def test_per_chat_age_limit_applies_to_all_categories_and_context(self):
+        rules = {
+            "1": {"chat_id": "1", "topic": "study", "match_all": True, "max_age_hours": 3},
+            "2": {
+                "chat_id": "2",
+                "topic": "work",
+                "include": ["срок"],
+                "review_unmatched": True,
+                "max_age_hours": 1,
+            },
+        }
+        events = [
+            msg("1", 1, "свежее для чата 1", hours=2),
+            msg("1", 2, "слишком старое для чата 1", hours=3),
+            msg("2", 3, "срок старый", hours=2),
+            msg("2", 4, "старый родитель без ключа", hours=1),
+            msg("2", 5, "срок свежий", hours=0, reply=4),
+            msg("2", 6, "свежее без ключа", hours=0),
+        ]
+        result = review(events, rules=rules, now=NOW, window_hours=48)
+        self.assertEqual({item.message_id for item in result["normal"]["items"]}, {1, 5})
+        self.assertEqual(result["unmatched"]["total"], 1)
+        self.assertEqual(result["unmatched"]["items"][0].message_id, 6)
+        self.assertEqual(
+            next(x for x in result["normal"]["items"] if x.message_id == 5).context_ids, ()
+        )
+        # A narrower request window remains authoritative even for a long-lived chat.
+        narrow = review(events, rules=rules, now=NOW, window_hours=1)
+        self.assertNotIn(1, [item.message_id for item in narrow["normal"]["items"]])
+
+    def test_unmatched_content_and_context_require_per_chat_opt_in(self):
+        rules = {
+            "2": {
+                "chat_id": "2",
+                "topic": "work",
+                "include": ["срок"],
+                "review_unmatched": False,
+            }
+        }
+        events = [
+            msg("2", 1, "вопрос без ключа", hours=2),
+            msg("2", 2, "срок завтра", hours=1, reply=1),
+            msg("2", 3, "да", hours=0, reply=2),
+        ]
+        denied = review(events, rules=rules, now=NOW)
+        self.assertEqual(denied["unmatched"]["total"], 0)
+        self.assertEqual([item.message_id for item in denied["normal"]["items"]], [2])
+        self.assertEqual(denied["normal"]["items"][0].context_ids, ())
+
+        rules["2"]["review_unmatched"] = True
+        allowed = review(events, rules=rules, now=NOW)
+        candidates = {item.message_id: item for item in allowed["normal"]["items"]}
+        self.assertEqual(candidates[2].context_ids, (1,))
+        self.assertEqual(candidates[3].context_ids, (1, 2))
+        self.assertEqual([item.message_id for item in allowed["unmatched"]["items"]], [1])
 
     def test_recompute_after_parent_edit_or_deletion_removes_inherited_context(self):
         original = [msg("2", 1, "срок завтра", 2), msg("2", 2, "перенесли", 1, reply=1)]

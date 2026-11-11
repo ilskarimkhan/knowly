@@ -21,6 +21,7 @@ def evaluate(data):
             "noise_low_or_omitted",
             "outside",
             "outside_selected",
+            "outside_context_inclusions",
         )
     }
     missed, demoted = [], []
@@ -51,6 +52,10 @@ def evaluate(data):
             (item.chat_id, item.message_id): item
             for item in select(messages, rules=case["rules"], now=NOW, limit=50)
         }
+        for candidate in result.values():
+            for parent_id in candidate.context_ids:
+                if labels.get((candidate.chat_id, parent_id)) == "outside":
+                    totals["outside_context_inclusions"] += 1
         for key, label in labels.items():
             totals[label] += 1
             candidate = result.get(key)

@@ -36,8 +36,9 @@ _ACK = re.compile(r"^(?:ок(?:ей)?|ага|да|нет|спасибо|ясно
 def review(messages, *, rules, now, window_hours=24, limit=20):
     """Review allowed IDs, including unmatched items and explicit overflow counts.
 
-    Context is restricted to at most three explicitly linked parents in the same chat, inside
-    the same time window and permitted by direction/exclusion rules. No history is
+    Context is restricted to at most three explicitly linked parents in the same chat,
+    inside both time limits and permitted by the chat rules. A parent without a
+    keyword match requires explicit review_unmatched permission. No history is
     fetched. This function performs no semantic or fact verification.
     """
     if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
@@ -53,7 +54,6 @@ def review(messages, *, rules, now, window_hours=24, limit=20):
         raise ValueError("rule keys must match selected chat ids")
     rules = {rule.chat_id: rule.model_dump() for rule in parsed_rules.rules}
     now = now.astimezone(timezone.utc)
-    cutoff = now - timedelta(hours=window_hours)
     allowed = {}
     keys = set()
     for message in messages:
@@ -85,11 +85,17 @@ def review(messages, *, rules, now, window_hours=24, limit=20):
         keys.add(key)
         rule = rules.get(message.chat_id)
         when = message.timestamp.astimezone(timezone.utc)
-        if not rule or not cutoff <= when <= now:
+        if not rule:
             continue
-        # Context can omit a topic keyword, but never bypass exclusions/direction.
+        cutoff = now - timedelta(hours=min(window_hours, rule["max_age_hours"]))
+        if not cutoff < when <= now:
+            continue
+        # A nonmatching parent may be used only if the caller opted in to
+        # reviewing such messages; exclusions and direction always apply.
         context_rule = {**rule, "include": [], "match_all": True}
-        if matches(context_rule, message.text, message.outgoing):
+        if matches(context_rule, message.text, message.outgoing) and (
+            matches(rule, message.text, message.outgoing) or rule["review_unmatched"]
+        ):
             allowed[key] = message
 
     ordered = sorted(allowed.values(), key=lambda m: (m.timestamp, m.chat_id, m.message_id))
