@@ -6,6 +6,53 @@
     "version": "0.3.0"
   },
   "paths": {
+    "/api/agent/message-drafts/{draft_id}/receipt": {
+      "get": {
+        "summary": "Message Draft Receipt",
+        "operationId": "message_draft_receipt_api_agent_message_drafts__draft_id__receipt_get",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Draft Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/personal/telegram/events/search": {
       "post": {
         "tags": [

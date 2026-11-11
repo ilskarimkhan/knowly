@@ -878,12 +878,150 @@ class AgentTools(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get(url)).status_code, 403)
         history = (await self.client.get("/api/agent/message-drafts")).json()["items"]
         self.assertEqual(
-            history, [{"id": draft["id"], "status": "applied", "content_redacted": True}]
+            history,
+            [
+                {
+                    "id": draft["id"],
+                    "status": "applied",
+                    "delivery_state": "queued",
+                    "content_redacted": True,
+                }
+            ],
         )
         job = claim()
         with patch("app.connectors.send_reply", AsyncMock()) as send:
             self.assertEqual(await dispatch(job), {"status": "discarded"})
             send.assert_not_awaited()
+
+    def test_delivery_states_never_claim_read_or_unverified_success(self):
+        from app.agent_message_tools import _delivery_state
+
+        draft = {"expires_at": 200}
+        with patch("app.agent_message_tools.time.time", return_value=100):
+            examples = [
+                ("pending", None, "awaiting_confirmation"),
+                ("pending", {"status": "pending", "result": None}, "unknown"),
+                ("applied", None, "unknown"),
+                ("applied", {"status": "pending", "result": None}, "queued"),
+                ("applied", {"status": "running", "result": None}, "sending"),
+                (
+                    "applied",
+                    {"status": "completed", "result": {"status": "sent"}},
+                    "accepted_by_provider",
+                ),
+                ("applied", {"status": "completed", "result": {"status": "discarded"}}, "not_sent"),
+                ("applied", {"status": "completed", "result": {}}, "unknown"),
+                ("applied", {"status": "completed", "result": {"status": []}}, "unknown"),
+                ("applied", {"status": "completed", "result": None}, "unknown"),
+                ("applied", {"status": "delivery_unknown", "result": None}, "unknown"),
+                ("applied", {"status": "failed", "result": None}, "failed"),
+                ("cancelled", {"status": "cancelled", "result": None}, "cancelled"),
+                ("cancelled", {"status": "completed", "result": {"status": "sent"}}, "unknown"),
+            ]
+            for status, delivery, expected in examples:
+                with self.subTest(status=status, delivery=delivery):
+                    self.assertEqual(_delivery_state(status, draft, delivery), expected)
+        with patch("app.agent_message_tools.time.time", return_value=200):
+            self.assertEqual(_delivery_state("pending", draft, None), "expired")
+
+    async def test_receipt_distinguishes_provider_acceptance_unknown_and_expired(self):
+        draft, _ = await self.draft()
+        url = "/api/agent/message-drafts/" + draft["id"]
+        with patch("app.agent_message_tools.time.time", return_value=draft["expires_at"]):
+            self.assertEqual(
+                (await self.client.get(url + "/receipt")).json()["delivery_state"], "expired"
+            )
+            self.assertEqual(
+                (
+                    await self.client.post(url + "/confirm", json={"digest": draft["digest"]})
+                ).status_code,
+                409,
+            )
+
+        second, _ = await self.draft()
+        second_url = "/api/agent/message-drafts/" + second["id"]
+        self.assertEqual(
+            (
+                await self.client.post(second_url + "/confirm", json={"digest": second["digest"]})
+            ).status_code,
+            200,
+        )
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE jobs SET status='completed',result=? WHERE dedupe_key=?",
+                (
+                    json.dumps({"status": "sent", "provider_id": "private"}),
+                    "agent-message:" + second["id"],
+                ),
+            )
+        response = await self.client.get(second_url + "/receipt")
+        self.assertEqual(response.json()["delivery_state"], "accepted_by_provider")
+        self.assertNotIn("provider_id", response.text)
+        self.assertNotIn("private", response.text)
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE jobs SET status='delivery_unknown',result=NULL WHERE dedupe_key=?",
+                ("agent-message:" + second["id"],),
+            )
+        self.assertEqual(
+            (await self.client.get(second_url + "/receipt")).json()["delivery_state"], "unknown"
+        )
+
+    async def test_redacted_receipt_keeps_delivery_status_without_disclosing_content(self):
+        from app.telegram_ui import act
+
+        _, chunk = self.make_document()
+        with patch(
+            "app.agent.ai.generate", AsyncMock(return_value=AgentReply(reply="Private answer"))
+        ):
+            await chat(
+                self.user, Chat(text="алгебра", request_id="receipt-source", search_documents=True)
+            )
+        draft, _ = await self.draft(text="Private answer", conversation_request_id="receipt-source")
+        url = "/api/agent/message-drafts/" + draft["id"]
+        initial = await self.client.get(url + "/receipt")
+        self.assertEqual(initial.json()["delivery_state"], "awaiting_confirmation")
+        self.assertEqual(initial.headers["cache-control"], "private, no-store")
+        self.assertEqual(
+            (
+                await self.client.get(
+                    url + "/receipt", headers={"Authorization": "Bearer " + self.other}
+                )
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            (
+                await self.client.post(url + "/confirm", json={"digest": draft["digest"]})
+            ).status_code,
+            200,
+        )
+        with db(write=True) as c:
+            c.execute("UPDATE chunks SET text=? WHERE id=?", ("изменено", chunk))
+        self.assertEqual((await self.client.get(url)).status_code, 409)
+        history = (await self.client.get("/api/agent/message-drafts")).json()["items"]
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["delivery_state"], "queued")
+        self.assertTrue(history[0]["content_redacted"])
+        self.assertNotIn("Private answer", json.dumps(history))
+        self.assertNotIn("-100100", json.dumps(history))
+        self.assertNotIn("digest", history[0])
+        text, _ = act(self.user, "ms:" + draft["id"], binding=(self.source, "77"))
+        self.assertIn("ожидает отправки", text)
+        job = claim()
+        with patch("app.connectors.send_reply", AsyncMock()) as send:
+            result = await dispatch(job)
+            self.assertEqual(result, {"status": "discarded"})
+            send.assert_not_awaited()
+        self.assertTrue(complete(job, result))
+        receipt = (await self.client.get(url + "/receipt")).json()
+        self.assertEqual(receipt["delivery_state"], "not_sent")
+        self.assertEqual(set(receipt), {"id", "status", "delivery_state", "content_redacted"})
+        text, _ = act(self.user, "ms:" + draft["id"], binding=(self.source, "77"))
+        self.assertIn("не отправлено", text)
+        with self.assertRaises(HTTPException) as error:
+            act(self.user, "ms:" + draft["id"], binding=(self.source, "-100100"))
+        self.assertEqual(error.exception.status_code, 403)
 
     async def test_semantic_chat_search_with_embedding_and_fallback(self):
         document, chunk = self.make_document()

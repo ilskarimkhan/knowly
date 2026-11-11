@@ -172,16 +172,68 @@ def create(user, body, *, binding=None, message_id=None):
         return view(c, user, ident)
 
 
+def _delivery(c, user, draft):
+    if not draft.get("job_id"):
+        return None
+    row = c.execute(
+        "SELECT status,result FROM jobs WHERE id=? AND user_id=?", (draft["job_id"], user)
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        result = json.loads(row["result"]) if row["result"] else None
+    except (TypeError, ValueError):
+        result = None
+    return {"status": row["status"], "result": result}
+
+
+def _delivery_state(status, draft, delivery):
+    """Describe what is known without equating provider acceptance with reading."""
+    if status == "pending" and not delivery:
+        return "expired" if draft["expires_at"] <= time.time() else "awaiting_confirmation"
+    if status == "cancelled":
+        return "cancelled" if not delivery or delivery["status"] == "cancelled" else "unknown"
+    if status != "applied" or not delivery:
+        return "unknown"
+    if delivery["status"] == "completed":
+        result = delivery.get("result")
+        result_status = result.get("status") if isinstance(result, dict) else None
+        if result_status == "sent":
+            return "accepted_by_provider"
+        if result_status == "discarded":
+            return "not_sent"
+        return "unknown"
+    return {
+        "pending": "queued",
+        "running": "sending",
+        "cancelled": "cancelled",
+        "failed": "failed",
+        "delivery_unknown": "unknown",
+    }.get(delivery["status"], "unknown")
+
+
+def receipt(c, user, ident, *, binding=None):
+    """Return only an owner-scoped delivery state even when content is inaccessible."""
+    from app.privacy import active
+
+    active(c, user)
+    row, draft = _load(c, user, ident)
+    if binding:
+        from app.telegram_ui import bound
+
+        if not bound(c, user, *binding) or draft["content"]["source_id"] != binding[0]:
+            raise HTTPException(403, "Private chat is no longer bound")
+    delivery = _delivery(c, user, draft)
+    state = _delivery_state(row["status"], draft, delivery)
+    return {"id": ident, "status": row["status"], "delivery_state": state, "content_redacted": True}
+
+
 def view(c, user, ident):
     row, draft = _load(c, user, ident)
     require(c, user, draft["origins"])
     if not _conversation_current(c, user, draft):
         raise HTTPException(409, {"code": "SEARCH_SOURCE_CHANGED"})
-    job = None
-    if draft.get("job_id"):
-        job = c.execute(
-            "SELECT status,result FROM jobs WHERE id=? AND user_id=?", (draft["job_id"], user)
-        ).fetchone()
+    delivery = _delivery(c, user, draft)
     return {
         "id": ident,
         "status": row["status"],
@@ -191,12 +243,8 @@ def view(c, user, ident):
         "created_at": draft["created_at"],
         "expires_at": draft["expires_at"],
         "context_origins": draft["origins"],
-        "delivery": {
-            "status": job["status"],
-            "result": json.loads(job["result"]) if job["result"] else None,
-        }
-        if job
-        else None,
+        "delivery": delivery,
+        "delivery_state": _delivery_state(row["status"], draft, delivery),
     }
 
 
@@ -291,9 +339,9 @@ def history(user):
             try:
                 items.append(view(c, user, row["id"]))
             except HTTPException as error:
-                if error.status_code != 403:
+                if error.status_code not in (403, 409):
                     raise
-                items.append({"id": row["id"], "status": row["status"], "content_redacted": True})
+                items.append(receipt(c, user, row["id"]))
         return {"items": items}
 
 

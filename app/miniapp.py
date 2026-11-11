@@ -1639,7 +1639,7 @@ async def proposals(source_id: UUID, body: RequestData):
 @router.post("/mini/{source_id}/message-drafts")
 async def message_drafts(source_id: UUID, body: RequestData):
     def work():
-        from app.agent_message_tools import _load, view
+        from app.agent_message_tools import _load, receipt, view
 
         with db(read_only=True) as c:
             user, _ = authenticate(c, str(source_id), body.init_data)
@@ -1669,7 +1669,12 @@ async def message_drafts(source_id: UUID, body: RequestData):
                 try:
                     _, draft = _load(c, user, row["id"])
                     if draft["content"]["source_id"] == str(source_id):
-                        items.append(view(c, user, row["id"]))
+                        try:
+                            items.append(view(c, user, row["id"]))
+                        except HTTPException as error:
+                            if error.status_code not in (403, 409):
+                                raise
+                            items.append(receipt(c, user, row["id"]))
                 except HTTPException as error:
                     if error.status_code not in (403, 404, 409):
                         raise

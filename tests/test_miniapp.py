@@ -790,11 +790,58 @@ class MiniAccount(CalendarFixture):
         draft = created.json()
         listing = await self.client.post("/mini/" + self.bot + "/message-drafts", json=mine)
         self.assertEqual(listing.json()["items"], [])
+        from unittest.mock import patch
+
+        from fastapi import HTTPException
+
+        with patch("app.agent_message_tools.view", side_effect=HTTPException(409)):
+            listing = await self.client.post("/mini/" + self.bot + "/message-drafts", json=mine)
+        self.assertEqual(listing.json()["items"], [])
         response = await self.client.post(
             "/mini/" + self.bot + "/message-draft/confirm",
             json={**mine, "draft_id": draft["id"], "digest": draft["digest"]},
         )
         self.assertEqual(response.status_code, 403)
+
+    async def test_message_list_keeps_redacted_status_when_content_changes(self):
+        from unittest.mock import patch
+
+        from fastapi import HTTPException
+
+        from app.security import encrypt
+
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        response = await self.client.post(
+            url + "/message-draft/create",
+            json={
+                "init_data": token,
+                "channel_id": "77",
+                "text": "Secret draft",
+                "request_id": "redacted",
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        ident = response.json()["id"]
+        with patch("app.agent_message_tools.view", side_effect=HTTPException(409)):
+            listing = await self.client.post(url + "/message-drafts", json={"init_data": token})
+        self.assertEqual(listing.status_code, 200, listing.text)
+        self.assertEqual(
+            listing.json()["items"],
+            [
+                {
+                    "id": ident,
+                    "status": "pending",
+                    "delivery_state": "awaiting_confirmation",
+                    "content_redacted": True,
+                }
+            ],
+        )
+        self.assertNotIn("Secret draft", listing.text)
 
     async def test_message_draft_requires_explicit_confirmation_and_binding(self):
         from app.security import encrypt

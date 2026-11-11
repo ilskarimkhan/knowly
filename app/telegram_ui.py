@@ -889,34 +889,35 @@ def draft_card(user, ident, index, connection=None):
 
 def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
     if action.startswith(("md:", "mx:", "ms:")):
-        from app.agent_message_tools import cancel, confirm, view
+        from app.agent_message_tools import cancel, confirm, receipt, view
 
         ident = action[3:]
         if action.startswith("mx:"):
             cancel(user, ident, binding=binding)
             return "Черновик отменён.", MENU
-        with db(read_only=True) as c:
-            draft = view(c, user, ident)
-        if binding[0] != draft["content"]["source_id"]:
-            raise HTTPException(403, "Draft belongs to another source")
-        result = (
-            confirm(user, ident, draft["digest"], binding=binding)
-            if action.startswith("md:")
-            else draft
-        )
-        state = result["delivery"]["status"] if result["delivery"] else "unknown"
-        if result["delivery"] and result["delivery"]["result"] == {"status": "discarded"}:
-            state = "discarded"
+        if not binding:
+            raise HTTPException(403, "Private chat is no longer bound")
+        if action.startswith("ms:"):
+            with db(read_only=True) as c:
+                result = receipt(c, user, ident, binding=binding)
+        else:
+            with db(read_only=True) as c:
+                draft = view(c, user, ident)
+            if binding[0] != draft["content"]["source_id"]:
+                raise HTTPException(403, "Draft belongs to another source")
+            result = confirm(user, ident, draft["digest"], binding=binding)
+        state = result["delivery_state"]
         label = {
-            "pending": "ожидает отправки",
-            "running": "отправляется",
-            "completed": "отправлено провайдеру",
-            "delivery_unknown": "результат неизвестен — проверьте чат перед повтором",
+            "awaiting_confirmation": "ожидает подтверждения",
+            "expired": "срок подтверждения истёк",
+            "queued": "ожидает отправки",
+            "sending": "отправляется",
+            "accepted_by_provider": "провайдер принял отправку; прочтение не подтверждено",
+            "not_sent": "не отправлено: условия изменились или проверка не пройдена",
+            "unknown": "результат неизвестен — проверьте чат перед повтором",
             "cancelled": "отменено",
-            "discarded": "не отправлено: доступ отозван",
-            "failed": "ошибка",
-            "unknown": "не подтверждено",
-        }.get(state, state)
+            "failed": "ошибка — проверьте чат перед повтором",
+        }.get(state, "результат неизвестен — проверьте чат перед повтором")
         return f"Статус сообщения: {label}.", inline(
             [button("🔄 Обновить статус", "ms:" + ident)], [button("🏠 Меню", "menu")]
         )

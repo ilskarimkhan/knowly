@@ -489,6 +489,17 @@ async def get_message_draft(draft_id: str, user=Depends(owner)):
     return await run(read)
 
 
+@router.get("/api/agent/message-drafts/{draft_id}/receipt")
+async def message_draft_receipt(draft_id: str, user=Depends(owner)):
+    from app.agent_message_tools import receipt
+
+    def read():
+        with db(read_only=True) as c:
+            return receipt(c, user, draft_id)
+
+    return JSONResponse(await run(read), headers={"Cache-Control": "private, no-store"})
+
+
 @router.post("/api/agent/message-drafts/{draft_id}/confirm")
 async def confirm_message_draft(draft_id: str, body: MessageConfirmation, user=Depends(owner)):
     from app.agent_message_tools import confirm
