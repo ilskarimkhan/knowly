@@ -12,6 +12,12 @@ class PersonalRules(unittest.TestCase):
         self.assertFalse(
             PersonalRuleSet.model_validate({"rules": [item]}).rules[0].review_unmatched
         )
+        self.assertEqual(
+            PersonalRuleSet.model_validate({"rules": [item]}).rules[0].max_age_hours, 24
+        )
+        for invalid in (0, 169, True, "24"):
+            with self.assertRaises(ValidationError):
+                PersonalRuleSet.model_validate({"rules": [{**item, "max_age_hours": invalid}]})
         self.assertTrue(
             PersonalRuleSet.model_validate({"rules": [{**item, "review_unmatched": True}]})
             .rules[0]

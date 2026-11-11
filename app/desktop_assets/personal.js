@@ -42,6 +42,7 @@ window.addEventListener('knowlyready', async () => {
       clearQR();
       $('refresh-qr').hidden = true;
       $('status').textContent = data.monitoring ? 'Наблюдение включено. Данные остаются только в локальном буфере.' : 'Подключено. Наблюдение на паузе.';
+      if (data.coverage_gap) $('status').textContent += ' Были паузы или разрывы: пропущенные сообщения не восстанавливаются.';
       if (data.error === 'ordering_guard_full') $('status').textContent = 'Наблюдение остановлено: достигнут предел защиты от запоздавших сообщений. Отключите и снова подключите сессию; пропущенные события не восстанавливаются.';
       if (data.filtering === 'all_selected_text' && data.selected_count) $('status').textContent += ' В старой сессии фильтры не настроены: сохраните правила до запуска.';
     } else if (data.state === 'password_required') {
@@ -87,11 +88,12 @@ window.addEventListener('knowlyready', async () => {
       const chatLabel = document.createElement('label'); chatLabel.append(chosen, document.createTextNode(' ' + (chat.title || 'Чат') + ' (' + chat.id + ')')); card.append(chatLabel);
       const topic = label(card, 'Тема', select([['study','Учёба'],['work','Работа'],['leisure','Развлечения'],['competitions','Конкурсы'],['other','Другое']], existing?.topic || 'study'));
       const direction = label(card, 'Какие сообщения', select([['incoming','Входящие'],['outgoing','Исходящие'],['all','Входящие и исходящие']], existing?.direction || 'incoming'));
+      const maxAge = document.createElement('input'); maxAge.type = 'number'; maxAge.min = '1'; maxAge.max = '168'; maxAge.step = '1'; maxAge.value = String(existing?.max_age_hours ?? 24); label(card, 'Максимальный возраст сообщения (часы, 1–168)', maxAge);
       const include = document.createElement('input'); include.value = (existing?.include || []).join(', '); label(card, 'Искать слова или фразы через запятую', include);
       const exclude = document.createElement('input'); exclude.value = (existing?.exclude || []).join(', '); label(card, 'Исключить слова или фразы через запятую', exclude);
       const all = document.createElement('input'); all.type = 'checkbox'; all.checked = !!existing?.match_all; const allLabel = document.createElement('label'); allLabel.append(all, document.createTextNode(' Показывать весь подходящий текст этого чата')); card.append(allLabel);
       const review = document.createElement('input'); review.type = 'checkbox'; review.checked = !!existing?.review_unmatched; const reviewLabel = document.createElement('label'); reviewLabel.append(review, document.createTextNode(' Локально сохранять до 10 сообщений без совпадения слов для ручной проверки (общий лимит на все чаты). Действуют направление и исключения.')); card.append(reviewLabel);
-      card.rule = () => chosen.checked ? {chat_id: chat.id, topic: topic.value, direction: direction.value, match_all: all.checked, review_unmatched: review.checked, include: words(include.value), exclude: words(exclude.value)} : null;
+      card.rule = () => chosen.checked ? {chat_id: chat.id, topic: topic.value, direction: direction.value, match_all: all.checked, review_unmatched: review.checked, max_age_hours: maxAge.value.trim() ? Number(maxAge.value) : null, include: words(include.value), exclude: words(exclude.value)} : null;
       list.append(card);
     }
     $('save').hidden = !dialogs.items.length;
@@ -117,6 +119,7 @@ window.addEventListener('knowlyready', async () => {
     const rules = Array.from($('chats').querySelectorAll('.personal-chat'), card => card.rule()).filter(Boolean);
     if (!rules.length || rules.length > 30) throw new Error('Выберите от 1 до 30 чатов.');
     if (rules.some(rule => rule.match_all === !!rule.include.length)) throw new Error('Для каждого чата укажите слова или явно выберите весь текст.');
+    if (rules.some(rule => !Number.isInteger(rule.max_age_hours) || rule.max_age_hours < 1 || rule.max_age_hours > 168)) throw new Error('Укажите возраст сообщения от 1 до 168 часов.');
     if (rules.some(rule => [...rule.include, ...rule.exclude].length > 40 || rule.include.length > 20 || rule.exclude.length > 20 || [...rule.include, ...rule.exclude].some(word => word.length > 80 || /[\x00-\x1f\x7f]/.test(word)))) throw new Error('Проверьте слова: не более 20 в каждом списке и 80 символов в слове.');
     if (!confirm('Заменить выбранные чаты и правила? Наблюдение остановится, буфер будет очищен.')) return;
     rulesApplied = false; clearReview();
@@ -135,7 +138,7 @@ window.addEventListener('knowlyready', async () => {
     if (!data.items.length) target.append(text('p','Буфер пуст.'));
     for (const event of data.items) {
       const item = document.createElement('div'); item.className = 'personal-event';
-      item.append(text('p', (event.topic || 'Чат') + ' · ' + event.chat_id + (event.match_category === 'unmatched' ? ' · без совпадения слов' : '') + (event.edited ? ' · изменено' : '') + (event.truncated ? ' · текст сокращён' : '')));
+      item.append(text('p', (event.topic || 'Чат') + ' · ' + event.chat_id + (event.source_time ? ' · ' + new Date(event.source_time).toLocaleString() : '') + (event.match_category === 'unmatched' ? ' · без совпадения слов' : '') + (event.edited ? ' · изменено' : '') + (event.truncated ? ' · текст сокращён' : '')));
       const preview = text('p', '');
       const open = text('button', 'Открыть'); open.type = 'button'; open.className = 'personal-preview-toggle';
       const remove = text('button', 'Убрать из буфера'); remove.type = 'button';
@@ -174,7 +177,7 @@ window.addEventListener('knowlyready', async () => {
       });
       preview.className = 'personal-preview'; item.append(open, remove, preview); target.append(item);
     }
-    $('status').textContent = 'Локальный буфер: ' + data.items.length + '; потеряно при переполнении: ' + data.dropped + '. Не все сообщения сохраняются: проверьте правила и состояние соединения.';
+    $('status').textContent = 'Локальный буфер: ' + data.items.length + '; потеряно при переполнении: ' + data.dropped + '; истекло: ' + (data.expired || 0) + '; отклонено по дате: ' + (data.stale_rejected || 0) + '. ' + (data.coverage_gap ? 'Были паузы: пропущенные сообщения не восстанавливаются.' : 'Не все сообщения сохраняются: проверьте правила и состояние соединения.');
   }
   $('events-button').onclick = () => run(loadIndex);
   document.addEventListener('visibilitychange', () => { if (document.hidden) clearReview(); });

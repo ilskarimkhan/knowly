@@ -39,6 +39,7 @@ function find(root,tag,label){if(root.tag===tag&&root.textContent===label)return
   await document.getElementById('personal-load-chats').onclick();
   const card=document.getElementById('personal-chats').children[0];
   assert.equal(card.rule().review_unmatched,true);
+  assert.equal(card.rule().max_age_hours,24);
   await document.getElementById('personal-events-button').onclick();
   const target=document.getElementById('personal-events');
   assert(find(target,'p','study · 123 · без совпадения слов'));

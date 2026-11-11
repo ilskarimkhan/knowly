@@ -17602,6 +17602,13 @@
             "type": "boolean",
             "title": "Review Unmatched",
             "default": false
+          },
+          "max_age_hours": {
+            "type": "integer",
+            "maximum": 168.0,
+            "minimum": 1.0,
+            "title": "Max Age Hours",
+            "default": 24
           }
         },
         "additionalProperties": false,

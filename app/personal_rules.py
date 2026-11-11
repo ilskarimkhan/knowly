@@ -38,6 +38,7 @@ class ChatRule(Model):
 
 class PersonalChatRule(ChatRule):
     review_unmatched: bool = Field(default=False, strict=True)
+    max_age_hours: int = Field(default=24, strict=True, ge=1, le=168)
 
 
 class Rules(Model):

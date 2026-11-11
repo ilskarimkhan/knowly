@@ -8,7 +8,7 @@ import tempfile
 import threading
 import unittest
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
+from types import SimpleNamespace as BaseNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -19,6 +19,15 @@ from app import api_personal
 from app.db import db
 from app.main import app
 from app.personal_telegram import PersonalTelegram
+
+
+class SimpleNamespace(BaseNamespace):
+    """Synthetic Telegram text messages have an explicit provider timestamp."""
+
+    def __init__(self, **kwargs):
+        if isinstance(kwargs.get("message"), str):
+            kwargs.setdefault("date", datetime.now(timezone.utc))
+        super().__init__(**kwargs)
 
 
 class FakeVault:
@@ -185,6 +194,70 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
             self.user,
             [{"chat_id": "123", "topic": "study", "direction": "all", "match_all": True}],
         )
+
+    async def test_source_age_expiration_and_gap_are_visible(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.manager.set_rules(
+            self.user,
+            [
+                {
+                    "chat_id": "123",
+                    "topic": "study",
+                    "direction": "all",
+                    "match_all": True,
+                    "max_age_hours": 1,
+                }
+            ],
+        )
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        now = datetime.now(timezone.utc)
+
+        def event(ident, date):
+            return SimpleNamespace(
+                chat_id=123, message=SimpleNamespace(id=ident, message="тест", date=date)
+            )
+
+        for ident, date in [
+            (1, now - timedelta(hours=2)),
+            (2, now + timedelta(minutes=5)),
+            (3, None),
+            (4, now.replace(tzinfo=None)),
+        ]:
+            await self.manager._event(self.user, session, event(ident, date), False)
+
+        class OldMessage:
+            id = 6
+            date = now - timedelta(hours=2)
+
+            @property
+            def message(self):
+                raise AssertionError("Old message text must not be inspected")
+
+        await self.manager._event(
+            self.user, session, SimpleNamespace(chat_id=123, message=OldMessage()), False
+        )
+        self.assertEqual(session.stale_rejected, 5)
+        self.assertEqual(list(session.events), [])
+        await self.manager._event(self.user, session, event(5, now - timedelta(minutes=30)), False)
+        data = (await self.client.get(self.path + "/events/index")).json()
+        self.assertEqual(len(data["items"]), 1)
+        self.assertIn("source_time", data["items"][0])
+        selected = {"buffer_id": data["buffer_id"], "sequence": data["items"][0]["sequence"]}
+        self.assertNotIn(
+            "_expires_at",
+            (await self.client.post(self.path + "/events/preview", json=selected)).json()["item"],
+        )
+        session.events[0]["_expires_at"] = 0
+        self.assertEqual(
+            (await self.client.post(self.path + "/events/preview", json=selected)).status_code, 404
+        )
+        self.assertEqual(self.manager.status(self.user)["expired"], 1)
+        await self.manager.monitoring(self.user, False)
+        await self.manager.monitoring(self.user, True)
+        self.assertTrue(self.manager.status(self.user)["coverage_gap"])
 
     async def test_out_of_order_deletions_and_edits_do_not_restore_stale_text(self):
         await self.authorized()
@@ -593,6 +666,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
                     "direction": "incoming",
                     "match_all": False,
                     "review_unmatched": False,
+                    "max_age_hours": 24,
                     "include": ["алгебра"],
                     "exclude": ["спойлер"],
                 },
@@ -602,6 +676,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
                     "direction": "all",
                     "match_all": False,
                     "review_unmatched": False,
+                    "max_age_hours": 24,
                     "include": ["конкурс"],
                     "exclude": [],
                 },

@@ -15,7 +15,7 @@ import secrets
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -153,7 +153,11 @@ class Session:
     ordering_guard_full: bool = False
     sequence: int = 0
     dropped: int = 0
+    expired: int = 0
+    stale_rejected: int = 0
     monitoring: bool = False
+    ever_monitored: bool = False
+    coverage_gap: bool = False
     uri: str | None = None
     expires: float | None = None
     task: asyncio.Task | None = None
@@ -194,22 +198,34 @@ class PersonalTelegram:
     @staticmethod
     def _pause_disconnected(session):
         if session.state == "ready" and not session.client.is_connected() and session.monitoring:
+            session.coverage_gap = True
             session.monitoring = False
             session.events.clear()
             session.error = "connection_lost"
 
     @staticmethod
     def _pause_for_policy(session):
+        session.coverage_gap = session.coverage_gap or session.monitoring
         session.monitoring = False
         session.events.clear()
         session.error = "policy_unavailable"
 
     @staticmethod
     def _pause_for_ordering(session):
+        session.coverage_gap = session.coverage_gap or session.monitoring
         session.monitoring = False
         session.events.clear()
         session.ordering_guard_full = True
         session.error = "ordering_guard_full"
+
+    @staticmethod
+    def _expire(session):
+        now = time.time()
+        before = len(session.events)
+        session.events = deque(
+            (event for event in session.events if event.get("_expires_at", 0) > now), maxlen=50
+        )
+        session.expired += before - len(session.events)
 
     async def _require_policy(self, user, session):
         try:
@@ -223,6 +239,7 @@ class PersonalTelegram:
         if session is None:
             return {"state": "disconnected", "monitoring": False}
         self._pause_disconnected(session)
+        self._expire(session)
         return {
             "state": session.state,
             "monitoring": session.monitoring,
@@ -234,6 +251,9 @@ class PersonalTelegram:
             and set(session.rules) == session.selected,
             "buffered": len(session.events),
             "dropped": session.dropped,
+            "expired": session.expired,
+            "stale_rejected": session.stale_rejected,
+            "coverage_gap": session.coverage_gap,
             "error": "ordering_guard_full" if session.ordering_guard_full else session.error,
             "coverage": "live_best_effort_no_history_or_gap_reconciliation",
         }
@@ -249,6 +269,7 @@ class PersonalTelegram:
                     return
                 try:
                     await self._require_policy(user, session)
+                    self._expire(session)
                 except Exception:
                     return
 
@@ -633,6 +654,11 @@ class PersonalTelegram:
                 raise HTTPException(409, "Telegram connection is unavailable")
             if enabled and session.ordering_guard_full:
                 raise HTTPException(409, "Reconnect after ordering protection reached its limit")
+            if enabled and not session.monitoring:
+                session.coverage_gap = session.coverage_gap or session.ever_monitored
+                session.ever_monitored = True
+            if not enabled and session.monitoring:
+                session.coverage_gap = True
             session.monitoring = enabled
             if enabled and session.error in ("connection_lost", "policy_unavailable"):
                 session.error = None
@@ -707,6 +733,31 @@ class PersonalTelegram:
                 )
                 if current is None:
                     return
+            rule = session.rules.get(chat_id)
+            if not rule:
+                return
+            source_date = getattr(msg, "date", None)
+            now = datetime.now(timezone.utc)
+            if (
+                not isinstance(source_date, datetime)
+                or source_date.tzinfo is None
+                or source_date.utcoffset() is None
+            ):
+                session.stale_rejected += 1
+                return
+            try:
+                source_date = source_date.astimezone(timezone.utc)
+                expiry = source_date + timedelta(hours=rule.get("max_age_hours", 24))
+            except (ValueError, OverflowError):
+                session.stale_rejected += 1
+                return
+            if expiry <= now or source_date > now + timedelta(minutes=2):
+                session.stale_rejected += 1
+                return
+            if edited and current > now + timedelta(minutes=2):
+                session.edit_versions[key] = None
+                session.stale_rejected += 1
+                return
             if (
                 not msg
                 or getattr(msg, "media", None)
@@ -727,15 +778,13 @@ class PersonalTelegram:
                     ),
                     maxlen=50,
                 )
-            rule = session.rules.get(chat_id)
-            if not rule:
-                return
             matched = matches(rule, text, getattr(msg, "out", None))
             if not matched and not (
                 rule.get("review_unmatched", False)
                 and matches({**rule, "include": []}, text, getattr(msg, "out", None))
             ):
                 return
+            self._expire(session)
             unmatched = [
                 event for event in session.events if event.get("match_category") == "unmatched"
             ]
@@ -758,6 +807,8 @@ class PersonalTelegram:
                     "text": text[:2000],
                     "truncated": len(text) > 2000,
                     "edited": edited,
+                    "source_time": source_date.isoformat(),
+                    "_expires_at": expiry.timestamp(),
                     **({"match_category": "unmatched"} if not matched else {}),
                     **({"topic": rule["topic"]} if rule else {}),
                 }
@@ -806,10 +857,17 @@ class PersonalTelegram:
             session = self._ready(user)
             self._pause_disconnected(session)
             await self._require_policy(user, session)
+            self._expire(session)
             return {
                 "buffer_id": session.buffer_id,
-                "items": list(session.events),
+                "items": [
+                    {key: value for key, value in event.items() if key != "_expires_at"}
+                    for event in session.events
+                ],
                 "dropped": session.dropped,
+                "expired": session.expired,
+                "stale_rejected": session.stale_rejected,
+                "coverage_gap": session.coverage_gap,
                 "coverage": "live_best_effort_no_history_or_gap_reconciliation",
             }
 
@@ -819,6 +877,7 @@ class PersonalTelegram:
             session = self._ready(user)
             self._pause_disconnected(session)
             await self._require_policy(user, session)
+            self._expire(session)
             return {
                 "buffer_id": session.buffer_id,
                 "items": [
@@ -831,12 +890,16 @@ class PersonalTelegram:
                             "edited",
                             "truncated",
                             "match_category",
+                            "source_time",
                         )
                         if key in event
                     }
                     for event in session.events
                 ],
                 "dropped": session.dropped,
+                "expired": session.expired,
+                "stale_rejected": session.stale_rejected,
+                "coverage_gap": session.coverage_gap,
                 "coverage": "live_best_effort_no_history_or_gap_reconciliation",
             }
 
@@ -846,12 +909,13 @@ class PersonalTelegram:
             session = self._ready(user)
             self._pause_disconnected(session)
             await self._require_policy(user, session)
+            self._expire(session)
             if not secrets.compare_digest(session.buffer_id, buffer_id):
                 raise HTTPException(409, "Personal buffer changed; refresh it")
             item = next((item for item in session.events if item["sequence"] == sequence), None)
             if not item:
                 raise HTTPException(404, "Personal event is no longer available")
-            return {"item": dict(item)}
+            return {"item": {key: value for key, value in item.items() if key != "_expires_at"}}
 
     async def dismiss(self, user, buffer_id, sequence):
         """Remove one volatile snapshot, never touching Telegram or persistent stores."""
