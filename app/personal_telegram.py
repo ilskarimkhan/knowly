@@ -261,7 +261,7 @@ class PersonalTelegram:
         session.expired += before - len(session.events)
 
     @staticmethod
-    def _same_buffered_revision(session, key, msg, edit_date):
+    def _same_buffered_snapshot(session, key, msg, edit_date=None):
         """Recognize only fully visible, still-authorized identical snapshots."""
         item = next((e for e in session.events if (e["chat_id"], e["message_id"]) == key), None)
         if (
@@ -272,7 +272,7 @@ class PersonalTelegram:
         ):
             return False
         now = datetime.now(timezone.utc)
-        if edit_date > now + timedelta(minutes=2):
+        if edit_date is not None and edit_date > now + timedelta(minutes=2):
             return False
         source_date = getattr(msg, "date", None)
         if (
@@ -839,6 +839,24 @@ class PersonalTelegram:
             revision = edited or getattr(msg, "edit_date", None) is not None
             if not revision and key in session.edit_versions:
                 return
+            if not revision and any(
+                (item["chat_id"], item["message_id"]) == key for item in session.events
+            ):
+                # Equal original events are common after reconnect. Keep the
+                # existing sequence and expiry only when the complete visible
+                # fields match. Conflicting snapshots
+                # lack an ordering marker, so hide them until reconnect.
+                if self._same_buffered_snapshot(session, key, msg):
+                    return
+                if len(session.deleted) + len(session.edit_versions) >= 1000:
+                    self._pause_for_ordering(session)
+                    return
+                session.edit_versions[key] = None
+                session.events = deque(
+                    (e for e in session.events if (e["chat_id"], e["message_id"]) != key),
+                    maxlen=50,
+                )
+                return
             if revision:
                 if (
                     key not in session.edit_versions
@@ -859,7 +877,7 @@ class PersonalTelegram:
                 if previous is not None and current is not None and current < previous:
                     return
                 if previous is not None and current == previous:
-                    if self._same_buffered_revision(session, key, msg, current):
+                    if self._same_buffered_snapshot(session, key, msg, current):
                         return
                     current = None  # Indistinguishable versions cannot safely be ordered.
                 session.edit_versions[key] = current
