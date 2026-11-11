@@ -195,6 +195,47 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
             [{"chat_id": "123", "topic": "study", "direction": "all", "match_all": True}],
         )
 
+    async def test_gap_log_tracks_pauses_without_claiming_completeness(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.allow_selected_for_test()
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        initial = self.manager.status(self.user)
+        self.assertFalse(initial["coverage_gap"])
+        self.assertEqual(initial["gap_log"]["prior_session_coverage"], "unknown")
+        self.assertEqual(initial["gap_log"]["items"], [])
+        await self.manager.monitoring(self.user, False)
+        await self.manager.monitoring(self.user, False)
+        gap = self.manager.status(self.user)["gap_log"]["items"][0]
+        self.assertEqual(gap["reason"], "user_pause")
+        self.assertIsNone(gap["resumed_at"])
+        self.assertIsNotNone(datetime.fromisoformat(gap["detected_at"]).utcoffset())
+        await self.manager.monitoring(self.user, True)
+        snapshot = self.manager.status(self.user)["gap_log"]
+        self.assertIsNotNone(snapshot["items"][0]["resumed_at"])
+        snapshot["items"][0]["reason"] = "mutated"
+        self.assertEqual(session.gaps[0]["reason"], "user_pause")
+        self.clients[-1].disconnected = True
+        self.manager.status(self.user)
+        self.assertEqual(
+            self.manager.status(self.user)["gap_log"]["items"][-1]["reason"], "connection_lost"
+        )
+        self.clients[-1].disconnected = False
+        await self.manager.monitoring(self.user, True)
+        for _ in range(10):
+            await self.manager.monitoring(self.user, False)
+            await self.manager.monitoring(self.user, True)
+        data = (await self.client.get(self.path + "/events/index")).json()
+        self.assertEqual(len(data["gap_log"]["items"]), 10)
+        self.assertEqual(data["gap_log"]["omitted"], 2)
+        self.assertEqual(data["coverage"], "live_best_effort_no_history_or_gap_reconciliation")
+        await self.manager.select(self.user, ["123"])
+        changed = self.manager.status(self.user)["gap_log"]["items"][-1]
+        self.assertEqual(changed["reason"], "selection_changed")
+        self.assertIsNone(changed["resumed_at"])
+
     async def test_source_age_expiration_and_gap_are_visible(self):
         await self.authorized()
         await self.client.get(self.path + "/chats")

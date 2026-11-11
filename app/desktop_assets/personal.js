@@ -135,6 +135,21 @@ window.addEventListener('knowlyready', async () => {
     const generation = reviewGeneration, target = $('events');
     const data = await api('/events/index');
     if (generation !== reviewGeneration) return;
+    const gaps = data.gap_log;
+    if (gaps && Array.isArray(gaps.items) && gaps.items.length) {
+      const section = document.createElement('div');
+      section.append(text('p', 'Обнаруженные паузы в этой сессии:'));
+      const reasons = {user_pause:'пауза пользователя', connection_lost:'потеря соединения', policy_unavailable:'нет разрешения или сети', ordering_guard_full:'защита порядка событий', selection_changed:'изменение чатов', rules_changed:'изменение правил', rules_unconfirmed:'правила недоступны'};
+      for (const gap of gaps.items) {
+        const start = new Date(gap.detected_at).toLocaleString();
+        const end = gap.resumed_at ? new Date(gap.resumed_at).toLocaleString() : 'наблюдение на паузе';
+        section.append(text('p', (reasons[gap.reason] || 'пауза') + ': обнаружено ' + start + ' · ' + end));
+      }
+      if (gaps.omitted) section.append(text('p', 'Ранних записей не показано: ' + gaps.omitted + '.'));
+      section.append(text('p', 'Время начала — момент обнаружения, не обязательно момент разрыва. Пропущенные сообщения не восстанавливаются.'));
+      target.append(section);
+    }
+    if (gaps && Array.isArray(gaps.items) && !gaps.items.length) target.append(text('p', 'Обнаруженных пауз нет. История до текущей сессии неизвестна; полнота не подтверждена.'));
     if (!data.items.length) target.append(text('p','Буфер пуст.'));
     for (const event of data.items) {
       const item = document.createElement('div'); item.className = 'personal-event';

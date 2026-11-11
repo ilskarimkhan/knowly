@@ -25,7 +25,7 @@ const window = {addEventListener(name,fn){listeners[name]=fn;}, knowly: {async r
   if(path.endsWith('/status')) data={state:'ready',monitoring:true};
   else if(path.endsWith('/chats')) data={items:[{id:'123',title:'Тестовый чат'}]};
   else if(path.endsWith('/rules')) data={rules:[{chat_id:'123',topic:'study',direction:'incoming',match_all:false,review_unmatched:true,include:['алгебра'],exclude:[]}],selected_count:1};
-  else if(path.endsWith('/events/index')) data={buffer_id:'a'.repeat(32),items:exists?[{sequence:7,chat_id:'123',topic:'study',match_category:'unmatched'}]:[],dropped:2};
+  else if(path.endsWith('/events/index')) data={buffer_id:'a'.repeat(32),items:exists?[{sequence:7,chat_id:'123',topic:'study',match_category:'unmatched'}]:[],dropped:2,gap_log:{items:[{reason:'connection_lost',detected_at:'2026-11-10T10:00:00+00:00',resumed_at:'2026-11-10T10:10:00+00:00'}],omitted:0}};
   else if(path.endsWith('/events/preview')) {if(deferPreview)await new Promise(resolve=>finishPreview=resolve);if(exists)data={item:{text:'Секретный тестовый текст',truncated:false}};else status=404;}
   else if(path.endsWith('/events/dismiss')) {exists=false;data={removed:true};}
   else throw Error('Unexpected request '+path);
@@ -42,6 +42,8 @@ function find(root,tag,label){if(root.tag===tag&&root.textContent===label)return
   assert.equal(card.rule().max_age_hours,24);
   await document.getElementById('personal-events-button').onclick();
   const target=document.getElementById('personal-events');
+  assert(find(target,'p','Обнаруженные паузы в этой сессии:'));
+  assert(find(target,'p','Время начала — момент обнаружения, не обязательно момент разрыва. Пропущенные сообщения не восстанавливаются.'));
   assert(find(target,'p','study · 123 · без совпадения слов'));
   assert(!find(target,'p','Секретный тестовый текст'));
   assert(!calls.some(([p])=>p.endsWith('/events')));

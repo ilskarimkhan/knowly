@@ -158,6 +158,8 @@ class Session:
     monitoring: bool = False
     ever_monitored: bool = False
     coverage_gap: bool = False
+    gaps: deque = field(default_factory=lambda: deque(maxlen=10))
+    gaps_omitted: int = 0
     uri: str | None = None
     expires: float | None = None
     task: asyncio.Task | None = None
@@ -196,23 +198,53 @@ class PersonalTelegram:
         return session
 
     @staticmethod
+    def _open_gap(session, reason):
+        if not session.monitoring:
+            return
+        session.coverage_gap = True
+        if session.gaps and session.gaps[-1]["resumed_at"] is None:
+            return
+        if len(session.gaps) == session.gaps.maxlen:
+            session.gaps_omitted += 1
+        session.gaps.append(
+            {
+                "detected_at": datetime.now(timezone.utc).isoformat(),
+                "resumed_at": None,
+                "reason": reason,
+            }
+        )
+
+    @staticmethod
+    def _close_gap(session):
+        if session.gaps and session.gaps[-1]["resumed_at"] is None:
+            session.gaps[-1]["resumed_at"] = datetime.now(timezone.utc).isoformat()
+
+    @staticmethod
+    def _gap_log(session):
+        return {
+            "items": [dict(gap) for gap in session.gaps],
+            "omitted": session.gaps_omitted,
+            "prior_session_coverage": "unknown",
+        }
+
+    @staticmethod
     def _pause_disconnected(session):
         if session.state == "ready" and not session.client.is_connected() and session.monitoring:
-            session.coverage_gap = True
+            PersonalTelegram._open_gap(session, "connection_lost")
             session.monitoring = False
             session.events.clear()
             session.error = "connection_lost"
 
     @staticmethod
     def _pause_for_policy(session):
-        session.coverage_gap = session.coverage_gap or session.monitoring
+        PersonalTelegram._open_gap(session, "policy_unavailable")
         session.monitoring = False
         session.events.clear()
         session.error = "policy_unavailable"
 
     @staticmethod
     def _pause_for_ordering(session):
-        session.coverage_gap = session.coverage_gap or session.monitoring
+        PersonalTelegram._open_gap(session, "ordering_guard_full")
         session.monitoring = False
         session.events.clear()
         session.ordering_guard_full = True
@@ -254,6 +286,7 @@ class PersonalTelegram:
             "expired": session.expired,
             "stale_rejected": session.stale_rejected,
             "coverage_gap": session.coverage_gap,
+            "gap_log": self._gap_log(session),
             "error": "ordering_guard_full" if session.ordering_guard_full else session.error,
             "coverage": "live_best_effort_no_history_or_gap_reconciliation",
         }
@@ -582,6 +615,7 @@ class PersonalTelegram:
                 raise HTTPException(422, "Select chats from the current list")
             # A cancelled or uncertain vault write must not leave the old chat
             # selection actively collecting while the durable selection may differ.
+            self._open_gap(session, "selection_changed")
             session.monitoring = False
             session.events.clear()
             session.selected.clear()
@@ -620,6 +654,7 @@ class PersonalTelegram:
             session = self._ready(user)
             if set(normalized) != session.selected or not normalized:
                 raise HTTPException(422, "Provide exactly one rule for each selected chat")
+            self._open_gap(session, "rules_changed")
             session.monitoring = False
             session.events.clear()
             session.rules = {}
@@ -657,8 +692,9 @@ class PersonalTelegram:
             if enabled and not session.monitoring:
                 session.coverage_gap = session.coverage_gap or session.ever_monitored
                 session.ever_monitored = True
+                self._close_gap(session)
             if not enabled and session.monitoring:
-                session.coverage_gap = True
+                self._open_gap(session, "user_pause")
             session.monitoring = enabled
             if enabled and session.error in ("connection_lost", "policy_unavailable"):
                 session.error = None
@@ -684,6 +720,7 @@ class PersonalTelegram:
             if chat_id not in session.selected:
                 return
             if session.rules is None or set(session.rules) != session.selected:
+                self._open_gap(session, "rules_unconfirmed")
                 session.monitoring = False
                 session.events.clear()
                 session.error = "rules_unconfirmed"
@@ -868,6 +905,7 @@ class PersonalTelegram:
                 "expired": session.expired,
                 "stale_rejected": session.stale_rejected,
                 "coverage_gap": session.coverage_gap,
+                "gap_log": self._gap_log(session),
                 "coverage": "live_best_effort_no_history_or_gap_reconciliation",
             }
 
@@ -900,6 +938,7 @@ class PersonalTelegram:
                 "expired": session.expired,
                 "stale_rejected": session.stale_rejected,
                 "coverage_gap": session.coverage_gap,
+                "gap_log": self._gap_log(session),
                 "coverage": "live_best_effort_no_history_or_gap_reconciliation",
             }
 
