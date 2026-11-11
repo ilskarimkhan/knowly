@@ -201,6 +201,139 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
             [{"chat_id": "123", "topic": "study", "direction": "all", "match_all": True}],
         )
 
+    async def test_duplicate_short_revision_remains_visible_without_refreshing_lifetime(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.allow_selected_for_test()
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        now = datetime.now(timezone.utc)
+
+        def event(value="задание", **changes):
+            fields = {"id": 1, "message": value, "date": now, "edit_date": now, "out": False}
+            fields.update(changes)
+            return SimpleNamespace(chat_id=123, message=SimpleNamespace(**fields))
+
+        await self.manager._event(self.user, session, event(), True)
+        first = dict(session.events[0])
+        data = (await self.client.get(self.path + "/events/index")).json()
+        selection = {"buffer_id": data["buffer_id"], "sequence": data["items"][0]["sequence"]}
+        await self.manager._event(self.user, session, event(), False)
+        self.assertEqual(list(session.events), [first])
+        preview = await self.client.post(self.path + "/events/preview", json=selection)
+        self.assertEqual(preview.status_code, 200)
+        self.assertNotIn("_outgoing", preview.json()["item"])
+        self.assertNotIn(
+            "_outgoing", (await self.client.get(self.path + "/events")).json()["items"][0]
+        )
+        self.assertEqual(session.edit_versions[("123", 1)], now)
+        await self.manager._event(self.user, session, event("другой текст"), True)
+        self.assertEqual(list(session.events), [])
+        self.assertIsNone(session.edit_versions[("123", 1)])
+        self.assertEqual(
+            (await self.client.post(self.path + "/events/preview", json=selection)).status_code, 404
+        )
+        for ident, direction in ((2, None), (3, True)):
+            await self.manager._event(self.user, session, event(id=ident, out=direction), True)
+            first = dict(session.events[-1])
+            await self.manager._event(self.user, session, event(id=ident, out=direction), False)
+            self.assertEqual(session.events[-1], first)
+
+    async def test_same_timestamp_never_bypasses_privacy_metadata_or_expiry(self):
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.manager.set_rules(
+            self.user,
+            [
+                {
+                    "chat_id": "123",
+                    "topic": "study",
+                    "direction": "all",
+                    "include": ["алгебра"],
+                    "exclude": ["секрет"],
+                }
+            ],
+        )
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        now = datetime.now(timezone.utc)
+
+        def event(ident, text="алгебра", **changes):
+            fields = {"id": ident, "message": text, "date": now, "edit_date": now, "out": False}
+            fields.update(changes)
+            return SimpleNamespace(chat_id=123, message=SimpleNamespace(**fields))
+
+        changes = [
+            {"out": True},
+            {"date": now - timedelta(seconds=1)},
+            {"ttl_period": 10},
+            {"media": object()},
+            {"fwd_from": object()},
+            {"noforwards": True},
+        ]
+        for ident, change in enumerate(changes, 1):
+            await self.manager._event(self.user, session, event(ident), True)
+            await self.manager._event(self.user, session, event(ident, **change), True)
+            self.assertIsNone(session.edit_versions[("123", ident)])
+            self.assertFalse(any(e["message_id"] == ident for e in session.events))
+        await self.manager._event(self.user, session, event(10), True)
+        await self.manager._event(self.user, session, event(10, "алгебра секрет"), True)
+        self.assertIsNone(session.edit_versions[("123", 10)])
+        long_text = "алгебра " + "x" * 2000
+        await self.manager._event(self.user, session, event(11, long_text), True)
+        await self.manager._event(self.user, session, event(11, long_text), True)
+        self.assertIsNone(session.edit_versions[("123", 11)])
+        await self.manager._event(self.user, session, event(12), True)
+        session.events[-1]["_expires_at"] = 0
+
+        class ExpiredMessage:
+            id = 12
+            date = now
+            edit_date = now
+            out = False
+
+            @property
+            def message(self):
+                raise AssertionError("Expired message text must not be inspected")
+
+        await self.manager._event(
+            self.user, session, SimpleNamespace(chat_id=123, message=ExpiredMessage()), True
+        )
+        self.assertIsNone(session.edit_versions[("123", 12)])
+        past = now - timedelta(hours=2)
+        await self.manager._event(self.user, session, event(13, date=past), True)
+        session.rules["123"]["max_age_hours"] = 1
+
+        class ExpiredByRule:
+            id = 13
+            date = past
+            edit_date = now
+            out = False
+
+            @property
+            def message(self):
+                raise AssertionError("Text outside the age rule must not be inspected")
+
+        await self.manager._event(
+            self.user, session, SimpleNamespace(chat_id=123, message=ExpiredByRule()), True
+        )
+        self.assertIsNone(session.edit_versions[("123", 13)])
+        session.rules["123"]["max_age_hours"] = 24
+        await self.manager._event(self.user, session, event(14), True)
+        session.rules["123"]["exclude"].append("алгебра")
+        await self.manager._event(self.user, session, event(14), True)
+        self.assertIsNone(session.edit_versions[("123", 14)])
+        self.assertFalse(any(e["message_id"] == 14 for e in session.events))
+        session.rules["123"]["exclude"].remove("алгебра")
+        await self.manager._event(self.user, session, event(15), True)
+        await self.manager.monitoring(self.user, False)
+        await self.manager.monitoring(self.user, True)
+        await self.manager._event(self.user, session, event(15), True)
+        self.assertIsNone(session.edit_versions[("123", 15)])
+        self.assertEqual(list(session.events), [])
+
     @unittest.skipUnless(importlib.util.find_spec("telethon"), "Telethon is not installed")
     async def test_telethon_difference_new_message_preserves_edit_version(self):
         from telethon import events, types

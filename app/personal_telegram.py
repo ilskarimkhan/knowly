@@ -260,6 +260,72 @@ class PersonalTelegram:
         )
         session.expired += before - len(session.events)
 
+    @staticmethod
+    def _same_buffered_revision(session, key, msg, edit_date):
+        """Recognize only fully visible, still-authorized identical snapshots."""
+        item = next((e for e in session.events if (e["chat_id"], e["message_id"]) == key), None)
+        if (
+            not item
+            or "_outgoing" not in item
+            or item["truncated"]
+            or item.get("_expires_at", 0) <= time.time()
+        ):
+            return False
+        now = datetime.now(timezone.utc)
+        if edit_date > now + timedelta(minutes=2):
+            return False
+        source_date = getattr(msg, "date", None)
+        if (
+            not isinstance(source_date, datetime)
+            or source_date.tzinfo is None
+            or source_date.utcoffset() is None
+        ):
+            return False
+        try:
+            source_date = source_date.astimezone(timezone.utc)
+        except (ValueError, OverflowError):
+            return False
+        if source_date.isoformat() != item.get("source_time") or source_date > now + timedelta(
+            minutes=2
+        ):
+            return False
+        rule = session.rules.get(key[0]) if session.rules else None
+        if not rule:
+            return False
+        try:
+            if source_date + timedelta(hours=rule.get("max_age_hours", 24)) <= now:
+                return False
+        except OverflowError:
+            return False
+        if any(
+            getattr(msg, name, None) for name in ("media", "ttl_period", "fwd_from", "noforwards")
+        ):
+            return False
+        direction = getattr(msg, "out", None)
+        previous_direction = item["_outgoing"]
+        if (
+            (direction is not None and type(direction) is not bool)
+            or (previous_direction is not None and type(previous_direction) is not bool)
+            or type(direction) is not type(previous_direction)
+            or direction != previous_direction
+        ):
+            return False
+        text = getattr(msg, "message", None)
+        if (
+            not isinstance(text, str)
+            or not text.strip()
+            or len(text) > 2000
+            or text != item["text"]
+        ):
+            return False
+        matched = matches(rule, text, direction)
+        eligible = matched or (
+            rule.get("review_unmatched", False)
+            and matches({**rule, "include": []}, text, direction)
+        )
+        category = "matched" if matched else "unmatched"
+        return bool(eligible and category == item.get("match_category", "matched"))
+
     async def _require_policy(self, user, session):
         try:
             await asyncio.to_thread(check_network, user)
@@ -793,6 +859,8 @@ class PersonalTelegram:
                 if previous is not None and current is not None and current < previous:
                     return
                 if previous is not None and current == previous:
+                    if self._same_buffered_revision(session, key, msg, current):
+                        return
                     current = None  # Indistinguishable versions cannot safely be ordered.
                 session.edit_versions[key] = current
                 session.events = deque(
@@ -881,6 +949,7 @@ class PersonalTelegram:
                     "edited": revision,
                     "source_time": source_date.isoformat(),
                     "_expires_at": expiry.timestamp(),
+                    "_outgoing": getattr(msg, "out", None),
                     **({"match_category": "unmatched"} if not matched else {}),
                     **({"topic": rule["topic"]} if rule else {}),
                 }
@@ -933,7 +1002,11 @@ class PersonalTelegram:
             return {
                 "buffer_id": session.buffer_id,
                 "items": [
-                    {key: value for key, value in event.items() if key != "_expires_at"}
+                    {
+                        key: value
+                        for key, value in event.items()
+                        if key not in ("_expires_at", "_outgoing")
+                    }
                     for event in session.events
                 ],
                 "dropped": session.dropped,
@@ -989,7 +1062,13 @@ class PersonalTelegram:
             item = next((item for item in session.events if item["sequence"] == sequence), None)
             if not item:
                 raise HTTPException(404, "Personal event is no longer available")
-            return {"item": {key: value for key, value in item.items() if key != "_expires_at"}}
+            return {
+                "item": {
+                    key: value
+                    for key, value in item.items()
+                    if key not in ("_expires_at", "_outgoing")
+                }
+            }
 
     async def dismiss(self, user, buffer_id, sequence):
         """Remove one volatile snapshot, never touching Telegram or persistent stores."""
