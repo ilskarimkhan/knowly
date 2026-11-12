@@ -299,6 +299,32 @@ class MiniSourceQuestion(MiniSourceMessage, DocumentQuestion):
         return self
 
 
+class MiniSourceProposal(MiniSourceMessage):
+    review_token: str = Field(pattern=r"^[0-9a-f]{64}$")
+    request_id: UUID
+    title: str = Field(min_length=1, max_length=300)
+    quote: str = Field(min_length=1, max_length=1000)
+    confirms_rights: bool = Field(strict=True)
+
+    @field_validator("title")
+    @classmethod
+    def clean_title(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError("Title cannot be blank")
+        return value
+
+    @model_validator(mode="after")
+    def confirmed(self):
+        if not self.confirms_rights:
+            raise ValueError("Confirm rights to use the message")
+        return self
+
+
+class MiniProposalList(RequestData):
+    proposal_id: UUID | None = None
+
+
 class ReviewedSource(Model):
     message_id: UUID
     review_token: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -1850,6 +1876,24 @@ async def source_message_ask(source_id: UUID, body: MiniSourceQuestion):
     return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
 
 
+@router.post("/mini/{source_id}/source-message/proposal")
+async def source_message_proposal(source_id: UUID, body: MiniSourceProposal):
+    from app.source_message_proposal import create
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    result = await run(
+        create,
+        user,
+        (*binding, body.init_data),
+        str(body.message_id),
+        body.review_token,
+        str(body.request_id),
+        body.title,
+        body.quote,
+    )
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
+
+
 @router.post("/mini/{source_id}/source-messages/ask")
 async def source_messages_ask(source_id: UUID, body: MiniSourcesQuestion):
     from app.source_message_qa import answer_selected
@@ -1941,7 +1985,7 @@ async def document_delete(source_id: UUID, body: DocumentMutation):
 
 
 @router.post("/mini/{source_id}/proposals")
-async def proposals(source_id: UUID, body: RequestData):
+async def proposals(source_id: UUID, body: MiniProposalList):
     def work():
         from app.agent import proposal_view
 
@@ -1952,12 +1996,15 @@ async def proposals(source_id: UUID, body: RequestData):
                 if c.postgres
                 else "json_type(actions,'$.message_draft_ciphertext') IS NOT NULL"
             )
-            rows = c.execute(
+            sql = (
                 "SELECT id FROM proposals WHERE user_id=? AND status='pending' AND NOT ("
                 + marker
-                + ") ORDER BY id LIMIT 20",
-                (user,),
-            ).fetchall()
+                + ")"
+            )
+            if body.proposal_id is not None:
+                rows = c.execute(sql + " AND id=?", (user, str(body.proposal_id))).fetchall()
+            else:
+                rows = c.execute(sql + " ORDER BY id LIMIT 20", (user,)).fetchall()
             result = []
             for row in rows:
                 try:

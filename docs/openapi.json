@@ -13496,6 +13496,57 @@
         }
       }
     },
+    "/mini/{source_id}/source-message/proposal": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Source Message Proposal",
+        "operationId": "source_message_proposal_mini__source_id__source_message_proposal_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MiniSourceProposal"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/mini/{source_id}/source-messages/ask": {
       "post": {
         "tags": [
@@ -13673,7 +13724,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RequestData"
+                "$ref": "#/components/schemas/MiniProposalList"
               }
             }
           }
@@ -18377,6 +18428,41 @@
         ],
         "title": "MiniPackRegenerate"
       },
+      "MiniProposalList": {
+        "properties": {
+          "init_data": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Init Data"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "default": 0
+          },
+          "proposal_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposal Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "init_data"
+        ],
+        "title": "MiniProposalList"
+      },
       "MiniSourceChannels": {
         "properties": {
           "init_data": {
@@ -18509,6 +18595,66 @@
           "message_id"
         ],
         "title": "MiniSourceMessage"
+      },
+      "MiniSourceProposal": {
+        "properties": {
+          "init_data": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Init Data"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "default": 0
+          },
+          "message_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Message Id"
+          },
+          "review_token": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Review Token"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Request Id"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "quote": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Quote"
+          },
+          "confirms_rights": {
+            "type": "boolean",
+            "title": "Confirms Rights"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "init_data",
+          "message_id",
+          "review_token",
+          "request_id",
+          "title",
+          "quote",
+          "confirms_rights"
+        ],
+        "title": "MiniSourceProposal"
       },
       "MiniSourceQuestion": {
         "properties": {
