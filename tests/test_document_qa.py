@@ -94,6 +94,23 @@ class DocumentQuestionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 502, response.text)
         self.assertEqual(response.json()["detail"]["code"], "DOCUMENT_QA_INVALID_CITATION")
 
+    async def test_warning_does_not_claim_semantic_verification(self):
+        self.grant()
+        draft = DocumentAnswerDraft(
+            findings=[
+                SupportedFinding(
+                    statement="Значение равно 42.",
+                    quote="сила зависит от произведения зарядов",
+                    fragment=1,
+                )
+            ]
+        )
+        with patch("app.document_qa.ai.generate", AsyncMock(return_value=draft)):
+            response = await self.request()
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("numbers_not_in_quote", response.json()["findings"][0]["comparison_warnings"])
+        self.assertFalse(response.json()["semantic_support_verified"])
+
     async def test_revocation_or_document_change_during_request(self):
         self.grant()
         for mutation, expected in [

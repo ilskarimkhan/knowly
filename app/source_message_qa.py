@@ -15,6 +15,7 @@ from fastapi import HTTPException
 
 from app.ai import UNTRUSTED, ai, pre_wire_guard
 from app.blocking import run
+from app.claim_cues import claim_cues
 from app.db import db
 from app.document_qa import DocumentAnswerDraft
 from app.provenance import origins_for, require
@@ -156,7 +157,13 @@ async def answer(user, message_id, question, provider, binding, seen_token):
             or item.quote not in original["text"]
         ):
             raise HTTPException(502, {"code": "DOCUMENT_QA_INVALID_CITATION"})
-        findings.append({"statement": statement, "quote": item.quote})
+        findings.append(
+            {
+                "statement": statement,
+                "quote": item.quote,
+                "comparison_warnings": claim_cues(statement, item.quote),
+            }
+        )
     return {
         "message_id": message_id,
         "occurred_at": original["occurred_at"],

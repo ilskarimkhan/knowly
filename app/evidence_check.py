@@ -6,6 +6,7 @@ import re
 from fastapi import HTTPException
 
 from app.agent import check_context_documents, decode_response
+from app.claim_cues import claim_cues
 from app.knowledge import fragment_fingerprint
 from app.privacy import active
 from app.provenance import document_origin, require, response_origins
@@ -94,5 +95,7 @@ def verify(c, user, request_id, chunk_id, claim, quote):
         "lexical_overlap": support["lexical_overlap"],
         "supported_terms": support["supported_terms"],
         "unsupported_terms": support["unsupported_terms"],
+        "quote_lexical_overlap": claim_support_metrics(claim, quote)["lexical_overlap"],
+        "comparison_warnings": claim_cues(claim, quote),
         "semantic_support_verified": False,
     }

@@ -151,6 +151,21 @@ class SourceMessageQATests(unittest.IsolatedAsyncioTestCase):
             result = await self.ask(token)
         self.assertEqual(result.status_code, 403, result.text)
 
+    async def test_warns_when_quote_and_claim_disagree_on_number(self):
+        token = (await self.preview()).json()["review_token"]
+        draft = DocumentAnswerDraft(
+            findings=[
+                SupportedFinding(
+                    statement="Сдать 20 числа.", quote="сдать алгебру в пятницу", fragment=1
+                )
+            ]
+        )
+        with patch("app.source_message_qa.ai.generate", AsyncMock(return_value=draft)):
+            result = await self.ask(token)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertIn("numbers_not_in_quote", result.json()["findings"][0]["comparison_warnings"])
+        self.assertFalse(result.json()["semantic_support_verified"])
+
     async def test_missing_or_revoked_cloud_consent(self):
         token = (await self.preview()).json()["review_token"]
         with db(write=True) as c:

@@ -8,6 +8,7 @@ from pydantic import Field, field_validator
 
 from app.ai import UNTRUSTED, ai, pre_wire_guard
 from app.blocking import run
+from app.claim_cues import claim_cues
 from app.db import db
 from app.models import Model, Provider
 from app.provenance import document_origin
@@ -154,6 +155,7 @@ async def answer(user, document_id, body, *, binding=None):
             {
                 "statement": statement,
                 "quote": item.quote,
+                "comparison_warnings": claim_cues(statement, item.quote),
                 "start": fragment["start"] + offset,
                 "end": fragment["start"] + offset + len(item.quote),
             }
