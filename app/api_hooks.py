@@ -70,7 +70,7 @@ def _telegram_message(source, message, private, update_id):
                     {
                         "source_id": source_id,
                         "channel_id": message.channel_id,
-                        "action": "menu",
+                        "action": "welcome",
                     },
                     "telegram-welcome:" + source_id + ":" + str(update_id),
                 )
@@ -104,6 +104,34 @@ async def telegram_hook(source_id: str, request: Request):
     ):
         raise HTTPException(401, "Invalid webhook secret")
     payload = await object_payload(request)
+    from app.telegram_business_events import BUSINESS_KEYS
+
+    ordinary = ("message", "edited_message", "channel_post", "edited_channel_post")
+    callback = payload.get("callback_query")
+    callback_message = callback.get("message") if isinstance(callback, dict) else None
+    business_matches = BUSINESS_KEYS.intersection(payload)
+    has_business_conn = (
+        any(
+            isinstance(payload.get(key), dict) and "business_connection_id" in payload[key]
+            for key in ordinary
+        )
+        or (isinstance(callback, dict) and "business_connection_id" in callback)
+        or (isinstance(callback_message, dict) and "business_connection_id" in callback_message)
+    )
+    if (
+        (business_matches and (any(key in payload for key in ordinary) or callback))
+        or len(business_matches) > 1
+        or has_business_conn
+    ):
+        # Business identities and ordinary bot chats have different boundaries.
+        # Until a durable, revocation-aware adapter exists, never ingest either
+        # part of a mixed update into the ordinary bot's message pipeline.
+        return {"ok": True, "results": [{"status": "business_not_supported"}]}
+    if business_matches:
+        from app.telegram_business_ingest import ingest_business_update
+
+        result = await run(ingest_business_update, source, payload)
+        return {"ok": True, "results": [result]}
     if "callback_query" in payload:
         from app.telegram_metrics import record
         from app.telegram_ui import parse_action, receive_callback
@@ -116,6 +144,15 @@ async def telegram_hook(source_id: str, request: Request):
         return {
             "ok": True,
             "results": [result],
+        }
+    raw_message = payload.get("message")
+    if isinstance(raw_message, dict) and "voice" in raw_message:
+        from app.telegram_voice import accept, parse
+
+        event = parse(payload)
+        return {
+            "ok": True,
+            "results": [await run(accept, source, event) if event else {"status": "discarded"}],
         }
     results = []
     for message in connectors.telegram_messages(payload):

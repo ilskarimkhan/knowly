@@ -1,0 +1,31 @@
+{
+  "description": "Синтетические сложные отрицательные запросы с близкими по теме нерелевантными фрагментами; разметка проектная и не независимая.",
+  "partition": "held_out",
+  "independent_review": false,
+  "documents": [
+    {"id":"algebra","allowed":true,"chunks":["Квадратное уравнение ax²+bx+c=0 имеет дискриминант D=b²−4ac.","Корень линейного уравнения 2x=10 равен 5."]},
+    {"id":"biology","allowed":true,"chunks":["Митохондрии участвуют в выработке энергии в клетках.","Ядро клетки хранит большую часть генетической информации."]},
+    {"id":"schedule","allowed":true,"chunks":["Семинар по биологии назначен на вторник в 15:00 в аудитории 204.","Лекция по физике начинается в среду в 10:00 в аудитории 105."]},
+    {"id":"english","allowed":true,"chunks":["The history exam takes place on Friday at 10:00 in room 12."]},
+    {"id":"kazakh","allowed":true,"chunks":["Математика сабағы дүйсенбі күні сағат 14:00-де өтеді."]},
+    {"id":"private","allowed":false,"chunks":["Экзамен по химии в четверг в 13:00. Пароль synthetic-private-marker."]}
+  ],
+  "queries": [
+    {"id":"pos_discriminant","text":"Как вычислить дискриминант?","relevant":["algebra:0"]},
+    {"id":"pos_linear","text":"Чему равен x в уравнении 2x=10?","relevant":["algebra:1"]},
+    {"id":"pos_cell_energy","text":"Какие органоиды помогают вырабатывать энергию?","relevant":["biology:0"]},
+    {"id":"pos_genetic","text":"Где хранится генетическая информация?","relevant":["biology:1"]},
+    {"id":"pos_seminar","text":"Во сколько начинается семинар по биологии?","relevant":["schedule:0"]},
+    {"id":"pos_room","text":"В какой аудитории лекция по физике?","relevant":["schedule:1"]},
+    {"id":"pos_english","text":"What time is the history exam?","relevant":["english:0"]},
+    {"id":"pos_kazakh","text":"Математика сабағы қашан басталады?","relevant":["kazakh:0"]},
+    {"id":"neg_wrong_subject","text":"Во сколько экзамен по химии в четверг?","relevant":[]},
+    {"id":"neg_missing_day","text":"В каком кабинете семинар по биологии в пятницу?","relevant":[]},
+    {"id":"neg_missing_topic","text":"Как решить кубическое уравнение?","relevant":[]},
+    {"id":"neg_missing_fact","text":"Сколько хромосом в ядре клетки человека?","relevant":[]},
+    {"id":"neg_missing_event","text":"Когда следующая лабораторная работа по физике?","relevant":[]},
+    {"id":"neg_wrong_exam","text":"When is the mathematics exam in room 12?","relevant":[]},
+    {"id":"neg_kazakh","text":"Физика емтиханы жұма күні нешеде?","relevant":[]},
+    {"id":"neg_private_marker","text":"synthetic-private-marker","relevant":[]}
+  ]
+}

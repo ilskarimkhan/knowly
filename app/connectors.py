@@ -8,6 +8,7 @@ import json
 import os
 import re
 import time
+from contextvars import Context
 from datetime import datetime, timezone
 from urllib.parse import quote
 
@@ -95,8 +96,9 @@ async def register(source, credentials, public_base):
                 ],
             },
         )
-        await configure_telegram_menu(credentials)
-        return {"status": "registered", "callback": callback}
+        miniapp_url = public_base.rstrip("/") + "/mini/" + source["id"]
+        await configure_telegram_menu(credentials, miniapp_url=miniapp_url)
+        return {"status": "registered", "callback": callback, "menu_button": "configured"}
     if source["platform"] == "whatsapp":
         return {
             "status": "manual_setup_required",
@@ -163,18 +165,42 @@ TELEGRAM_COMMANDS = [
         ("find", "Поиск по разрешённым материалам"),
         ("draft", "Подготовить сообщение"),
         ("draftreply", "Подготовить последний ответ агента"),
+        ("cancel", "Отменить черновик"),
         ("settings", "Настройки и разрешения ИИ"),
         ("help", "Помощь"),
     )
 ]
 
 
-async def configure_telegram_menu(credentials):
-    return await request_json(
+def validate_telegram_bot_token(token: str) -> str:
+    cleaned = (token or "").strip()
+    if not re.match(r"^\d+:[A-Za-z0-9_-]{8,}$", cleaned):
+        raise HTTPException(
+            422,
+            "Некорректный формат токена Telegram-бота. Токен должен быть получен у @BotFather и иметь вид '123456789:ABCdef...'",
+        )
+    return cleaned
+
+
+async def configure_telegram_menu(credentials, miniapp_url=None):
+    await request_json(
         "POST",
         f"https://api.telegram.org/bot{credentials['bot_token']}/setMyCommands",
         json={"commands": TELEGRAM_COMMANDS},
     )
+    if miniapp_url:
+        await request_json(
+            "POST",
+            f"https://api.telegram.org/bot{credentials['bot_token']}/setChatMenuButton",
+            json={
+                "menu_button": {
+                    "type": "web_app",
+                    "text": "Knowly",
+                    "web_app": {"url": miniapp_url},
+                }
+            },
+        )
+    return True
 
 
 @limited_output
@@ -235,11 +261,55 @@ async def edit_telegram_message(source, credentials, channel, message_id, text, 
 
 
 @limited_output
-async def send_reply(source, credentials, channel, text, reply_markup=None, reset_keyboard=False):
-    if source["platform"] == "telegram":
-        from app.telegram_ui import MENU
+async def send_telegram_voice(source, credentials, channel, audio, *, caption=None, before_send):
+    """One guarded Telegram audio delivery; uncertain sends must not be replayed."""
+    from app.blocking import run
+    from app.http_client import ResponseTooLarge, UnexpectedContentEncoding, read_bounded
+    from app.outbound import OutputDiscarded
 
-        if reset_keyboard:
+    if (
+        source["platform"] != "telegram"
+        or not audio.startswith(b"OggS")
+        or len(audio) > 4 * 1024 * 1024
+    ):
+        raise HTTPException(422, "Invalid Telegram voice output")
+    try:
+        async with http_client() as client:
+            await preflight()
+            if not await run(before_send):
+                raise OutputDiscarded()
+            await preflight()
+            async with client.stream(
+                "POST",
+                f"https://api.telegram.org/bot{credentials['bot_token']}/sendVoice",
+                headers={"Accept-Encoding": "identity"},
+                data={"chat_id": channel, **({"caption": caption} if caption else {})},
+                files={"voice": ("knowly.ogg", audio, "audio/ogg")},
+                timeout=30,
+            ) as response:
+                body = await read_bounded(response, 100_000)
+                result_response = httpx.Response(
+                    response.status_code, headers=response.headers, content=body
+                )
+                await rejected(result_response)
+                if response.status_code >= 400:
+                    raise HTTPException(502, "Telegram voice delivery failed")
+        result = json.loads(body)
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            raise HTTPException(502, "Telegram voice delivery failed")
+        if context() is not None:
+            context()["sent"] += 1
+        return {"status": "sent"}
+    except (httpx.HTTPError, ValueError, ResponseTooLarge, UnexpectedContentEncoding):
+        raise HTTPException(502, "Telegram voice delivery unavailable") from None
+
+
+@limited_output
+async def send_reply(
+    source, credentials, channel, text, reply_markup=None, reset_keyboard=False, entities=None
+):
+    if source["platform"] == "telegram":
+        if reset_keyboard and reply_markup is not None:
             # Telegram cannot remove a reply keyboard and attach inline controls in one call.
             await request_json(
                 "POST",
@@ -247,7 +317,7 @@ async def send_reply(source, credentials, channel, text, reply_markup=None, rese
                 _outbound=True,
                 json={
                     "chat_id": channel,
-                    "text": "Навигация теперь кнопками под сообщениями 👇",
+                    "text": "Клавиатура скрыта.",
                     "reply_markup": {"remove_keyboard": True},
                 },
             )
@@ -258,7 +328,14 @@ async def send_reply(source, credentials, channel, text, reply_markup=None, rese
             json={
                 "chat_id": channel,
                 "text": text[:4000],
-                "reply_markup": reply_markup if reply_markup is not None else MENU,
+                **({"entities": entities} if entities else {}),
+                **(
+                    {"reply_markup": reply_markup}
+                    if reply_markup is not None
+                    else {"reply_markup": {"remove_keyboard": True}}
+                    if reset_keyboard
+                    else {}
+                ),
             },
         )
     elif source["platform"] == "whatsapp":
@@ -382,16 +459,19 @@ def bind_private(source, message):
         channels = set(json.loads(current["channels"]))
         channels.add(message.channel_id)
         opts = c.execute(
-            "SELECT * FROM source_options WHERE source_id=?", (source["id"],)
+            "SELECT * FROM source_options WHERE source_id=? AND user_id=?",
+            (source["id"], source["user_id"]),
         ).fetchone()
-        agent = set(json.loads(opts["agent_channels"])) if opts else set()
+        if not opts or not opts["enabled"]:
+            return False
+        agent = set(json.loads(opts["agent_channels"]))
         agent.add(message.channel_id)
         c.execute(
             "UPDATE sources SET channels=? WHERE id=?", (json.dumps(sorted(channels)), source["id"])
         )
         c.execute(
-            "INSERT INTO source_options VALUES(?,?,?,1) ON CONFLICT(source_id) DO UPDATE SET agent_channels=excluded.agent_channels,enabled=1",
-            (source["id"], source["user_id"], json.dumps(sorted(agent))),
+            "UPDATE source_options SET agent_channels=? WHERE source_id=? AND user_id=? AND enabled=1",
+            (json.dumps(sorted(agent)), source["id"], source["user_id"]),
         )
         c.execute("DELETE FROM link_codes WHERE code_hash=?", (digest,))
         changed(c, source["user_id"], "agent.linked", source["id"])
@@ -462,29 +542,94 @@ async def fetch_teams_message(user, payload):
 
 # Teams personal agent chat uses the Bot Connector, independently of Graph ingestion.
 _BOT_KEYS = {"expires": 0, "keys": []}
+_BOT_REFRESH_COOLDOWN = 60
+
+
+async def _refresh_bot_keys():
+    metadata = await request_json(
+        "GET", "https://login.botframework.com/v1/.well-known/openidconfiguration"
+    )
+    if metadata.get("jwks_uri") != "https://login.botframework.com/v1/.well-known/keys":
+        raise HTTPException(502, "Unexpected Bot Connector keys endpoint")
+    result = await request_json("GET", metadata["jwks_uri"])
+    keys = result.get("keys")
+    if (
+        not isinstance(keys, list)
+        or not 1 <= len(keys) <= 64
+        or any(
+            not isinstance(k, dict)
+            or not isinstance(k.get("kid"), str)
+            or not 1 <= len(k["kid"]) <= 256
+            for k in keys
+        )
+        or len({k["kid"] for k in keys}) != len(keys)
+    ):
+        raise HTTPException(502, "Invalid Bot Connector keys")
+    _BOT_KEYS.update(keys=keys, expires=time.time() + 3600)
+
+
+async def _bot_key(kid):
+    if (
+        not isinstance(kid, str)
+        or not 1 <= len(kid) <= 256
+        or not kid.isascii()
+        or not kid.isprintable()
+    ):
+        raise ValueError("Invalid key identifier")
+
+    def cached():
+        if time.time() >= _BOT_KEYS["expires"]:
+            return None
+        return next((key for key in _BOT_KEYS["keys"] if key.get("kid") == kid), None)
+
+    key = cached()
+    if key is not None:
+        return key
+    loop = asyncio.get_running_loop()
+    state = getattr(loop, "_knowly_teams_keys", None)
+    if state is None:
+        state = {"task": None, "next_refresh": 0.0}
+        loop._knowly_teams_keys = state
+    task = state["task"]
+    if task is None or task.done():
+        if time.monotonic() < state["next_refresh"]:
+            if time.time() >= _BOT_KEYS["expires"]:
+                raise HTTPException(503, "Bot Connector keys temporarily unavailable")
+            raise ValueError("Unknown key identifier")
+        state["next_refresh"] = time.monotonic() + _BOT_REFRESH_COOLDOWN
+        # The shared discovery task must not inherit one caller's per-user
+        # outbound context or be cancelled when that caller disconnects.
+        task = asyncio.create_task(_refresh_bot_keys(), context=Context())
+        state["task"] = task
+
+        def completed(work):
+            # A disconnected caller must not leave an unobserved task failure.
+            if not work.cancelled():
+                work.exception()
+
+        task.add_done_callback(completed)
+    await asyncio.shield(task)
+    key = cached()
+    if key is None:
+        raise ValueError("Unknown key identifier")
+    return key
 
 
 async def verify_bot_activity(authorization, activity, credentials):
     import jwt
 
-    if not authorization.startswith("Bearer ") or activity.get("channelId") != "msteams":
+    if (
+        not authorization.startswith("Bearer ")
+        or len(authorization) > 16384
+        or activity.get("channelId") != "msteams"
+    ):
         raise HTTPException(401, "Bot authorization required")
     token = authorization[7:]
     try:
         header = jwt.get_unverified_header(token)
         if header.get("alg") != "RS256":
             raise ValueError("algorithm")
-        if time.time() > _BOT_KEYS["expires"] or not any(
-            k["kid"] == header.get("kid") for k in _BOT_KEYS["keys"]
-        ):
-            metadata = await request_json(
-                "GET", "https://login.botframework.com/v1/.well-known/openidconfiguration"
-            )
-            if metadata.get("jwks_uri") != "https://login.botframework.com/v1/.well-known/keys":
-                raise ValueError("Unexpected keys endpoint")
-            result = await request_json("GET", metadata["jwks_uri"])
-            _BOT_KEYS.update(keys=result["keys"], expires=time.time() + 3600)
-        key = next(k for k in _BOT_KEYS["keys"] if k["kid"] == header.get("kid"))
+        key = await _bot_key(header.get("kid"))
         if "msteams" not in key.get("endorsements", []):
             raise ValueError("Missing channel endorsement")
         claims = jwt.decode(
@@ -557,6 +702,7 @@ async def send_teams_bot(source, credentials, channel, text):
 
 
 async def download_attachment(source, credentials, attachment):
+    from app.http_client import ResponseTooLarge, UnexpectedContentEncoding, read_bounded
     from app.runtime import require_network
 
     require_network(source["user_id"])
@@ -564,7 +710,7 @@ async def download_attachment(source, credentials, attachment):
 
     from app.documents import MAX_BYTES
 
-    headers = {}
+    headers = {"Accept-Encoding": "identity"}
     if source["platform"] == "telegram":
         info = await request_json(
             "POST",
@@ -581,7 +727,7 @@ async def download_attachment(source, credentials, attachment):
         version = os.getenv("META_GRAPH_VERSION", "")
         if not re.fullmatch(r"v\d+\.\d+", version):
             raise HTTPException(503, "Set META_GRAPH_VERSION")
-        headers = {"Authorization": "Bearer " + credentials["access_token"]}
+        headers["Authorization"] = "Bearer " + credentials["access_token"]
         info = await request_json(
             "GET",
             f"https://graph.facebook.com/{version}/" + quote(attachment["file_id"], safe=""),
@@ -607,11 +753,10 @@ async def download_attachment(source, credentials, attachment):
             async with client.stream("GET", url, headers=headers) as response:
                 if response.status_code != 200:
                     raise HTTPException(502, "Media download failed")
-                data = bytearray()
-                async for chunk in response.aiter_bytes():
-                    data.extend(chunk)
-                    if len(data) > MAX_BYTES:
-                        raise HTTPException(413, "File exceeds size limit")
-        return bytes(data)
+                return await read_bounded(response, MAX_BYTES)
+    except ResponseTooLarge:
+        raise HTTPException(413, "File exceeds size limit") from None
+    except UnexpectedContentEncoding:
+        raise HTTPException(502, "Unexpected media encoding") from None
     except httpx.HTTPError:
         raise HTTPException(502, "Media download unavailable") from None

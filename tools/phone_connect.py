@@ -151,7 +151,8 @@ async def login(client):
     }
     SESSION.parent.mkdir(exist_ok=True)
     fd = os.open(SESSION, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    os.fchmod(fd, 0o600)
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w") as file:
         json.dump(session, file)
     return session["access_token"]
@@ -331,7 +332,8 @@ async def telegram_check(client):
         source_id = response.json()["id"]
     TELEGRAM_LINK.parent.mkdir(exist_ok=True)
     fd = os.open(TELEGRAM_LINK, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    os.fchmod(fd, 0o600)
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w") as file:
         json.dump({"bot_id": bot["id"], "source_id": source_id}, file)
     webhook_secret = secrets.token_urlsafe(32)

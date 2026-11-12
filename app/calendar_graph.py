@@ -61,7 +61,9 @@ def graph_time(value):
         raise HTTPException(422, "Graph event time is invalid") from None
 
 
-async def read_json(client, user, ident, version, url, headers, watch_version=None):
+async def read_json(
+    client, user, ident, version, url, headers, watch_version=None, binding=None, extra_guard=None
+):
     from app.privacy import active
     from app.runtime import require_network
 
@@ -69,6 +71,11 @@ async def read_json(client, user, ident, version, url, headers, watch_version=No
         require_network(user)
         with db(read_only=True) as c:
             active(c, user)
+            from app.calendar_sources import require_binding
+
+            require_binding(c, user, binding)
+            if extra_guard is not None:
+                extra_guard(c)
             row = source(c, user, ident)
             if not row["enabled"] or row["version"] != version:
                 raise HTTPException(409, "Calendar is disabled or changed")
@@ -91,7 +98,13 @@ async def read_json(client, user, ident, version, url, headers, watch_version=No
                     },
                 )
             if response.status_code in (401, 403):
-                raise HTTPException(403, "Graph authorization is invalid or expired")
+                raise HTTPException(
+                    403,
+                    {
+                        "code": "GRAPH_AUTH_INVALID",
+                        "detail": "Graph authorization is invalid or expired",
+                    },
+                )
             if response.status_code != 200:
                 raise HTTPException(502, "Graph calendar is unavailable")
             chunks, size = [], 0
@@ -108,7 +121,7 @@ async def read_json(client, user, ident, version, url, headers, watch_version=No
         raise HTTPException(502, "Graph calendar is unavailable") from None
 
 
-def snapshot(user, ident, start_day, end_day):
+def snapshot(user, ident, start_day, end_day, replace_window=False):
     with db(read_only=True) as c:
         info = dict(source(c, user, ident))
         start, end = bounds(start_day, end_day, info["timezone"])
@@ -117,12 +130,18 @@ def snapshot(user, ident, start_day, end_day):
             (user, ident),
         ).fetchone()
         state = json.loads(decrypt(row["ciphertext"])) if row else None
-        if state and (
-            state.get("start_at") != start.timestamp() or state.get("end_at") != end.timestamp()
+        if (
+            state
+            and not replace_window
+            and (
+                state.get("start_at") != start.timestamp() or state.get("end_at") != end.timestamp()
+            )
         ):
             raise HTTPException(
                 409, "Graph delta is tied to its original window; create a new calendar"
             )
+        if replace_window and not state:
+            raise HTTPException(409, "A connected Graph calendar is required")
         if (
             not state
             and c.execute(
@@ -134,8 +153,21 @@ def snapshot(user, ident, start_day, end_day):
         return info, state, start, end
 
 
-async def prepare(user, ident, token, start_day, end_day, watch_version=None):
-    info, state, start, end = await run(snapshot, user, ident, start_day, end_day)
+async def prepare(
+    user,
+    ident,
+    token,
+    start_day,
+    end_day,
+    watch_version=None,
+    binding=None,
+    extra_guard=None,
+    reset_cursor=False,
+    replace_window=False,
+):
+    if replace_window and (watch_version is None or not reset_cursor or extra_guard is None):
+        raise HTTPException(403, "Window replacement requires an authorized watch")
+    info, state, start, end = await run(snapshot, user, ident, start_day, end_day, replace_window)
     headers = {
         "Authorization": "Bearer " + token,
         "Prefer": 'outlook.timezone="UTC", IdType="ImmutableId"',
@@ -147,7 +179,7 @@ async def prepare(user, ident, token, start_day, end_day, watch_version=None):
         + "?"
         + urlencode({"startDateTime": start.isoformat(), "endDateTime": end.isoformat()})
     )
-    link = safe_link(state["delta_link"] if state else first)
+    link = safe_link(state["delta_link"] if state and not reset_cursor else first)
     records, seen_urls, seen_ids = [], set(), set()
     async with asyncio.timeout(60), http_client() as client:
         account = await read_json(
@@ -158,6 +190,8 @@ async def prepare(user, ident, token, start_day, end_day, watch_version=None):
             ORIGIN + "/v1.0/me?$select=id",
             headers,
             watch_version,
+            binding,
+            extra_guard,
         )
         account_id = account.get("id")
         if not isinstance(account_id, str) or not 1 <= len(account_id) <= 256:
@@ -171,7 +205,15 @@ async def prepare(user, ident, token, start_day, end_day, watch_version=None):
                 raise HTTPException(502, "Graph pagination loop detected")
             seen_urls.add(link)
             page = await read_json(
-                client, user, ident, info["version"], link, headers, watch_version
+                client,
+                user,
+                ident,
+                info["version"],
+                link,
+                headers,
+                watch_version,
+                binding,
+                extra_guard,
             )
             items = page.get("value")
             if not isinstance(items, list) or len(records) + len(items) > 2000:
@@ -235,13 +277,37 @@ async def prepare(user, ident, token, start_day, end_day, watch_version=None):
         "synced_at": time.time(),
     }
     return await run(
-        save_preview, user, ident, info["version"], normalized, next_state, watch_version
+        save_preview,
+        user,
+        ident,
+        info["version"],
+        normalized,
+        next_state,
+        watch_version,
+        binding,
+        extra_guard,
+        reset_cursor,
     )
 
 
-def save_preview(user, ident, base, normalized, state, watch_version=None):
+def save_preview(
+    user,
+    ident,
+    base,
+    normalized,
+    state,
+    watch_version=None,
+    binding=None,
+    extra_guard=None,
+    reset_cursor=False,
+):
     with db(write=True) as c:
         revision(c, user)
+        from app.calendar_sources import require_binding
+
+        require_binding(c, user, binding)
+        if extra_guard is not None:
+            extra_guard(c)
         current = source(c, user, ident)
         if watch_version is not None:
             from app.calendar_graph_watch import require_watch
@@ -263,7 +329,7 @@ def save_preview(user, ident, base, normalized, state, watch_version=None):
         old = {
             r["id"]: dict(r)
             for r in c.execute(
-                "SELECT id,fingerprint FROM calendar_events WHERE user_id=? AND source_id=? LIMIT 5001",
+                "SELECT id,title,start_at,end_at,fingerprint FROM calendar_events WHERE user_id=? AND source_id=? LIMIT 5001",
                 (user, ident),
             ).fetchall()
         }
@@ -271,17 +337,39 @@ def save_preview(user, ident, base, normalized, state, watch_version=None):
             raise HTTPException(413, "Calendar contains too many events")
         events = [v for v in normalized if not v.get("removed")]
         removed = [v["id"] for v in normalized if v.get("removed") and v["id"] in old]
+        if reset_cursor:
+            returned = {value["id"] for value in events}
+            covered = {
+                ident
+                for ident, value in old.items()
+                if value["end_at"] > state["start_at"] and value["start_at"] < state["end_at"]
+            }
+            removed = sorted(covered - returned)
         added = sum(v["id"] not in old for v in events)
         updated = sum(
             v["id"] in old and old[v["id"]]["fingerprint"] != v["fingerprint"] for v in events
         )
         if len(old) + added - len(removed) > 5000:
             raise HTTPException(413, "Calendar event limit exceeded")
+
+        def display(value):
+            return {key: value[key] for key in ("id", "title", "start_at", "end_at")}
+
+        additions = [display(value) for value in events if value["id"] not in old]
+        updates = [
+            {"before": display(old[value["id"]]), "after": display(value)}
+            for value in events
+            if value["id"] in old and old[value["id"]]["fingerprint"] != value["fingerprint"]
+        ]
+        removals = [display(old[ident]) for ident in removed]
         payload = {
             "events": events,
             "added": added,
             "updated": updated,
             "removed": len(removed),
+            "added_events": additions,
+            "updated_events": updates,
+            "removed_events": removals,
             "graph": {"removed": removed, "state": state},
         }
         raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
@@ -313,4 +401,7 @@ def save_preview(user, ident, base, normalized, state, watch_version=None):
             "removed": len(removed),
             "events": events,
             "removed_ids": removed,
+            "added_events": additions,
+            "updated_events": updates,
+            "removed_events": removals,
         }

@@ -147,6 +147,34 @@ class StudyProgressPlanner(unittest.TestCase):
                 first,
             )
 
+    def test_long_task_multiday_allocation_with_partial_logging(self):
+        with db(write=True) as c:
+            long_task = add_task(
+                c,
+                self.user,
+                Task(title="Длинный проект", duration_minutes=180, deadline="2030-01-11T18:00:00Z"),
+            )
+        days = self.plan(count=3)
+        total_long = sum(
+            s["duration_minutes"] for d in days for s in d["steps"] if s["task_id"] == long_task
+        )
+        self.assertEqual(total_long, 180)
+        with db(write=True) as c:
+            record(c, self.user, long_task, 60, revision(c, self.user), str(uuid4()))
+        with db(read_only=True) as c:
+            t_after = view(c, self.user, long_task)
+        self.assertEqual(t_after["minutes"], 180)
+        self.assertEqual(t_after["credited_minutes"], 60)
+        self.assertEqual(t_after["remaining_minutes"], 120)
+        days_after = self.plan(count=3)
+        total_after = sum(
+            s["duration_minutes"]
+            for d in days_after
+            for s in d["steps"]
+            if s["task_id"] == long_task
+        )
+        self.assertEqual(total_after, 120)
+
     def test_estimate_correction_preserves_ledger_and_clamps_at_zero(self):
         self.log(60)
         with db(write=True) as c:

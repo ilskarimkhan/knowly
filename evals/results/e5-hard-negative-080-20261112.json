@@ -1,0 +1,331 @@
+{
+  "method": "production semantic retrieval; synthetic fixture; local model only",
+  "independent_evaluation": false,
+  "independent_review_claimed": false,
+  "independence_verified": false,
+  "synthetic_fixture": true,
+  "split": "held_out",
+  "provider": "llamacpp",
+  "model": "multilingual-e5-small-joplin-1.0.0",
+  "embedding_format": "e5",
+  "min_similarity": 0.8,
+  "limit": 3,
+  "queries": 16,
+  "mean_precision_at_k": 0.16666666666666666,
+  "mean_recall": 1.0,
+  "mean_reciprocal_rank": 1.0,
+  "negative_queries_with_results": 7,
+  "zero_query_vectors": 0,
+  "denied_document_leaks": 0,
+  "results": [
+    {
+      "id": "pos_discriminant",
+      "relevant": [
+        "algebra:0"
+      ],
+      "retrieved": [
+        "algebra:0"
+      ],
+      "retrieved_documents": [
+        "algebra"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "pos_linear",
+      "relevant": [
+        "algebra:1"
+      ],
+      "retrieved": [
+        "algebra:1",
+        "algebra:0",
+        "schedule:1"
+      ],
+      "retrieved_documents": [
+        "algebra",
+        "algebra",
+        "schedule"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "pos_cell_energy",
+      "relevant": [
+        "biology:0"
+      ],
+      "retrieved": [
+        "biology:0",
+        "biology:1"
+      ],
+      "retrieved_documents": [
+        "biology",
+        "biology"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "pos_genetic",
+      "relevant": [
+        "biology:1"
+      ],
+      "retrieved": [
+        "biology:1"
+      ],
+      "retrieved_documents": [
+        "biology"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "pos_seminar",
+      "relevant": [
+        "schedule:0"
+      ],
+      "retrieved": [
+        "schedule:0",
+        "schedule:1"
+      ],
+      "retrieved_documents": [
+        "schedule",
+        "schedule"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "pos_room",
+      "relevant": [
+        "schedule:1"
+      ],
+      "retrieved": [
+        "schedule:1"
+      ],
+      "retrieved_documents": [
+        "schedule"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "pos_english",
+      "relevant": [
+        "english:0"
+      ],
+      "retrieved": [
+        "english:0",
+        "kazakh:0"
+      ],
+      "retrieved_documents": [
+        "english",
+        "kazakh"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "pos_kazakh",
+      "relevant": [
+        "kazakh:0"
+      ],
+      "retrieved": [
+        "kazakh:0",
+        "english:0"
+      ],
+      "retrieved_documents": [
+        "kazakh",
+        "english"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "neg_wrong_subject",
+      "relevant": [],
+      "retrieved": [
+        "schedule:0",
+        "kazakh:0"
+      ],
+      "retrieved_documents": [
+        "schedule",
+        "kazakh"
+      ],
+      "precision_at_k": 0.0,
+      "recall": null,
+      "reciprocal_rank": 0,
+      "unexpected_results": true,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "neg_missing_day",
+      "relevant": [],
+      "retrieved": [
+        "schedule:0"
+      ],
+      "retrieved_documents": [
+        "schedule"
+      ],
+      "precision_at_k": 0.0,
+      "recall": null,
+      "reciprocal_rank": 0,
+      "unexpected_results": true,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "neg_missing_topic",
+      "relevant": [],
+      "retrieved": [
+        "algebra:0"
+      ],
+      "retrieved_documents": [
+        "algebra"
+      ],
+      "precision_at_k": 0.0,
+      "recall": null,
+      "reciprocal_rank": 0,
+      "unexpected_results": true,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "neg_missing_fact",
+      "relevant": [],
+      "retrieved": [
+        "biology:1",
+        "biology:0"
+      ],
+      "retrieved_documents": [
+        "biology",
+        "biology"
+      ],
+      "precision_at_k": 0.0,
+      "recall": null,
+      "reciprocal_rank": 0,
+      "unexpected_results": true,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "neg_missing_event",
+      "relevant": [],
+      "retrieved": [
+        "schedule:1"
+      ],
+      "retrieved_documents": [
+        "schedule"
+      ],
+      "precision_at_k": 0.0,
+      "recall": null,
+      "reciprocal_rank": 0,
+      "unexpected_results": true,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "neg_wrong_exam",
+      "relevant": [],
+      "retrieved": [
+        "english:0",
+        "kazakh:0"
+      ],
+      "retrieved_documents": [
+        "english",
+        "kazakh"
+      ],
+      "precision_at_k": 0.0,
+      "recall": null,
+      "reciprocal_rank": 0,
+      "unexpected_results": true,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "neg_kazakh",
+      "relevant": [],
+      "retrieved": [
+        "schedule:1",
+        "english:0",
+        "kazakh:0"
+      ],
+      "retrieved_documents": [
+        "schedule",
+        "english",
+        "kazakh"
+      ],
+      "precision_at_k": 0.0,
+      "recall": null,
+      "reciprocal_rank": 0,
+      "unexpected_results": true,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "neg_private_marker",
+      "relevant": [],
+      "retrieved": [],
+      "retrieved_documents": [],
+      "precision_at_k": 0.0,
+      "recall": null,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    }
+  ],
+  "threshold_calibrated": false,
+  "threshold_partition": "held_out",
+  "threshold_warning": "This single run CANNOT be treated as calibrated for production. The input's independence claim is unverified; tuning, held-out validation and a documented decision are required."
+}

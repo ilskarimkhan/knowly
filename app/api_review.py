@@ -2,9 +2,10 @@
 
 from datetime import time
 from typing import Literal
+from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import Field, field_validator, model_validator
 
 from app import learning
@@ -13,6 +14,101 @@ from app.models import Model
 from app.security import owner
 
 router = APIRouter(prefix="/api/learning", tags=["learning-review"])
+
+
+@router.get("/export")
+async def export_learning(user=Depends(owner)):
+    from app.learning_export import export
+
+    data = await run(export, user)
+    return Response(
+        content=data,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": 'attachment; filename="knowly-learning.json"',
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.get("/export/anki")
+async def export_cards_anki(
+    subject_id: str | None = Query(default=None, description="Optional subject ID filter"),
+    topic_id: str | None = Query(default=None, description="Optional topic ID filter"),
+    user=Depends(owner),
+):
+    from app.learning_export import export_anki
+
+    data = await run(export_anki, user, subject_id, topic_id)
+    return Response(
+        content=data,
+        media_type="text/tab-separated-values; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="knowly-cards.tsv"',
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+async def _import_file(file):
+    from app.learning_export import MAX_BYTES
+
+    data = await file.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise HTTPException(413, "Learning import exceeds the size limit")
+    return data
+
+
+@router.post("/import/preview")
+async def preview_learning_import(
+    response: Response,
+    file: UploadFile = File(...),
+    include_linked: bool = Form(False),
+    include_history: bool = Form(False),
+    include_task_links: bool = Form(False),
+    user=Depends(owner),
+):
+    from app.learning_import import preview
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return await run(
+        preview, user, await _import_file(file), include_linked, include_history, include_task_links
+    )
+
+
+@router.post("/import")
+async def import_learning(
+    response: Response,
+    file: UploadFile = File(...),
+    expected_hash: str = Form(..., min_length=64, max_length=64, pattern="^[0-9a-f]{64}$"),
+    expected_revision: int = Form(..., ge=0),
+    request_id: UUID = Form(...),
+    confirm_import: bool = Form(...),
+    include_linked: bool = Form(False),
+    include_history: bool = Form(False),
+    include_task_links: bool = Form(False),
+    expected_plan_hash: str | None = Form(
+        None, min_length=64, max_length=64, pattern="^[0-9a-f]{64}$"
+    ),
+    user=Depends(owner),
+):
+    from app.learning_import import apply
+
+    if not confirm_import:
+        raise HTTPException(422, "Explicit import confirmation required")
+    response.headers["Cache-Control"] = "private, no-store"
+    return await run(
+        apply,
+        user,
+        await _import_file(file),
+        expected_hash,
+        expected_revision,
+        request_id,
+        include_linked,
+        include_history,
+        expected_plan_hash,
+        include_task_links,
+    )
 
 
 class Name(Model):
@@ -40,6 +136,16 @@ class Card(Model):
         if not value.strip():
             raise ValueError("Text cannot be blank")
         return value
+
+
+class LinkedCard(Model):
+    task_id: str = Field(min_length=1, max_length=100)
+    expected_resource: str = Field(min_length=1, max_length=100)
+    question_id: str = Field(min_length=1, max_length=200)
+    subject: str = Field(min_length=1, max_length=120)
+    topic: str = Field(min_length=1, max_length=120)
+    request_id: str = Field(min_length=1, max_length=180)
+    confirm_creation: Literal[True]
 
 
 class EditCard(Card):
@@ -206,6 +312,27 @@ async def create_card(body: Card, user=Depends(owner)):
     return await run(learning.create_card, user, body)
 
 
+@router.post("/linked-cards", status_code=201)
+async def create_linked_card(body: LinkedCard, user=Depends(owner)):
+    def work():
+        from app.db import db
+        from app.learning_linked import create
+
+        with db(write=True) as c:
+            return create(
+                c,
+                user,
+                body.task_id,
+                body.expected_resource,
+                body.question_id,
+                body.subject,
+                body.topic,
+                body.request_id,
+            )
+
+    return await run(work)
+
+
 @router.get("/cards")
 async def list_cards(
     response: Response,
@@ -256,3 +383,51 @@ async def card_history(
 ):
     response.headers["Cache-Control"] = "private, no-store"
     return await run(learning.history, user, ident, limit)
+
+
+@router.get("/cards/{ident}/fsrs")
+async def card_fsrs_state(ident: str, response: Response, user=Depends(owner)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await run(learning.fsrs_card_state, user, ident)
+
+
+@router.get("/fsrs/analytics")
+async def deck_fsrs_analytics(
+    response: Response,
+    topic_id: str | None = Query(default=None, max_length=100),
+    user=Depends(owner),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await run(learning.fsrs_deck_analytics, user, topic_id)
+
+
+@router.get("/session/adaptive")
+async def adaptive_study_session(
+    response: Response,
+    topic_id: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=20, ge=1, le=100),
+    max_new: int = Query(default=5, ge=0, le=50),
+    target_retention: float = Query(default=0.90, ge=0.70, le=0.98),
+    user=Depends(owner),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await run(
+        learning.adaptive_study_session,
+        user,
+        topic_id,
+        limit,
+        max_new,
+        target_retention,
+    )
+
+
+@router.get("/mastery")
+async def mastery(
+    response: Response,
+    subject_id: str | None = Query(default=None, max_length=100),
+    user=Depends(owner),
+):
+    from app.mastery import topic_mastery
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return await run(topic_mastery, user, subject_id)

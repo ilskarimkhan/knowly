@@ -1,15 +1,17 @@
 import asyncio
 import hashlib
+import hmac
 import json
 import time
 from typing import Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse, Response
 from pydantic import Field, StrictInt
 
 from app.db import changed, db, revision
+from app.document_qa import DocumentQuestion
 from app.documents import (
     MAX_BYTES,
     MIMES,
@@ -35,6 +37,24 @@ class DocumentExtractionRequest(Model):
     provider: Provider = "auto"
 
 
+@router.post("/api/documents/{document_id}/ask")
+async def document_ask(document_id: UUID, body: DocumentQuestion, user=Depends(owner)):
+    from app.document_qa import answer
+
+    return JSONResponse(
+        await answer(user, str(document_id), body), headers={"Cache-Control": "private, no-store"}
+    )
+
+
+@router.post("/api/documents/{document_id}/excerpts")
+async def document_excerpts(document_id: UUID, body: DocumentQuestion, user=Depends(owner)):
+    from app.document_qa import excerpts
+
+    return JSONResponse(
+        await excerpts(user, str(document_id), body), headers={"Cache-Control": "private, no-store"}
+    )
+
+
 @router.post("/api/documents/{document_id}/extract/next")
 async def document_extract_next(
     document_id: str, body: DocumentExtractionRequest, user=Depends(owner)
@@ -46,13 +66,19 @@ async def document_extract_next(
 
 
 @router.post("/api/documents", status_code=201)
-async def upload_document(file: UploadFile = File(...), user=Depends(owner)):
+async def upload_document(
+    file: UploadFile = File(...), confirmed_caption_rights: bool = Form(False), user=Depends(owner)
+):
+    from app.documents import require_caption_rights
     from app.limits import parse_attempt
 
+    name = (file.filename or "document").replace("\\", "/").split("/")[-1][:200]
+    require_caption_rights(name, confirmed_caption_rights)
     parse_attempt(user)
     data = await file.read(MAX_BYTES + 1)
-    name = (file.filename or "document").replace("\\", "/").split("/")[-1][:200]
     parsed = await parse_async(name, data)
+    if name.rsplit(".", 1)[-1].lower() in ("vtt", "srt"):
+        parsed["caption_rights_confirmed"] = True
     if parsed["needs_ocr"]:
         raise HTTPException(422, {"code": "OCR_REQUIRED", "fields": ["file"]})
     ident = str(uuid4())
@@ -248,6 +274,44 @@ async def search(q: str = Query(min_length=2, max_length=200), user=Depends(owne
     return await retrieve(user, q)
 
 
+@router.get("/api/knowledge/fragments/{chunk_id}")
+async def knowledge_fragment(
+    chunk_id: str, fingerprint: str = Query(pattern=r"^[0-9a-f]{64}$"), user=Depends(owner)
+):
+    """Reopen the exact retrieved input, not a claim-level citation."""
+    from app.knowledge import fragment_fingerprint
+    from app.privacy import active
+    from app.provenance import document_origin, require
+
+    def read():
+        with db(read_only=True) as c:
+            active(c, user)
+            row = c.execute(
+                "SELECT c.id,c.document_id,c.ordinal,c.text,d.name FROM chunks c JOIN documents d ON d.id=c.document_id AND d.user_id=c.user_id WHERE c.user_id=? AND c.id=?",
+                (user, chunk_id),
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Fragment not found")
+            require(c, user, [document_origin(row["document_id"])])
+            actual = fragment_fingerprint(row["document_id"], row["ordinal"], row["text"])
+            if not hmac.compare_digest(actual, fingerprint):
+                raise HTTPException(409, {"code": "FRAGMENT_CHANGED"})
+            return {
+                "chunk_id": row["id"],
+                "document_id": row["document_id"],
+                "name": row["name"],
+                "fragment": row["ordinal"] + 1,
+                "text": row["text"],
+                "excerpt_first_1200": row["text"][:1200],
+                "fingerprint": actual,
+                "claim_attribution_verified": False,
+            }
+
+    return JSONResponse(
+        await asyncio.to_thread(read), headers={"Cache-Control": "private, no-store"}
+    )
+
+
 class Generate(Model):
     provider: Provider = "auto"
 
@@ -333,7 +397,7 @@ async def generate(task_id: str, body: Generate, user=Depends(owner)):
 
 @router.get("/api/study-station/{task_id}")
 async def station(task_id: str, user=Depends(owner)):
-    from app.study_station import load
+    from app.study_station import load, review_question_ids
     from app.tasks import view
 
     def read():
@@ -344,6 +408,7 @@ async def station(task_id: str, user=Depends(owner)):
             ).fetchone():
                 return {"status": "pending"}
             result = load(c, user, task_id)
+            review_ids = review_question_ids(c, user, result)
         content = result["pack"].model_dump(mode="json")
         for question in content["drills"]:
             question.pop("answer_index", None)
@@ -354,6 +419,7 @@ async def station(task_id: str, user=Depends(owner)):
             "content": content,
             "stale": result["stale"],
             "sources": result["sources"],
+            "review_question_ids": review_ids,
             "claim_citations_available": False,
         }
 
@@ -468,7 +534,12 @@ async def answer(task_id: str, body: DrillAnswer, user=Depends(owner)):
 
 
 @router.get("/api/study-station/{task_id}/export/{format}")
-async def export(task_id: str, format: Literal["docx", "pptx"], user=Depends(owner)):
+async def export(
+    task_id: str,
+    format: Literal["docx", "pptx", "markdown", "md", "json", "anki", "tsv"],
+    user=Depends(owner),
+):
+    from app.documents import EXPORT_MIMES
     from app.study_station import load
 
     def read_and_export():
@@ -481,11 +552,93 @@ async def export(task_id: str, format: Literal["docx", "pptx"], user=Depends(own
         return data
 
     data = await asyncio.to_thread(read_and_export)
+    ext = "tsv" if format in ("anki", "tsv") else ("md" if format in ("markdown", "md") else format)
     return Response(
         data,
-        media_type=MIMES[format],
+        media_type=EXPORT_MIMES[format],
         headers={
-            "Content-Disposition": f'attachment; filename="knowly-study.{format}"',
+            "Content-Disposition": f'attachment; filename="knowly-study.{ext}"',
             "Cache-Control": "private, no-store",
         },
     )
+
+
+class StartTutorSession(Model):
+    question_id: str | None = Field(default=None, max_length=200)
+
+
+class ReplyTutorSession(Model):
+    message: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/api/study-station/{task_id}/tutor/sessions", status_code=201)
+async def start_tutor_session(
+    task_id: str,
+    response: Response,
+    body: StartTutorSession | None = None,
+    user=Depends(owner),
+):
+    from app.socratic import start_session
+
+    response.headers["Cache-Control"] = "private, no-store"
+    question_id = body.question_id if body else None
+
+    def work():
+        with db(write=True) as c:
+            return start_session(c, user, task_id, question_id)
+
+    return await asyncio.to_thread(work)
+
+
+@router.post("/api/study-station/{task_id}/tutor/sessions/{session_id}/reply")
+async def reply_tutor_session(
+    task_id: str,
+    session_id: str,
+    body: ReplyTutorSession,
+    response: Response,
+    user=Depends(owner),
+):
+    from app.socratic import reply_session
+
+    response.headers["Cache-Control"] = "private, no-store"
+
+    def work():
+        with db(write=True) as c:
+            return reply_session(c, user, task_id, session_id, body.message)
+
+    return await asyncio.to_thread(work)
+
+
+@router.get("/api/study-station/{task_id}/tutor/sessions/{session_id}")
+async def get_tutor_session(
+    task_id: str,
+    session_id: str,
+    response: Response,
+    user=Depends(owner),
+):
+    from app.socratic import get_session
+
+    response.headers["Cache-Control"] = "private, no-store"
+
+    def work():
+        with db(read_only=True) as c:
+            return get_session(c, user, task_id, session_id)
+
+    return await asyncio.to_thread(work)
+
+
+@router.get("/api/study-station/{task_id}/tutor/sessions")
+async def list_tutor_sessions(
+    task_id: str,
+    response: Response,
+    user=Depends(owner),
+):
+    from app.socratic import list_sessions
+
+    response.headers["Cache-Control"] = "private, no-store"
+
+    def work():
+        with db(read_only=True) as c:
+            return list_sessions(c, user, task_id)
+
+    return await asyncio.to_thread(work)

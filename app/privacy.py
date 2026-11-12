@@ -10,6 +10,14 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.db import db
+from app.schema_guard import check_erasure_schema, erasure_tables
+
+
+def ensure_erasure_schema(c):
+    try:
+        check_erasure_schema(c)
+    except Exception:
+        raise HTTPException(503, {"code": "ERASURE_SCHEMA_UNAVAILABLE"}) from None
 
 
 def active(c, user):
@@ -21,6 +29,8 @@ def request_erasure(c, user):
     from app.db import revision
     from app.service import enqueue
 
+    # Refuse a destructive workflow if this build's erasure tables are absent.
+    ensure_erasure_schema(c)
     revision(c, user)
     job = enqueue(c, user, "erase_account", {}, "erase-account")
     # Existing network/parser calls can finish and compensate before originals are purged.
@@ -43,7 +53,10 @@ async def erase_account(user):
     from app.http_client import http_client
 
     UUID(user)  # User IDs become storage paths; no arbitrary directory removal.
-    with db() as c:
+    with db(read_only=True, initialize=False) as c:
+        # Check again in case the schema changed after the request was queued.
+        # This must happen before Storage or Auth is modified.
+        ensure_erasure_schema(c)
         state = c.execute("SELECT status FROM account_erasure WHERE user_id=?", (user,)).fetchone()
         if not state:
             raise HTTPException(409, "Erasure was not requested")
@@ -107,8 +120,19 @@ async def erase_account(user):
         if directory.is_symlink():
             raise HTTPException(503, "Unexpected local storage symlink")
         shutil.rmtree(directory, ignore_errors=False) if directory.exists() else None
+    with db(write=True) as c:
+        if c.postgres:
+            c.execute(
+                "SELECT revision FROM user_state WHERE user_id=? FOR UPDATE", (user,)
+            ).fetchone()
+        # Children before parents on both engines. The receipt and erasure job
+        # survive, so an Auth failure or interrupted process can be retried.
+        for table in erasure_tables(c):
+            c.execute(f"DELETE FROM {table} WHERE user_id=?", (user,))
+        c.execute("DELETE FROM quota_counters WHERE subject=?", ("user:" + user,))
+        c.execute("DELETE FROM users WHERE id=?", (user,))
+        c.execute("DELETE FROM jobs WHERE user_id=? AND kind<>'erase_account'", (user,))
     if os.getenv("KNOWLY_AUTH_MODE") == "supabase":
-        # Fresh /auth/v1/user validation plus the local erasure gate denies old JWTs.
         async with http_client() as client:
             removed = await client.delete(
                 os.environ["SUPABASE_URL"].rstrip("/") + "/auth/v1/admin/users/" + user,
@@ -118,90 +142,6 @@ async def erase_account(user):
         if removed.status_code not in (200, 204, 404):
             raise HTTPException(502, "Auth identity erasure failed")
     with db(write=True) as c:
-        if c.postgres:
-            c.execute(
-                "SELECT revision FROM user_state WHERE user_id=? FOR UPDATE", (user,)
-            ).fetchone()
-        # Children before parents on both engines. Minimal erasure receipt survives.
-        tables = [
-            "learning_reminders",
-            "learning_creation_receipts",
-            "learning_reviews",
-            "learning_task_topics",
-            "learning_cards",
-            "learning_topics",
-            "learning_subjects",
-            "calendar_notifications",
-            "calendar_graph_watch",
-            "calendar_graph_state",
-            "calendar_imports",
-            "calendar_events",
-            "calendar_sources",
-            "queue_turns",
-            "outbound_limits",
-            "study_sessions",
-            "device_task_progress",
-            "task_action_receipts",
-            "source_task_evidence",
-            "extraction_receipts",
-            "extraction_spans",
-            "extraction_sessions",
-            "artifact_origins",
-            "origin_authorizations",
-            "origin_tombstones",
-            "document_originals",
-            "telegram_edits",
-            "task_lineage",
-            "task_evidence",
-            "proposal_details",
-            "conversation_turns",
-            "document_sizes",
-            "attempts",
-            "study_pack_attempts",
-            "study_pack_regenerations",
-            "study_pack_versions",
-            "resources",
-            "local_vectors",
-        ]
-        if c.postgres:
-            tables.append("knowledge_vectors")
-        tables += [
-            "chunks",
-            "document_policy",
-            "documents",
-            "task_details",
-            "tasks",
-            "message_details",
-            "messages",
-            "source_secrets",
-            "source_options",
-            "bot_routes",
-            "subscriptions",
-            "sources",
-            "conversations",
-            "proposals",
-            "plans",
-            "schedule_details",
-            "schedules",
-            "cloud_grants",
-            "runtime_preferences",
-            "link_codes",
-            "usage_daily",
-            "ai_usage",
-            "sync_outbox",
-            "sync_receipts",
-            "sync_entities",
-            "sync_settings",
-            "sync_inbox",
-            "sync_conflicts",
-            "changes",
-            "user_state",
-        ]
-        for table in tables:
-            c.execute(f"DELETE FROM {table} WHERE user_id=?", (user,))
-        c.execute("DELETE FROM quota_counters WHERE subject=?", ("user:" + user,))
-        c.execute("DELETE FROM users WHERE id=?", (user,))
-        c.execute("DELETE FROM jobs WHERE user_id=? AND kind<>'erase_account'", (user,))
         c.execute(
             "UPDATE account_erasure SET status='completed',completed_at=? WHERE user_id=?",
             (datetime.now(timezone.utc).isoformat(), user),

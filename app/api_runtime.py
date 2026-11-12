@@ -2,17 +2,60 @@ import os
 import shutil
 import time
 from typing import Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from pydantic import Field
+from fastapi.responses import JSONResponse
+from pydantic import Field, field_validator
 
 from app.blocking import run, snapshot
 from app.db import changed, db
 from app.models import Model
 from app.runtime import PURPOSES, deployment_mode, hardware, mode, node_role, preferences
 from app.security import owner
+from app.telegram_voice_settings import VoiceReplySettings
+from app.web_search import SearchConsent
 
 router = APIRouter(prefix="/api/runtime", tags=["local runtime"])
+
+
+@router.put("/web-search-consent")
+async def set_web_search_consent(body: SearchConsent, user=Depends(owner)):
+    from app.db import revision
+    from app.web_search import consent_locked
+
+    def save():
+        with db(write=True) as c:
+            revision(c, user)
+            return consent_locked(c, user, body)
+
+    return JSONResponse(await run(save), headers={"Cache-Control": "private, no-store"})
+
+
+@router.put("/page-read-consent")
+async def set_page_read_consent(body: SearchConsent, user=Depends(owner)):
+    from app.db import revision
+    from app.web_search import consent_locked
+
+    def save():
+        with db(write=True) as c:
+            revision(c, user)
+            return consent_locked(c, user, body, provider="web", purpose="page_read")
+
+    return JSONResponse(await run(save), headers={"Cache-Control": "private, no-store"})
+
+
+@router.put("/youtube-metadata-consent")
+async def set_youtube_metadata_consent(body: SearchConsent, user=Depends(owner)):
+    from app.db import revision
+    from app.web_search import consent_locked
+
+    def save():
+        with db(write=True) as c:
+            revision(c, user)
+            return consent_locked(c, user, body, provider="youtube", purpose="youtube_metadata")
+
+    return JSONResponse(await run(save), headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/telegram-latency")
@@ -132,11 +175,18 @@ async def set_preferences(body: Preferences, user=Depends(owner)):
 
 class Consent(Model):
     provider: Literal["groq", "gemini"]
-    purposes: list[Literal["chat", "extraction", "timetable", "study", "embedding"]] = Field(
-        min_length=1, max_length=len(PURPOSES)
-    )
+    purposes: list[
+        Literal["chat", "extraction", "timetable", "study", "embedding", "voice_stt"]
+    ] = Field(min_length=1, max_length=len(PURPOSES))
     expires_in_seconds: int = Field(default=3600, ge=60, le=86400)
     acknowledged_external_processing: Literal[True]
+
+    @field_validator("acknowledged_external_processing", mode="before")
+    @classmethod
+    def explicit_consent(cls, value):
+        if value is not True:
+            raise ValueError("Explicit consent is required")
+        return value
 
 
 @router.post("/cloud-consent")
@@ -162,6 +212,26 @@ async def revoke(user=Depends(owner)):
         c.execute("DELETE FROM cloud_grants WHERE user_id=?", (user,))
         changed(c, user, "privacy.cloud-revoked")
     return {"status": "revoked"}
+
+
+@router.get("/voice-reply/{source_id}")
+async def voice_reply_settings(source_id: UUID, user=Depends(owner)):
+    from app.telegram_voice_settings import read
+
+    return JSONResponse(
+        await run(read, user, source_id), headers={"Cache-Control": "private, no-store"}
+    )
+
+
+@router.put("/voice-reply/{source_id}")
+async def update_voice_reply_settings(
+    source_id: UUID, body: VoiceReplySettings, user=Depends(owner)
+):
+    from app.telegram_voice_settings import save
+
+    return JSONResponse(
+        await run(save, user, source_id, body), headers={"Cache-Control": "private, no-store"}
+    )
 
 
 @router.post("/ocr")

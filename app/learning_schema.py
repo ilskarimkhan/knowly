@@ -40,6 +40,11 @@ CREATE TABLE IF NOT EXISTS learning_creation_receipts(
  user_id TEXT NOT NULL,request_id TEXT NOT NULL,fingerprint TEXT NOT NULL,card_id TEXT NOT NULL,
  PRIMARY KEY(user_id,request_id)
 );
+CREATE TABLE IF NOT EXISTS learning_linked_cards(
+ user_id TEXT NOT NULL,card_id TEXT NOT NULL,task_id TEXT NOT NULL,resource_id TEXT NOT NULL,question_hash TEXT NOT NULL,
+ PRIMARY KEY(user_id,card_id),UNIQUE(user_id,task_id,resource_id,question_hash),
+ FOREIGN KEY(user_id,card_id) REFERENCES learning_cards(user_id,id) ON DELETE CASCADE
+);
 """
 
 REMINDER_SCHEMA = """
@@ -51,4 +56,8 @@ CREATE TABLE IF NOT EXISTS learning_reminders(
 );
 CREATE INDEX IF NOT EXISTS learning_reminders_due ON learning_reminders(enabled,next_check);
 CREATE INDEX IF NOT EXISTS learning_reviews_activity ON learning_reviews(user_id,reviewed_at DESC,id DESC);
+CREATE TABLE IF NOT EXISTS learning_reminder_scans(
+ user_id TEXT PRIMARY KEY,settings_version INTEGER NOT NULL,local_day TEXT NOT NULL,
+ scan_until DOUBLE PRECISION NOT NULL,after_due DOUBLE PRECISION NOT NULL,after_id TEXT NOT NULL
+);
 """

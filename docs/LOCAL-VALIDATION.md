@@ -6,7 +6,7 @@
 
 - Unit/ASGI проверки: local mode блокирует cloud/sync/remote DB; Ollama/llama.cpp protocol и Pydantic validation; cloud consent/revoke/policy; local vectors и lexical fallback; HTML escaping/viewer; Fernet originals; SQLCipher reopen/wrong-key rejection.
 - Настоящий Tesseract OCR синтетического PNG с текстом (без provider mock).
-- Device → canonical server API на отдельных SQLite-файлах: task/document sync, original download на втором устройстве, account mismatch, duplicate operation, stale version, conflict resolution, tombstone, правка во время upload, resource-before-parent с inbox.
+- Device → canonical server API на отдельных SQLite-файлах: task/document sync, original download на втором устройстве, account mismatch, duplicate operation, stale version, conflict resolution, tombstone и правка во время upload. Передача учебных наборов временно отключена; входящие наборы от несовместимого сервера отклоняются.
 - Одноразовый PostgreSQL/pgvector: обе миграции, ownership/RLS, cross-tenant FK, vector retrieval; sync CAS/receipt и запрет прямого чтения sync tables authenticated-ролью.
 - Настоящий loopback HTTP desktop runtime: planner → task → upload → отдельный parser subprocess → encrypted original → download/viewer. Из исходников и из PyInstaller Linux executable, включая SQLCipher mode.
 - Ruff lint/format и `git diff --check`. OpenAPI обновлён.

@@ -26,6 +26,8 @@ from app.source_evidence_schema import SCHEMA as SOURCE_EVIDENCE_SCHEMA
 from app.study_sessions_schema import SCHEMA as STUDY_SESSIONS_SCHEMA
 from app.study_versions_schema import SCHEMA as STUDY_VERSIONS_SCHEMA
 from app.task_actions_schema import SCHEMA as TASK_ACTIONS_SCHEMA
+from app.telegram_business_schema import SCHEMA as TELEGRAM_BUSINESS_SCHEMA
+from app.voice_settings_schema import SCHEMA as VOICE_SETTINGS_SCHEMA
 
 _sqlite_ready = set()
 _sqlite_lock = threading.Lock()
@@ -59,6 +61,7 @@ CREATE INDEX IF NOT EXISTS jobs_ready ON jobs(status,available_at);
 CREATE INDEX IF NOT EXISTS tasks_owner ON tasks(user_id,deadline);
 CREATE INDEX IF NOT EXISTS changes_owner ON changes(user_id,revision);
 CREATE INDEX IF NOT EXISTS chunks_owner ON chunks(user_id,document_id);
+CREATE INDEX IF NOT EXISTS attempts_review_lookup ON attempts(user_id,resource_id,question_id,created_at DESC,id DESC);
 """
 
 
@@ -200,6 +203,8 @@ def db(write=False, read_only=False, initialize=True):
                             + CALENDAR_SCHEMA
                             + LEARNING_SCHEMA
                             + REMINDER_SCHEMA
+                            + TELEGRAM_BUSINESS_SCHEMA
+                            + VOICE_SETTINGS_SCHEMA
                         )
                         if identity:
                             if len(_sqlite_ready) >= 128:

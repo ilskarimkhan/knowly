@@ -6,6 +6,7 @@ is required; the ordinary task proposal endpoint cannot apply these drafts.
 
 import hashlib
 import json
+import os
 import time
 from uuid import NAMESPACE_URL, uuid5
 
@@ -49,6 +50,37 @@ def _load(c, user, ident):
         raise HTTPException(404, "Message draft not found") from None
 
 
+def _conversation_current(c, user, draft):
+    """Revalidate a derived reply without trusting the draft's copy of its sources."""
+    content = draft["content"]
+    request_id = content.get("conversation_request_id")
+    if not request_id:
+        return True
+    from app.agent import decode_response
+
+    row = c.execute(
+        "SELECT response FROM conversations WHERE user_id=? AND request_id=?", (user, request_id)
+    ).fetchone()
+    if not row:
+        return False
+    try:
+        response = decode_response(row["response"])
+        if response.get("reply") != content.get("text"):
+            return False
+        if "search_sources" in response:
+            from app.search_snapshot import current, make
+
+            guard = make(response["search_sources"])
+            return draft.get("search_snapshot") == guard and current(c, user, guard)
+        return "search_snapshot" not in draft
+    except HTTPException as error:
+        if error.status_code in (403, 404, 409):
+            return False
+        raise
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
 def create(user, body, *, binding=None, message_id=None):
     from app.agent import check_context_documents, decode_response
 
@@ -77,6 +109,7 @@ def create(user, body, *, binding=None, message_id=None):
             return view(c, user, ident)
         destination = target(c, user, body.source_id, body.channel_id)
         origins = []
+        search_guard = None
         if message_id:
             from app.provenance import origins_for
 
@@ -108,6 +141,12 @@ def create(user, body, *, binding=None, message_id=None):
 
             origins = normalize(origins + response_origins(response))
             require(c, user, origins)
+            if "search_sources" in response:
+                from app.search_snapshot import current, make
+
+                search_guard = make(response["search_sources"])
+                if not current(c, user, search_guard):
+                    raise HTTPException(409, {"code": "SEARCH_SOURCE_CHANGED"})
         now = time.time()
         draft = {
             "content": content,
@@ -116,6 +155,7 @@ def create(user, body, *, binding=None, message_id=None):
             "platform": destination["platform"],
             "created_at": now,
             "expires_at": now + 600,
+            **({"search_snapshot": search_guard} if search_guard is not None else {}),
         }
         c.execute(
             "INSERT INTO proposals VALUES(?,?,?,?,?)",
@@ -132,14 +172,68 @@ def create(user, body, *, binding=None, message_id=None):
         return view(c, user, ident)
 
 
+def _delivery(c, user, draft):
+    if not draft.get("job_id"):
+        return None
+    row = c.execute(
+        "SELECT status,result FROM jobs WHERE id=? AND user_id=?", (draft["job_id"], user)
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        result = json.loads(row["result"]) if row["result"] else None
+    except (TypeError, ValueError):
+        result = None
+    return {"status": row["status"], "result": result}
+
+
+def _delivery_state(status, draft, delivery):
+    """Describe what is known without equating provider acceptance with reading."""
+    if status == "pending" and not delivery:
+        return "expired" if draft["expires_at"] <= time.time() else "awaiting_confirmation"
+    if status == "cancelled":
+        return "cancelled" if not delivery or delivery["status"] == "cancelled" else "unknown"
+    if status != "applied" or not delivery:
+        return "unknown"
+    if delivery["status"] == "completed":
+        result = delivery.get("result")
+        result_status = result.get("status") if isinstance(result, dict) else None
+        if result_status == "sent":
+            return "accepted_by_provider"
+        if result_status == "discarded":
+            return "not_sent"
+        return "unknown"
+    return {
+        "pending": "queued",
+        "running": "sending",
+        "cancelled": "cancelled",
+        "failed": "failed",
+        "delivery_unknown": "unknown",
+    }.get(delivery["status"], "unknown")
+
+
+def receipt(c, user, ident, *, binding=None):
+    """Return only an owner-scoped delivery state even when content is inaccessible."""
+    from app.privacy import active
+
+    active(c, user)
+    row, draft = _load(c, user, ident)
+    if binding:
+        from app.telegram_ui import bound
+
+        if not bound(c, user, *binding) or draft["content"]["source_id"] != binding[0]:
+            raise HTTPException(403, "Private chat is no longer bound")
+    delivery = _delivery(c, user, draft)
+    state = _delivery_state(row["status"], draft, delivery)
+    return {"id": ident, "status": row["status"], "delivery_state": state, "content_redacted": True}
+
+
 def view(c, user, ident):
     row, draft = _load(c, user, ident)
     require(c, user, draft["origins"])
-    job = None
-    if draft.get("job_id"):
-        job = c.execute(
-            "SELECT status,result FROM jobs WHERE id=? AND user_id=?", (draft["job_id"], user)
-        ).fetchone()
+    if not _conversation_current(c, user, draft):
+        raise HTTPException(409, {"code": "SEARCH_SOURCE_CHANGED"})
+    delivery = _delivery(c, user, draft)
     return {
         "id": ident,
         "status": row["status"],
@@ -149,12 +243,8 @@ def view(c, user, ident):
         "created_at": draft["created_at"],
         "expires_at": draft["expires_at"],
         "context_origins": draft["origins"],
-        "delivery": {
-            "status": job["status"],
-            "result": json.loads(job["result"]) if job["result"] else None,
-        }
-        if job
-        else None,
+        "delivery": delivery,
+        "delivery_state": _delivery_state(row["status"], draft, delivery),
     }
 
 
@@ -179,21 +269,31 @@ def confirm(user, ident, expected_digest, *, binding=None):
             raise HTTPException(409, "Draft expired or cancelled")
         require(c, user, draft["origins"])
         content = draft["content"]
+        if not _conversation_current(c, user, draft):
+            raise HTTPException(409, {"code": "SEARCH_SOURCE_CHANGED"})
         destination = target(c, user, content["source_id"], content["channel_id"])
         if destination["platform"] != draft["platform"]:
             raise HTTPException(409, "Destination changed; review again")
-        job = enqueue(
-            c,
-            user,
-            "reply",
-            {
+        compact = os.getenv("KNOWLY_COMPACT_DRAFT_JOBS", "0")
+        if compact not in ("0", "1"):
+            raise HTTPException(503, "Invalid draft queue configuration")
+        payload = (
+            {"message_draft_id": ident, "draft_payload_version": 2}
+            if compact == "1"
+            else {
                 "source_id": content["source_id"],
                 "channel_id": content["channel_id"],
                 "text": content["text"],
                 "context_origins": draft["origins"],
                 "message_draft_id": ident,
                 "reply_markup": {"inline_keyboard": []},
-            },
+            }
+        )
+        job = enqueue(
+            c,
+            user,
+            "reply",
+            payload,
             "agent-message:" + ident,
         )
         draft["job_id"] = job
@@ -239,10 +339,35 @@ def history(user):
             try:
                 items.append(view(c, user, row["id"]))
             except HTTPException as error:
-                if error.status_code != 403:
+                if error.status_code not in (403, 409):
                     raise
-                items.append({"id": row["id"], "status": row["status"], "content_redacted": True})
+                items.append(receipt(c, user, row["id"]))
         return {"items": items}
+
+
+def latest_active(c, user, source_id=None):
+    expr = "actions::jsonb->>'created_at'" if c.postgres else "json_extract(actions,'$.created_at')"
+    marker = (
+        "jsonb_exists(actions::jsonb,'message_draft_ciphertext')"
+        if c.postgres
+        else "json_type(actions,'$.message_draft_ciphertext') IS NOT NULL"
+    )
+    rows = c.execute(
+        "SELECT id,status FROM proposals WHERE user_id=? AND status IN ('pending', 'applied') AND "
+        + marker
+        + " ORDER BY CAST("
+        + expr
+        + " AS DOUBLE PRECISION) DESC,id DESC LIMIT 10",
+        (user,),
+    ).fetchall()
+    for row in rows:
+        try:
+            _, draft = _load(c, user, row["id"])
+            if source_id is None or draft["content"]["source_id"] == source_id:
+                return row["id"]
+        except Exception:
+            continue
+    return None
 
 
 def cancel(user, ident, *, binding=None):
@@ -258,7 +383,7 @@ def cancel(user, ident, *, binding=None):
             return {"status": "cancelled"}
         if row["status"] == "applied":
             updated = c.execute(
-                "UPDATE jobs SET status='cancelled' WHERE id=? AND user_id=? AND status='pending'",
+                "UPDATE jobs SET status='cancelled',payload='{}' WHERE id=? AND user_id=? AND status='pending'",
                 (draft.get("job_id"), user),
             )
             if updated.rowcount != 1:
@@ -282,15 +407,27 @@ def delivery_context(user, payload, job_id):
             active(c, user)
             row, draft = _load(c, user, payload.get("message_draft_id"))
             content = draft["content"]
+            compact = "draft_payload_version" in payload
+            if compact and (
+                type(payload["draft_payload_version"]) is not int
+                or payload["draft_payload_version"] != 2
+                or set(payload) != {"message_draft_id", "draft_payload_version"}
+            ):
+                return None
             if (
                 row["status"] != "applied"
                 or draft.get("job_id") != job_id
                 or draft["expires_at"] <= time.time()
                 or not allowed(c, user, draft["origins"])
-                or any(
-                    payload.get(key) != content[key] for key in ("source_id", "channel_id", "text")
+                or not _conversation_current(c, user, draft)
+                or (
+                    not compact
+                    and any(
+                        payload.get(key) != content[key]
+                        for key in ("source_id", "channel_id", "text")
+                    )
                 )
-                or payload.get("context_origins") != draft["origins"]
+                or (not compact and payload.get("context_origins") != draft["origins"])
             ):
                 return None
             source = target(c, user, content["source_id"], content["channel_id"])
@@ -302,12 +439,16 @@ def delivery_context(user, payload, job_id):
             ).fetchone()
             if not secret:
                 return None
-            return {
-                "id": source["id"],
-                "user_id": user,
-                "platform": source["platform"],
-                "channels": source["channels"],
-            }, json.loads(decrypt(secret["ciphertext"]))
+            return (
+                {
+                    "id": source["id"],
+                    "user_id": user,
+                    "platform": source["platform"],
+                    "channels": source["channels"],
+                },
+                json.loads(decrypt(secret["ciphertext"])),
+                {"channel_id": content["channel_id"], "text": content["text"]},
+            )
     except HTTPException as error:
         if error.status_code in (403, 404, 409):
             return None

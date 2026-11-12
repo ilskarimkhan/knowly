@@ -2,6 +2,8 @@
 
 import json
 import unittest
+from unittest.mock import patch
+from uuid import uuid4
 
 from app.db import db
 from tests import test_telegram_ui as fixtures
@@ -61,6 +63,90 @@ class PartialActionsUI(unittest.IsolatedAsyncioTestCase):
         await self.drain()
         self.assertEqual(len((await self.client.get("/api/tasks")).json()), 2)
 
+    async def test_bulk_confirmation_warns_before_adding_similar_task(self):
+        existing = await self.client.post(
+            "/api/tasks",
+            json={"title": "Алгебра", "duration_minutes": 30, "deadline": "2030-01-10T12:00:00Z"},
+        )
+        self.assertEqual(existing.status_code, 201, existing.text)
+        ident = self.proposal()
+        await self.callback("a:" + ident)
+        await self.drain()
+        self.assertIn("Найдены похожие задачи или предложения", self.sent.call_args.args[3])
+        self.assertEqual(len((await self.client.get("/api/tasks")).json()), 1)
+        action = self.control("pd:")
+        self.assertIn(
+            "Добавить несмотря на совпадение", str(self.sent.call_args.kwargs["reply_markup"])
+        )
+        await self.callback(action)
+        await self.drain()
+        await self.callback(action)
+        await self.drain()
+        self.assertEqual(len((await self.client.get("/api/tasks")).json()), 2)
+
+    async def test_duplicate_warning_retains_task_provenance(self):
+        from app.provenance import retire_origin
+        from app.telegram_ui import DraftScreen, act, delivery_allowed, process
+
+        existing = await self.client.post(
+            "/api/tasks",
+            json={"title": "Алгебра", "duration_minutes": 30, "deadline": "2030-01-10T12:00:00Z"},
+        )
+        self.assertEqual(existing.status_code, 201, existing.text)
+        ident = self.proposal()
+        screen = act(self.user, "a:" + ident, binding=(self.source, "77"))
+        self.assertIsInstance(screen, DraftScreen)
+        self.assertTrue(delivery_allowed(self.user, screen))
+        with patch("app.telegram_ui.enqueue") as enqueue:
+            process(
+                self.user,
+                {"source_id": self.source, "channel_id": "77", "action": "a:" + ident},
+                str(uuid4()),
+            )
+        self.assertIn(
+            {"kind": "user", "id": existing.json()["id"], "scope": "source"},
+            enqueue.call_args.args[3]["context_origins"],
+        )
+        with db(write=True) as c:
+            retire_origin(c, self.user, "user", existing.json()["id"])
+        self.assertFalse(delivery_allowed(self.user, screen))
+
+    async def test_api_requires_review_token_and_explicit_duplicate_confirmation(self):
+        existing = await self.client.post(
+            "/api/tasks",
+            json={"title": "Алгебра", "duration_minutes": 30, "deadline": "2030-01-10T12:00:00Z"},
+        )
+        self.assertEqual(existing.status_code, 201, existing.text)
+        ident = self.proposal()
+        url = f"/api/agent/proposals/{ident}"
+        proposal = (await self.client.get(url)).json()
+        self.assertEqual((await self.client.post(url + "/apply")).status_code, 409)
+        data = {"indices": [0], "expected_version": proposal["version"]}
+        self.assertEqual(
+            (await self.client.post(url + "/apply-selected", json=data)).status_code, 409
+        )
+        data.update(review_token=proposal["review_tokens"][0], acknowledge_duplicates=True)
+        accepted = await self.client.post(url + "/apply-selected", json=data)
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        repeated = await self.client.post(url + "/apply-selected", json=data)
+        self.assertEqual(repeated.json(), accepted.json())
+        self.assertEqual(len((await self.client.get("/api/tasks")).json()), 2)
+
+    async def test_duplicate_drafts_require_explicit_review_in_telegram(self):
+        ident = self.proposal()
+        with db(write=True) as c:
+            row = c.execute("SELECT actions FROM proposals WHERE id=?", (ident,)).fetchone()
+            data = json.loads(row["actions"])
+            data["actions"].append(data["actions"][0].copy())
+            c.execute("UPDATE proposals SET actions=? WHERE id=?", (json.dumps(data), ident))
+        await self.callback("a:" + ident)
+        await self.drain()
+        self.assertIn("Предложение 2", self.sent.call_args.args[3])
+        self.assertEqual((await self.client.get("/api/tasks")).json(), [])
+        await self.callback(self.control("pd:"))
+        await self.drain()
+        self.assertEqual(len((await self.client.get("/api/tasks")).json()), 1)
+
     async def task(self):
         response = await self.client.post(
             "/api/tasks",
@@ -80,6 +166,22 @@ class PartialActionsUI(unittest.IsolatedAsyncioTestCase):
         )
         await self.callback(undo)
         await self.drain()
+        await self.callback(undo)
+        await self.drain()
+        self.assertEqual(
+            (await self.client.get("/api/tasks/" + task)).json()["status"], "scheduled"
+        )
+
+    async def test_cancel_and_undo_through_buttons(self):
+        task = await self.task()
+        await self.callback("t:" + task)
+        cancel_btn = self.control("ts:x:")
+        await self.callback(cancel_btn)
+        await self.drain()
+        self.assertEqual(
+            (await self.client.get("/api/tasks/" + task)).json()["status"], "cancelled"
+        )
+        undo = self.control("u:")
         await self.callback(undo)
         await self.drain()
         self.assertEqual(

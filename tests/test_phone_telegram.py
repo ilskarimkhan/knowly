@@ -112,7 +112,8 @@ class PhoneTelegram(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(marker.exists())
             else:
                 self.assertEqual(writes.count("/api/sources"), 1)
-                self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+                if os.name != "nt":
+                    self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
                 self.assertIn("Telegram webhook: OK", output.getvalue())
                 self.assertIn("/start test-link-code", output.getvalue())
             self.assertNotIn(bot_token, output.getvalue())

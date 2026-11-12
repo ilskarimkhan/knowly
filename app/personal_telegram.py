@@ -11,11 +11,54 @@ import json
 import logging
 import os
 import re
+import secrets
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
+from pydantic import ValidationError
+
+from app.personal_review_hints import contextual_hints, review_hints
+from app.personal_rules import PersonalRules, matches
+
+
+def _local_reply_id(message):
+    """Extract only an unambiguous in-chat reply ID, without loading a parent."""
+    header = getattr(message, "reply_to", None)
+    if (
+        header is None
+        or any(
+            getattr(header, name, None) is not None
+            for name in ("reply_to_peer_id", "reply_from", "reply_media")
+        )
+        or any(
+            getattr(header, name, None) is not None and getattr(header, name) is not False
+            for name in ("reply_to_scheduled", "reply_to_ephemeral")
+        )
+    ):
+        return None
+    parent = getattr(header, "reply_to_msg_id", None)
+    child = getattr(message, "id", None)
+    return parent if type(parent) is int and type(child) is int and 0 < parent < child else None
+
+
+def _buffer_context(events):
+    """Map child sequences to available in-chat parent sequences only."""
+    by_id = {(event["chat_id"], event["message_id"]): event for event in events}
+    result = {}
+    for event in events:
+        parent = by_id.get((event["chat_id"], event.get("_reply_to_id")))
+        if parent:
+            try:
+                if datetime.fromisoformat(parent["source_time"]) <= datetime.fromisoformat(
+                    event["source_time"]
+                ):
+                    result[event["sequence"]] = parent["sequence"]
+            except (ValueError, TypeError):
+                continue
+    return result
 
 
 def check_network(user):
@@ -140,10 +183,22 @@ class Session:
     state: str = "connecting"
     selected: set = field(default_factory=set)
     dialogs: set = field(default_factory=set)
+    rules: dict | None = None
+    buffer_id: str = field(default_factory=lambda: secrets.token_hex(16))
     events: deque = field(default_factory=lambda: deque(maxlen=50))
+    deleted: set = field(default_factory=set)
+    edit_versions: dict = field(default_factory=dict)
+    ordering_guard_full: bool = False
     sequence: int = 0
     dropped: int = 0
+    expired: int = 0
+    stale_rejected: int = 0
     monitoring: bool = False
+    ever_monitored: bool = False
+    coverage_gap: bool = False
+    gaps: deque = field(default_factory=lambda: deque(maxlen=10))
+    gaps_omitted: int = 0
+    last_catch_up: float | None = None
     uri: str | None = None
     expires: float | None = None
     task: asyncio.Task | None = None
@@ -182,25 +237,164 @@ class PersonalTelegram:
         return session
 
     @staticmethod
+    def _open_gap(session, reason):
+        if not session.monitoring:
+            return
+        session.coverage_gap = True
+        if session.gaps and session.gaps[-1]["resumed_at"] is None:
+            return
+        if len(session.gaps) == session.gaps.maxlen:
+            session.gaps_omitted += 1
+        session.gaps.append(
+            {
+                "detected_at": datetime.now(timezone.utc).isoformat(),
+                "resumed_at": None,
+                "reason": reason,
+            }
+        )
+
+    @staticmethod
+    def _close_gap(session):
+        if session.gaps and session.gaps[-1]["resumed_at"] is None:
+            session.gaps[-1]["resumed_at"] = datetime.now(timezone.utc).isoformat()
+
+    @staticmethod
+    def _gap_log(session):
+        return {
+            "items": [dict(gap) for gap in session.gaps],
+            "omitted": session.gaps_omitted,
+            "prior_session_coverage": "unknown",
+        }
+
+    @staticmethod
     def _pause_disconnected(session):
         if session.state == "ready" and not session.client.is_connected() and session.monitoring:
+            PersonalTelegram._open_gap(session, "connection_lost")
             session.monitoring = False
             session.events.clear()
             session.error = "connection_lost"
+
+    @staticmethod
+    def _pause_for_policy(session):
+        PersonalTelegram._open_gap(session, "policy_unavailable")
+        session.monitoring = False
+        session.events.clear()
+        session.error = "policy_unavailable"
+
+    @staticmethod
+    def _pause_for_ordering(session):
+        PersonalTelegram._open_gap(session, "ordering_guard_full")
+        session.monitoring = False
+        session.events.clear()
+        session.ordering_guard_full = True
+        session.error = "ordering_guard_full"
+
+    @staticmethod
+    def _expire(session):
+        now = time.time()
+        before = len(session.events)
+        session.events = deque(
+            (event for event in session.events if event.get("_expires_at", 0) > now), maxlen=50
+        )
+        session.expired += before - len(session.events)
+
+    @staticmethod
+    def _same_buffered_snapshot(session, key, msg, edit_date=None):
+        """Recognize only fully visible, still-authorized identical snapshots."""
+        item = next((e for e in session.events if (e["chat_id"], e["message_id"]) == key), None)
+        if (
+            not item
+            or "_outgoing" not in item
+            or item["truncated"]
+            or item.get("_expires_at", 0) <= time.time()
+        ):
+            return False
+        now = datetime.now(timezone.utc)
+        if edit_date is not None and edit_date > now + timedelta(minutes=2):
+            return False
+        source_date = getattr(msg, "date", None)
+        if (
+            not isinstance(source_date, datetime)
+            or source_date.tzinfo is None
+            or source_date.utcoffset() is None
+        ):
+            return False
+        try:
+            source_date = source_date.astimezone(timezone.utc)
+        except (ValueError, OverflowError):
+            return False
+        if source_date.isoformat() != item.get("source_time") or source_date > now + timedelta(
+            minutes=2
+        ):
+            return False
+        rule = session.rules.get(key[0]) if session.rules else None
+        if not rule:
+            return False
+        try:
+            if source_date + timedelta(hours=rule.get("max_age_hours", 24)) <= now:
+                return False
+        except OverflowError:
+            return False
+        if any(
+            getattr(msg, name, None) for name in ("media", "ttl_period", "fwd_from", "noforwards")
+        ):
+            return False
+        direction = getattr(msg, "out", None)
+        previous_direction = item["_outgoing"]
+        if (
+            (direction is not None and type(direction) is not bool)
+            or (previous_direction is not None and type(previous_direction) is not bool)
+            or type(direction) is not type(previous_direction)
+            or direction != previous_direction
+        ):
+            return False
+        text = getattr(msg, "message", None)
+        if (
+            not isinstance(text, str)
+            or not text.strip()
+            or len(text) > 2000
+            or text != item["text"]
+        ):
+            return False
+        if item.get("_reply_to_id") != _local_reply_id(msg):
+            return False
+        matched = matches(rule, text, direction)
+        eligible = matched or (
+            rule.get("review_unmatched", False)
+            and matches({**rule, "include": []}, text, direction)
+        )
+        category = "matched" if matched else "unmatched"
+        return bool(eligible and category == item.get("match_category", "matched"))
+
+    async def _require_policy(self, user, session):
+        try:
+            await asyncio.to_thread(check_network, user)
+        except Exception:
+            self._pause_for_policy(session)
+            raise
 
     def status(self, user):
         session = self.sessions.get(user)
         if session is None:
             return {"state": "disconnected", "monitoring": False}
         self._pause_disconnected(session)
+        self._expire(session)
         return {
             "state": session.state,
             "monitoring": session.monitoring,
             "connected": bool(session.client.is_connected()),
             "selected_count": len(session.selected),
+            "filtering": "all_selected_text" if session.rules is None else "per_chat_rules",
+            "rules_ready": bool(session.selected)
+            and session.rules is not None
+            and set(session.rules) == session.selected,
             "buffered": len(session.events),
             "dropped": session.dropped,
-            "error": session.error,
+            "expired": session.expired,
+            "stale_rejected": session.stale_rejected,
+            "coverage_gap": session.coverage_gap,
+            "gap_log": self._gap_log(session),
+            "error": "ordering_guard_full" if session.ordering_guard_full else session.error,
             "coverage": "live_best_effort_no_history_or_gap_reconciliation",
         }
 
@@ -212,6 +406,11 @@ class PersonalTelegram:
                     return
                 self._pause_disconnected(session)
                 if not session.monitoring:
+                    return
+                try:
+                    await self._require_policy(user, session)
+                    self._expire(session)
+                except Exception:
                     return
 
     async def begin(self, user, api_id, api_hash):
@@ -238,6 +437,9 @@ class PersonalTelegram:
                 session.task = asyncio.create_task(self._wait(user, session, qr))
             await asyncio.sleep(0)  # QR wait must be running before scanning.
             return self.qr(user)
+        except asyncio.CancelledError:
+            await self._stop_failed(user, session)
+            raise
         except Exception as error:
             await self._stop_failed(user, session)
             if isinstance(error, HTTPException):
@@ -263,9 +465,9 @@ class PersonalTelegram:
             session.uri = None
             session.expires = None
             session.task = asyncio.current_task()
-        if old_task:
-            await asyncio.gather(old_task, return_exceptions=True)
         try:
+            if old_task:
+                await asyncio.gather(old_task, return_exceptions=True)
             qr = await session.client.qr_login()
             async with self.lock:
                 if self.sessions.get(user) is not session:
@@ -278,6 +480,9 @@ class PersonalTelegram:
                 session.task = asyncio.create_task(self._wait(user, session, qr))
             await asyncio.sleep(0)
             return self.qr(user)
+        except asyncio.CancelledError:
+            await self._stop_failed(user, session)
+            raise
         except Exception as error:
             async with self.lock:
                 if self.sessions.get(user) is session:
@@ -310,21 +515,32 @@ class PersonalTelegram:
                         )
 
     async def password(self, user, password):
-        async with self.lock:
-            await asyncio.to_thread(check_network, user)
-            session = self._get(user)
-            if session.state != "password_required":
-                raise HTTPException(409, "Password is not requested")
-            session.state = "authorizing"
-            try:
-                identity = await asyncio.wait_for(
-                    session.client.sign_in(password=password), timeout=15
-                )
-            except Exception:
-                session.state = "password_required"
-                raise HTTPException(403, "Telegram password was not accepted") from None
-        await self._activate(user, session, identity)
-        return self.status(user)
+        session = None
+        try:
+            async with self.lock:
+                await asyncio.to_thread(check_network, user)
+                session = self._get(user)
+                if session.state != "password_required":
+                    raise HTTPException(409, "Password is not requested")
+                session.state = "authorizing"
+                session.task = asyncio.current_task()
+                try:
+                    identity = await asyncio.wait_for(
+                        session.client.sign_in(password=password), timeout=15
+                    )
+                except Exception:
+                    session.state = "password_required"
+                    session.task = None
+                    raise HTTPException(403, "Telegram password was not accepted") from None
+            await self._activate(user, session, identity)
+            async with self.lock:
+                if self.sessions.get(user) is session:
+                    session.task = None
+            return self.status(user)
+        except asyncio.CancelledError:
+            if session is not None:
+                await self._stop_failed(user, session)
+            raise
 
     async def _activate(self, user, session, identity):
         if not identity or type(getattr(identity, "id", None)) is not int or identity.id <= 0:
@@ -339,6 +555,7 @@ class PersonalTelegram:
                 "session": session.client.session.save(),
                 "telegram_user_id": identity.id,
                 "selected": sorted(session.selected),
+                **({"rules": list(session.rules.values())} if session.rules is not None else {}),
             }
             try:
                 await vault_call(session.vault.save, data)
@@ -394,13 +611,16 @@ class PersonalTelegram:
                 raise HTTPException(409, "Disconnect the existing session first")
             vault = self.vault_factory(user)
             data = await vault_call(vault.load)
-            if not isinstance(data, dict) or set(data) != {
-                "api_id",
-                "api_hash",
-                "session",
-                "telegram_user_id",
-                "selected",
-            }:
+            if not isinstance(data, dict) or set(data) not in (
+                {
+                    "api_id",
+                    "api_hash",
+                    "session",
+                    "telegram_user_id",
+                    "selected",
+                },
+                {"api_id", "api_hash", "session", "telegram_user_id", "selected", "rules"},
+            ):
                 raise HTTPException(404, "No valid saved personal session")
             if (
                 type(data["api_id"]) is not int
@@ -419,6 +639,15 @@ class PersonalTelegram:
                 )
             ):
                 raise HTTPException(409, "Saved session metadata is invalid")
+            rules = None
+            if "rules" in data:
+                try:
+                    parsed = PersonalRules.model_validate({"rules": data["rules"]})
+                    rules = {rule.chat_id: rule.model_dump() for rule in parsed.rules}
+                    if not set(rules) <= set(data["selected"]):
+                        raise ValueError("Rules reference an unselected chat")
+                except (ValidationError, ValueError, TypeError):
+                    raise HTTPException(409, "Saved chat rules are invalid") from None
             client = self.client_factory(data["api_id"], data["api_hash"], data["session"])
             session = Session(
                 client=client,
@@ -426,6 +655,7 @@ class PersonalTelegram:
                 api_id=data["api_id"],
                 api_hash=data["api_hash"],
                 selected=set(data["selected"]),
+                rules=rules,
             )
             session.task = asyncio.current_task()
             self.sessions[user] = session
@@ -441,6 +671,9 @@ class PersonalTelegram:
                 if self.sessions.get(user) is session:
                     session.task = None
             return self.status(user)
+        except asyncio.CancelledError:
+            await self._stop_failed(user, session)
+            raise
         except Exception as error:
             await self._stop_failed(user, session)
             if isinstance(error, HTTPException):
@@ -450,14 +683,20 @@ class PersonalTelegram:
     async def _stop_failed(self, user, session):
         async with self.lock:
             if self.sessions.get(user) is session:
-                self.sessions.pop(user)
+                self.closing.add(user)
+                self.detach_locked(user)
+            else:
+                return  # A concurrent disconnect owns cleanup of this session.
         try:
-            await session.client.disconnect()
-        except Exception:
-            pass
+            await self.finish_suspend(session)
+        finally:
+            async with self.lock:
+                self.closing.discard(user)
 
     async def dialogs(self, user):
-        session = self._ready(user)
+        async with self.lock:
+            session = self._ready(user)
+            await self._require_policy(user, session)
         found = []
         try:
             async for item in session.client.iter_dialogs(limit=100):
@@ -470,6 +709,7 @@ class PersonalTelegram:
         async with self.lock:
             if self.sessions.get(user) is not session or session.state != "ready":
                 raise HTTPException(409, "Session changed")
+            await self._require_policy(user, session)
             session.dialogs = {item["id"] for item in found}
         return {"items": found, "limit": 100, "more_possible": len(found) == 100}
 
@@ -480,34 +720,90 @@ class PersonalTelegram:
             selected = set(selected)
             if len(selected) > 30 or not selected <= session.dialogs:
                 raise HTTPException(422, "Select chats from the current list")
+            # A cancelled or uncertain vault write must not leave the old chat
+            # selection actively collecting while the durable selection may differ.
+            self._open_gap(session, "selection_changed")
+            session.monitoring = False
+            session.events.clear()
+            session.selected.clear()
+            session.error = "selection_unconfirmed"
+            if session.health_task and not session.health_task.done():
+                session.health_task.cancel()
+            session.health_task = None
             data = {
                 "api_id": session.api_id,
                 "api_hash": session.api_hash,
                 "session": session.client.session.save(),
                 "telegram_user_id": session.user_id,
                 "selected": sorted(selected),
+                **({"rules": []} if session.rules is not None else {}),
             }
+            if session.rules is not None:
+                session.rules = {}
             await vault_call(session.vault.save, data)
             session.selected = selected
+            session.error = None
+            return self.status(user)
+
+    async def rules(self, user):
+        async with self.lock:
+            session = self._ready(user)
+            return {
+                "rules": list(session.rules.values()) if session.rules is not None else None,
+                "selected_count": len(session.selected),
+                "storage": "device_vault",
+            }
+
+    async def set_rules(self, user, rules):
+        parsed = PersonalRules.model_validate({"rules": rules})
+        normalized = {rule.chat_id: rule.model_dump() for rule in parsed.rules}
+        async with self.lock:
+            session = self._ready(user)
+            if set(normalized) != session.selected or not normalized:
+                raise HTTPException(422, "Provide exactly one rule for each selected chat")
+            self._open_gap(session, "rules_changed")
             session.monitoring = False
             session.events.clear()
+            session.rules = {}
+            session.error = "rules_unconfirmed"
             if session.health_task and not session.health_task.done():
                 session.health_task.cancel()
-                session.health_task = None
+            session.health_task = None
+            data = {
+                "api_id": session.api_id,
+                "api_hash": session.api_hash,
+                "session": session.client.session.save(),
+                "telegram_user_id": session.user_id,
+                "selected": sorted(session.selected),
+                "rules": list(normalized.values()),
+            }
+            await vault_call(session.vault.save, data)
+            session.rules = normalized
+            session.error = None
             return self.status(user)
 
     async def monitoring(self, user, enabled):
         async with self.lock:
-            if enabled:
-                await asyncio.to_thread(check_network, user)
             session = self._ready(user)
+            if enabled:
+                await self._require_policy(user, session)
             self._pause_disconnected(session)
             if enabled and not session.selected:
                 raise HTTPException(409, "Select at least one chat first")
+            if enabled and (session.rules is None or set(session.rules) != session.selected):
+                raise HTTPException(409, "Configure rules for all selected chats first")
             if enabled and not session.client.is_connected():
                 raise HTTPException(409, "Telegram connection is unavailable")
+            if enabled and session.ordering_guard_full:
+                raise HTTPException(409, "Reconnect after ordering protection reached its limit")
+            if enabled and not session.monitoring:
+                session.coverage_gap = session.coverage_gap or session.ever_monitored
+                session.ever_monitored = True
+                self._close_gap(session)
+            if not enabled and session.monitoring:
+                self._open_gap(session, "user_pause")
             session.monitoring = enabled
-            if enabled and session.error == "connection_lost":
+            if enabled and session.error in ("connection_lost", "policy_unavailable"):
                 session.error = None
             if not enabled:
                 session.events.clear()
@@ -517,6 +813,37 @@ class PersonalTelegram:
             elif not session.health_task or session.health_task.done():
                 session.health_task = asyncio.create_task(self._watch_connection(user, session))
             return self.status(user)
+
+    async def request_catch_up(self, user):
+        """Ask Telethon to enqueue a catch-up, without claiming it has completed."""
+        async with self.lock:
+            session = self._ready(user)
+            self._pause_disconnected(session)
+            await self._require_policy(user, session)
+            self._pause_disconnected(session)
+            if (
+                not session.monitoring
+                or not session.coverage_gap
+                or not session.selected
+                or session.rules is None
+                or set(session.rules) != session.selected
+                or session.ordering_guard_full
+            ):
+                raise HTTPException(
+                    409, "Catch-up requires active monitoring after an observed gap"
+                )
+            now = time.monotonic()
+            if session.last_catch_up is not None and now - session.last_catch_up < 60:
+                raise HTTPException(429, "Wait before requesting catch-up again")
+            # A timeout or cancellation can happen after enqueueing. Never retry automatically.
+            session.last_catch_up = now
+            try:
+                await asyncio.wait_for(session.client.catch_up(), timeout=3)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                raise HTTPException(502, {"code": "CATCH_UP_REQUEST_UNCONFIRMED"}) from None
+            return {"status": "requested", "coverage": "unverified", "account_wide": True}
 
     async def _event(self, user, session, event, edited):
         async with self.lock:
@@ -530,13 +857,70 @@ class PersonalTelegram:
             chat_id = str(getattr(event, "chat_id", ""))
             if chat_id not in session.selected:
                 return
+            if session.rules is None or set(session.rules) != session.selected:
+                self._open_gap(session, "rules_unconfirmed")
+                session.monitoring = False
+                session.events.clear()
+                session.error = "rules_unconfirmed"
+                return
             try:
-                await asyncio.to_thread(check_network, user)
-            except HTTPException:
+                await self._require_policy(user, session)
+            except Exception:
                 return
             msg = getattr(event, "message", None)
             ident = getattr(msg, "id", None) if msg else None
-            if edited and isinstance(ident, int):
+            if type(ident) is not int or ident <= 0:
+                return
+            key = (chat_id, ident)
+            if key in session.deleted or ("*", ident) in session.deleted:
+                return
+            # Telethon wraps difference.new_messages as NewMessage even when the
+            # message already has an edit_date. Preserve that revision boundary.
+            revision = edited or getattr(msg, "edit_date", None) is not None
+            if not revision and key in session.edit_versions:
+                return
+            if not revision and any(
+                (item["chat_id"], item["message_id"]) == key for item in session.events
+            ):
+                # Equal original events are common after reconnect. Keep the
+                # existing sequence and expiry only when the complete visible
+                # fields match. Conflicting snapshots
+                # lack an ordering marker, so hide them until reconnect.
+                if self._same_buffered_snapshot(session, key, msg):
+                    return
+                if len(session.deleted) + len(session.edit_versions) >= 1000:
+                    self._pause_for_ordering(session)
+                    return
+                session.edit_versions[key] = None
+                session.events = deque(
+                    (e for e in session.events if (e["chat_id"], e["message_id"]) != key),
+                    maxlen=50,
+                )
+                return
+            if revision:
+                if (
+                    key not in session.edit_versions
+                    and len(session.deleted) + len(session.edit_versions) >= 1000
+                ):
+                    self._pause_for_ordering(session)
+                    return
+                value = getattr(msg, "edit_date", None)
+                valid = (
+                    isinstance(value, datetime)
+                    and value.tzinfo is not None
+                    and value.utcoffset() is not None
+                )
+                current = value.astimezone(timezone.utc) if valid else None
+                previous = session.edit_versions.get(key)
+                if key in session.edit_versions and previous is None:
+                    return
+                if previous is not None and current is not None and current < previous:
+                    return
+                if previous is not None and current == previous:
+                    if self._same_buffered_snapshot(session, key, msg, current):
+                        return
+                    current = None  # Indistinguishable versions cannot safely be ordered.
+                session.edit_versions[key] = current
                 session.events = deque(
                     (
                         e
@@ -545,6 +929,33 @@ class PersonalTelegram:
                     ),
                     maxlen=50,
                 )
+                if current is None:
+                    return
+            rule = session.rules.get(chat_id)
+            if not rule:
+                return
+            source_date = getattr(msg, "date", None)
+            now = datetime.now(timezone.utc)
+            if (
+                not isinstance(source_date, datetime)
+                or source_date.tzinfo is None
+                or source_date.utcoffset() is None
+            ):
+                session.stale_rejected += 1
+                return
+            try:
+                source_date = source_date.astimezone(timezone.utc)
+                expiry = source_date + timedelta(hours=rule.get("max_age_hours", 24))
+            except (ValueError, OverflowError):
+                session.stale_rejected += 1
+                return
+            if expiry <= now or source_date > now + timedelta(minutes=2):
+                session.stale_rejected += 1
+                return
+            if revision and current > now + timedelta(minutes=2):
+                session.edit_versions[key] = None
+                session.stale_rejected += 1
+                return
             if (
                 not msg
                 or getattr(msg, "media", None)
@@ -554,9 +965,9 @@ class PersonalTelegram:
             ):
                 return
             text = getattr(msg, "message", None)
-            if not isinstance(text, str) or not text.strip() or not isinstance(ident, int):
+            if not isinstance(text, str) or not text.strip():
                 return
-            if not edited:
+            if not revision:
                 session.events = deque(
                     (
                         e
@@ -565,7 +976,25 @@ class PersonalTelegram:
                     ),
                     maxlen=50,
                 )
-            if len(session.events) == 50:
+            matched = matches(rule, text, getattr(msg, "out", None))
+            if not matched and not (
+                rule.get("review_unmatched", False)
+                and matches({**rule, "include": []}, text, getattr(msg, "out", None))
+            ):
+                return
+            self._expire(session)
+            unmatched = [
+                event for event in session.events if event.get("match_category") == "unmatched"
+            ]
+            if not matched and len(unmatched) >= 10:
+                session.events.remove(unmatched[0])
+                session.dropped += 1
+            elif len(session.events) == 50:
+                if unmatched:
+                    session.events.remove(unmatched[0])
+                elif not matched:
+                    session.dropped += 1
+                    return
                 session.dropped += 1
             session.sequence += 1
             session.events.append(
@@ -575,7 +1004,13 @@ class PersonalTelegram:
                     "message_id": ident,
                     "text": text[:2000],
                     "truncated": len(text) > 2000,
-                    "edited": edited,
+                    "edited": revision,
+                    "source_time": source_date.isoformat(),
+                    "_expires_at": expiry.timestamp(),
+                    "_outgoing": getattr(msg, "out", None),
+                    "_reply_to_id": _local_reply_id(msg),
+                    **({"match_category": "unmatched"} if not matched else {}),
+                    **({"topic": rule["topic"]} if rule else {}),
                 }
             )
 
@@ -585,11 +1020,29 @@ class PersonalTelegram:
             if self.sessions.get(user) is not session or not session.monitoring:
                 return
             chat = getattr(event, "chat_id", None)
-            ids = set(getattr(event, "deleted_ids", []) or [])
+            if chat is not None and str(chat) not in session.selected:
+                return
+            ids = getattr(event, "deleted_ids", None)
+            if (
+                not isinstance(ids, (list, tuple, set))
+                or len(ids) > 1000
+                or any(type(i) is not int or i <= 0 for i in ids)
+            ):
+                self._pause_for_ordering(session)
+                return
+            ids = set(ids)
+            chat_key = "*" if chat is None else str(chat)
+            new_keys = {(chat_key, ident) for ident in ids} - session.deleted
+            if len(session.deleted) + len(session.edit_versions) + len(new_keys) > 1000:
+                self._pause_for_ordering(session)
+                return
+            session.deleted.update(new_keys)
             if chat is None:
-                session.dropped += len(session.events)
-                session.events.clear()  # Provider does not always identify the chat.
-            elif str(chat) in session.selected:
+                # Telegram can omit the peer; conservatively remove these IDs from all chats.
+                session.events = deque(
+                    (e for e in session.events if e["message_id"] not in ids), maxlen=50
+                )
+            else:
                 session.events = deque(
                     (
                         e
@@ -603,11 +1056,167 @@ class PersonalTelegram:
         async with self.lock:
             session = self._ready(user)
             self._pause_disconnected(session)
+            await self._require_policy(user, session)
+            self._expire(session)
             return {
-                "items": list(session.events),
+                "buffer_id": session.buffer_id,
+                "items": [
+                    {
+                        key: value
+                        for key, value in event.items()
+                        if key not in ("_expires_at", "_outgoing", "_reply_to_id")
+                    }
+                    for event in session.events
+                ],
                 "dropped": session.dropped,
+                "expired": session.expired,
+                "stale_rejected": session.stale_rejected,
+                "coverage_gap": session.coverage_gap,
+                "gap_log": self._gap_log(session),
                 "coverage": "live_best_effort_no_history_or_gap_reconciliation",
             }
+
+    async def index(self, user):
+        """List local event metadata without revealing message text."""
+        async with self.lock:
+            session = self._ready(user)
+            self._pause_disconnected(session)
+            await self._require_policy(user, session)
+            self._expire(session)
+            return self._index_response(session, list(session.events))
+
+    async def search(self, user, query, *, chat_id=None, topic=None):
+        """Search only the current permitted snapshots, never contacting Telegram."""
+        if (
+            not isinstance(query, str)
+            or not 2 <= len(query.strip()) <= 120
+            or re.search(r"[\x00-\x1f\x7f]", query)
+        ):
+            raise ValueError("Invalid search")
+        async with self.lock:
+            session = self._ready(user)
+            self._pause_disconnected(session)
+            await self._require_policy(user, session)
+            self._expire(session)
+            if chat_id is not None and chat_id not in session.selected:
+                raise HTTPException(422, "Select a currently enabled chat")
+            needle = " ".join(query.casefold().split())
+            matches = [
+                event
+                for event in session.events
+                if (chat_id is None or event["chat_id"] == chat_id)
+                and (topic is None or event.get("topic") == topic)
+                and needle in " ".join(event["text"].casefold().split())
+            ]
+            return self._index_response(session, matches)
+
+    def _index_response(self, session, events):
+        hints = review_hints(events)
+        contextual = contextual_hints(list(session.events), session.rules)
+        # A search match may reply to another permitted snapshot that does not
+        # itself match the query. Return only its transient sequence, never text.
+        contexts = _buffer_context(list(session.events))
+        return {
+            "buffer_id": session.buffer_id,
+            "items": [
+                {
+                    key: event[key]
+                    for key in (
+                        "sequence",
+                        "chat_id",
+                        "topic",
+                        "edited",
+                        "truncated",
+                        "match_category",
+                        "source_time",
+                    )
+                    if key in event
+                }
+                | ({"review_hints": hints[event["sequence"]]} if event["sequence"] in hints else {})
+                | (
+                    {"contextual_hint": contextual[event["sequence"]]}
+                    if event["sequence"] in contextual
+                    else {}
+                )
+                | (
+                    {"reply_to_sequence": contexts[event["sequence"]]}
+                    if event["sequence"] in contexts
+                    else {}
+                )
+                for event in events
+            ],
+            "dropped": session.dropped,
+            "expired": session.expired,
+            "stale_rejected": session.stale_rejected,
+            "coverage_gap": session.coverage_gap,
+            "gap_log": self._gap_log(session),
+            "coverage": "live_best_effort_no_history_or_gap_reconciliation",
+        }
+
+    async def preview(self, user, buffer_id, sequence):
+        """Read just the selected live snapshot after checking current policy."""
+        async with self.lock:
+            session = self._ready(user)
+            self._pause_disconnected(session)
+            await self._require_policy(user, session)
+            self._expire(session)
+            if not secrets.compare_digest(session.buffer_id, buffer_id):
+                raise HTTPException(409, "Personal buffer changed; refresh it")
+            item = next((item for item in session.events if item["sequence"] == sequence), None)
+            if not item:
+                raise HTTPException(404, "Personal event is no longer available")
+            return {
+                "item": {
+                    key: value
+                    for key, value in item.items()
+                    if key not in ("_expires_at", "_outgoing", "_reply_to_id")
+                }
+            }
+
+    async def context(self, user, buffer_id, sequence, context_sequence):
+        """Read a still-current direct parent already in this local buffer."""
+        async with self.lock:
+            session = self._ready(user)
+            self._pause_disconnected(session)
+            await self._require_policy(user, session)
+            self._expire(session)
+            if not secrets.compare_digest(session.buffer_id, buffer_id):
+                raise HTTPException(409, "Personal buffer changed; refresh it")
+            events = list(session.events)
+            if _buffer_context(events).get(sequence) != context_sequence:
+                raise HTTPException(404, "Reply context is no longer available")
+            parent = next((item for item in events if item["sequence"] == context_sequence), None)
+            if not parent:
+                raise HTTPException(404, "Reply context is no longer available")
+            return {
+                "item": {
+                    key: value
+                    for key, value in parent.items()
+                    if key not in ("_expires_at", "_outgoing", "_reply_to_id")
+                }
+            }
+
+    async def dismiss(self, user, buffer_id, sequence):
+        """Hide a snapshot for this session without modifying Telegram or disk."""
+        async with self.lock:
+            session = self._ready(user)
+            if not secrets.compare_digest(session.buffer_id, buffer_id):
+                raise HTTPException(409, "Personal buffer changed; refresh it")
+            item = next((item for item in session.events if item["sequence"] == sequence), None)
+            if item is None:
+                return {"removed": False}
+            key = (item["chat_id"], item["message_id"])
+            # Use the existing in-memory tombstone guard, which also prevents
+            # later original and edit events from restoring dismissed content.
+            if key not in session.deleted:
+                if len(session.deleted) + len(session.edit_versions) >= 1000:
+                    self._pause_for_ordering(session)
+                    return {"removed": True, "monitoring_paused": True}
+                session.deleted.add(key)
+            session.events = deque(
+                (event for event in session.events if event["sequence"] != sequence), maxlen=50
+            )
+            return {"removed": True}
 
     def detach_locked(self, user):
         session = self.sessions.pop(user, None)
@@ -643,8 +1252,15 @@ class PersonalTelegram:
                 raise HTTPException(409, "Personal session removal is already in progress")
             self.closing.add(user)
             session = self.detach_locked(user)
+        operation = asyncio.create_task(
+            self.finish_disconnect(user, session, allow_network=allow_network)
+        )
         try:
-            return await self.finish_disconnect(user, session, allow_network=allow_network)
+            try:
+                return await asyncio.shield(operation)
+            except asyncio.CancelledError:
+                await operation
+                raise
         finally:
             async with self.lock:
                 self.closing.discard(user)

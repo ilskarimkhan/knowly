@@ -136,6 +136,8 @@ async def preflight():
 
     try:
         await run(check)
+    except OutboundDeferred:
+        raise
     except HTTPException as error:
         if error.status_code == 403:
             raise OutputDiscarded() from None
@@ -219,6 +221,7 @@ def limited_output(function):
             if function.__name__ == "send_reply"
             and source["platform"] == "telegram"
             and kwargs.get("reset_keyboard")
+            and kwargs.get("reply_markup") is not None
             else 1
         )
         async with outgoing(source, channel, amount):

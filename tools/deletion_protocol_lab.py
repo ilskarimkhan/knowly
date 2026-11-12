@@ -3,7 +3,7 @@
 import json
 import os
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -44,7 +44,7 @@ class Protocol:
         with self.path.open("xb"):
             pass
         self.path.chmod(0o600)
-        with sqlite3.connect(self.path) as c:
+        with closing(sqlite3.connect(self.path)) as c, c:
             c.execute(
                 "CREATE TABLE intent(id INTEGER PRIMARY KEY CHECK(id=1), ciphertext BLOB NOT NULL)"
             )
@@ -55,7 +55,7 @@ class Protocol:
             raise ValueError("Each laboratory store must be a separate file")
 
     def _load(self):
-        with sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True) as c:
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as c:
             rows = c.execute("SELECT ciphertext FROM intent").fetchall()
         if not rows:
             return None
@@ -86,14 +86,16 @@ class Protocol:
             {"event": event, "previous": previous}, sort_keys=True, separators=(",", ":")
         ).encode()
         encrypted = self.fernet.encrypt(data)
-        with sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True) as c:
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True)) as c, c:
             c.execute("BEGIN IMMEDIATE")
             if c.execute("SELECT 1 FROM intent").fetchone():
                 raise ValueError("Another intent is pending")
             c.execute("INSERT INTO intent VALUES(1,?)", (encrypted,))
 
     def _candidate(self, event, previous):
-        with sqlite3.connect(self.journal.path.resolve().as_uri() + "?mode=ro", uri=True) as c:
+        with closing(
+            sqlite3.connect(self.journal.path.resolve().as_uri() + "?mode=ro", uri=True)
+        ) as c:
             count = c.execute("SELECT count(*) FROM events").fetchone()[0]
             if count == previous[0]:
                 return self.journal.append(event, previous)
@@ -148,7 +150,7 @@ class Protocol:
             raise ValueError("Unexpected witness state")
         self.witness.verify(self.journal, self.checkpoint)
         fault("witness")
-        with sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True) as c:
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True)) as c, c:
             c.execute("DELETE FROM intent WHERE id=1")
         fault("cleared")
         return candidate

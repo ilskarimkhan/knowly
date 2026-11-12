@@ -12,7 +12,7 @@ from app.local_process import run
 MAX_BYTES = 10 * 1024 * 1024
 
 
-async def recognize(name, data):
+async def recognize(name, data, pages=None):
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "Maximum file size is 10 MiB")
     if not shutil.which("tesseract"):
@@ -27,14 +27,23 @@ async def recognize(name, data):
         kind = "jpg"
     else:
         raise HTTPException(415, "Local OCR supports PNG, JPEG and PDF")
+    if pages is not None and (
+        kind != "pdf"
+        or not isinstance(pages, list)
+        or not 1 <= len(pages) <= 3
+        or any(type(page) is not int or not 1 <= page <= 100 for page in pages)
+        or pages != sorted(set(pages))
+    ):
+        raise HTTPException(422, "Select up to three distinct PDF pages")
     result = await run(
         "media_process.py",
         [
-            "ocr",
+            "ocr_pages" if pages is not None else "ocr",
             kind,
             shutil.which("tesseract"),
             shutil.which("pdftoppm") or "",
             os.getenv("KNOWLY_OCR_LANGUAGES", "eng"),
+            *([",".join(map(str, pages))] if pages is not None else []),
         ],
         data,
         90,
@@ -80,3 +89,26 @@ async def speak(text):
     return await run(
         "media_process.py", ["tts", binary, os.getenv("KNOWLY_TTS_VOICE", "en")], text.encode(), 20
     )
+
+
+async def speak_ogg(text, language, variant, speed):
+    if not isinstance(text, str) or not text.strip() or len(text) > 700:
+        raise HTTPException(422, {"code": "VOICE_OUTPUT_INVALID"})
+    if (
+        language not in ("ru", "kk", "en")
+        or variant not in ("default", "f3", "m3")
+        or type(speed) is not int
+        or not 110 <= speed <= 240
+    ):
+        raise HTTPException(422, {"code": "VOICE_OUTPUT_INVALID"})
+    binary, ffmpeg = shutil.which("espeak-ng"), shutil.which("ffmpeg")
+    if not binary or not ffmpeg:
+        raise HTTPException(503, {"code": "LOCAL_TTS_NOT_CONFIGURED"})
+    voice = language if variant == "default" else language + "+" + variant
+    data = await run(
+        "media_process.py", ["tts_ogg", binary, ffmpeg, voice, str(speed)], text.encode("utf-8"), 45
+    )
+    from app.ogg_opus import validate
+
+    validate(data, 180)
+    return data

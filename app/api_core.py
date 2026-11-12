@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import Field, field_validator
 
 from app import connectors
@@ -14,9 +15,12 @@ from app.agent import apply_proposal, chat, edit_proposal, proposal_view
 from app.blocking import run
 from app.db import changed, db, revision
 from app.models import Chat, Message, Model, Source, Task
+from app.page_reader import PageRequest
 from app.security import encrypt, owner
 from app.service import add_task, ingest_message, set_status, source_owned
 from app.tasks import TaskCorrection
+from app.web_search import SearchRequest
+from app.youtube_metadata import VideoRequest
 
 router = APIRouter()
 
@@ -106,8 +110,10 @@ async def capabilities(user=Depends(owner)):
             "fullscreen_data": True,
             "pixel_perfect_office": False,
         },
-        "voice_tutor": False,
+        "voice_tutor": True,
+        "socratic_tutor": True,
         "news_crawler": False,
+        "curated_news_feed": True,
     }
 
 
@@ -165,6 +171,17 @@ async def update_source(source_id: str, body: SourceUpdate, user=Depends(owner))
                 (source_id, user),
             ).fetchone()
             agents = set(json.loads(options["agent_channels"])) if options else set()
+            binding = c.execute(
+                "SELECT owner_chat_id FROM telegram_business_bindings WHERE user_id=? AND source_id=? AND revoked=0",
+                (user, source_id),
+            ).fetchone()
+            if binding and (
+                not body.enabled
+                or binding["owner_chat_id"] not in set(body.allowed_channels) & agents
+            ):
+                from app.telegram_business_binding import revoke_for_source
+
+                revoke_for_source(c, user, source_id)
             c.execute(
                 "UPDATE sources SET channels=? WHERE id=? AND user_id=?",
                 (json.dumps(sorted(set(body.allowed_channels))), source_id, user),
@@ -214,11 +231,18 @@ async def credentials(source_id: str, body: Credentials, user=Depends(owner)):
             data = body.model_dump(exclude_none=True)
             if any(not data.get(k) for k in required):
                 raise HTTPException(422, "Required fields: " + ", ".join(required))
+            if source["platform"] == "telegram" and "bot_token" in data:
+                data["bot_token"] = connectors.validate_telegram_bot_token(data["bot_token"])
             ciphertext = encrypt(json.dumps(data))
+            from app.telegram_business_binding import revoke_for_source
+
+            revoked = revoke_for_source(c, user, source_id)
             c.execute(
                 "INSERT INTO source_secrets VALUES(?,?,?) ON CONFLICT(source_id) DO UPDATE SET ciphertext=excluded.ciphertext",
                 (source_id, user, ciphertext),
             )
+            if revoked:
+                changed(c, user, "telegram_business.revoked", source_id)
         return {"status": "stored"}
 
     return await run(work)
@@ -260,6 +284,12 @@ async def link_code(source_id: str, user=Depends(owner)):
         with db(write=True) as c:
             revision(c, user)
             source = source_owned(c, user, source_id)
+            options = c.execute(
+                "SELECT enabled FROM source_options WHERE source_id=? AND user_id=?",
+                (source_id, user),
+            ).fetchone()
+            if not options or not options["enabled"]:
+                raise HTTPException(409, "Enable this source before creating a link code")
             code = secrets.token_urlsafe(24)
             c.execute("DELETE FROM link_codes WHERE user_id=? AND platform=?", (user, source_id))
             c.execute(
@@ -366,6 +396,55 @@ async def agent_chat(body: Chat, user=Depends(owner)):
     return await chat(user, body)
 
 
+@router.post("/api/agent/web-search")
+async def agent_web_search(body: SearchRequest, user=Depends(owner)):
+    from app.web_search import perform
+
+    result = await perform(user, body)
+    return JSONResponse(
+        {key: value for key, value in result.items() if key not in ("guard", "context_origins")},
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@router.post("/api/agent/read-page")
+async def agent_read_page(body: PageRequest, user=Depends(owner)):
+    from app.page_reader import perform
+
+    result = await perform(user, body)
+    return JSONResponse(
+        {key: value for key, value in result.items() if key not in ("guard", "context_origins")},
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@router.post("/api/agent/youtube-metadata")
+async def youtube_video_metadata(body: VideoRequest, user=Depends(owner)):
+    from app.youtube_metadata import perform
+
+    return JSONResponse(await perform(user, body), headers={"Cache-Control": "private, no-store"})
+
+
+class LiteralEvidenceRequest(Model):
+    conversation_request_id: str = Field(min_length=1, max_length=200)
+    chunk_id: str = Field(min_length=1, max_length=200)
+    claim: str = Field(min_length=1, max_length=6000)
+    quote: str = Field(min_length=1, max_length=1200)
+
+
+@router.post("/api/agent/search-evidence/verify")
+async def verify_search_evidence(body: LiteralEvidenceRequest, user=Depends(owner)):
+    from app.evidence_check import verify
+
+    def read():
+        with db(read_only=True) as c:
+            return verify(
+                c, user, body.conversation_request_id, body.chunk_id, body.claim, body.quote
+            )
+
+    return JSONResponse(await run(read), headers={"Cache-Control": "private, no-store"})
+
+
 class MessageDraft(Model):
     request_id: str = Field(min_length=1, max_length=200)
     source_id: str = Field(min_length=1, max_length=128)
@@ -410,6 +489,17 @@ async def get_message_draft(draft_id: str, user=Depends(owner)):
     return await run(read)
 
 
+@router.get("/api/agent/message-drafts/{draft_id}/receipt")
+async def message_draft_receipt(draft_id: str, user=Depends(owner)):
+    from app.agent_message_tools import receipt
+
+    def read():
+        with db(read_only=True) as c:
+            return receipt(c, user, draft_id)
+
+    return JSONResponse(await run(read), headers={"Cache-Control": "private, no-store"})
+
+
 @router.post("/api/agent/message-drafts/{draft_id}/confirm")
 async def confirm_message_draft(draft_id: str, body: MessageConfirmation, user=Depends(owner)):
     from app.agent_message_tools import confirm
@@ -442,6 +532,8 @@ class ProposalSelection(ProposalVersion):
     indices: list[Annotated[int, Field(strict=True, ge=0, le=7)]] = Field(
         min_length=1, max_length=8
     )
+    review_token: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    acknowledge_duplicates: bool = Field(default=False, strict=True)
 
 
 @router.post("/api/agent/proposals/{proposal_id}/apply-selected")
@@ -452,6 +544,8 @@ async def apply_selected(proposal_id: str, body: ProposalSelection, user=Depends
         proposal_id,
         indices=body.indices,
         expected_version=body.expected_version,
+        review_token=body.review_token,
+        acknowledge_duplicates=body.acknowledge_duplicates,
     )
 
 
@@ -463,7 +557,7 @@ async def reject_action(proposal_id: str, index: int, body: ProposalVersion, use
 
 
 class TaskActionRequest(Model):
-    kind: Literal["postpone", "complete", "restore"]
+    kind: Literal["postpone", "complete", "restore", "cancel"]
     expected_revision: int = Field(ge=0)
     request_id: str = Field(min_length=1, max_length=200)
     not_before: str | None = Field(default=None, max_length=100)
@@ -630,6 +724,9 @@ async def task_evidence(task_id: str, user=Depends(owner)):
                     raise HTTPException(404, "Source evidence is unavailable")
                 return result
             result = dict(row)
+            from app.provenance import document_origin, require
+
+            require(c, user, [document_origin(result["document_id"])])
             result["corrected_fields"] = json.loads(result["corrected_fields"])
             return result
 
@@ -667,16 +764,19 @@ async def retry_job(job_id: str, user=Depends(owner)):
 @router.get("/api/messages/{message_id}")
 async def get_message(message_id: str, user=Depends(owner)):
     def work():
+        from app.provenance import origins_for, require
+
         with db() as c:
             row = c.execute(
                 "SELECT m.id,m.source_id,m.text,d.channel_id,d.occurred_at,d.external_id FROM messages m LEFT JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id WHERE m.id=? AND m.user_id=?",
                 (message_id, user),
             ).fetchone()
-        if not row:
-            raise HTTPException(404, "Message not found")
-        return dict(row)
+            if not row:
+                raise HTTPException(404, "Message not found")
+            require(c, user, origins_for(c, user, "message", message_id))
+            return dict(row)
 
-    return await run(work)
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/api/onboarding/parsed-vs-planned")

@@ -4,7 +4,7 @@ from typing import Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from pydantic import Field
 
 from app.ai import UNTRUSTED, ai
@@ -64,6 +64,8 @@ async def parse_schedule(body: TextParse, user=Depends(owner)):
 
 @router.post("/api/timetable/parse")
 async def parse_schedule_file(file: UploadFile = File(...), user=Depends(owner)):
+    if (file.filename or "").rsplit(".", 1)[-1].lower() in ("vtt", "srt"):
+        raise HTTPException(415, "Upload captions as a document with rights confirmation")
     from app.limits import parse_attempt
 
     await run(parse_attempt, user)
@@ -90,7 +92,10 @@ async def parse_schedule_file(file: UploadFile = File(...), user=Depends(owner))
 
 @router.get("/api/plan/today")
 async def plan(
-    plan_date: date | None = None, view: Literal["day", "week"] = "day", user=Depends(owner)
+    plan_date: date | None = None,
+    view: Literal["day", "week"] = "day",
+    days: int | None = Query(default=None, ge=1, le=30),
+    user=Depends(owner),
 ):
     def work():
         with db(write=True) as c:
@@ -99,12 +104,54 @@ async def plan(
                 plan_date
                 or datetime.now(timezone.utc).astimezone(ZoneInfo(schedule.timezone)).date()
             )
-            if view == "day":
+            if view == "day" and days is None:
                 return preview(c, user, day)
-            days = plan_period(c, user, day, count=7)
-            return {"days": days, "revision": revision(c, user)}
+            count = days if days is not None else 7
+            day_plans = plan_period(c, user, day, count=count)
+            return {"days": day_plans, "revision": revision(c, user)}
 
     return await run(work)
+
+
+@router.get("/api/plan/horizon")
+async def plan_horizon_endpoint(
+    response: Response,
+    start_date: date | None = None,
+    days: int = Query(default=7, ge=1, le=30),
+    max_daily_minutes: int | None = Query(default=None, ge=30, le=720),
+    user=Depends(owner),
+):
+    from app.planner import plan_horizon
+
+    def work():
+        with db(write=True) as c:
+            return plan_horizon(
+                c,
+                user,
+                start_date=start_date,
+                days=days,
+                max_daily_minutes=max_daily_minutes,
+            )
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return await run(work)
+
+
+@router.get(
+    "/api/plan/export.ics",
+    response_class=Response,
+    responses={
+        200: {"content": {"text/calendar": {"schema": {"type": "string", "format": "binary"}}}}
+    },
+)
+async def export_plan(user=Depends(owner)):
+    from app.plan_export import build, response
+
+    def work():
+        with db(write=True) as c:
+            return build(c, user)
+
+    return response(await run(work))
 
 
 class SavePlan(Model):

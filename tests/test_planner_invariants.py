@@ -15,7 +15,7 @@ from fastapi import HTTPException
 
 from app.db import db
 from app.models import Schedule
-from app.planner import make_plan, plan_period, step_minutes, wall
+from app.planner import make_plan, plan_horizon, plan_period, step_minutes, wall
 
 
 def task(ident, minutes, deadline, **extra):
@@ -106,6 +106,35 @@ class PlannerInvariants(unittest.TestCase):
                     self.assertLessEqual(
                         datetime.fromisoformat(a["end"]), datetime.fromisoformat(b["start"])
                     )
+
+    def test_multizone_deadlines_and_unscheduled_explanations(self):
+        day = date(2030, 1, 7)
+        schedule = Schedule(
+            timezone="Asia/Qyzylorda",
+            available_windows=[{"weekday": 0, "start": "09:00", "end": "11:00"}],
+        )
+        now = datetime(2030, 1, 7, 4, 0, tzinfo=timezone.utc)
+        tasks = [
+            task("task_kz", 60, "2030-01-07T18:00:00+05:00", title="Казахский дедлайн"),
+            task("task_ny", 60, "2030-01-07T08:00:00-05:00", title="Нью-Йорк дедлайн"),
+            task("task_passed", 30, "2030-01-07T03:00:00Z", title="Просроченная задача"),
+            task("task_overflow", 120, "2030-01-07T15:00:00Z", title="Длинная задача"),
+        ]
+        plan = make_plan(schedule, tasks, day, now=now)
+        unscheduled_dict = {u["task_id"]: u for u in plan["unscheduled"]}
+        self.assertIn("task_passed", unscheduled_dict)
+        self.assertEqual(unscheduled_dict["task_passed"]["reason"], "deadline_passed")
+        self.assertIn("Срок сдачи уже прошёл", unscheduled_dict["task_passed"]["explanation"])
+        self.assertEqual(unscheduled_dict["task_passed"]["title"], "Просроченная задача")
+        self.assertIn("task_overflow", unscheduled_dict)
+        self.assertEqual(
+            unscheduled_dict["task_overflow"]["reason"], "no_capacity_before_deadline_or_step_limit"
+        )
+        self.assertIn(
+            "нет доступных учебных окон", unscheduled_dict["task_overflow"]["explanation"]
+        )
+        self.assertEqual(len(plan["steps"]), 4)
+        self.assertEqual(sum(s["duration_minutes"] for s in plan["steps"]), 120)
 
     def test_random_fragmented_windows_conserve_duration_and_respect_bounds(self):
         rng = random.Random(382941)
@@ -273,6 +302,175 @@ class SavedPlanProjection(unittest.TestCase):
                 c, self.user, self.today, count=2, now=now, _locked_snapshot=locked
             )
         self.assertEqual(reused, fresh)
+
+    def test_daily_pacing_counts_retained_sessions_and_spills_to_next_day(self):
+        self.add_task("a_saved", 45)
+        self.add_task("b_new", 60)
+        history = self.save(self.today, [("a_saved", "09:00", "09:45", 45)])
+        with db(write=True) as c:
+            result = plan_horizon(
+                c,
+                self.user,
+                start_date=self.today,
+                days=2,
+                max_daily_minutes=60,
+                now=datetime(2030, 1, 7, 8, tzinfo=timezone.utc),
+            )
+            stored = c.execute(
+                "SELECT content FROM plans WHERE user_id=? AND plan_date=?",
+                (self.user, self.today.isoformat()),
+            ).fetchone()["content"]
+        first, second = result["days"]
+        self.assertEqual(stored, history)
+        self.assertEqual(step_minutes(first["steps"]), {"a_saved": 45, "b_new": 15})
+        self.assertEqual(step_minutes(second["steps"]), {"b_new": 45})
+        self.assertEqual(first["daily_metrics"]["scheduled_minutes"], 60)
+        self.assertTrue(first["daily_metrics"]["pacing_limited"])
+        self.assertFalse(first["daily_metrics"]["pacing_over_limit"])
+        self.assertEqual(first["unscheduled"][0]["reason"], "daily_pacing_limit")
+        self.assertIn("60 мин", first["unscheduled"][0]["explanation"])
+
+    def test_over_limit_existing_plan_is_preserved_without_adding_more(self):
+        self.add_task("a_saved", 90)
+        self.add_task("b_new", 60)
+        history = self.save(
+            self.today,
+            [
+                ("a_saved", "09:00", "09:45", 45),
+                ("a_saved", "09:45", "10:30", 45),
+            ],
+        )
+        with db(write=True) as c:
+            result = plan_horizon(
+                c,
+                self.user,
+                start_date=self.today,
+                days=2,
+                max_daily_minutes=60,
+                now=datetime(2030, 1, 7, 8, tzinfo=timezone.utc),
+            )
+            stored = c.execute(
+                "SELECT content FROM plans WHERE user_id=? AND plan_date=?",
+                (self.user, self.today.isoformat()),
+            ).fetchone()["content"]
+        first, second = result["days"]
+        self.assertEqual(stored, history)
+        self.assertEqual(step_minutes(first["steps"]), {"a_saved": 90})
+        self.assertEqual(step_minutes(second["steps"]), {"b_new": 60})
+        self.assertTrue(first["daily_metrics"]["pacing_over_limit"])
+        self.assertEqual(first["unscheduled"][0]["reason"], "daily_pacing_limit")
+
+    def test_capacity_metrics_clip_overlapping_calendar_and_schedule_blocks(self):
+        self.add_task("task", 30)
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO schedule_details VALUES(?,?,?)",
+                (
+                    self.user,
+                    json.dumps(
+                        [
+                            {"weekday": 0, "start": "09:30", "end": "10:30"},
+                            {"weekday": 0, "start": "10:00", "end": "11:00"},
+                        ]
+                    ),
+                    json.dumps([{"date": str(self.today), "start": "10:45", "end": "11:15"}]),
+                ),
+            )
+            c.execute(
+                "INSERT INTO calendar_sources VALUES(?,?,?,?,?,?,?)",
+                ("cal", self.user, "Calendar", "UTC", 0, 1, 0),
+            )
+            c.execute(
+                "INSERT INTO calendar_events VALUES(?,?,?,?,?,?,?)",
+                (
+                    "event",
+                    self.user,
+                    "cal",
+                    datetime(2030, 1, 7, 11, tzinfo=timezone.utc).timestamp(),
+                    datetime(2030, 1, 7, 11, 30, tzinfo=timezone.utc).timestamp(),
+                    "Busy",
+                    "hash",
+                ),
+            )
+            result = plan_horizon(
+                c,
+                self.user,
+                start_date=self.today,
+                days=1,
+                now=datetime(2030, 1, 7, 8, tzinfo=timezone.utc),
+            )
+        metrics = result["days"][0]["daily_metrics"]
+        self.assertEqual(metrics["window_capacity_minutes"], 60)
+        self.assertEqual(metrics["scheduled_minutes"], 30)
+        self.assertEqual(metrics["free_minutes"], 30)
+        self.assertEqual(metrics["utilization_rate"], 0.5)
+
+    def test_today_capacity_excludes_elapsed_time_and_clips_ongoing_step(self):
+        self.add_task("ongoing", 30)
+        self.save(self.today, [("ongoing", "09:00", "09:30", 30)])
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO calendar_sources VALUES(?,?,?,?,?,?,?)",
+                ("cal", self.user, "Calendar", "UTC", 0, 1, 0),
+            )
+            c.execute(
+                "INSERT INTO calendar_events VALUES(?,?,?,?,?,?,?)",
+                (
+                    "event",
+                    self.user,
+                    "cal",
+                    datetime(2030, 1, 7, 11, tzinfo=timezone.utc).timestamp(),
+                    datetime(2030, 1, 7, 11, 30, tzinfo=timezone.utc).timestamp(),
+                    "Busy",
+                    "hash",
+                ),
+            )
+            result = plan_horizon(
+                c,
+                self.user,
+                start_date=self.today,
+                days=1,
+                now=datetime(2030, 1, 7, 9, 15, tzinfo=timezone.utc),
+            )
+        metrics = result["days"][0]["daily_metrics"]
+        self.assertEqual(metrics["window_capacity_minutes"], 135)
+        self.assertEqual(metrics["scheduled_minutes"], 30)
+        self.assertEqual(metrics["free_minutes"], 120)
+        self.assertEqual(metrics["utilization_rate"], round(15 / 135, 4))
+
+    def test_horizon_capacity_uses_calendar_instants_in_user_timezone(self):
+        self.add_task("local_task", 30)
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE schedules SET timezone=? WHERE user_id=?", ("Asia/Qyzylorda", self.user)
+            )
+            c.execute(
+                "INSERT INTO calendar_sources VALUES(?,?,?,?,?,?,?)",
+                ("cal", self.user, "Calendar", "Asia/Qyzylorda", 0, 1, 0),
+            )
+            c.execute(
+                "INSERT INTO calendar_events VALUES(?,?,?,?,?,?,?)",
+                (
+                    "event",
+                    self.user,
+                    "cal",
+                    datetime(2030, 1, 7, 4, 30, tzinfo=timezone.utc).timestamp(),
+                    datetime(2030, 1, 7, 5, 30, tzinfo=timezone.utc).timestamp(),
+                    "Busy",
+                    "hash",
+                ),
+            )
+            result = plan_horizon(
+                c,
+                self.user,
+                start_date=self.today,
+                days=1,
+                now=datetime(2030, 1, 7, 3, 30, tzinfo=timezone.utc),
+            )
+        day = result["days"][0]
+        self.assertEqual(day["steps"][0]["start"], "2030-01-07T04:00:00+00:00")
+        self.assertEqual(day["daily_metrics"]["window_capacity_minutes"], 120)
+        self.assertEqual(day["daily_metrics"]["free_minutes"], 90)
 
     def test_ended_saved_sessions_refill_free_capacity_without_overwriting_history(self):
         for ident in ("ended", "ongoing", "later"):

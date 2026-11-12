@@ -85,10 +85,45 @@ class ExtractedTask(TaskDraft):
         return spans
 
 
+class ExtractedEdit(Model):
+    action: Literal["update_task", "cancel_task"]
+    task_id: str
+    deadline: datetime | None = None
+    duration_minutes: int | None = Field(default=None, ge=5, le=480)
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    evidence: str = Field(min_length=1, max_length=1000)
+    confidence: float = Field(default=0.9, ge=0, le=1)
+    uncertain_fields: list[Literal["deadline", "duration_minutes", "title", "subject"]] = Field(
+        default_factory=list, max_length=4
+    )
+
+    @field_validator("title")
+    @classmethod
+    def nonblank_title(cls, value):
+        if value is not None and not value.strip():
+            raise ValueError("Title cannot be blank")
+        return value
+
+    @field_validator("deadline")
+    @classmethod
+    def aware(cls, v):
+        if v is None:
+            return None
+        if v.tzinfo is None:
+            raise ValueError("Timezone required")
+        return v.astimezone(timezone.utc)
+
+
 class Extraction(Model):
-    tasks: list[ExtractedTask] = Field(max_length=1)
-    # One candidate per source message for v0.2. No invented date on ambiguous text.
+    tasks: list[ExtractedTask] = Field(default_factory=list, max_length=8)
+    edits: list[ExtractedEdit] = Field(default_factory=list, max_length=8)
     needs_clarification: bool = False
+
+    @model_validator(mode="after")
+    def bounded_total(self):
+        if len(self.tasks) + len(self.edits) > 8:
+            raise ValueError("At most eight task candidates and edits in total")
+        return self
 
 
 class Slot(Model):
@@ -142,7 +177,9 @@ class Schedule(Model):
 
 
 class Action(Model):
-    tool: Literal["create_task", "resize_task", "move_task", "complete_task"]
+    tool: Literal[
+        "create_task", "resize_task", "move_task", "complete_task", "cancel_task", "update_task"
+    ]
     task_id: str | None = None
     task: TaskDraft | None = None
     evidence: str | None = Field(default=None, min_length=1, max_length=1000)
@@ -150,7 +187,17 @@ class Action(Model):
         default_factory=list, max_length=4
     )
     duration_minutes: int | None = Field(default=None, ge=5, le=480)
+    deadline: datetime | None = None
     not_before: datetime | None = None
+
+    @field_validator("deadline", "not_before")
+    @classmethod
+    def aware(cls, v):
+        if v is None:
+            return None
+        if v.tzinfo is None:
+            raise ValueError("Timezone required")
+        return v.astimezone(timezone.utc)
 
     @model_validator(mode="after")
     def valid(self):
@@ -162,6 +209,13 @@ class Action(Model):
             raise ValueError("duration required")
         if self.tool == "move_task" and (not self.not_before or not self.not_before.tzinfo):
             raise ValueError("aware not_before required")
+        if (
+            self.tool == "update_task"
+            and not any(getattr(self, f) is not None for f in ("duration_minutes", "deadline"))
+            and not self.task
+            and not self.uncertain_fields
+        ):
+            raise ValueError("updated field or task draft required")
         return self
 
 

@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -37,17 +38,18 @@ class OperationalReadiness(unittest.IsolatedAsyncioTestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.path = Path(self.folder.name) / "db"
         self.user = str(uuid4())
-        self.env = patch.dict(
-            os.environ,
-            {
-                "KNOWLY_DB": str(self.path),
-                "KNOWLY_NODE_ROLE": "device",
-                "KNOWLY_MODE": "cloud",
-                "KNOWLY_REQUIRE_WORKER": "1",
-                "KNOWLY_TELEGRAM_TYPING": "0",
-            },
-            clear=True,
-        )
+        config = {
+            "KNOWLY_DB": str(self.path),
+            "KNOWLY_NODE_ROLE": "device",
+            "KNOWLY_MODE": "cloud",
+            "KNOWLY_REQUIRE_WORKER": "1",
+            "KNOWLY_TELEGRAM_TYPING": "0",
+        }
+        if os.name == "nt":
+            for key in ("SYSTEMROOT", "WINDIR", "PATH"):
+                if os.getenv(key):
+                    config[key] = os.environ[key]
+        self.env = patch.dict(os.environ, config, clear=True)
         self.env.start()
         with db(write=True) as c:
             c.execute(
@@ -74,11 +76,11 @@ class OperationalReadiness(unittest.IsolatedAsyncioTestCase):
 
     async def test_probe_does_not_upgrade_an_incomplete_existing_database(self):
         old = self.path.parent / "old.db"
-        with sqlite3.connect(old) as c:
+        with closing(sqlite3.connect(old)) as c:
             c.execute("CREATE TABLE jobs(id TEXT)")
         with patch.dict(os.environ, {"KNOWLY_DB": str(old)}):
             self.assertEqual(check()["status"], "not_ready")
-        with sqlite3.connect(old) as c:
+        with closing(sqlite3.connect(old)) as c:
             self.assertEqual(
                 c.execute('SELECT name FROM sqlite_master WHERE type="table"').fetchall(),
                 [("jobs",)],
@@ -220,6 +222,7 @@ class OperationalReadiness(unittest.IsolatedAsyncioTestCase):
                 await task
         self.assertEqual(monitor.snapshot()["lanes"]["compute:0"]["completed"], 1)
 
+    @unittest.skipIf(os.name == "nt", "Graceful SIGTERM worker shutdown requires POSIX signals")
     async def test_real_worker_process_stops_and_new_instance_recovers(self):
         async def start():
             return await asyncio.create_subprocess_exec(

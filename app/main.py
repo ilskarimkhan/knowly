@@ -16,11 +16,14 @@ from app import (
     api_core,
     api_hooks,
     api_learning,
+    api_news,
     api_personal,
     api_plans,
     api_review,
     api_runtime,
     api_sync,
+    api_telegram_business,
+    api_voice,
     miniapp,
 )
 from app.db import db as db
@@ -31,42 +34,100 @@ from app.ingress import IngressGuard
 class BodyLimit:
     def __init__(self, app):
         self.app = app
+        from app.db_policy import number
+
+        maximum = number("KNOWLY_MAX_HTTP_INFLIGHT", 16, 1, 256, integer=True)
+        configured = number("KNOWLY_MAX_BODY_INFLIGHT", 8, 1, 128, integer=True)
+        self.max_readers = min(configured, max(1, maximum - 1))
+        self.max_per_peer = number("KNOWLY_MAX_BODY_PER_PEER", 4, 1, 128, integer=True)
+        self.max_buffered = number(
+            "KNOWLY_HTTP_BODY_BUDGET_BYTES",
+            64 * 1024 * 1024,
+            20 * 1024 * 1024,
+            512 * 1024 * 1024,
+            integer=True,
+        )
+        self.timeout = number("KNOWLY_HTTP_BODY_TIMEOUT_SECONDS", 30, 0.05, 300)
+        self.upload_timeout = number("KNOWLY_HTTP_UPLOAD_TIMEOUT_SECONDS", 90, 0.05, 300)
+        self.readers, self.buffered, self.peers = 0, 0, {}
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope.get("method") in ("GET", "OPTIONS"):
             return await self.app(scope, receive, send)
         limit = 1024 * 1024 if scope["path"].startswith("/hooks/") else MAX_BYTES + 1024 * 1024
+        if scope["path"] == "/api/calendar/microsoft/callback" or scope["path"].startswith(
+            "/api/calendar/microsoft/launch/"
+        ):
+            limit = 16384
         if scope["path"] == "/api/sync/push":
             limit = 20 * 1024 * 1024
-        chunks = []
-        size = 0
-        while True:
-            message = await receive()
-            if message["type"] == "http.disconnect":
-                return
-            size += len(message.get("body", b""))
-            if size > limit:
-                return await JSONResponse({"detail": "Request body too large"}, status_code=413)(
+        peer = (scope.get("client") or ("unknown",))[0]
+        if self.readers >= self.max_readers or self.peers.get(peer, 0) >= self.max_per_peer:
+            return await JSONResponse(
+                {"detail": "Request body capacity exceeded"},
+                status_code=429,
+                headers={"Retry-After": "1"},
+            )(scope, receive, send)
+        headers = dict(scope.get("headers", []))
+        upload = headers.get(b"content-type", b"").lower().startswith(b"multipart/form-data")
+        upload = upload or scope["path"] == "/api/sync/push"
+        self.readers += 1
+        self.peers[peer] = self.peers.get(peer, 0) + 1
+        chunks, size = [], 0
+        try:
+            try:
+                async with asyncio.timeout(self.upload_timeout if upload else self.timeout):
+                    while True:
+                        message = await receive()
+                        if message["type"] == "http.disconnect":
+                            return
+                        part = message.get("body", b"")
+                        if size + len(part) > limit:
+                            return await JSONResponse(
+                                {"detail": "Request body too large"}, status_code=413
+                            )(scope, receive, send)
+                        if self.buffered + len(part) > self.max_buffered:
+                            return await JSONResponse(
+                                {"detail": "Request body capacity exceeded"},
+                                status_code=503,
+                                headers={"Retry-After": "1"},
+                            )(scope, receive, send)
+                        size += len(part)
+                        self.buffered += len(part)
+                        chunks.append(part)
+                        if not message.get("more_body"):
+                            break
+            except TimeoutError:
+                return await JSONResponse({"detail": "Request body timed out"}, status_code=408)(
                     scope, receive, send
                 )
-            chunks.append(message.get("body", b""))
-            if not message.get("more_body"):
-                break
-        sent = False
+            finally:
+                self.readers -= 1
+                self.peers[peer] -= 1
+                if not self.peers[peer]:
+                    del self.peers[peer]
+            body = b"".join(chunks)
+            chunks.clear()
+            sent = False
 
-        async def replay():
-            nonlocal sent
-            if not sent:
-                sent = True
-                return {"type": "http.request", "body": b"".join(chunks), "more_body": False}
-            return await receive()
+            async def replay():
+                nonlocal sent
+                if not sent:
+                    sent = True
+                    return {"type": "http.request", "body": body, "more_body": False}
+                return await receive()
 
-        await self.app(scope, replay, send)
+            await self.app(scope, replay, send)
+        finally:
+            self.buffered -= size
 
 
 @asynccontextmanager
 async def lifespan(app):
     try:
+        from app.schema_guard import check_server_schema
+
+        await asyncio.to_thread(check_server_schema)
         yield
     finally:
         await api_personal.manager.close()
@@ -97,8 +158,11 @@ for module in (
     api_core,
     api_plans,
     api_learning,
+    api_news,
+    api_voice,
     api_hooks,
     api_runtime,
+    api_telegram_business,
     api_review,
     api_sync,
     api_personal,

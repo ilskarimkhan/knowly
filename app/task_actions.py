@@ -106,7 +106,7 @@ def perform(c, user, task_id, kind, expected_revision, request_id, not_before=No
     _binding(c, user, binding)
     task = view(c, user, task_id)
     if (
-        kind not in ("postpone", "complete", "restore")
+        kind not in ("postpone", "complete", "restore", "cancel")
         or type(expected_revision) is not int
         or expected_revision < 0
     ):
@@ -151,7 +151,7 @@ def perform(c, user, task_id, kind, expected_revision, request_id, not_before=No
         return result
     if current != expected_revision:
         raise HTTPException(409, {"code": "TASK_REVISION_CONFLICT", "revision": current})
-    if task["status"] not in ("scheduled", "completed"):
+    if task["status"] not in ("scheduled", "completed", "cancelled"):
         raise HTTPException(409, "Task requires review")
     before, target = _state(task), _state(task)
     if kind == "postpone":
@@ -164,8 +164,12 @@ def perform(c, user, task_id, kind, expected_revision, request_id, not_before=No
         ):
             raise HTTPException(422, "Remaining task duration must fit before the hard deadline")
         target["not_before"] = start.isoformat()
+    elif kind == "cancel":
+        target["status"] = "cancelled"
+    elif kind == "complete":
+        target["status"] = "completed"
     else:
-        target["status"] = "completed" if kind == "complete" else "scheduled"
+        target["status"] = "scheduled"
     mutated = target != before
     if mutated:
         _write(c, user, task, target)

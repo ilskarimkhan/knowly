@@ -72,17 +72,26 @@ def main():
         print("AI is not configured yet; chat replies require a provider and user permission.")
     if args.database:
         from app.db import db
+        from app.schema_guard import check_erasure_schema
 
         try:
-            with db() as c:
+            with db(read_only=True, initialize=False) as c:
                 installed = {
                     r["name"]
                     for r in c.execute("SELECT name FROM public.knowly_migrations").fetchall()
                 }
                 expected = {p.name for p in Path("supabase/migrations").glob("*.sql")}
-                if not expected <= installed:
-                    print("Database is missing project migrations.", file=sys.stderr)
+                if not expected:
+                    print("This build has no project migration files.", file=sys.stderr)
                     return 1
+                missing = sorted(expected - installed)
+                if missing:
+                    print(
+                        "Database is missing project migrations: " + ", ".join(missing),
+                        file=sys.stderr,
+                    )
+                    return 1
+                check_erasure_schema(c)
                 if c.execute(
                     "SELECT count(*) AS n FROM pg_tables WHERE schemaname='public' AND NOT rowsecurity"
                 ).fetchone()["n"]:

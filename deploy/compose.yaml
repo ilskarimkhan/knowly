@@ -34,7 +34,8 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
     expose: ["8000"]
-    networks: [default, parser_net]
+    command: [uvicorn, app.main:app, --host, 0.0.0.0, --port, "8000", --workers, "1", --no-access-log, --proxy-headers, "--forwarded-allow-ips=${KNOWLY_EDGE_IP:-172.31.248.2}"]
+    networks: [default, parser_net, edge_link]
   worker:
     <<: *backend
     command: [python, -m, app.worker]
@@ -73,6 +74,9 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    networks:
+      edge_link:
+        ipv4_address: ${KNOWLY_EDGE_IP:-172.31.248.2}
     ports: ["80:80", "443:443"]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
@@ -95,3 +99,7 @@ volumes:
 networks:
   parser_net:
     internal: true
+  edge_link:
+    ipam:
+      config:
+        - subnet: ${KNOWLY_EDGE_SUBNET:-172.31.248.0/24}

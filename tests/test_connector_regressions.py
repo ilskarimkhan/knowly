@@ -42,7 +42,10 @@ class ConnectorRegressions(unittest.IsolatedAsyncioTestCase):
                 (self.user, hashlib.sha256(self.user.encode()).hexdigest()),
             )
         self.client = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
+            # The application's ingress counters live across test cases.
+            # Each fixture represents a distinct peer, while requests within
+            # a case still share one address and exercise the real limiter.
+            transport=httpx.ASGITransport(app=app, client=("test-" + self.user, 12345)),
             base_url="http://test",
             headers={"Authorization": "Bearer " + self.user},
         )
@@ -70,7 +73,7 @@ class ConnectorRegressions(unittest.IsolatedAsyncioTestCase):
                     (json.dumps(list(channels)), source),
                 )
         credentials = {
-            "telegram": {"bot_token": "123:test", "webhook_secret": "s" * 32},
+            "telegram": {"bot_token": "123:test-token", "webhook_secret": "s" * 32},
             "whatsapp": {
                 "access_token": "private-meta-token",
                 "phone_number_id": "business-123",
@@ -116,6 +119,60 @@ class ConnectorRegressions(unittest.IsolatedAsyncioTestCase):
                 "SELECT payload FROM jobs WHERE user_id=?", (self.user,)
             ).fetchall()
             self.assertNotIn(secret, json.dumps([row["payload"] for row in payloads]))
+
+    async def test_message_read_rechecks_source_and_inherited_permissions(self):
+        from app.provenance import add_origins, document_origin
+
+        source, _ = await self.source("telegram", ["77"])
+        message, document, other = str(uuid4()), str(uuid4()), str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO users VALUES(?,?)", (other, hashlib.sha256(other.encode()).hexdigest())
+            )
+            c.execute(
+                "INSERT INTO messages VALUES(?,?,?,?,?)",
+                (message, self.user, source, "m1", "private"),
+            )
+            c.execute(
+                "INSERT INTO message_details VALUES(?,?,?,?,?,?)",
+                (message, self.user, "77", "m1", "2030-01-01T00:00:00Z", "source"),
+            )
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (document, self.user, "source.txt", "txt", "{}", "private"),
+            )
+            c.execute(
+                "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,1)",
+                (self.user, document),
+            )
+            add_origins(c, self.user, "message", message, [document_origin(document, "source")])
+        response = await self.client.get("/api/messages/" + message)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "private, no-store")
+        self.assertEqual(
+            (
+                await self.client.get(
+                    "/api/messages/" + message, headers={"Authorization": "Bearer " + other}
+                )
+            ).status_code,
+            404,
+        )
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE document_policy SET ai_allowed=0 WHERE user_id=? AND document_id=?",
+                (self.user, document),
+            )
+        self.assertEqual((await self.client.get("/api/messages/" + message)).status_code, 403)
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE document_policy SET ai_allowed=1 WHERE user_id=? AND document_id=?",
+                (self.user, document),
+            )
+            c.execute(
+                "UPDATE source_options SET enabled=0 WHERE user_id=? AND source_id=?",
+                (self.user, source),
+            )
+        self.assertEqual((await self.client.get("/api/messages/" + message)).status_code, 403)
 
     async def test_telegram_expired_replayed_and_group_link_codes_never_reach_messages(self):
         source, _ = await self.source("telegram")
@@ -170,6 +227,107 @@ class ConnectorRegressions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["results"][0]["status"], "link_invalid")
         self.assert_no_link_secret_stored("expired-secret")
+
+    async def test_disabled_sources_cannot_issue_or_redeem_link_codes(self):
+        for platform in ("telegram", "whatsapp", "ms_teams"):
+            with self.subTest(platform=platform):
+                source, _ = await self.source(platform)
+                disabled = await self.client.put(
+                    f"/api/sources/{source}", json={"allowed_channels": [], "enabled": False}
+                )
+                self.assertEqual(disabled.status_code, 200, disabled.text)
+                refused = await self.client.post(f"/api/sources/{source}/link-code")
+                self.assertEqual(refused.status_code, 409, refused.text)
+                code = "synthetic-stale-" + source
+                with db(write=True) as c:
+                    c.execute(
+                        "INSERT INTO link_codes VALUES(?,?,?,?)",
+                        (
+                            hashlib.sha256(code.encode()).hexdigest(),
+                            self.user,
+                            source,
+                            time.time() + 60,
+                        ),
+                    )
+                attempt = Message(event_id="id", channel_id="77", text="/link " + code)
+                self.assertFalse(bind_private({"id": source, "user_id": self.user}, attempt))
+                with db(read_only=True) as c:
+                    options = c.execute(
+                        "SELECT enabled,agent_channels FROM source_options WHERE source_id=?",
+                        (source,),
+                    ).fetchone()
+                    self.assertFalse(options["enabled"])
+                    self.assertEqual(json.loads(options["agent_channels"]), [])
+                enabled = await self.client.put(
+                    f"/api/sources/{source}", json={"allowed_channels": [], "enabled": True}
+                )
+                self.assertEqual(enabled.status_code, 200, enabled.text)
+                new_code = await self.client.post(f"/api/sources/{source}/link-code")
+                self.assertEqual(new_code.status_code, 200, new_code.text)
+
+    async def test_whatsapp_signed_link_ingress_deduplication_and_revocation(self):
+        source, credentials = await self.source("whatsapp")
+        code = (await self.client.post(f"/api/sources/{source}/link-code")).json()["command"]
+
+        async def send(text, event, sender="77", phone=None, signed=True):
+            body = {
+                "entry": [
+                    {
+                        "changes": [
+                            {
+                                "value": {
+                                    "metadata": {
+                                        "phone_number_id": phone or credentials["phone_number_id"]
+                                    },
+                                    "messages": [
+                                        {
+                                            "type": "text",
+                                            "id": event,
+                                            "from": sender,
+                                            "timestamp": str(int(time.time())),
+                                            "text": {"body": text},
+                                        }
+                                    ],
+                                }
+                            }
+                        ]
+                    }
+                ]
+            }
+            raw = json.dumps(body).encode()
+            signature = (
+                "sha256="
+                + hmac.new(credentials["app_secret"].encode(), raw, hashlib.sha256).hexdigest()
+            )
+            return await self.client.post(
+                f"/hooks/whatsapp/{source}",
+                content=raw,
+                headers={"x-hub-signature-256": signature if signed else "sha256=bad"},
+            )
+
+        self.assertEqual((await send(code, "link-bad", signed=False)).status_code, 401)
+        wrong_phone = await send(code, "link-wrong-phone", phone="different-business")
+        self.assertEqual(wrong_phone.json()["results"], [])
+        linked = await send(code, "link-ok")
+        self.assertEqual(linked.json()["results"][0]["status"], "linked")
+        accepted = await send("Помоги с задачей", "event-1")
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        duplicate = await send("Помоги с задачей", "event-1")
+        self.assertEqual(duplicate.json()["results"][0]["status"], "duplicate")
+        other = await send("Чужое сообщение", "event-other", sender="88")
+        self.assertEqual(other.json()["results"][0]["status"], "discarded")
+        await self.client.put(
+            f"/api/sources/{source}", json={"allowed_channels": ["77"], "enabled": False}
+        )
+        blocked = await send("После отключения", "event-disabled")
+        self.assertEqual(blocked.json()["results"][0]["status"], "discarded")
+        with db(read_only=True) as c:
+            messages = c.execute(
+                "SELECT event_id FROM messages WHERE source_id=?", (source,)
+            ).fetchall()
+            self.assertEqual([row["event_id"] for row in messages], ["event-1"])
+            jobs = c.execute("SELECT kind FROM jobs WHERE user_id=?", (self.user,)).fetchall()
+            self.assertEqual([row["kind"] for row in jobs], ["chat"])
 
     async def test_teams_invalid_link_does_not_persist_route_or_secret(self):
         source, _ = await self.source("ms_teams", ["personal-chat"])

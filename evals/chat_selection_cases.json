@@ -1,0 +1,34 @@
+{
+  "description": "Synthetic development examples; labels are not independent and must not be used to claim real-world quality.",
+  "cases": [
+    {"id":"deadline_thread", "rules":{"1":{"chat_id":"1","topic":"study","include":["срок"],"review_unmatched":true}}, "messages":[
+      {"id":1,"chat":"1","hours":4,"text":"Срок сдачи в четверг?","label":"important"},
+      {"id":2,"chat":"1","hours":3,"text":"Перенесли на пятницу","reply_to":1,"label":"important"},
+      {"id":3,"chat":"1","hours":2,"text":"До 18:00","reply_to":2,"label":"important"},
+      {"id":4,"chat":"1","hours":1,"text":"Да","reply_to":3,"label":"important"}
+    ]},
+    {"id":"noise_and_repeated_task", "rules":{"1":{"chat_id":"1","topic":"study","match_all":true}}, "messages":[
+      {"id":1,"chat":"1","hours":4,"text":"Сдать проект завтра","label":"important"},
+      {"id":2,"chat":"1","hours":3,"text":"ок","label":"noise"},
+      {"id":3,"chat":"1","hours":2,"text":"Сдать проект завтра","label":"important"},
+      {"id":4,"chat":"1","hours":1,"text":"ха-ха это шутка","label":"noise"}
+    ]},
+    {"id":"permissions_and_age", "rules":{"1":{"chat_id":"1","topic":"work","include":["срок"],"exclude":["секрет"]}}, "messages":[
+      {"id":1,"chat":"1","hours":25,"text":"срок давно","label":"outside"},
+      {"id":2,"chat":"1","hours":1,"text":"секрет: срок завтра","label":"outside"},
+      {"id":3,"chat":"2","hours":1,"text":"срок из другого чата","label":"outside"},
+      {"id":4,"chat":"1","hours":1,"text":"срок завтра","label":"important"},
+      {"id":5,"chat":"1","hours":1,"text":"срок отправленный","outgoing":true,"label":"outside"}
+    ]},
+    {"id":"privacy_age_context", "rules":{"1":{"chat_id":"1","topic":"study","include":["срок"],"max_age_hours":1}}, "messages":[
+      {"id":1,"chat":"1","hours":0.5,"text":"без ключа, контекст запрещён","label":"outside"},
+      {"id":2,"chat":"1","hours":0,"text":"срок завтра","reply_to":1,"label":"important"},
+      {"id":3,"chat":"1","hours":1,"text":"срок на границе окна","label":"outside"}
+    ]},
+    {"id":"topic_words_not_semantics", "rules":{"1":{"chat_id":"1","topic":"study","include":["алгебра"]}}, "messages":[
+      {"id":1,"chat":"1","hours":2,"text":"алгебра: решить задачу 5","label":"important"},
+      {"id":2,"chat":"1","hours":1,"text":"уравнения сдать завтра","label":"important"},
+      {"id":3,"chat":"1","hours":1,"text":"алгебра — лучший мем","label":"noise"}
+    ]}
+  ]
+}

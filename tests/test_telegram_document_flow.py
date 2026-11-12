@@ -90,7 +90,7 @@ class TelegramDocumentFlow(unittest.IsolatedAsyncioTestCase):
             )
         result = await self.extract()
         self.assertIn("Источник", result["text"])
-        self.assertIn("/apply ", result["text"])
+        self.assertNotIn("/apply ", result["text"])
         self.assertLessEqual(len(result["text"]), 3900)
         controls = [
             button["callback_data"]
@@ -98,6 +98,8 @@ class TelegramDocumentFlow(unittest.IsolatedAsyncioTestCase):
             for button in row
         ]
         self.assertFalse(any(value.startswith("k:n:") for value in controls))
+        self.assertEqual(len(controls), 2)
+        self.assertTrue(any(value.startswith("k:c:") for value in controls))
         proposal = next(value[4:] for value in controls if value.startswith("k:a:"))
         with db() as c:
             old_token = token(c, self.user, self.document)
@@ -111,6 +113,43 @@ class TelegramDocumentFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             result["context_origins"], [{"kind": "document", "id": self.document, "scope": "agent"}]
         )
+
+    async def test_invented_fields_in_contradiction_to_quote_require_review(self):
+        self.quote = "Алгебра. Срок и длительность преподаватель не указал."
+        with db(write=True) as c:
+            c.execute("UPDATE documents SET text=? WHERE id=?", (self.quote, self.document))
+        result = await self.extract()
+        controls = [
+            button["callback_data"]
+            for row in result["reply_markup"]["inline_keyboard"]
+            for button in row
+        ]
+        self.assertFalse(any(value.startswith("k:a:") for value in controls))
+        with db() as c:
+            proposal = c.execute(
+                "SELECT id FROM proposals WHERE user_id=?", (self.user,)
+            ).fetchone()["id"]
+        with self.assertRaises(HTTPException) as error:
+            apply_proposal(self.user, proposal)
+        self.assertEqual(error.exception.status_code, 422)
+
+    async def test_short_document_chat_does_not_accept_invented_fields(self):
+        from app.agent import chat
+        from app.models import Chat
+
+        self.quote = "Алгебра. Срок и длительность преподаватель не указал."
+        with db(write=True) as c:
+            c.execute("UPDATE documents SET text=? WHERE id=?", (self.quote, self.document))
+        with patch("app.agent.ai.generate", AsyncMock(return_value=self.response())):
+            result = await chat(
+                self.user, Chat(text="Извлеки задания", request_id=str(uuid4())), self.document
+            )
+        self.assertEqual(result["actions"][0]["uncertain_fields"], ["deadline", "duration_minutes"])
+        self.assertIsNone(result["actions"][0]["task"]["deadline"])
+        self.assertIsNone(result["actions"][0]["task"]["duration_minutes"])
+        with self.assertRaises(HTTPException) as error:
+            apply_proposal(self.user, result["proposal_id"])
+        self.assertEqual(error.exception.status_code, 422)
 
     async def test_disabled_source_and_revoked_document_never_call_model(self):
         source = self.source()

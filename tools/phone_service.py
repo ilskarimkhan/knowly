@@ -1,7 +1,11 @@
 """Manage the Knowly phone API/worker from one command (Linux/Termux PRoot)."""
 
 import argparse
-import fcntl
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import json
 import logging
 import logging.handlers
@@ -31,7 +35,8 @@ class ServiceError(RuntimeError):
 def private_json(path, value):
     temporary = path.with_suffix(".new")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    os.fchmod(fd, 0o600)
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w") as file:
         json.dump(value, file)
     os.replace(temporary, path)

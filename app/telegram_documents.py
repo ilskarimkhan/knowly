@@ -119,8 +119,8 @@ def _date(value, zone):
 
 
 async def run(user, source_id, channel, document_id, request_id):
-    from app.agent import proposal_view
-    from app.telegram_ui import button, inline, proposal_buttons
+    from app.agent import action_issues, proposal_view
+    from app.telegram_ui import button, inline
 
     with db(write=True) as c:
         revision(c, user)
@@ -155,9 +155,24 @@ async def run(user, source_id, channel, document_id, request_id):
                 if action.get("evidence"):
                     lines.append("Источник: «" + action["evidence"][:180] + "»")
             lines.append("Часовой пояс: " + zone)
-            lines.append("Подтвердить: /apply " + proposal_id)
             lines.append("Сначала подтвердите или отмените этот набор, затем продолжите чтение.")
-            markup = proposal_buttons(proposal_id, view["actions"], states=view["action_states"])
+            pending = [
+                action
+                for index, action in enumerate(view["actions"])
+                if view["action_states"][index] == "pending"
+            ]
+            if any(action_issues(action) for action in pending):
+                lines.append(
+                    "Уточните недостающие данные: отмените предложение и отправьте запрос заново."
+                )
+                markup = inline([button("✖️ Отменить", "c:" + proposal_id)])
+            else:
+                markup = inline(
+                    [
+                        button("✅ Подтвердить", "a:" + proposal_id),
+                        button("✖️ Отменить", "c:" + proposal_id),
+                    ]
+                )
         else:
             status = result["status"]
             lines = [
@@ -171,7 +186,7 @@ async def run(user, source_id, channel, document_id, request_id):
                 }.get(status, "Проверьте состояние документа.")
             ]
             item = continuation_button(c, user, document_id)
-            markup = inline(*([[item]] if item else []), [button("🏠 Меню", "menu")])
+            markup = inline(*([[item]] if item else []))
         progress = result.get("progress")
         if progress:
             lines.append(
@@ -179,6 +194,11 @@ async def run(user, source_id, channel, document_id, request_id):
             )
         if result.get("coverage", {}).get("coverage") == "unknown":
             lines.append("Полнота исходного разбора файла не проверена.")
+        if proposal_id and view and view["status"] == "pending" and len("\n\n".join(lines)) > 3700:
+            lines = [
+                "Предложение слишком длинное для проверки в чате. Отмените его и отправьте часть документа отдельно."
+            ]
+            markup = inline([button("✖️ Отменить", "c:" + proposal_id)])
         return {
             "text": "\n\n".join(lines)[:3900],
             "reply_markup": markup,

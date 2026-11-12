@@ -6,6 +6,7 @@ must cooperate; this deliberately does not model a distributed storage lock.
 """
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from tools.deletion_generation_lab import GenerationConflict
@@ -21,7 +22,7 @@ class SyntheticStorage:
     def initialize(self):
         with self.path.open("xb"):
             pass
-        with sqlite3.connect(self.path) as c:
+        with closing(sqlite3.connect(self.path)) as c, c:
             c.execute(
                 "CREATE TABLE objects(user_id TEXT, document_id TEXT, generation TEXT, "
                 "kind TEXT, present INTEGER NOT NULL CHECK(present IN (0,1)), "
@@ -29,11 +30,11 @@ class SyntheticStorage:
             )
 
     def create(self, key):
-        with sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True) as c:
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True)) as c, c:
             c.execute("INSERT INTO objects VALUES(?,?,?,?,1)", key)
 
     def present(self, key):
-        with sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True) as c:
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as c:
             row = c.execute(
                 "SELECT present FROM objects WHERE user_id=? AND document_id=? AND generation=? AND kind=?",
                 key,
@@ -41,7 +42,7 @@ class SyntheticStorage:
         return bool(row and row[0])
 
     def delete(self, key):
-        with sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True) as c:
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True)) as c, c:
             changed = c.execute(
                 "UPDATE objects SET present=0 WHERE user_id=? AND document_id=? "
                 "AND generation=? AND kind=? AND present=1",

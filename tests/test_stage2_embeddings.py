@@ -21,6 +21,231 @@ from app.service import add_task, study_pack
 
 
 class GeminiEmbedding(unittest.IsolatedAsyncioTestCase):
+    async def test_e5_prefixes_and_index_are_separate_from_plain_embeddings(self):
+        config = {"KNOWLY_EMBED_PROVIDER": "ollama", "OLLAMA_EMBED_MODEL": "example"}
+        mock_embed = AsyncMock(return_value=[1, 0])
+        with patch.dict(os.environ, config), patch("app.knowledge.embed", mock_embed):
+            await index_chunk(self.user, self.chunk)
+            with patch.dict(os.environ, {"KNOWLY_EMBED_FORMAT": "e5"}):
+                await index_chunk(self.user, self.chunk)
+                result = await retrieve(self.user, "сила")
+        self.assertEqual(
+            [call.args[1] for call in mock_embed.await_args_list],
+            ["Newton force", "passage: Newton force", "query: сила"],
+        )
+        self.assertEqual([item["id"] for item in result["items"]], [self.chunk])
+        with db() as c:
+            models = {
+                row["model"]
+                for row in c.execute(
+                    "SELECT model FROM local_vectors WHERE user_id=? AND chunk_id=?",
+                    (self.user, self.chunk),
+                ).fetchall()
+            }
+        self.assertEqual(models, {"ollama:example", "e5-v1:ollama:example"})
+
+    async def test_e5_rejects_cloud_or_invalid_format(self):
+        for config in ({"KNOWLY_EMBED_FORMAT": "e5"}, {"KNOWLY_EMBED_FORMAT": "invalid"}):
+            with (
+                self.subTest(config=config),
+                patch.dict(os.environ, config),
+                self.assertRaises(HTTPException) as error,
+            ):
+                await retrieve(self.user, "question")
+            self.assertEqual(error.exception.status_code, 503)
+
+    async def test_optional_similarity_threshold_filters_and_does_not_fallback(self):
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO local_vectors VALUES(?,?,?,?)",
+                (self.user, self.chunk, "test-model", "[0,1]"),
+            )
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                ("good-vector", self.user, self.document, 2, "relevant"),
+            )
+            c.execute(
+                "INSERT INTO local_vectors VALUES(?,?,?,?)",
+                (self.user, "good-vector", "test-model", "[1,0]"),
+            )
+        config = {
+            "KNOWLY_SEMANTIC_MIN_SIMILARITY": "0.5",
+            "KNOWLY_SEMANTIC_THRESHOLD_MODEL": "test-model",
+        }
+        with (
+            patch.dict(os.environ, config),
+            patch("app.knowledge.embed", AsyncMock(return_value=[1, 0])),
+        ):
+            result = await retrieve(self.user, "Newton")
+        self.assertEqual([item["id"] for item in result["items"]], ["good-vector"])
+        with (
+            patch.dict(os.environ, config),
+            patch("app.knowledge.embed", AsyncMock(return_value=[-1, -1])),
+        ):
+            result = await retrieve(self.user, "Newton")
+        self.assertEqual(result["items"], [])
+        self.assertEqual(result["method"], "local_cosine")
+        self.assertTrue(result["threshold_filtered"])
+
+    async def test_invalid_or_wrong_model_threshold_fails_closed(self):
+        for value, model in (
+            ("nan", "test-model"),
+            ("1.1", "test-model"),
+            ("-2", "test-model"),
+            ("0.5", "wrong-model"),
+        ):
+            with (
+                self.subTest(value=value, model=model),
+                patch.dict(
+                    os.environ,
+                    {
+                        "KNOWLY_SEMANTIC_MIN_SIMILARITY": value,
+                        "KNOWLY_SEMANTIC_THRESHOLD_MODEL": model,
+                    },
+                ),
+                self.assertRaises(HTTPException) as error,
+            ):
+                await retrieve(self.user, "question")
+            self.assertEqual(error.exception.status_code, 503)
+
+    async def test_semantic_search_rejects_zero_query_vector(self):
+        with patch("app.knowledge.embed", AsyncMock(return_value=[0, 0])):
+            result = await retrieve(self.user, "question")
+        self.assertEqual(result["items"], [])
+        self.assertEqual(result["method"], "local_cosine")
+        self.assertTrue(result["query_vector_unusable"])
+
+    async def test_semantic_search_excludes_zero_document_vectors(self):
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO local_vectors VALUES(?,?,?,?)",
+                (self.user, self.chunk, "test-model", "[0,0]"),
+            )
+        with patch("app.knowledge.embed", AsyncMock(return_value=[1, 0])):
+            result = await retrieve(self.user, "question")
+        self.assertEqual(result["items"], [])
+        self.assertEqual(result["method"], "local_cosine")
+        self.assertTrue(result["no_usable_vectors"])
+
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                ("valid-vector", self.user, self.document, 2, "valid"),
+            )
+            c.execute(
+                "INSERT INTO local_vectors VALUES(?,?,?,?)",
+                (self.user, "valid-vector", "test-model", "[1,0]"),
+            )
+        with patch("app.knowledge.embed", AsyncMock(return_value=[1, 0])):
+            result = await retrieve(self.user, "question")
+        self.assertEqual([item["id"] for item in result["items"]], ["valid-vector"])
+
+    async def test_local_semantic_search_ranks_beyond_2000_and_filters_denied(self):
+        denied = str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (denied, self.user, "private.txt", "txt", "{}", ""),
+            )
+            c.execute(
+                "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,0)",
+                (self.user, denied),
+            )
+            for index in range(2001):
+                ident = f"semantic-{index:04}"
+                c.execute(
+                    "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                    (ident, self.user, self.document, index + 1, "other"),
+                )
+                c.execute(
+                    "INSERT INTO local_vectors VALUES(?,?,?,?)",
+                    (self.user, ident, "test-model", "[0,1]"),
+                )
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                ("semantic-z", self.user, self.document, 3000, "relevant"),
+            )
+            c.execute(
+                "INSERT INTO local_vectors VALUES(?,?,?,?)",
+                (self.user, "semantic-z", "test-model", "[1,0]"),
+            )
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                ("semantic-private", self.user, denied, 0, "secret"),
+            )
+            c.execute(
+                "INSERT INTO local_vectors VALUES(?,?,?,?)",
+                (self.user, "semantic-private", "test-model", "[1,0]"),
+            )
+        with patch("app.knowledge.embed", AsyncMock(return_value=[1, 0])):
+            result = await retrieve(self.user, "question", limit=1)
+        self.assertEqual(result["items"][0]["id"], "semantic-z")
+        self.assertFalse(result["scan_truncated"])
+
+    async def test_local_semantic_search_reports_truncated_scan(self):
+        with db(write=True) as c:
+            for index in range(3):
+                ident = f"semantic-{index}"
+                c.execute(
+                    "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                    (ident, self.user, self.document, index + 1, "other"),
+                )
+                c.execute(
+                    "INSERT INTO local_vectors VALUES(?,?,?,?)",
+                    (self.user, ident, "test-model", "[0,1]"),
+                )
+        with (
+            patch("app.knowledge.embed", AsyncMock(return_value=[1, 0])),
+            patch("app.knowledge.SEMANTIC_SCAN_LIMIT", 2),
+            patch("app.knowledge.SEMANTIC_PAGE_SIZE", 1),
+        ):
+            result = await retrieve(self.user, "question")
+        self.assertTrue(result["scan_truncated"])
+
+    async def test_lexical_search_reaches_later_chunks_and_respects_permissions(self):
+        denied = str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (denied, self.user, "private.txt", "txt", "{}", ""),
+            )
+            c.execute(
+                "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,0)",
+                (self.user, denied),
+            )
+            for index in range(2001):
+                c.execute(
+                    "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                    (f"a-{index:04}", self.user, self.document, index + 1, "irrelevant"),
+                )
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                ("z-match", self.user, self.document, 3000, "квадрат гипотенузы"),
+            )
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                ("z-private", self.user, denied, 0, "квадрат гипотенузы секрет"),
+            )
+        with patch.dict(os.environ, {"KNOWLY_EMBED_PROVIDER": "auto", "GEMINI_EMBED_MODEL": ""}):
+            result = await retrieve(self.user, "гипотенузы")
+        self.assertEqual([item["id"] for item in result["items"]], ["z-match"])
+        self.assertFalse(result["scan_truncated"])
+
+    async def test_lexical_search_reports_scan_limit(self):
+        with db(write=True) as c:
+            for index in range(5):
+                c.execute(
+                    "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                    (f"b-{index}", self.user, self.document, index + 1, "Newton"),
+                )
+        with (
+            patch.dict(os.environ, {"KNOWLY_EMBED_PROVIDER": "auto", "GEMINI_EMBED_MODEL": ""}),
+            patch("app.knowledge.LEXICAL_SCAN_LIMIT", 2),
+            patch("app.knowledge.LEXICAL_PAGE_SIZE", 1),
+        ):
+            result = await retrieve(self.user, "Newton")
+        self.assertTrue(result["scan_truncated"])
+
     async def asyncSetUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.user, self.document, self.chunk = (str(uuid4()) for _ in range(3))

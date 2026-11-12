@@ -79,6 +79,41 @@ class StudyStation(unittest.IsolatedAsyncioTestCase):
                 operation()
             self.assertEqual(caught.exception.status_code, 403)
 
+    def test_study_station_includes_assignment_evidence_from_source(self):
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO task_evidence VALUES(?,?,?,?,?,?,?)",
+                (
+                    self.task,
+                    self.user,
+                    self.document,
+                    str(uuid4()),
+                    "Решить примеры 1-5",
+                    "стр. 42",
+                    "[]",
+                ),
+            )
+        with db() as c:
+            station = load(c, self.user, self.task, self.resource)
+        self.assertIsNotNone(station["assignment_evidence"])
+        self.assertEqual(station["assignment_evidence"]["quote"], "Решить примеры 1-5")
+        self.assertEqual(station["assignment_evidence"]["locator"], "стр. 42")
+
+    def test_assignment_evidence_requires_its_own_document_permission(self):
+        evidence_document = self.make_document(self.user)
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO task_evidence VALUES(?,?,?,?,?,?,?)",
+                (self.task, self.user, evidence_document, str(uuid4()), "Quote", "стр. 1", "[]"),
+            )
+        with db() as c:
+            station = load(c, self.user, self.task, self.resource)
+        self.assertIn(document_origin(evidence_document), station["origins"])
+        fixture.Stage1Privacy.revoke(self, evidence_document)
+        with self.assertRaises(HTTPException) as error:
+            load_in_db(self.user, self.task)
+        self.assertEqual(error.exception.status_code, 403)
+
     async def test_api_exposes_recorded_sources_without_claiming_citations(self):
         import json
 
@@ -129,15 +164,32 @@ class StudyStation(unittest.IsolatedAsyncioTestCase):
         self.assertIn("могут устареть", html)
 
     async def test_mistake_history_respects_source_revocation(self):
+        import json
+
+        from app.api_learning import station
         from app.learning import drill_mistakes
 
         self.answer(index=0)
         self.assertEqual(drill_mistakes(self.user, self.task)[0]["correct_answer"], "4")
+        response = await station(self.task, self.user)
+        content = json.loads(response.body)
+        self.assertEqual(content["review_question_ids"], ["q"])
+        self.assertNotIn("answer_index", content["content"]["drills"][0])
+        self.assertNotIn("explanation", content["content"]["drills"][0])
+        with self.assertRaises(HTTPException) as denied:
+            await station(self.task, self.other)
+        self.assertEqual(denied.exception.status_code, 404)
         self.answer(index=1, request="corrected")
         self.assertEqual(drill_mistakes(self.user, self.task), [])
+        self.assertEqual(
+            json.loads((await station(self.task, self.user)).body)["review_question_ids"], []
+        )
         fixture.Stage1Privacy.revoke(self)
         with self.assertRaises(HTTPException) as error:
             drill_mistakes(self.user, self.task)
+        self.assertEqual(error.exception.status_code, 403)
+        with self.assertRaises(HTTPException) as error:
+            await station(self.task, self.user)
         self.assertEqual(error.exception.status_code, 403)
 
     async def test_legacy_resource_is_not_treated_as_manual_task_only(self):

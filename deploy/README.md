@@ -20,7 +20,7 @@ Caddy получит HTTPS certificate после корректного DNS и 
 
 ## Состав
 
-- `Dockerfile`: Python 3.12, API/worker, Poppler и Tesseract eng/rus/kaz, непривилегированный UID 10001. Desktop/GPU binaries и модели не устанавливаются.
+- `Dockerfile`: Python 3.12, API/worker, Poppler, Tesseract eng/rus/kaz, eSpeak NG и FFmpeg для локальных голосовых ответов, непривилегированный UID 10001. Desktop/GPU binaries и модели не устанавливаются.
 - `compose.yaml`: API + worker + отдельный parser без application credentials + Caddy. Parser подключён только к internal network без интернет-маршрута. Наружу только 80/443, read-only rootfs, tmpfs, process/memory limits, ограниченные Docker logs. Для deploy/.env требуется отдельный случайный KNOWLY_PARSER_TOKEN; в parser не передаётся общий env_file.
 - `Caddyfile`: автоматический HTTPS; docs/openapi endpoints не публикуются; webhook routes идут в API и проверяются адаптерами.
 - `preflight.py`: проверка конфигурации без вывода credential values; `--database` добавляет read-only readiness check миграций/RLS/bucket.
@@ -48,6 +48,29 @@ docker compose --env-file deploy/.env -f deploy/compose.yaml up -d
 
 Не используйте `docker compose config` без `--quiet` в публичных логах: resolved config может содержать секреты. `/health` — только liveness, он не доказывает готовность БД/AI. Preflight не проверяет платежи, права провайдеров и сценарий целиком. При Supabase Auth backend отказывается от SQLite fallback.
 
+Caddy ограничивает время чтения заголовков и тела; приложение дополнительно
+ограничивает число одновременных загрузок, их время и общую память. По умолчанию
+тело обычного запроса должно поступить за 30 секунд, multipart-загрузка и sync —
+за 90 секунд. Для очень медленной сети можно настроить
+`KNOWLY_HTTP_BODY_TIMEOUT_SECONDS` и `KNOWLY_HTTP_UPLOAD_TIMEOUT_SECONDS` в
+диапазоне 0,05–300 секунд; внешний Caddy также ограничивает чтение тела двумя минутами.
+`KNOWLY_MAX_BODY_INFLIGHT`, `KNOWLY_MAX_BODY_PER_PEER` и
+`KNOWLY_HTTP_BODY_BUDGET_BYTES` задают лимиты на процесс. Caddy соединяется с API
+через отдельную сеть; Uvicorn доверяет forwarded-заголовкам только с его IP. Если
+подсеть Docker пересекается с существующей, вместе измените `KNOWLY_EDGE_SUBNET`
+и `KNOWLY_EDGE_IP` в настройках Compose. Доверие произвольным прокси через `*`
+позволит подменять адрес клиента и ослабит лимиты.
+
+API и worker на сервере откажутся запускаться, если в `public.knowly_migrations`
+не отмечены все миграции сборки или отсутствуют таблицы удаления аккаунта.
+Docker healthcheck использует `/ready` и ожидает работающий worker. Это не запуск
+миграций: сначала проверьте backup и выполните их на отдельной тестовой БД,
+затем примените согласованным способом к целевой БД. Supabase MCP и Knowly
+ведут разные журналы миграций: нельзя вручную отмечать миграцию выполненной,
+пока её содержимое и соответствие схемы не проверены. Встроенный `python -m
+app.migrate` ведёт журнал Knowly и исполняет отсутствующие файлы в транзакции.
+Его нельзя запускать на рабочей БД, не проверив историю и совместимость.
+
 ```sh
 docker compose --env-file deploy/.env -f deploy/compose.yaml ps
 # После изменения кода:
@@ -55,7 +78,7 @@ docker compose --env-file deploy/.env -f deploy/compose.yaml build api
 docker compose --env-file deploy/.env -f deploy/compose.yaml up -d
 ```
 
-Рабочие таблицы и originals — в Supabase, TLS certificates — в caddy volumes. Миграции этой hosted БД уже применены через MCP; контейнеры не запускают их автоматически. Пароли и ключи отсутствуют в Git/Docker image. Это не отменяет необходимости защитить сам Docker host и процесс, которому выданы серверные credentials.
+Рабочие таблицы и originals — в Supabase, TLS certificates — в caddy volumes. Миграции контейнерами автоматически не применяются; перед каждым обновлением проверяйте состояние текущей БД и выполняйте preflight. На 4 ноября 2026 года в подключённой Supabase отсутствуют миграции study pack versions, calendar change outbox и Microsoft OAuth. Пароли и ключи отсутствуют в Git/Docker image. Это не отменяет необходимости защитить сам Docker host и процесс, которому выданы серверные credentials.
 
 ## Первое подключение ботов
 
@@ -87,3 +110,4 @@ worker). Миграции применяются перед запуском н�
 с одной БД задавайте одинаковый `KNOWLY_DEPLOYMENT_ID` у API/worker каждой установки
 и разные значения между установками. Подробности, TTL и границы:
 [WORKER-HEALTH-2026-10-27](../docs/reviews/WORKER-HEALTH-2026-10-27.md).
+

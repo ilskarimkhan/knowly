@@ -19,8 +19,14 @@ _slots = asyncio.Semaphore(1)
 
 
 def clean_env():
-    result = {"PATH": os.defpath, "PYTHONIOENCODING": "utf-8", "PYTHONNOUSERSITE": "1"}
-    for name in ("SYSTEMROOT", "WINDIR", "TESSDATA_PREFIX", "CUDA_VISIBLE_DEVICES"):
+    path = os.defpath
+    result = {"PATH": path, "PYTHONIOENCODING": "utf-8", "PYTHONNOUSERSITE": "1"}
+    if sys.platform == "win32":
+        systemroot = os.environ.get("SYSTEMROOT") or os.environ.get("WINDIR") or "C:\\Windows"
+        result["SYSTEMROOT"] = systemroot
+        result["WINDIR"] = systemroot
+        result["PATH"] = f"{systemroot}\\System32;{systemroot};{path}"
+    for name in ("TESSDATA_PREFIX", "CUDA_VISIBLE_DEVICES"):
         if os.getenv(name):
             result[name] = os.environ[name]
     return result

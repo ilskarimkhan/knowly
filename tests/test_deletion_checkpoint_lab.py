@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
@@ -53,7 +54,7 @@ class CheckpointLab(unittest.TestCase):
             Checkpoint(self.checkpoint.path, os.urandom(32), self.journal_id).read()
         with self.assertRaises(ValueError):
             Checkpoint(self.checkpoint.path, self.key, str(uuid4())).read()
-        with sqlite3.connect(self.checkpoint.path) as c:
+        with closing(sqlite3.connect(self.checkpoint.path)) as c, c:
             c.execute("UPDATE checkpoint SET seq=1")
         with self.assertRaises(ValueError):
             self.checkpoint.read()

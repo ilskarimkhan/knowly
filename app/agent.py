@@ -8,11 +8,13 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from app.ai import ai, pre_wire_guard
 from app.blocking import run
 from app.db import changed, db, revision
 from app.extraction_prompts import AGENT_INSTRUCTION, agent_payload
+from app.knowledge import fragment_fingerprint
 from app.models import Action, AgentReply, Task, TaskDraft
 from app.planner import load_schedule, tasks_for
 from app.provenance import (
@@ -31,6 +33,20 @@ from app.provenance import (
 )
 from app.security import scrub
 from app.service import add_task, owned_task, preview, set_status
+
+SEARCH_SCAN_LIMIT = 20000
+SEARCH_PAGE_SIZE = 500
+
+
+def simple_help_question(text):
+    """Recognize a narrow capability question; never suppress explicit task changes."""
+    value = text.strip().lower().replace("ё", "е")
+    pattern = r"(?:а\s+)?(?:ты\s+)?(?:можешь|можете|умеешь|умеете)\s+(?:мне\s+)?помочь(?:\s+мне)?\s+(?:с|по|в)\s+[\w-]+(?:\s+[\w-]+){0,2}\s*[?.!]*"
+    if not re.fullmatch(pattern, value):
+        return False
+    return not re.search(
+        r"(?:созда|добав|планир|задач|состав|перен|удал|отмен|измен|напомин|заплан)", value
+    )
 
 
 async def timed_stage(stage, operation):
@@ -73,7 +89,7 @@ def check_context_documents(c, user, related):
     require_origins(c, user, [document_origin(ident, "source") for ident in related])
 
 
-def cached_response(c, user, value, fingerprint):
+def cached_response(c, user, value, fingerprint, *, expect_search=False):
     result = decode_response(value)
     if result.get("request_fingerprint", fingerprint) != fingerprint:
         raise HTTPException(409, "Request ID already used for different input")
@@ -81,6 +97,11 @@ def cached_response(c, user, value, fingerprint):
     # Old responses without provenance cannot safely be replayed after revocation.
     check_context_documents(c, user, related)
     require_origins(c, user, response_origins(result))
+    if expect_search or "search_sources" in result:
+        from app.search_snapshot import current, make
+
+        if not current(c, user, make(result.get("search_sources"))):
+            raise HTTPException(409, {"code": "SEARCH_SOURCE_CHANGED"})
     return result
 
 
@@ -115,22 +136,135 @@ def document_context(c, user, document_id, *, allow_long=False):
 
 def search_context(c, user, query, policies):
     """Bounded lexical search; document permission is checked before exposure."""
-    terms = set(re.findall(r"[^\W_]{3,}", query.casefold()))
+    from app.lexical_terms import score as lexical_score
+    from app.lexical_terms import terms as lexical_terms
+
+    terms = lexical_terms(query)
     if not terms:
-        return []
-    rows = c.execute(
-        "SELECT ch.id,ch.document_id,ch.ordinal,ch.text,d.name FROM chunks ch "
-        "JOIN documents d ON d.id=ch.document_id AND d.user_id=ch.user_id "
-        "WHERE ch.user_id=? ORDER BY ch.id LIMIT 2000",
-        (user,),
-    ).fetchall()
-    scored = []
-    for row in rows:
-        score = sum(term in row["text"].casefold() for term in terms)
-        if score and policies.allowed([document_origin(row["document_id"])]):
-            scored.append((score, dict(row)))
-    scored.sort(key=lambda item: (-item[0], item[1]["id"]))
-    return [item for _, item in scored[:4]]
+        return [], False
+    scored, cursor, scanned, truncated = [], "", 0, False
+    while scanned < SEARCH_SCAN_LIMIT:
+        size = min(SEARCH_PAGE_SIZE, SEARCH_SCAN_LIMIT - scanned)
+        rows = c.execute(
+            "SELECT ch.id,ch.document_id,ch.ordinal,ch.text,d.name FROM chunks ch "
+            "JOIN documents d ON d.id=ch.document_id AND d.user_id=ch.user_id "
+            "WHERE ch.user_id=? AND ch.id>? ORDER BY ch.id LIMIT ?",
+            (user, cursor, size + 1),
+        ).fetchall()
+        page = rows[:size]
+        for row in page:
+            score = lexical_score(terms, row["text"])
+            if score and policies.allowed([document_origin(row["document_id"])]):
+                scored.append((score, dict(row)))
+        scored.sort(key=lambda item: (-item[0], item[1]["id"]))
+        del scored[4:]
+        scanned += len(page)
+        if len(rows) <= size:
+            break
+        cursor = page[-1]["id"]
+        if scanned == SEARCH_SCAN_LIMIT:
+            truncated = True
+    items = [item for _, item in scored]
+    if items:
+        document_ids = sorted({item["document_id"] for item in items})
+        marks = ",".join("?" for _ in document_ids)
+        rows = c.execute(
+            "SELECT id,preview FROM documents WHERE user_id=? AND id IN (" + marks + ")",
+            (user, *document_ids),
+        ).fetchall()
+        coverage = {row["id"]: source_coverage(row["preview"]) for row in rows}
+        for item in items:
+            if item["document_id"] not in coverage:
+                raise HTTPException(409, "Search material changed; retry request")
+            item["coverage"] = coverage[item["document_id"]]
+    return items, truncated
+
+
+def search_context_semantic(c, user, query_vector, profile, policies, limit=4, threshold=None):
+    """Semantic search against local_vectors/knowledge_vectors, respecting permissions."""
+    from app.knowledge import cosine, eligible_documents
+
+    if not any(query_vector):
+        return [], False
+    allowed = eligible_documents(c, user)
+    if not allowed:
+        return [], False
+
+    model_ident = profile[1]
+    scores, cursor, scanned, truncated = [], "", 0, False
+
+    if getattr(c, "postgres", False):
+        query_sql = (
+            "SELECT c.id,c.document_id,c.ordinal,c.text,d.name,d.preview "
+            "FROM knowledge_vectors v "
+            "JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id "
+            "JOIN documents d ON d.id=c.document_id AND d.user_id=c.user_id "
+            "WHERE v.user_id=? AND v.model=? AND vector_dims(v.embedding)=? "
+            "AND (v.embedding <#> v.embedding) < 0 AND c.document_id=ANY(?::text[])"
+        )
+        params = (user, model_ident, len(query_vector), sorted(allowed))
+        if threshold is not None:
+            query_sql += " AND (v.embedding <=> ?::vector) <= ?"
+            params += (json.dumps(query_vector), 1 - threshold)
+        query_sql += " ORDER BY v.embedding <=> ?::vector,c.id LIMIT ?"
+        rows = c.execute(query_sql, params + (json.dumps(query_vector), limit)).fetchall()
+        items = []
+        for r in rows:
+            if policies.allowed([document_origin(r["document_id"])]):
+                item = dict(r)
+                item["coverage"] = source_coverage(item.pop("preview"))
+                items.append(item)
+        return items, False
+
+    authorized = json.dumps(sorted(allowed))
+    while scanned < SEARCH_SCAN_LIMIT:
+        size = min(SEARCH_PAGE_SIZE, SEARCH_SCAN_LIMIT - scanned)
+        rows = c.execute(
+            "SELECT c.id,c.document_id,c.ordinal,c.text,d.name,d.preview,v.embedding "
+            "FROM local_vectors v "
+            "JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id "
+            "JOIN documents d ON d.id=c.document_id AND d.user_id=c.user_id "
+            "WHERE v.user_id=? AND v.model=? AND c.document_id IN (SELECT value FROM json_each(?)) "
+            "AND c.id>? ORDER BY c.id LIMIT ?",
+            (user, model_ident, authorized, cursor, size + 1),
+        ).fetchall()
+        page = rows[:size]
+        for row in page:
+            if not policies.allowed([document_origin(row["document_id"])]):
+                continue
+            vector = json.loads(row["embedding"])
+            if len(vector) == len(query_vector) and any(vector):
+                sim = cosine(query_vector, vector)
+                if threshold is not None and sim < threshold:
+                    continue
+                item = {k: row[k] for k in ("id", "document_id", "ordinal", "text", "name")}
+                item["coverage"] = source_coverage(row["preview"])
+                scores.append((sim, item))
+        scores.sort(key=lambda item: (-item[0], item[1]["id"]))
+        del scores[limit:]
+        scanned += len(page)
+        if len(rows) <= size:
+            break
+        cursor = page[-1]["id"]
+        if scanned == SEARCH_SCAN_LIMIT:
+            truncated = True
+    return [item for _, item in scores], truncated
+
+
+def source_coverage(preview):
+    from app.document_coverage import summary
+
+    try:
+        value = json.loads(preview)
+    except (TypeError, ValueError):
+        return "unknown"
+    return summary(value)["coverage"] if isinstance(value, dict) else "unknown"
+
+
+def search_fragment(row):
+    item = dict(row)
+    item["coverage"] = source_coverage(item.pop("preview"))
+    return item
 
 
 def require_search_snapshot(c, user, excerpts):
@@ -139,12 +273,12 @@ def require_search_snapshot(c, user, excerpts):
     ids = sorted({item["id"] for item in excerpts})
     marks = ",".join("?" for _ in ids)
     rows = c.execute(
-        "SELECT ch.id,ch.document_id,ch.ordinal,ch.text,d.name FROM chunks ch "
+        "SELECT ch.id,ch.document_id,ch.ordinal,ch.text,d.name,d.preview FROM chunks ch "
         "JOIN documents d ON d.id=ch.document_id AND d.user_id=ch.user_id "
         "WHERE ch.user_id=? AND ch.id IN (" + marks + ")",
         (user, *ids),
     ).fetchall()
-    current = {row["id"]: dict(row) for row in rows}
+    current = {row["id"]: search_fragment(row) for row in rows}
     for item in excerpts:
         if current.get(item["id"]) != item:
             raise HTTPException(409, "Search material changed; retry request")
@@ -163,6 +297,32 @@ async def chat(user, body, document_id=None, message_id=None):
             raise HTTPException(503, "Search requires a valid encryption key") from None
     fingerprint = request_fingerprint(body, document_id)
 
+    search_method = "lexical"
+    query_vector = None
+    embed_profile = None
+    semantic_threshold = None
+    if body.search_documents and not document_id:
+        from app.knowledge import embedding_input, embedding_profile, similarity_threshold
+        from app.runtime import mode
+
+        embed_profile = embedding_profile(user)
+        if embed_profile and embed_profile[0] == "gemini" and mode(user) == "local":
+            embed_profile = None
+        if embed_profile:
+            semantic_threshold = similarity_threshold(embed_profile)
+            try:
+                from app.knowledge import embed
+
+                query_vector = await embed(user, embedding_input(embed_profile, body.text, "query"))
+                search_method = "semantic"
+            except HTTPException as err:
+                if err.status_code in (403, 429, 502, 503, 504):
+                    embed_profile = None
+                    query_vector = None
+                    search_method = "lexical"
+                else:
+                    raise
+
     def prepare():
         document = None
         message_snapshot = None
@@ -175,7 +335,15 @@ async def chat(user, body, document_id=None, message_id=None):
                 (user, body.request_id),
             ).fetchone()
             if existing:
-                return {"cached": cached_response(c, user, existing["response"], fingerprint)}
+                return {
+                    "cached": cached_response(
+                        c,
+                        user,
+                        existing["response"],
+                        fingerprint,
+                        expect_search=body.search_documents,
+                    )
+                }
             base = revision(c, user)
             policies = Reader(c, user)
             planning_tasks = tasks_for(c, user)
@@ -185,11 +353,21 @@ async def chat(user, body, document_id=None, message_id=None):
             tasks = sorted(tasks, key=lambda task: task["deadline"])[:60]
             visible = {t["id"] for t in tasks}
             context_origins = [o for t in tasks for o in origins[t["id"]]]
-            excerpts = (
-                search_context(c, user, body.text, policies)
-                if body.search_documents and not document_id
-                else []
-            )
+            if body.search_documents and not document_id:
+                if query_vector is not None and embed_profile is not None:
+                    excerpts, search_truncated = search_context_semantic(
+                        c,
+                        user,
+                        query_vector,
+                        embed_profile,
+                        policies,
+                        limit=4,
+                        threshold=semantic_threshold,
+                    )
+                else:
+                    excerpts, search_truncated = search_context(c, user, body.text, policies)
+            else:
+                excerpts, search_truncated = [], False
             context_origins.extend(document_origin(item["document_id"]) for item in excerpts)
             if document_id:
                 context_origins.append(document_origin(document_id))
@@ -244,6 +422,7 @@ async def chat(user, body, document_id=None, message_id=None):
             "origins": origins,
             "context_origins": context_origins,
             "excerpts": excerpts,
+            "search_truncated": search_truncated,
             "message_snapshot": message_snapshot,
             "message_origins": message_origins,
             "history": history,
@@ -262,6 +441,7 @@ async def chat(user, body, document_id=None, message_id=None):
     origins = prepared["origins"]
     context_origins = prepared["context_origins"]
     excerpts = prepared["excerpts"]
+    search_truncated = prepared["search_truncated"]
     message_snapshot = prepared["message_snapshot"]
     message_origins = prepared["message_origins"]
     history = prepared["history"]
@@ -344,14 +524,27 @@ async def chat(user, body, document_id=None, message_id=None):
                             "name": item["name"],
                             "fragment": item["ordinal"] + 1,
                             "text": item["text"][:1200],
+                            "coverage": item["coverage"],
                         }
                         for item in excerpts
                     ],
                     body.search_documents,
+                    search_scan_truncated=search_truncated,
+                    search_method=search_method if body.search_documents else None,
                 ),
                 purpose="extraction" if document else "chat",
             ),
         )
+
+    if document:
+        from app.extraction_uncertainty import protect_action
+
+        response = response.model_copy(
+            update={"actions": [protect_action(action) for action in response.actions]}
+        )
+
+    if not document and simple_help_question(body.text):
+        response = response.model_copy(update={"actions": []})
 
     def persist():
         with db(write=True) as c:
@@ -367,7 +560,9 @@ async def chat(user, body, document_id=None, message_id=None):
                 (user, body.request_id),
             ).fetchone()
             if existing:
-                return cached_response(c, user, existing["response"], fingerprint)
+                return cached_response(
+                    c, user, existing["response"], fingerprint, expect_search=body.search_documents
+                )
             if body.search_documents and response.actions:
                 raise HTTPException(
                     422, "Document search is read-only; request task changes separately"
@@ -396,9 +591,25 @@ async def chat(user, body, document_id=None, message_id=None):
                                 "document_id": item["document_id"],
                                 "name": item["name"],
                                 "fragment": item["ordinal"] + 1,
+                                "context_characters": len(item["text"][:1200]),
+                                "coverage": item["coverage"],
+                                "chunk_id": item["id"],
+                                "fingerprint": fragment_fingerprint(
+                                    item["document_id"], item["ordinal"], item["text"]
+                                ),
                             }
                             for item in excerpts
-                        ]
+                        ],
+                        "search_scan_truncated": search_truncated,
+                        "search_method": search_method,
+                        "search_status": (
+                            "scan_incomplete"
+                            if search_truncated
+                            else "matches_found"
+                            if excerpts
+                            else "no_matches_found"
+                        ),
+                        "semantic_support_verified": False,
                     }
                     if body.search_documents
                     else {}
@@ -579,10 +790,20 @@ def apply_proposal(
         selected = [
             i for i in (indices if explicit else range(len(actions))) if states[i] == "pending"
         ]
+        needs_duplicates = any(actions[i]["tool"] == "create_task" for i in selected)
+        reviewed = (
+            proposal_view(c, user, proposal_id)
+            if review_token is not None or needs_duplicates
+            else None
+        )
+        if reviewed and any(
+            d["action_index"] in selected for d in reviewed["duplicate_suggestions"]
+        ):
+            if review_token is None or acknowledge_duplicates is not True:
+                raise HTTPException(409, {"code": "DUPLICATE_REVIEW_REQUIRED"})
         if review_token is not None:
             if len(selected) != 1:
                 raise HTTPException(422, "Review one action at a time")
-            reviewed = proposal_view(c, user, proposal_id)
             index = selected[0]
             if reviewed["review_tokens"][index] != review_token:
                 raise HTTPException(409, "Proposal or task changed; review again")
@@ -605,8 +826,12 @@ def apply_proposal(
         for index in selected:
             raw = actions[index]
             action = Action(**raw)
-            if (document or source) and action.tool != "create_task":
+            if document and action.tool != "create_task":
                 raise HTTPException(422, "Document extraction may only propose new tasks")
+            if source and action.tool not in ("create_task", "update_task", "cancel_task"):
+                raise HTTPException(
+                    422, "Source extraction may only propose create, update, or cancel tasks"
+                )
             if action.tool == "create_task":
                 if action.task.message_id:
                     raise HTTPException(422, "Agent cannot assign source message IDs")
@@ -635,9 +860,16 @@ def apply_proposal(
                     locator = f"Текст, символ {position + 1}"
                 if source and not valid_evidence(action.evidence, source["text"]):
                     raise HTTPException(422, {"code": "INVALID_SOURCE_EVIDENCE"})
-                task = Task(
-                    **{**action.task.model_dump(), "message_id": source["id"] if source else None}
+                existing_for_msg = (
+                    c.execute(
+                        "SELECT 1 FROM tasks WHERE user_id=? AND message_id=?",
+                        (user, source["id"]),
+                    ).fetchone()
+                    if source
+                    else None
                 )
+                msg_id_for_task = source["id"] if (source and not existing_for_msg) else None
+                task = Task(**{**action.task.model_dump(), "message_id": msg_id_for_task})
                 ident = add_task(
                     c,
                     user,
@@ -715,12 +947,45 @@ def apply_proposal(
                             expected_revision=revision(c, user), not_before=action.not_before
                         ),
                     )
+                if (
+                    source
+                    and action.evidence
+                    and not valid_evidence(action.evidence, source["text"])
+                ):
+                    raise HTTPException(422, {"code": "INVALID_SOURCE_EVIDENCE"})
                 if action.tool == "complete_task":
                     from app.tasks import view
 
                     if view(c, user, action.task_id)["status"] != "scheduled":
                         raise HTTPException(409, "Task is not scheduled")
                     set_status(c, user, action.task_id, "completed")
+                if action.tool == "cancel_task":
+                    from app.tasks import view
+
+                    current_task = view(c, user, action.task_id)
+                    if current_task["status"] not in ("scheduled", "needs_review"):
+                        raise HTTPException(409, "Task is not active")
+                    set_status(c, user, action.task_id, "cancelled")
+                    changed(c, user, "task.updated", action.task_id)
+                if action.tool == "update_task":
+                    from app.tasks import TaskCorrection, correct, view
+
+                    current_task = view(c, user, action.task_id)
+                    if current_task["status"] not in ("scheduled", "needs_review"):
+                        raise HTTPException(409, "Task is not active")
+                    correction_kwargs = {"expected_revision": revision(c, user)}
+                    if action.deadline is not None:
+                        correction_kwargs["deadline"] = action.deadline
+                    if action.duration_minutes is not None:
+                        correction_kwargs["duration_minutes"] = action.duration_minutes
+                    if action.task and action.task.title:
+                        correction_kwargs["title"] = action.task.title
+                    if action.task and "subject" in envelope.get("corrections", {}).get(
+                        str(index), []
+                    ):
+                        correction_kwargs["subject"] = action.task.subject
+                    correct(c, user, action.task_id, TaskCorrection(**correction_kwargs))
+                    changed(c, user, "task.updated", action.task_id)
                 decisions[str(index)] = {"status": "applied", "task_id": action.task_id}
         status = (
             "pending"
@@ -867,7 +1132,7 @@ def check_proposal_context(c, user, ident, envelope):
 def action_issues(raw):
     action = Action(**raw)
     if action.tool != "create_task":
-        return []
+        return sorted(set(action.uncertain_fields))
     return sorted(
         set(action.uncertain_fields)
         | {name for name in ("deadline", "duration_minutes") if getattr(action.task, name) is None}
@@ -887,7 +1152,7 @@ def evidence_locator(c, user, document_id, quote):
 
 
 def proposal_view(c, user, ident, *, include_review=True):
-    from app.duplicates import suggestions
+    from app.duplicates import proposal_suggestions, suggestions
     from app.tasks import view as task_view
 
     row = c.execute("SELECT * FROM proposals WHERE id=? AND user_id=?", (ident, user)).fetchone()
@@ -917,6 +1182,8 @@ def proposal_view(c, user, ident, *, include_review=True):
         if include_review
         else []
     )
+    if include_review:
+        duplicates += proposal_suggestions(envelope["actions"], states)
     targets = []
     reader = (
         Reader(c, user)
@@ -939,6 +1206,7 @@ def proposal_view(c, user, ident, *, include_review=True):
                         for key in (
                             "id",
                             "title",
+                            "subject",
                             "minutes",
                             "deadline",
                             "status",
@@ -1015,14 +1283,37 @@ def edit_proposal(c, user, ident, index, expected_version, fields):
     if view["action_states"][index] != "pending":
         raise HTTPException(409, "Action is no longer pending")
     action = Action(**view["actions"][index])
-    if (
-        action.tool != "create_task"
-        or not fields
-        or not set(fields) <= {"title", "subject", "duration_minutes", "deadline"}
-    ):
-        raise HTTPException(422, "Only task draft fields can be corrected")
-    action.task = TaskDraft(**{**action.task.model_dump(), **fields})
-    action.uncertain_fields = [f for f in action.uncertain_fields if f not in fields]
+    if not fields or not set(fields) <= {"title", "subject", "duration_minutes", "deadline"}:
+        raise HTTPException(422, "Only task fields can be corrected")
+    if any(value is None for value in fields.values()):
+        raise HTTPException(422, "Corrected task fields cannot be null")
+    values = action.model_dump(mode="python")
+    try:
+        if action.tool == "create_task":
+            values["task"] = TaskDraft(**{**action.task.model_dump(), **fields})
+        elif action.tool == "update_task":
+            for field in ("deadline", "duration_minutes"):
+                if field in fields:
+                    values[field] = fields[field]
+            if "title" in fields or "subject" in fields:
+                from app.tasks import view as task_view
+
+                target = task_view(c, user, action.task_id)
+                base_draft = (
+                    action.task.model_dump()
+                    if action.task
+                    else {"title": target["title"], "subject": target["subject"]}
+                )
+                for field in ("title", "subject"):
+                    if field in fields:
+                        base_draft[field] = fields[field]
+                values["task"] = TaskDraft(**base_draft)
+        else:
+            raise HTTPException(422, "Only task draft and update actions can be corrected")
+        values["uncertain_fields"] = [f for f in action.uncertain_fields if f not in fields]
+        action = Action.model_validate(values)
+    except ValidationError:
+        raise HTTPException(422, "Invalid task correction") from None
     row = c.execute(
         "SELECT actions FROM proposals WHERE id=? AND user_id=?", (ident, user)
     ).fetchone()

@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -65,34 +65,64 @@ def tasks_for(c, user):
     return [dict(r) for r in rows if r["status"] not in ("completed", "cancelled", "needs_review")]
 
 
-def make_plan(
-    schedule, tasks, day, now=None, max_steps=None, exclude=None, reserved=None, occupied=None
-):
-    now = now or datetime.now(timezone.utc)
+def _parse_utc(value, fallback=None):
+    if not value:
+        return fallback
+    dt = datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else value
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def available_intervals(schedule, day, now, occupied=()):
+    """Return disjoint schedule windows after clipping all busy intervals."""
     zone = ZoneInfo(schedule.timezone)
     windows = [
-        (max(wall(day, s.start, zone), now), wall(day, s.end, zone))
-        for s in schedule.available_windows
-        if s.weekday == day.weekday()
+        (max(wall(day, slot.start, zone), now), wall(day, slot.end, zone))
+        for slot in schedule.available_windows
+        if slot.weekday == day.weekday()
     ]
-    windows = [w for w in windows if w[0] < w[1]]
+    windows = [window for window in windows if window[0] < window[1]]
     busy = [
-        (wall(day, s.start, zone), wall(day, s.end, zone))
-        for s in schedule.blocked_windows
-        if s.weekday == day.weekday()
+        (wall(day, slot.start, zone), wall(day, slot.end, zone))
+        for slot in schedule.blocked_windows
+        if slot.weekday == day.weekday()
     ]
     busy += [
-        (wall(day, s.start, zone), wall(day, s.end, zone))
-        for s in schedule.exceptions
-        if s.date == day
+        (wall(day, item.start, zone), wall(day, item.end, zone))
+        for item in schedule.exceptions
+        if item.date == day
     ]
-    windows = sorted(subtract(windows, busy + list(occupied or ())))
+    return sorted(subtract(windows, busy + list(occupied)))
+
+
+def interval_minutes(intervals):
+    return sum(int((end - start).total_seconds() // 60) for start, end in intervals)
+
+
+def make_plan(
+    schedule,
+    tasks,
+    day,
+    now=None,
+    max_steps=None,
+    exclude=None,
+    reserved=None,
+    occupied=None,
+    max_daily_minutes=None,
+    chunk_counts=None,
+    existing_daily_minutes=0,
+):
+    now = _parse_utc(now, datetime.now(timezone.utc))
+    windows = available_intervals(schedule, day, now, occupied or ())
     steps, unscheduled = [], []
+    if chunk_counts is None:
+        chunk_counts = {}
 
     def priority(t):
         # A soft exam preference must not consume capacity needed by an earlier
-        # hard deadline. Compare instants, not strings with different UTC offsets.
-        return (datetime.fromisoformat(t["deadline"]), -(t.get("exam_weight") or 0), t["id"])
+        # hard deadline. Compare UTC instants across timezones.
+        return (_parse_utc(t["deadline"]), -(t.get("exam_weight") or 0), t["id"])
 
     for task in sorted(tasks, key=priority):
         if task["id"] in (exclude or set()):
@@ -103,19 +133,40 @@ def make_plan(
         )
         if not remaining:
             continue
-        deadline = datetime.fromisoformat(task["deadline"])
-        not_before = datetime.fromisoformat(task["not_before"]) if task.get("not_before") else now
+        deadline = _parse_utc(task["deadline"])
+        not_before = _parse_utc(task.get("not_before"), now)
         scheduled = 0
         free = []
+        full_task_minutes = task.get("remaining_minutes", task["minutes"])
+        task_chunks_est = max(1, (full_task_minutes + 44) // 45)
+        prior_reserved = (reserved or {}).get(task["id"], 0)
+
         for left, right in windows:
             while remaining and (max_steps is None or len(steps) < max_steps):
+                if max_daily_minutes is not None:
+                    day_spent = existing_daily_minutes + sum(s["duration_minutes"] for s in steps)
+                    if day_spent >= max_daily_minutes:
+                        break
                 start = max(left, not_before)
                 capacity = int((min(right, deadline) - start).total_seconds() // 60)
                 minutes = min(remaining, 45, capacity)
+                if max_daily_minutes is not None:
+                    day_remaining = max(
+                        0,
+                        max_daily_minutes
+                        - existing_daily_minutes
+                        - sum(s["duration_minutes"] for s in steps),
+                    )
+                    minutes = min(minutes, day_remaining)
                 if minutes <= 0 or (minutes < 5 and minutes < remaining):
                     break
                 end = start + timedelta(minutes=minutes)
                 if end <= min(right, deadline):
+                    prior_chunks = chunk_counts.get(task["id"], 0)
+                    chunk_idx = prior_chunks + 1
+                    chunk_counts[task["id"]] = chunk_idx
+                    is_final = (remaining - minutes) == 0
+                    is_continuation = prior_reserved > 0 or prior_chunks > 0
                     steps.append(
                         {
                             "task_id": task["id"],
@@ -127,6 +178,10 @@ def make_plan(
                             "status": "scheduled",
                             "duration_minutes": minutes,
                             "reason": "deadline_then_exam_priority",
+                            "chunk_index": chunk_idx,
+                            "total_chunks_estimated": task_chunks_est,
+                            "is_continuation": is_continuation,
+                            "is_final_chunk": is_final,
                         }
                     )
                     # Retain the prefix for other tasks with an earlier not_before.
@@ -139,12 +194,33 @@ def make_plan(
                 free.append((left, right))
         windows = free
         if remaining:
+            day_spent = existing_daily_minutes + sum(s["duration_minutes"] for s in steps)
+            if max_daily_minutes is not None and day_spent >= max_daily_minutes:
+                reason = "daily_pacing_limit"
+                explanation = f"Достигнут дневной лимит занятий ({max_daily_minutes} мин); оставшаяся часть задачи переносится"
+            elif deadline <= now:
+                reason = "deadline_passed"
+                explanation = "Срок сдачи уже прошёл"
+            elif not_before >= deadline:
+                reason = "no_capacity_before_deadline_or_step_limit"
+                explanation = "Время начала (перенос) позже срока сдачи"
+            elif scheduled > 0:
+                reason = "no_capacity_before_deadline_or_step_limit"
+                explanation = f"Частично запланировано ({scheduled} мин), не хватило окон на оставшиеся {remaining} мин"
+            elif not any(w[0] < min(w[1], deadline) for w in windows):
+                reason = "no_capacity_before_deadline_or_step_limit"
+                explanation = "В этот день нет доступных учебных окон до срока сдачи"
+            else:
+                reason = "no_capacity_before_deadline_or_step_limit"
+                explanation = "Учебные окна до срока сдачи заняты другими задачами"
+
             unscheduled.append(
                 {
                     "task_id": task["id"],
-                    "reason": "deadline_passed"
-                    if deadline <= now
-                    else "no_capacity_before_deadline_or_step_limit",
+                    "title": task.get("title", ""),
+                    "deadline": deadline.isoformat(),
+                    "reason": reason,
+                    "explanation": explanation,
                     "remaining_minutes": remaining,
                     "scheduled_minutes": scheduled,
                 }
@@ -176,7 +252,18 @@ def step_minutes(steps):
     return result
 
 
-def plan_period(c, user, day, count=1, now=None, rebuild=None, *, _locked_snapshot=None):
+def plan_period(
+    c,
+    user,
+    day,
+    count=1,
+    now=None,
+    rebuild=None,
+    max_daily_minutes=None,
+    *,
+    _locked_snapshot=None,
+    _capacity_windows=None,
+):
     """Current saved days reserve minutes; stale snapshots never reserve work.
 
     Writes/save/replan take the same per-account revision lock, so concurrent
@@ -191,7 +278,7 @@ def plan_period(c, user, day, count=1, now=None, rebuild=None, *, _locked_snapsh
         # Internal optimization only: caller must already hold the account
         # revision lock on this same transaction and supply unfiltered tasks.
         current, schedule, tasks = _locked_snapshot
-    now = now or datetime.now(timezone.utc)
+    now = _parse_utc(now, datetime.now(timezone.utc))
     today = now.astimezone(ZoneInfo(schedule.timezone)).date()
     stale = c.execute(
         "SELECT s.id FROM calendar_sources s JOIN calendar_graph_watch w ON w.source_id=s.id AND w.user_id=s.user_id "
@@ -270,9 +357,14 @@ def plan_period(c, user, day, count=1, now=None, rebuild=None, *, _locked_snapsh
         for ident, minutes in step_minutes(upcoming).items():
             reserved[ident] = reserved.get(ident, 0) + minutes
     days = []
+    chunk_counts = {}
     for offset in range(count):
         target = day + timedelta(days=offset)
         existing = saved.get(target.isoformat())
+        if _capacity_windows is not None:
+            _capacity_windows[target.isoformat()] = available_intervals(
+                schedule, target, now, calendar_busy
+            )
         occupied = calendar_busy + (
             [
                 (datetime.fromisoformat(step["start"]), datetime.fromisoformat(step["end"]))
@@ -281,12 +373,26 @@ def plan_period(c, user, day, count=1, now=None, rebuild=None, *, _locked_snapsh
             if existing
             else []
         )
-        result = make_plan(schedule, tasks, target, now=now, reserved=reserved, occupied=occupied)
+        result = make_plan(
+            schedule,
+            tasks,
+            target,
+            now=now,
+            reserved=reserved,
+            occupied=occupied,
+            max_daily_minutes=max_daily_minutes,
+            chunk_counts=chunk_counts,
+            existing_daily_minutes=sum(step_minutes(existing["steps"]).values()) if existing else 0,
+        )
         result["revision"] = current
         for ident, minutes in step_minutes(result["steps"]).items():
             reserved[ident] = reserved.get(ident, 0) + minutes
         if existing:
-            if not result["steps"] and target.isoformat() not in expired_days:
+            if (
+                not result["steps"]
+                and target.isoformat() not in expired_days
+                and result["unscheduled"] == existing.get("unscheduled", [])
+            ):
                 days.append(existing)
                 continue
             # Keep the user's remaining saved sessions in place, and refill only
@@ -297,3 +403,190 @@ def plan_period(c, user, day, count=1, now=None, rebuild=None, *, _locked_snapsh
             result.update(id=existing["id"], version=existing["version"], active_projection=True)
         days.append(result)
     return days
+
+
+HORIZON_INTERPRETATION = "multi_day_capacity_balanced_heuristic"
+
+
+def plan_horizon(
+    c,
+    user,
+    start_date=None,
+    days=7,
+    max_daily_minutes=None,
+    now=None,
+    *,
+    _locked_snapshot=None,
+):
+    """Compute a multi-day planning horizon with task chunking, daily capacity metrics,
+
+    cross-day allocations and deadline bottleneck alerts.
+    """
+    if days < 1 or days > 30:
+        raise HTTPException(422, "Days must be between 1 and 30")
+    if max_daily_minutes is not None and (max_daily_minutes < 30 or max_daily_minutes > 720):
+        raise HTTPException(422, "Max daily minutes must be between 30 and 720")
+
+    from app.db import revision
+
+    if _locked_snapshot is None:
+        current = revision(c, user)
+        schedule, tasks = load_schedule(c, user), tasks_for(c, user)
+    else:
+        current, schedule, tasks = _locked_snapshot
+
+    now = _parse_utc(now, datetime.now(timezone.utc))
+    zone = ZoneInfo(schedule.timezone)
+
+    if start_date is None:
+        start_day = now.astimezone(zone).date()
+    elif isinstance(start_date, str):
+        try:
+            start_day = date.fromisoformat(start_date)
+        except ValueError:
+            raise HTTPException(422, "Invalid ISO start date format") from None
+    else:
+        start_day = start_date
+
+    capacity_windows = {}
+    day_plans = plan_period(
+        c,
+        user,
+        start_day,
+        count=days,
+        now=now,
+        max_daily_minutes=max_daily_minutes,
+        _locked_snapshot=(current, schedule, tasks),
+        _capacity_windows=capacity_windows,
+    )
+
+    # Compute daily metrics for each day plan
+    for d in day_plans:
+        windows = capacity_windows[d["plan_date"]]
+        avail_capacity = interval_minutes(windows)
+        scheduled_mins = sum(s["duration_minutes"] for s in d["steps"])
+        occupied = [(_parse_utc(s["start"]), _parse_utc(s["end"])) for s in d["steps"]]
+        free_minutes = interval_minutes(subtract(windows, occupied))
+        utilization = (
+            round((avail_capacity - free_minutes) / avail_capacity, 4) if avail_capacity else 0.0
+        )
+
+        pacing_limited = bool(max_daily_minutes is not None and scheduled_mins >= max_daily_minutes)
+        d["daily_metrics"] = {
+            "window_capacity_minutes": avail_capacity,
+            "scheduled_minutes": scheduled_mins,
+            "free_minutes": free_minutes,
+            "utilization_rate": utilization,
+            "steps_count": len(d["steps"]),
+            "unscheduled_count": len(d["unscheduled"]),
+            "pacing_limited": pacing_limited,
+            "pacing_over_limit": bool(
+                max_daily_minutes is not None and scheduled_mins > max_daily_minutes
+            ),
+        }
+
+    # Cross-day task allocations
+    task_allocations = []
+    task_steps_map = {}
+    for d in day_plans:
+        for s in d["steps"]:
+            tid = s["task_id"]
+            if tid not in task_steps_map:
+                task_steps_map[tid] = []
+            task_steps_map[tid].append(
+                {
+                    "plan_date": d["plan_date"],
+                    "step_order": s["step_order"],
+                    "start": s["start"],
+                    "end": s["end"],
+                    "duration_minutes": s["duration_minutes"],
+                    "chunk_index": s.get("chunk_index", 1),
+                    "total_chunks_estimated": s.get("total_chunks_estimated", 1),
+                    "is_continuation": s.get("is_continuation", False),
+                    "is_final_chunk": s.get("is_final_chunk", True),
+                }
+            )
+
+    for t in sorted(
+        tasks, key=lambda x: (_parse_utc(x["deadline"]), -(x.get("exam_weight") or 0), x["id"])
+    ):
+        t_id = t["id"]
+        req_min = t.get("remaining_minutes", t["minutes"])
+        matched = task_steps_map.get(t_id, [])
+        alloc_min = sum(s["duration_minutes"] for s in matched)
+        rem_unsched = max(0, req_min - alloc_min)
+        sched_days = sorted(list({s["plan_date"] for s in matched}))
+        task_allocations.append(
+            {
+                "task_id": t_id,
+                "title": t["title"],
+                "subject": t.get("subject") or "General",
+                "deadline": t["deadline"],
+                "required_minutes": req_min,
+                "allocated_minutes": alloc_min,
+                "remaining_unscheduled": rem_unsched,
+                "completed_in_horizon": rem_unsched == 0,
+                "sessions_count": len(matched),
+                "scheduled_days": sched_days,
+                "steps": matched,
+            }
+        )
+
+    # Deadline bottleneck alerts
+    deadline_alerts = []
+    horizon_end_dt = wall(start_day + timedelta(days=days), time.min, zone)
+    for a in task_allocations:
+        if a["remaining_unscheduled"] > 0:
+            dl_dt = _parse_utc(a["deadline"])
+            if dl_dt <= horizon_end_dt:
+                deficit = a["remaining_unscheduled"]
+                deadline_alerts.append(
+                    {
+                        "task_id": a["task_id"],
+                        "title": a["title"],
+                        "deadline": a["deadline"],
+                        "deficit_minutes": deficit,
+                        "allocated_minutes": a["allocated_minutes"],
+                        "reason": "deadline_capacity_deficit",
+                        "explanation": f"До срока сдачи не хватает {deficit} мин учебных окон в горизонте планирования",
+                    }
+                )
+
+    # Summary metrics across the horizon
+    total_scheduled = sum(a["allocated_minutes"] for a in task_allocations)
+    avg_daily = round(total_scheduled / days, 1)
+    busiest_day = (
+        max(day_plans, key=lambda d: d["daily_metrics"]["scheduled_minutes"]) if day_plans else None
+    )
+    peak_date = busiest_day["plan_date"] if busiest_day else None
+    peak_minutes = busiest_day["daily_metrics"]["scheduled_minutes"] if busiest_day else 0
+
+    fully_sched = sum(1 for a in task_allocations if a["completed_in_horizon"])
+    partially_sched = sum(
+        1 for a in task_allocations if not a["completed_in_horizon"] and a["allocated_minutes"] > 0
+    )
+    unsched = sum(1 for a in task_allocations if a["allocated_minutes"] == 0)
+
+    horizon_metrics = {
+        "start_date": start_day.isoformat(),
+        "end_date": (start_day + timedelta(days=days - 1)).isoformat(),
+        "horizon_days": days,
+        "total_study_minutes": total_scheduled,
+        "average_daily_study_minutes": avg_daily,
+        "peak_day": peak_date,
+        "busiest_day_minutes": peak_minutes,
+        "tasks_fully_scheduled": fully_sched,
+        "tasks_partially_scheduled": partially_sched,
+        "tasks_unscheduled": unsched,
+        "deadline_alerts_count": len(deadline_alerts),
+        "max_daily_minutes_limit": max_daily_minutes,
+    }
+
+    return {
+        "horizon_metrics": horizon_metrics,
+        "days": day_plans,
+        "task_allocations": task_allocations,
+        "deadline_alerts": deadline_alerts,
+        "revision": current,
+        "interpretation": HORIZON_INTERPRETATION,
+    }

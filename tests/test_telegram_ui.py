@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -22,6 +23,95 @@ from app.worker import run_once
 
 
 class TelegramUI(unittest.IsolatedAsyncioTestCase):
+    async def test_task_source_evidence_reads_only_on_live_connection(self):
+        from app.models import Task
+        from app.service import add_task
+        from app.source_evidence import save
+        from app.telegram_navigation import screen
+        from app.telegram_ui import delivery_allowed, render
+
+        message_id = str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE sources SET channels=? WHERE id=? AND user_id=?",
+                (json.dumps(["77", "88"]), self.source, self.user),
+            )
+            c.execute(
+                "INSERT INTO messages VALUES(?,?,?,?,?)",
+                (message_id, self.user, self.source, "evidence-test", "Решить задачи 1–5"),
+            )
+            c.execute(
+                "INSERT INTO message_details VALUES(?,?,?,?,?,?)",
+                (
+                    message_id,
+                    self.user,
+                    "88",
+                    "evidence-test",
+                    "2026-10-27T10:00:00+00:00",
+                    "source",
+                ),
+            )
+            task_id = add_task(
+                c,
+                self.user,
+                Task(title="Алгебра", deadline="2030-01-01T12:00:00Z", duration_minutes=30),
+            )
+            save(c, self.user, task_id, message_id, "Решить задачи 1–5")
+        action = "t:" + task_id
+        direct = render(self.user, action)
+        batched = screen(self.user, self.source, "77", action)
+        self.assertIsNotNone(batched)
+        self.assertIn("Решить задачи 1–5", direct[0])
+        self.assertIn("Решить задачи 1–5", batched[0])
+        self.assertTrue(delivery_allowed(self.user, direct))
+        self.assertTrue(delivery_allowed(self.user, batched))
+        with db(write=True) as c:
+            c.execute("UPDATE sources SET channels=? WHERE id=?", (json.dumps(["77"]), self.source))
+        self.assertFalse(delivery_allowed(self.user, direct))
+        self.assertFalse(delivery_allowed(self.user, batched))
+        fresh = screen(self.user, self.source, "77", action)
+        self.assertNotIn("Решить задачи 1–5", fresh[0])
+        with self.assertRaises(HTTPException) as error:
+            render(self.user, action)
+        self.assertEqual(error.exception.status_code, 403)
+
+    async def test_fast_task_document_evidence_obeys_revocation(self):
+        from app.models import Task
+        from app.service import add_task
+        from app.telegram_navigation import screen
+        from app.telegram_ui import delivery_allowed
+
+        document, proposal = str(uuid4()), str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (document, self.user, "Учебник.txt", "txt", "{}", "Цитата задания"),
+            )
+            c.execute(
+                "INSERT INTO document_policy(user_id,document_id,ai_allowed) VALUES(?,?,1)",
+                (self.user, document),
+            )
+            c.execute(
+                "INSERT INTO proposals VALUES(?,?,?,?,?)", (proposal, self.user, 0, "[]", "applied")
+            )
+            task_id = add_task(
+                c,
+                self.user,
+                Task(title="Задача", duration_minutes=30, deadline="2030-01-01T12:00:00Z"),
+            )
+            c.execute(
+                "INSERT INTO task_evidence VALUES(?,?,?,?,?,?,?)",
+                (task_id, self.user, document, proposal, "Цитата задания", "стр. 1", "[]"),
+            )
+        view = screen(self.user, self.source, "77", "t:" + task_id)
+        self.assertIn("Цитата задания", view[0])
+        self.assertTrue(delivery_allowed(self.user, view))
+        with db(write=True) as c:
+            c.execute("UPDATE document_policy SET ai_allowed=0 WHERE document_id=?", (document,))
+        self.assertFalse(delivery_allowed(self.user, view))
+        fresh = screen(self.user, self.source, "77", "t:" + task_id)
+        self.assertNotIn("Цитата задания", fresh[0])
+
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.user, self.other = str(uuid4()), str(uuid4())
@@ -325,6 +415,26 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
             len([call for call in self.sent.call_args_list if call.args[2] == "-100100"]), 1
         )
 
+    async def test_cancel_draft_command_cancels_pending_draft(self):
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE sources SET channels=? WHERE id=? AND user_id=?",
+                (json.dumps(["77", "-100100"]), self.source, self.user),
+            )
+        await self.message("/draft -100100 Сообщение для отмены")
+        await self.drain()
+        preview = self.sent.call_args_list[-1]
+        self.assertIn("Сообщение для отмены", preview.args[3])
+        await self.message("/cancel")
+        await self.drain()
+        cancel_reply = self.sent.call_args_list[-1]
+        self.assertIn("Черновик отменён", cancel_reply.args[3])
+        self.assertFalse(any(call.args[2] == "-100100" for call in self.sent.call_args_list))
+        await self.message("/cancel")
+        await self.drain()
+        none_reply = self.sent.call_args_list[-1]
+        self.assertIn("Нет активного черновика для отмены", none_reply.args[3])
+
     async def test_explicit_search_command_includes_visible_citations(self):
         from app.models import AgentReply
 
@@ -345,6 +455,30 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
             await self.drain()
         self.assertEqual(model.await_args.args[4]["search_excerpts"][0]["document_id"], document)
         self.assertIn("Учебник.txt · фрагмент 1", self.sent.call_args_list[-1].args[3])
+        self.assertIn(
+            "Полнота разбора некоторых документов неизвестна", self.sent.call_args_list[-1].args[3]
+        )
+
+    async def test_search_warns_about_partial_and_missing_sources(self):
+        from app.models import AgentReply
+
+        document, chunk = str(uuid4()), str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (document, self.user, "Часть.txt", "txt", '{"partial":true}', "алгебра"),
+            )
+            c.execute("INSERT INTO document_policy VALUES(?,?,1,NULL,NULL)", (self.user, document))
+            c.execute(
+                "INSERT INTO chunks VALUES(?,?,?,?,?)", (chunk, self.user, document, 0, "алгебра")
+            )
+        with patch("app.agent.ai.generate", AsyncMock(return_value=AgentReply(reply="Ответ"))):
+            await self.message("/find алгебра")
+            await self.drain()
+            self.assertIn("документы прочитаны не полностью", self.sent.call_args_list[-1].args[3])
+            await self.message("/find телепортация")
+            await self.drain()
+            self.assertIn("Совпадающие фрагменты не найдены", self.sent.call_args_list[-1].args[3])
 
     async def test_draft_last_agent_reply_obeys_document_revocation(self):
         from app.models import AgentReply
@@ -438,9 +572,25 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(edit.await_count, 1)
 
     async def test_new_screen_supersedes_old_screen_waiting_to_retry(self):
+        from app import telegram_navigation as navigation
         from app.outbound import OutboundDeferred
 
         entered = asyncio.Event()
+        release_retry = asyncio.Event()
+        original_run = navigation.run
+
+        async def synchronized_run(function, *args, **kwargs):
+            # open_screen increments the newer version before it renders.
+            if function is navigation.screen and args[-1] == "settings":
+                release_retry.set()
+            return await original_run(function, *args, **kwargs)
+
+        async def wait_for_new_screen(_delay):
+            await release_retry.wait()
+
+        navigation_asyncio = SimpleNamespace(
+            get_running_loop=asyncio.get_running_loop, Lock=asyncio.Lock, sleep=wait_for_new_screen
+        )
 
         async def edit(*args):
             if "Настройки ИИ" not in args[4]:
@@ -448,11 +598,18 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
                 raise OutboundDeferred(0.1)
             return {"status": "updated"}
 
-        with patch("app.connectors.edit_telegram_message", side_effect=edit) as edit_mock:
+        with (
+            patch("app.connectors.edit_telegram_message", side_effect=edit) as edit_mock,
+            patch.object(navigation, "asyncio", navigation_asyncio),
+            patch.object(navigation, "run", side_effect=synchronized_run),
+        ):
             first = asyncio.create_task(self.callback("tasks"))
-            await asyncio.wait_for(entered.wait(), 2)
-            second = asyncio.create_task(self.callback("settings"))
-            result, later = await asyncio.gather(first, second)
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                second = asyncio.create_task(self.callback("settings"))
+                result, later = await asyncio.wait_for(asyncio.gather(first, second), 5)
+            finally:
+                release_retry.set()
         self.assertEqual(result["status"], "superseded")
         self.assertEqual(later["status"], "updated")
         self.assertEqual(edit_mock.await_count, 2)
@@ -760,7 +917,7 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
                 "77",
                 "Menu",
             )
-            self.assertEqual(remote.call_args.kwargs["json"]["reply_markup"], MENU)
+            self.assertNotIn("reply_markup", remote.call_args.kwargs["json"])
             markup = proposal_buttons(str(uuid4()))
             await send_reply(
                 {"platform": "telegram", "user_id": self.user},
@@ -770,12 +927,91 @@ class TelegramUI(unittest.IsolatedAsyncioTestCase):
                 reply_markup=markup,
             )
             self.assertEqual(remote.call_args.kwargs["json"]["reply_markup"], markup)
+            await send_reply(
+                {"platform": "telegram", "user_id": self.user},
+                {"bot_token": "123:test"},
+                "77",
+                "Привет",
+                entities=[{"type": "bold", "offset": 0, "length": 6}],
+            )
+            self.assertEqual(remote.call_args.kwargs["json"]["entities"][0]["type"], "bold")
         for row in markup["inline_keyboard"]:
             for button in row:
                 self.assertLessEqual(len(button["callback_data"].encode()), 64)
                 self.assertIsNotNone(parse_action(button["callback_data"]))
         for invalid in (None, "k:grant:extra", "k:a:not-uuid", "k:tasks:-1", "x" * 100):
             self.assertIsNone(parse_action(invalid))
+
+    async def test_proposed_task_is_visible_with_only_confirm_and_cancel(self):
+        from app.models import Action, AgentReply, TaskDraft
+
+        model = AgentReply(
+            reply="Предлагаю добавить задачу.",
+            actions=[
+                Action(
+                    tool="create_task",
+                    task=TaskDraft(
+                        title="Алгебра", duration_minutes=30, deadline="2030-01-10T18:00:00Z"
+                    ),
+                )
+            ],
+        )
+        with patch("app.agent.ai.generate", AsyncMock(return_value=model)):
+            await self.message("Добавь задачу по алгебре")
+            await self.drain()
+        reply = self.sent.call_args_list[-1]
+        self.assertIn("Алгебра", reply.args[3])
+        buttons = reply.kwargs["reply_markup"]["inline_keyboard"]
+        self.assertEqual(len(buttons), 1)
+        self.assertEqual(len(buttons[0]), 2)
+        self.assertTrue(buttons[0][0]["callback_data"].startswith("k:a:"))
+        self.assertTrue(buttons[0][1]["callback_data"].startswith("k:c:"))
+
+    async def test_agent_math_is_clean_and_formatted_without_buttons(self):
+        from app.models import AgentReply
+
+        model = AgentReply(reply="⚡ **Закон Кулона**\n\\[F = k \\frac{|q_1 q_2|}{r^2}\\]")
+        with patch("app.agent.ai.generate", AsyncMock(return_value=model)):
+            await self.message("Объясни закон Кулона")
+            await self.drain()
+        reply = self.sent.call_args_list[-1]
+        self.assertEqual(reply.args[3], "⚡ Закон Кулона\nF = k (|q₁ q₂|)/(r²)")
+        self.assertNotIn("reply_markup", reply.kwargs)
+        self.assertEqual(reply.kwargs["entities"], [{"type": "bold", "offset": 2, "length": 12}])
+
+    async def test_incomplete_task_cannot_be_confirmed(self):
+        from app.models import Action, AgentReply, TaskDraft
+
+        model = AgentReply(
+            reply="Предлагаю задачу.",
+            actions=[Action(tool="create_task", task=TaskDraft(title="Алгебра"))],
+        )
+        with patch("app.agent.ai.generate", AsyncMock(return_value=model)):
+            await self.message("Добавь задачу по алгебре")
+            await self.drain()
+        reply = self.sent.call_args_list[-1]
+        self.assertIn("уточните срок", reply.args[3])
+        buttons = reply.kwargs["reply_markup"]["inline_keyboard"]
+        self.assertEqual(len(buttons), 1)
+        self.assertEqual(len(buttons[0]), 1)
+        self.assertTrue(buttons[0][0]["callback_data"].startswith("k:c:"))
+
+    async def test_welcome_removes_old_keyboard_without_navigation_menu(self):
+        await self.message("/start")
+        await self.drain()
+        reply = self.sent.call_args_list[-1]
+        self.assertIsNone(reply.kwargs.get("reply_markup"))
+        self.assertTrue(reply.kwargs.get("reset_keyboard"))
+        with patch("app.connectors.request_json", AsyncMock(return_value={"ok": True})) as remote:
+            await send_reply(
+                {"platform": "telegram", "user_id": self.user},
+                {"bot_token": "123:test"},
+                "77",
+                "Привет",
+                reset_keyboard=True,
+            )
+        self.assertEqual(remote.await_count, 1)
+        self.assertEqual(remote.call_args.kwargs["json"]["reply_markup"], {"remove_keyboard": True})
 
     async def test_legacy_keyboard_removal_and_inline_menu_wire_format(self):
         with patch("app.connectors.request_json", AsyncMock(return_value={"ok": True})) as remote:

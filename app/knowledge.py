@@ -1,5 +1,6 @@
 """Local embeddings/cosine search, pgvector on the server, and offline lexical search."""
 
+import hashlib
 import json
 import math
 import os
@@ -13,6 +14,16 @@ from app.blocking import run
 from app.db import db
 from app.http_client import http_client
 from app.runtime import choose_provider, mode, require_cloud_grant
+
+LEXICAL_SCAN_LIMIT = 20000
+LEXICAL_PAGE_SIZE = 500
+SEMANTIC_SCAN_LIMIT = 20000
+SEMANTIC_PAGE_SIZE = 500
+
+
+def fragment_fingerprint(document_id, ordinal, text):
+    value = json.dumps([document_id, ordinal, text], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def embedding_profile(user=None):
@@ -34,7 +45,22 @@ def embedding_profile(user=None):
         }.get(provider, ""),
         "",
     )
-    return (provider, model if provider == "gemini" else provider + ":" + model) if model else None
+    if not model:
+        return None
+    embedding_format = os.getenv("KNOWLY_EMBED_FORMAT", "plain")
+    if embedding_format not in ("plain", "e5"):
+        raise HTTPException(503, "Invalid embedding format")
+    if embedding_format == "e5":
+        if provider not in ("ollama", "llamacpp"):
+            raise HTTPException(503, "E5 format requires a local embedding provider")
+        return provider, "e5-v1:" + provider + ":" + model
+    return provider, model if provider == "gemini" else provider + ":" + model
+
+
+def embedding_input(profile, text, kind):
+    if profile[0] in ("ollama", "llamacpp") and profile[1].startswith("e5-v1:" + profile[0] + ":"):
+        return ("query: " if kind == "query" else "passage: ") + text
+    return text
 
 
 def embedding_configured():
@@ -238,7 +264,7 @@ async def index_chunk(user, chunk_id):
 
     try:
         with pre_wire_guard(before_send):
-            values = await embed(user, chunk["text"])
+            values = await embed(user, embedding_input(profile, chunk["text"], "passage"))
     except DiscardedChunk:
         return {"status": "discarded"}
 
@@ -271,6 +297,21 @@ def cosine(a, b):
     return sum(x * y for x, y in zip(a, b, strict=True)) / length if length else -1
 
 
+def similarity_threshold(profile):
+    raw = os.getenv("KNOWLY_SEMANTIC_MIN_SIMILARITY", "").strip()
+    if not raw:
+        return None
+    try:
+        threshold = float(raw)
+    except ValueError:
+        raise HTTPException(503, "Invalid semantic similarity threshold") from None
+    if not math.isfinite(threshold) or not -1 <= threshold <= 1:
+        raise HTTPException(503, "Invalid semantic similarity threshold")
+    if os.getenv("KNOWLY_SEMANTIC_THRESHOLD_MODEL", "") != profile[1]:
+        raise HTTPException(503, "Semantic similarity threshold model mismatch")
+    return threshold
+
+
 async def retrieve(user, query, limit=10):
     profile = await run(embedding_profile, user)
     if profile:
@@ -279,8 +320,9 @@ async def retrieve(user, query, limit=10):
             profile = None
     semantic_error = None
     if profile:
+        threshold = similarity_threshold(profile)
         try:
-            values = await embed(user, query)
+            values = await embed(user, embedding_input(profile, query, "query"))
         except HTTPException as error:
             if error.status_code not in (403, 429, 502, 503, 504):
                 raise
@@ -290,31 +332,75 @@ async def retrieve(user, query, limit=10):
     def semantic_search():
         with db() as c:
             allowed = eligible_documents(c, user)
-            if c.postgres:
-                rows = c.execute(
-                    "SELECT c.id,c.document_id,c.ordinal,c.text FROM knowledge_vectors v JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id WHERE v.user_id=? AND v.model=? AND vector_dims(v.embedding)=? ORDER BY v.embedding <=> ?::vector LIMIT 2000",
-                    (user, profile[1], len(values), json.dumps(values)),
-                ).fetchall()
+            if not any(values):
                 return {
-                    "items": [dict(r) for r in rows if r["document_id"] in allowed][:limit],
-                    "method": "pgvector",
+                    "items": [],
+                    "method": "pgvector" if c.postgres else "local_cosine",
+                    "scan_truncated": False,
+                    "query_vector_unusable": True,
                 }
-            rows = c.execute(
-                "SELECT c.id,c.document_id,c.ordinal,c.text,v.embedding FROM local_vectors v JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id WHERE v.user_id=? AND v.model=? LIMIT 2000",
-                (user, profile[1]),
-            ).fetchall()
-        scores = [
-            (
-                cosine(values, json.loads(r["embedding"])),
-                {k: r[k] for k in ("id", "document_id", "ordinal", "text")},
-            )
-            for r in rows
-            if r["document_id"] in allowed
-        ]
+            if not allowed:
+                return {
+                    "items": [],
+                    "method": "pgvector" if c.postgres else "local_cosine",
+                    "scan_truncated": False,
+                }
+            if c.postgres:
+                query_sql = "SELECT c.id,c.document_id,c.ordinal,c.text FROM knowledge_vectors v JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id WHERE v.user_id=? AND v.model=? AND vector_dims(v.embedding)=? AND (v.embedding <#> v.embedding) < 0 AND c.document_id=ANY(?::text[])"
+                params = (user, profile[1], len(values), sorted(allowed))
+                if threshold is not None:
+                    query_sql += " AND (v.embedding <=> ?::vector) <= ?"
+                    params += (json.dumps(values), 1 - threshold)
+                query_sql += " ORDER BY v.embedding <=> ?::vector,c.id LIMIT ?"
+                rows = c.execute(query_sql, params + (json.dumps(values), limit)).fetchall()
+                return {
+                    "items": [dict(r) for r in rows],
+                    "method": "pgvector",
+                    "scan_truncated": False,
+                }
+            scores, cursor, scanned, usable, truncated = [], "", 0, 0, False
+            authorized = json.dumps(sorted(allowed))
+            while scanned < SEMANTIC_SCAN_LIMIT:
+                size = min(SEMANTIC_PAGE_SIZE, SEMANTIC_SCAN_LIMIT - scanned)
+                rows = c.execute(
+                    "SELECT c.id,c.document_id,c.ordinal,c.text,v.embedding FROM local_vectors v JOIN chunks c ON c.id=v.chunk_id AND c.user_id=v.user_id WHERE v.user_id=? AND v.model=? AND c.document_id IN (SELECT value FROM json_each(?)) AND c.id>? ORDER BY c.id LIMIT ?",
+                    (user, profile[1], authorized, cursor, size + 1),
+                ).fetchall()
+                page = rows[:size]
+                for row in page:
+                    vector = json.loads(row["embedding"])
+                    if len(vector) == len(values) and any(vector):
+                        usable += 1
+                        similarity = cosine(values, vector)
+                        if threshold is not None and similarity < threshold:
+                            continue
+                        scores.append(
+                            (
+                                similarity,
+                                {k: row[k] for k in ("id", "document_id", "ordinal", "text")},
+                            )
+                        )
+                scores.sort(key=lambda item: (-item[0], item[1]["id"]))
+                del scores[limit:]
+                scanned += len(page)
+                if len(rows) <= size:
+                    break
+                cursor = page[-1]["id"]
+                if scanned == SEMANTIC_SCAN_LIMIT:
+                    truncated = True
         if scores:
             return {
-                "items": [r for _, r in sorted(scores, key=lambda x: -x[0])[:limit]],
+                "items": [row for _, row in scores],
                 "method": "local_cosine",
+                "scan_truncated": truncated,
+            }
+        if scanned:
+            return {
+                "items": [],
+                "method": "local_cosine",
+                "scan_truncated": truncated,
+                "no_usable_vectors": not usable,
+                "threshold_filtered": bool(usable and threshold is not None),
             }
         return None
 
@@ -324,21 +410,41 @@ async def retrieve(user, query, limit=10):
             return result
 
     def lexical_search():
-        terms = query.casefold().split()
+        from app.lexical_terms import score as lexical_score
+        from app.lexical_terms import terms as lexical_terms
+
+        terms = lexical_terms(query)
+        scores = []
+        scanned = 0
+        cursor = ""
+        truncated = False
         with db() as c:
             allowed = eligible_documents(c, user)
-            rows = c.execute(
-                "SELECT id,document_id,ordinal,text FROM chunks WHERE user_id=? LIMIT 2000", (user,)
-            ).fetchall()
-        scores = [
-            (sum(t in r["text"].casefold() for t in terms), dict(r))
-            for r in rows
-            if r["document_id"] in allowed
-        ]
+            while terms and allowed and scanned < LEXICAL_SCAN_LIMIT:
+                size = min(LEXICAL_PAGE_SIZE, LEXICAL_SCAN_LIMIT - scanned)
+                rows = c.execute(
+                    "SELECT id,document_id,ordinal,text FROM chunks WHERE user_id=? AND id>? ORDER BY id LIMIT ?",
+                    (user, cursor, size + 1),
+                ).fetchall()
+                page = rows[:size]
+                for row in page:
+                    if row["document_id"] in allowed:
+                        score = lexical_score(terms, row["text"])
+                        if score:
+                            scores.append((score, dict(row)))
+                scores.sort(key=lambda item: (-item[0], item[1]["id"]))
+                del scores[limit:]
+                scanned += len(page)
+                if len(rows) <= size:
+                    break
+                cursor = page[-1]["id"]
+                if scanned == LEXICAL_SCAN_LIMIT:
+                    truncated = True
         return {
-            "items": [r for score, r in sorted(scores, key=lambda x: -x[0])[:limit] if score],
+            "items": [row for _, row in scores],
             "method": "lexical",
             "semantic_unavailable": semantic_error is not None,
+            "scan_truncated": truncated,
         }
 
     return await run(lexical_search)

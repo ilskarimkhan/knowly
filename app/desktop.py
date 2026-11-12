@@ -80,7 +80,14 @@ def main(argv=None):
     )
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--database-cipher", choices=("sqlite", "sqlcipher"), default="sqlite")
+    parser.add_argument(
+        "--personal-telegram-experiment",
+        action="store_true",
+        help="Enable the local-only, opt-in personal Telegram experiment",
+    )
     args = parser.parse_args(argv)
+    if args.personal_telegram_experiment:
+        os.environ["KNOWLY_PERSONAL_QR_EXPERIMENT"] = "1"
     if args.ephemeral and args.data_dir:
         parser.error("--ephemeral creates its own disposable directory")
     temporary = tempfile.TemporaryDirectory(prefix="knowly-desktop-") if args.ephemeral else None

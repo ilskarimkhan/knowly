@@ -295,7 +295,11 @@ class ParserBoundary(unittest.IsolatedAsyncioTestCase):
                 archive.writestr("word/document.xml", b"<document/>")
                 for name in extra:
                     archive.writestr(name, b"payload")
-        return output.getvalue()
+        data = output.getvalue()
+        for name in extra:
+            if "\\" in name:
+                data = data.replace(name.replace("\\", "/").encode(), name.encode())
+        return data
 
     async def test_unsafe_or_ambiguous_office_archives_are_rejected(self):
         self.assertEqual(inspect_file("valid.docx", self.archive()), "docx")

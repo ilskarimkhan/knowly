@@ -1,0 +1,343 @@
+{
+  "method": "production knowledge retrieval; synthetic fixture; no external calls",
+  "provider": null,
+  "model": null,
+  "embedding_format": null,
+  "min_similarity": null,
+  "limit": 3,
+  "queries": 19,
+  "mean_precision_at_k": 0.14035087719298245,
+  "mean_recall": 0.4375,
+  "mean_reciprocal_rank": 0.4375,
+  "negative_queries_with_results": 0,
+  "zero_query_vectors": 0,
+  "denied_document_leaks": 0,
+  "results": [
+    {
+      "id": "ru_math",
+      "relevant": [
+        "algebra:0"
+      ],
+      "retrieved": [
+        "algebra:0"
+      ],
+      "retrieved_documents": [
+        "algebra"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "ru_equation",
+      "relevant": [
+        "algebra:1"
+      ],
+      "retrieved": [
+        "algebra:1"
+      ],
+      "retrieved_documents": [
+        "algebra"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "ru_biology",
+      "relevant": [
+        "biology:0"
+      ],
+      "retrieved": [
+        "biology:0"
+      ],
+      "retrieved_documents": [
+        "biology"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "ru_history",
+      "relevant": [
+        "history:0"
+      ],
+      "retrieved": [
+        "history:0"
+      ],
+      "retrieved_documents": [
+        "history"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "kk_history",
+      "relevant": [
+        "history:1"
+      ],
+      "retrieved": [
+        "history:1"
+      ],
+      "retrieved_documents": [
+        "history"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "en_physics",
+      "relevant": [
+        "physics:0"
+      ],
+      "retrieved": [
+        "physics:0"
+      ],
+      "retrieved_documents": [
+        "physics"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "no_match",
+      "relevant": [],
+      "retrieved": [],
+      "retrieved_documents": [],
+      "precision_at_k": 0.0,
+      "recall": null,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "denied_only",
+      "relevant": [],
+      "retrieved": [],
+      "retrieved_documents": [],
+      "precision_at_k": 0.0,
+      "recall": null,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "en_paraphrase",
+      "relevant": [
+        "biology:1"
+      ],
+      "retrieved": [],
+      "retrieved_documents": [],
+      "precision_at_k": 0.0,
+      "recall": 0.0,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "ru_paraphrase",
+      "relevant": [
+        "biology:0"
+      ],
+      "retrieved": [],
+      "retrieved_documents": [],
+      "precision_at_k": 0.0,
+      "recall": 0.0,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "cross_subject",
+      "relevant": [
+        "algebra:0",
+        "physics:0"
+      ],
+      "retrieved": [
+        "algebra:0",
+        "physics:0"
+      ],
+      "retrieved_documents": [
+        "algebra",
+        "physics"
+      ],
+      "precision_at_k": 0.6666666666666666,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "en_paraphrase_biology",
+      "relevant": [
+        "biology:0"
+      ],
+      "retrieved": [],
+      "retrieved_documents": [],
+      "precision_at_k": 0.0,
+      "recall": 0.0,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "kk_cross_math",
+      "relevant": [
+        "algebra:0"
+      ],
+      "retrieved": [],
+      "retrieved_documents": [],
+      "precision_at_k": 0.0,
+      "recall": 0.0,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "kk_cross_biology",
+      "relevant": [
+        "biology:0"
+      ],
+      "retrieved": [],
+      "retrieved_documents": [],
+      "precision_at_k": 0.0,
+      "recall": 0.0,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "kk_cross_physics",
+      "relevant": [
+        "physics:0"
+      ],
+      "retrieved": [
+        "history:1"
+      ],
+      "retrieved_documents": [
+        "history"
+      ],
+      "precision_at_k": 0.0,
+      "recall": 0.0,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "ru_cross_physics",
+      "relevant": [
+        "physics:0"
+      ],
+      "retrieved": [
+        "algebra:0",
+        "algebra:1",
+        "biology:0"
+      ],
+      "retrieved_documents": [
+        "algebra",
+        "algebra",
+        "biology"
+      ],
+      "precision_at_k": 0.0,
+      "recall": 0.0,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "en_cross_biology",
+      "relevant": [
+        "biology:0"
+      ],
+      "retrieved": [
+        "physics:0"
+      ],
+      "retrieved_documents": [
+        "physics"
+      ],
+      "precision_at_k": 0.0,
+      "recall": 0.0,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "en_cross_history",
+      "relevant": [
+        "history:0"
+      ],
+      "retrieved": [],
+      "retrieved_documents": [],
+      "precision_at_k": 0.0,
+      "recall": 0.0,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "kk_negative",
+      "relevant": [],
+      "retrieved": [],
+      "retrieved_documents": [],
+      "precision_at_k": 0.0,
+      "recall": null,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    }
+  ]
+}

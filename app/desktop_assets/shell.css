@@ -2,3 +2,13 @@ body { font: 18px/1.6 system-ui; color: #172033; background: #f3f5f9; margin: 3r
 main { max-width: 800px; margin: auto; }
 button { font: inherit; padding: .5rem 1rem; }
 code { overflow-wrap: anywhere; }
+section { margin: 2rem 0; padding: 1.25rem; border: 1px solid #d7dcea; border-radius: 14px; background: white; }
+label { display: block; margin: .7rem 0; }
+input:not([type=checkbox]), select { font: inherit; max-width: 100%; padding: .4rem; border: 1px solid #9aa6bf; border-radius: 7px; }
+input[type=checkbox] { width: 1.15rem; height: 1.15rem; vertical-align: middle; }
+button { margin: .25rem .25rem .25rem 0; cursor: pointer; }
+button:disabled { opacity: .55; cursor: wait; }
+.personal-chat { margin: 1rem 0; padding: 1rem; background: #f3f5f9; border-radius: 10px; }
+.personal-chat input:not([type=checkbox]), .personal-chat select { display: block; width: 100%; }
+#personal-canvas { display: block; width: min(280px, 100%); height: auto; image-rendering: pixelated; background: white; }
+.personal-event { border-top: 1px solid #d7dcea; padding: .5rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }

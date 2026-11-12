@@ -23,7 +23,7 @@ from app.sync import PROTOCOL, run
 class RemoteTransport(httpx.AsyncBaseTransport):
     def __init__(self, environment):
         self.environment = environment
-        self.inner = httpx.ASGITransport(app=app)
+        self.inner = httpx.ASGITransport(app=app, client=("test-remote-" + str(uuid4()), 12345))
 
     async def handle_async_request(self, request):
         with patch.dict(os.environ, self.environment):
@@ -76,7 +76,7 @@ class Offline(unittest.IsolatedAsyncioTestCase):
                 (self.remote_user, hashlib.sha256(self.remote_token.encode()).hexdigest()),
             )
         self.client = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
+            transport=httpx.ASGITransport(app=app, client=("test-device-" + self.user, 12345)),
             base_url="http://test",
             headers={"Authorization": "Bearer " + self.user},
         )
@@ -368,7 +368,7 @@ class Offline(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((await self.client.get("/api/sync/status")).json()["pending"], 0)
 
-    async def test_sync_defers_resource_until_parent_arrives_on_next_page(self):
+    async def test_sync_rejects_resource_from_incompatible_server(self):
         task = str(uuid4())
         resource = str(uuid4())
         page = 0
@@ -441,12 +441,21 @@ class Offline(unittest.IsolatedAsyncioTestCase):
             )
 
         transport = httpx.MockTransport(respond)
-        await run(self.user, self.remote_token, transport)
-        self.assertEqual((await self.client.get("/api/sync/status")).json()["deferred"], 1)
-        await run(self.user, self.remote_token, transport)
-        result = await self.client.get(f"/api/study-station/{task}")
-        self.assertEqual(result.json()["status"], "ready")
-        self.assertEqual((await self.client.get("/api/sync/status")).json()["deferred"], 0)
+        with self.assertRaises(HTTPException) as caught:
+            await run(self.user, self.remote_token, transport)
+        self.assertEqual(caught.exception.status_code, 409)
+        with db(read_only=True) as c:
+            self.assertIsNone(
+                c.execute(
+                    "SELECT id FROM resources WHERE user_id=? AND id=?", (self.user, resource)
+                ).fetchone()
+            )
+            self.assertEqual(
+                c.execute(
+                    "SELECT cursor FROM sync_settings WHERE user_id=?", (self.user,)
+                ).fetchone()["cursor"],
+                0,
+            )
 
     async def test_new_device_downloads_original_and_respects_document_permission(self):
         response = await self.client.post(

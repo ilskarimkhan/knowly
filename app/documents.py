@@ -2,10 +2,13 @@
 
 import io
 import json
+import logging
 import os
 import stat
 import subprocess
+import time
 import zipfile
+from copy import deepcopy
 from pathlib import Path
 from uuid import UUID
 
@@ -18,11 +21,24 @@ MIMES = {
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "pdf": "application/pdf",
     "txt": "text/plain",
+    "vtt": "text/vtt",
+    "srt": "application/x-subrip",
     "png": "image/png",
     "jpg": "image/jpeg",
     "jpeg": "image/jpeg",
 }
+EXPORT_MIMES = {
+    **MIMES,
+    "markdown": "text/markdown; charset=utf-8",
+    "md": "text/markdown; charset=utf-8",
+    "json": "application/json",
+    "anki": "text/tab-separated-values; charset=utf-8",
+    "tsv": "text/tab-separated-values; charset=utf-8",
+}
 MAX_BYTES = 10 * 1024 * 1024
+STAGED_CLEANUP_PREFIX = "staged-original:"
+STAGED_CLEANUP_DELAY = 3600
+_log = logging.getLogger("knowly.documents")
 
 
 def inspect_file(name, data):
@@ -30,7 +46,9 @@ def inspect_file(name, data):
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "Maximum file size is 10 MiB")
     if ext not in MIMES:
-        raise HTTPException(415, "Supported: PDF, DOCX, PPTX, XLSX, TXT, PNG, JPEG")
+        raise HTTPException(415, "Supported: PDF, DOCX, PPTX, XLSX, TXT, VTT, SRT, PNG, JPEG")
+    if ext in ("vtt", "srt") and len(data) > 1024 * 1024:
+        raise HTTPException(413, "Caption file must be at most 1 MiB")
     if ext == "png" and not data.startswith(b"\x89PNG\r\n\x1a\n"):
         raise HTTPException(415, "Invalid PNG signature")
     if ext in ("jpg", "jpeg") and not data.startswith(b"\xff\xd8\xff"):
@@ -53,10 +71,13 @@ def inspect_file(name, data):
                 names = set()
                 for item in infos:
                     normalized = item.filename.casefold()
+                    raw_name = getattr(item, "orig_filename", item.filename)
                     if (
                         normalized in names
+                        or "\\" in raw_name
                         or "\\" in item.filename
                         or item.filename.startswith("/")
+                        or raw_name.startswith("/")
                         or ".." in item.filename.split("/")
                         or any(ord(char) < 32 for char in item.filename)
                         or stat.S_ISLNK(item.external_attr >> 16)
@@ -74,6 +95,11 @@ def inspect_file(name, data):
         except (zipfile.BadZipFile, ValueError, UnicodeError, NotImplementedError):
             raise HTTPException(415, "Invalid or unsafe Office archive") from None
     return ext
+
+
+def require_caption_rights(name, confirmed):
+    if name.rsplit(".", 1)[-1].lower() in ("vtt", "srt") and confirmed is not True:
+        raise HTTPException(403, {"code": "CAPTION_RIGHTS_CONFIRMATION_REQUIRED"})
 
 
 def parse_isolated(name, data):
@@ -114,6 +140,10 @@ def parse_bytes(ext, data):
 
     if ext == "txt":
         pages = [{"title": "Text", "blocks": [{"type": "paragraph", "text": data.decode("utf-8")}]}]
+    elif ext in ("vtt", "srt"):
+        from app.captions import parse
+
+        pages = parse(data, ext)
     elif ext == "docx":
         from docx import Document
         from docx.table import Table
@@ -302,8 +332,17 @@ def parse_bytes(ext, data):
         for i, page in enumerate(reader.pages):
             title = f"Page {i + 1}"
             text = page.extract_text() or ""
-            if len(page.images):
+            has_images = bool(len(page.images))
+            if has_images:
                 issue("pdf_image_content", title, "Image content was not read; OCR may be needed.")
+            elif not text.strip():
+                content = page.get_contents()
+                if content is not None and content.get_data().strip():
+                    issue(
+                        "pdf_page_no_text",
+                        title,
+                        "Page contains graphics or other content without extractable text.",
+                    )
             pages.append({"title": title, "blocks": [{"type": "paragraph", "text": text}]})
     text = "\n".join(
         b.get("text", "")
@@ -447,6 +486,7 @@ def export_pack(pack, ext):
             for bullet in slide.bullets:
                 d.add_paragraph(bullet, style="List Bullet")
         d.save(target)
+        return target.getvalue()
     elif ext == "pptx":
         from pptx import Presentation
 
@@ -459,9 +499,62 @@ def export_pack(pack, ext):
                 paragraph = frame.paragraphs[0] if i == 0 else frame.add_paragraph()
                 paragraph.text = bullet
         p.save(target)
+        return target.getvalue()
+    elif ext in ("markdown", "md"):
+        lines = [f"# {pack.title}", "", pack.summary, ""]
+        for slide in pack.slides:
+            lines.append(f"## {slide.title}")
+            for bullet in slide.bullets:
+                lines.append(f"- {bullet}")
+            lines.append("")
+        drills = getattr(pack, "drills", None) or []
+        if drills:
+            lines.append("## Вопросы для самопроверки")
+            lines.append("")
+            for idx, drill in enumerate(drills, 1):
+                lines.append(f"### Вопрос {idx}: {drill.question}")
+                for opt_idx, opt in enumerate(drill.options, 1):
+                    lines.append(f"{opt_idx}. {opt}")
+                if getattr(drill, "explanation", None):
+                    lines.append(f"\n> **Пояснение:** {drill.explanation}")
+                lines.append("")
+        return "\n".join(lines).encode("utf-8")
+    elif ext == "json":
+        return pack.model_dump_json(indent=2).encode("utf-8")
+    elif ext in ("anki", "tsv"):
+        lines = [
+            "#separator:tab",
+            "#html:false",
+            "#tags column:3",
+        ]
+        # Concepts as cards
+        for slide in pack.slides:
+            front = f"{pack.title}: {slide.title}"
+            back = "\n".join(f"• {b}" for b in slide.bullets)
+            front_esc = front.replace("\t", " ").replace("\n", " ")
+            back_esc = back.replace("\t", " ").replace("\n", "<br>")
+            lines.append(f"{front_esc}\t{back_esc}\tKnowly::{pack.title} Concept")
+        # Drills as quiz cards
+        drills = getattr(pack, "drills", None) or []
+        for drill in drills:
+            front = drill.question
+            opts = "\n".join(f"{i + 1}) {opt}" for i, opt in enumerate(drill.options))
+            if opts:
+                front += f"\n\nВарианты ответа:\n{opts}"
+            correct_text = (
+                drill.options[drill.answer_index]
+                if 0 <= drill.answer_index < len(drill.options)
+                else "Правильный ответ"
+            )
+            back = f"Ответ: {correct_text}"
+            if getattr(drill, "explanation", None):
+                back += f"\n\nПояснение: {drill.explanation}"
+            front_esc = front.replace("\t", " ").replace("\n", "<br>")
+            back_esc = back.replace("\t", " ").replace("\n", "<br>")
+            lines.append(f"{front_esc}\t{back_esc}\tKnowly::{pack.title} Drill")
+        return "\n".join(lines).encode("utf-8")
     else:
-        raise HTTPException(422, "Choose docx or pptx")
-    return target.getvalue()
+        raise HTTPException(422, "Choose docx, pptx, markdown, json, or anki")
 
 
 def object_path(user, document, ext, generation=None):
@@ -501,23 +594,65 @@ def activate_original(c, user, document, ext, generation):
     )
 
 
+def reserve_staged_cleanup(c, user, document, ext, generation):
+    """Persist cleanup before uploading; the caller owns the surrounding transaction."""
+    from app.service import enqueue
+
+    object_path(user, document, ext, generation)
+    job = enqueue(
+        c,
+        user,
+        "delete_original",
+        {"document_id": document, "kind": ext, "generation": generation},
+        STAGED_CLEANUP_PREFIX + generation,
+    )
+    c.execute(
+        "UPDATE jobs SET available_at=? WHERE id=? AND user_id=? AND status='pending'",
+        (time.time() + STAGED_CLEANUP_DELAY, job, user),
+    )
+    return job
+
+
+def activate_staged_original(c, user, document, ext, generation, cleanup_job):
+    """Claim the staging record and activate its object in the same transaction."""
+    updated = c.execute(
+        "UPDATE jobs SET status='cancelled',payload='{}' WHERE id=? AND user_id=? "
+        "AND kind='delete_original' AND dedupe_key=? AND status='pending'",
+        (cleanup_job, user, STAGED_CLEANUP_PREFIX + generation),
+    )
+    if updated.rowcount != 1:
+        raise HTTPException(409, "Staged original expired; retry the operation")
+    activate_original(c, user, document, ext, generation)
+
+
+async def discard_staged_original(user, document, ext, generation):
+    """Best effort now; a durable cleanup job remains if this fails or is interrupted."""
+    try:
+        await delete_original(user, document, ext, generation=generation)
+    except Exception as error:
+        _log.warning("staged_original_cleanup_failed type=%s", type(error).__name__)
+
+
 async def store_original(user, document, ext, data, generation=None):
+    if len(data) > MAX_BYTES:
+        raise HTTPException(413, "Original exceeds size limit")
     path = object_path(user, document, ext, generation)
     url = os.getenv("SUPABASE_URL", "").rstrip("/")
     if storage_mode() == "supabase":
         headers = storage_headers()
         try:
             async with httpx.AsyncClient(timeout=30) as client:
-                r = await client.post(
+                async with client.stream(
+                    "POST",
                     url + "/storage/v1/object/knowly-private/" + path,
                     content=data,
                     headers={
                         **headers,
                         "Content-Type": MIMES[ext],
                     },
-                )
-            if r.status_code not in (200, 201):
-                raise HTTPException(502, "Supabase Storage upload failed")
+                ) as response:
+                    if response.status_code not in (200, 201):
+                        raise HTTPException(502, "Supabase Storage upload failed")
         except httpx.HTTPError:
             raise HTTPException(502, "Supabase Storage unavailable") from None
     else:
@@ -539,6 +674,7 @@ async def store_original(user, document, ext, data, generation=None):
 
 async def original(user, document, ext):
     from app.db import db
+    from app.http_client import ResponseTooLarge, UnexpectedContentEncoding, read_bounded
 
     # Old documents retain original.ext until a generation is explicitly activated.
     with db() as c:
@@ -549,26 +685,36 @@ async def original(user, document, ext):
         headers = storage_headers()
         try:
             async with httpx.AsyncClient(timeout=30) as client:
-                r = await client.get(
+                async with client.stream(
+                    "GET",
                     url + "/storage/v1/object/authenticated/knowly-private/" + path,
-                    headers=headers,
-                )
-            if r.status_code != 200:
-                raise HTTPException(404, "Original not found")
-            return r.content
+                    headers={**headers, "Accept-Encoding": "identity"},
+                ) as response:
+                    if response.status_code != 200:
+                        raise HTTPException(404, "Original not found")
+                    return await read_bounded(response, MAX_BYTES)
+        except (ResponseTooLarge, UnexpectedContentEncoding):
+            raise HTTPException(502, "Invalid original from Storage") from None
         except httpx.HTTPError:
             raise HTTPException(502, "Supabase Storage unavailable") from None
     target = Path(os.getenv("KNOWLY_FILE_ROOT", "work/files")) / path
     if not target.exists():
         raise HTTPException(404, "Original not found")
-    data = target.read_bytes()
+    # Fernet adds a fixed envelope, PKCS7 padding and base64 encoding.
+    local_limit = 8 + 4 * ((MAX_BYTES + 73 + 2) // 3)
+    with target.open("rb") as stream:
+        data = stream.read(local_limit + 1)
+    if len(data) > local_limit:
+        raise HTTPException(413, "Original exceeds size limit")
     if data.startswith(b"KNOWLY1:"):
         from cryptography.fernet import Fernet, InvalidToken
 
         try:
-            return Fernet(os.environ["KNOWLY_ENCRYPTION_KEY"].encode()).decrypt(data[8:])
+            data = Fernet(os.environ["KNOWLY_ENCRYPTION_KEY"].encode()).decrypt(data[8:])
         except (KeyError, ValueError, InvalidToken):
             raise HTTPException(503, "Local original cannot be decrypted") from None
+    if len(data) > MAX_BYTES:
+        raise HTTPException(413, "Original exceeds size limit")
     return data
 
 
@@ -603,14 +749,14 @@ async def delete_original(user, document, ext, generation=None):
     if storage_mode() == "supabase":
         headers = storage_headers()
         async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.request(
+            async with client.stream(
                 "DELETE",
                 os.getenv("SUPABASE_URL", "").rstrip("/") + "/storage/v1/object/knowly-private",
                 json={"prefixes": [path]},
                 headers=headers,
-            )
-        if response.status_code not in (200, 204, 404):
-            raise HTTPException(502, "Original deletion failed")
+            ) as response:
+                if response.status_code not in (200, 204, 404):
+                    raise HTTPException(502, "Original deletion failed")
     else:
         (Path(os.getenv("KNOWLY_FILE_ROOT", "work/files")) / path).unlink(missing_ok=True)
     if generation is not None:
@@ -622,13 +768,71 @@ async def delete_original(user, document, ext, generation=None):
     return True
 
 
+def merge_pdf_ocr(parsed, ocr, selected):
+    """Add OCR only to selected textless pages, without declaring full coverage."""
+    try:
+        ocr = validate_parsed(ocr)
+        if (
+            parsed.get("partial") is not True
+            or ocr.get("fidelity") != "ocr_text"
+            or len(ocr["pages"]) != len(selected)
+            or [page["title"] for page in ocr["pages"]] != [f"Page {number}" for number in selected]
+        ):
+            return parsed
+        result = deepcopy(parsed)
+        changed = False
+        for number, page in zip(selected, ocr["pages"], strict=True):
+            target = result["pages"][number - 1]
+            blocks = page["blocks"]
+            if (
+                target["title"] != f"Page {number}"
+                or any(block.get("text", "").strip() for block in target["blocks"])
+                or not {"pdf_image_content", "pdf_page_no_text"}.intersection(
+                    target["coverage"]["warnings"]
+                )
+                or len(blocks) != 1
+                or blocks[0]["type"] != "paragraph"
+            ):
+                return parsed
+            text = blocks[0]["text"]
+            if not text.strip():
+                continue
+            target["blocks"] = [{"type": "paragraph", "text": text}]
+            notice = {
+                "code": "pdf_ocr_unverified",
+                "location": target["title"],
+                "detail": "Page contains OCR text; compare it with the original.",
+            }
+            result["warnings"].append(notice)
+            result["omitted_ranges"].append(notice.copy())
+            target["coverage"]["warnings"].append(notice["code"])
+            changed = True
+        if not changed:
+            return parsed
+        result["text"] = "\n".join(
+            block["text"] for page in result["pages"] for block in page["blocks"]
+        )
+        result["needs_ocr"] = not bool(result["text"].strip())
+        result["fidelity"] = "ocr_text"
+        result["engine"] = "tesseract-local-mixed"
+        return validate_parsed(result)
+    except (HTTPException, IndexError, KeyError, TypeError, ValueError):
+        # An invalid optional OCR result must not replace the native extraction.
+        return parsed
+
+
 async def parse_async(name, data):
     from app.local_process import run
 
     ext = inspect_file(name, data)
     endpoint = os.getenv("KNOWLY_PARSER_URL")
     if endpoint:
-        from app.http_client import http_client
+        from app.http_client import (
+            ResponseTooLarge,
+            UnexpectedContentEncoding,
+            http_client,
+            read_bounded,
+        )
         from app.runtime import require_network
 
         require_network()
@@ -637,18 +841,23 @@ async def parse_async(name, data):
             raise HTTPException(503, "Parser authentication is not configured")
         try:
             async with http_client() as client:
-                response = await client.post(
+                async with client.stream(
+                    "POST",
                     endpoint.rstrip("/") + "/parse/" + ext,
                     content=data,
                     headers={
                         "X-Knowly-Parser-Token": token,
                         "Content-Type": "application/octet-stream",
+                        "Accept-Encoding": "identity",
                     },
                     timeout=30,
-                )
-            if response.status_code != 200 or len(response.content) > 4 * 1024 * 1024:
-                raise HTTPException(422, "Isolated parser could not process the file")
-            return validate_parsed(response.json())
+                ) as response:
+                    if response.status_code != 200:
+                        raise HTTPException(422, "Isolated parser could not process the file")
+                    data = await read_bounded(response, 4 * 1024 * 1024)
+            return validate_parsed(json.loads(data))
+        except (ResponseTooLarge, UnexpectedContentEncoding):
+            raise HTTPException(422, "Invalid isolated parser response") from None
         except (httpx.HTTPError, ValueError):
             raise HTTPException(503, "Isolated parser unavailable; no local fallback") from None
     try:
@@ -663,4 +872,25 @@ async def parse_async(name, data):
         except HTTPException as error:
             if error.status_code != 503:
                 raise
+    elif (
+        ext == "pdf" and parsed.get("partial") is True and os.getenv("KNOWLY_OCR_MIXED_PDF") == "1"
+    ):
+        # Only textless pages with a known omission qualify; never replace a
+        # native text layer or exceed three OCR pages per request.
+        selected = [
+            number
+            for number, page in enumerate(parsed["pages"], 1)
+            if {"pdf_image_content", "pdf_page_no_text"}.intersection(page["coverage"]["warnings"])
+            and not any(block.get("text", "").strip() for block in page["blocks"])
+        ][:3]
+        if selected:
+            from app.local_media import recognize
+
+            try:
+                parsed = merge_pdf_ocr(
+                    parsed, await recognize(name, data, pages=selected), selected
+                )
+            except HTTPException as error:
+                if error.status_code not in (422, 503):
+                    raise
     return parsed

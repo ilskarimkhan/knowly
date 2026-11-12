@@ -15,6 +15,7 @@ from unittest.mock import patch
 from tools import phone_service as phone
 
 
+@unittest.skipIf(phone.fcntl is None, "phone_service requires fcntl (POSIX / Termux)")
 class Processes(unittest.TestCase):
     def test_health_requires_exact_managed_build(self):
         revision = "a" * 40
@@ -222,7 +223,8 @@ Fake({str(root)!r}).serve('a' * 32)
                     self.fail("Worker was not restarted")
                 states.append(state)
                 self.assertEqual(state["api"]["pid"], states[0]["api"]["pid"])
-                self.assertEqual(service.state_path.stat().st_mode & 0o777, 0o600)
+                if os.name != "nt":
+                    self.assertEqual(service.state_path.stat().st_mode & 0o777, 0o600)
                 process.terminate()
                 process.wait(timeout=5)
                 for role in phone.ROLES:
@@ -239,6 +241,7 @@ Fake({str(root)!r}).serve('a' * 32)
                             phone.stop_process(saved, root, saved["argv"], timeout=0.1)
 
 
+@unittest.skipIf(phone.fcntl is None, "phone_service requires fcntl (POSIX / Termux)")
 class Updates(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -444,6 +447,7 @@ class Updates(unittest.TestCase):
         self.assertEqual(self.service.profile.read_text(), "PRIVATE_KEY=keep-me-private\n")
 
 
+@unittest.skipIf(phone.fcntl is None, "phone_service requires fcntl (POSIX / Termux)")
 class NativeTermuxWrapper(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

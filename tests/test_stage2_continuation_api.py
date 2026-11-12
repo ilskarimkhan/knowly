@@ -34,7 +34,7 @@ class ContinuationAPI(unittest.IsolatedAsyncioTestCase):
         )
         self.env.start()
         self.user, self.other, self.document = (str(uuid4()) for _ in range(3))
-        self.quote = "Решить контрольные задания 1–5."
+        self.quote = "Решить контрольные задания 1–5 за 30 минут, срок 2030-01-10."
         self.text = self.quote + "\n" + "Прочитать учебный материал.\n" * 900
         self.preview = {"pages": [], "partial": False, "warnings": [], "omitted_ranges": []}
         with db() as c:
@@ -118,6 +118,19 @@ class ContinuationAPI(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(continued.status_code, 200, continued.text)
             self.assertEqual(continued.json()["status"], "completed")
             self.assertEqual(model.await_count, 2)
+
+    async def test_excerpt_without_field_cues_requires_manual_review(self):
+        quote = "Решить контрольные задания 1–5"
+        model = AsyncMock(
+            return_value=AgentReply(reply="Проверьте", actions=[self.candidate(quote)])
+        )
+        with patch("app.continuation_agent.ai.generate", model):
+            result = await self.call()
+        self.assertEqual(result.status_code, 200, result.text)
+        proposal = result.json()["proposal_id"]
+        applied = await self.client.post(f"/api/agent/proposals/{proposal}/apply")
+        self.assertEqual(applied.status_code, 422)
+        self.assertEqual(applied.json()["detail"]["issues"], [["deadline", "duration_minutes"]])
 
     async def test_eight_candidates_split_without_creating_any_proposal(self):
         response = AgentReply(reply="Много заданий", actions=[self.candidate() for _ in range(8)])

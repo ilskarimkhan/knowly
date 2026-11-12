@@ -10,7 +10,42 @@
   <p>Локальный движок запущен. Документы, планер и поиск доступны без интернета.</p>
   <p id="status" role="status">Подключение к локальному API…</p>
   <button id="fullscreen">Полный экран</button>
+  <section id="personal" hidden aria-labelledby="personal-title">
+    <h2 id="personal-title">Личные чаты Telegram · эксперимент</h2>
+    <p>Только локальный просмотр выбранного текста. Сообщения не передаются агенту, ИИ или в облако. Проверьте права участников и условия Telegram до использования.</p>
+    <p id="personal-status" role="status"></p>
+    <details><summary>Профиль для эксперимента 18+</summary><p>Требуется режим hybrid или cloud. Изменение профиля отзывает действующие разрешения облачного ИИ.</p><label>Страна (две латинские буквы) <input id="personal-country" value="KZ" maxlength="2" autocomplete="off"></label><label><input id="personal-adult" type="checkbox"> Мне 18 лет или больше</label><button id="personal-profile" type="button">Сохранить профиль</button></details>
+    <div id="personal-setup">
+      <label>Telegram API ID <input id="personal-api-id" inputmode="numeric" autocomplete="off"></label>
+      <label>Telegram API hash <input id="personal-api-hash" type="password" autocomplete="off"></label>
+      <label><input id="personal-ack" type="checkbox"> Я понимаю ограничения и подтверждаю право на обработку выбранных переписок.</label>
+      <button id="personal-login" type="button">Получить QR-код</button>
+      <button id="personal-restore" type="button">Восстановить сессию</button>
+      <button id="personal-refresh-qr" type="button" hidden>Обновить код</button>
+    </div>
+    <div id="personal-qr" hidden><p>Отсканируйте код в Telegram → Настройки → Устройства. Не делитесь этим кодом.</p><canvas id="personal-canvas" role="img" aria-label="Временный код подключения Telegram"></canvas></div>
+    <div id="personal-password-box" hidden><label>Пароль двухэтапной проверки <input id="personal-password" type="password" autocomplete="off"></label><button id="personal-password-submit" type="button">Продолжить</button></div>
+    <div id="personal-ready" hidden>
+      <p>Выберите чаты и правила. Слова ищутся буквально; метка темы не определяет смысл автоматически. По умолчанию разрешён только входящий текст с указанными словами.</p>
+      <button id="personal-load-chats" type="button">Загрузить список чатов</button>
+      <div id="personal-chats"></div>
+      <button id="personal-save" type="button" hidden>Сохранить чаты и правила</button>
+      <p><label><input id="personal-monitor-ack" type="checkbox"> Подтверждаю права участников и применимые условия платформы.</label></p>
+      <button id="personal-start" type="button">Начать наблюдение</button>
+      <button id="personal-pause" type="button">Приостановить и очистить просмотр</button>
+      <button id="personal-events-button" type="button">Открыть список сообщений</button>
+      <div>
+        <label>Найти в текущем буфере <input id="personal-search-query" type="search" minlength="2" maxlength="120" autocomplete="off"></label>
+        <label>Тема <select id="personal-search-topic"><option value="">Все темы</option><option value="study">Учёба</option><option value="work">Работа</option><option value="leisure">Развлечения</option><option value="competitions">Конкурсы</option><option value="other">Другое</option></select></label>
+        <button id="personal-search-button" type="button">Найти</button>
+      </div>
+      <div id="personal-events"></div>
+      <p>Список содержит только сообщения, прошедшие выбранные правила. Текст открывается отдельно и обновляется примерно каждые 5 секунд. Правки или удаление могут отображаться с задержкой. История и сообщения во время отключения не загружаются.</p>
+    </div>
+    <button id="personal-disconnect" type="button">Отключить личную сессию</button>
+  </section>
   <p>Это техническая оболочка. Для подключения интерфейса передайте его сборку через <code>--frontend /путь/к/dist</code>.</p>
 </main>
 <script src="bridge.js"></script>
+<script src="personal.js"></script>
 </html>

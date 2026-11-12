@@ -19,6 +19,16 @@ from app.worker_health import Monitor, activity, publish, report
 LEASE_SECONDS = 420
 HEARTBEAT_SECONDS = 30
 _metrics = logging.getLogger("knowly.performance")
+_REDACT_DRAFT_PAYLOAD = (
+    "CASE WHEN kind='reply' AND (substr(dedupe_key,1,14)='agent-message:' "
+    "OR substr(dedupe_key,1,10)='reply:web:' OR substr(dedupe_key,1,11)='reply:page:' "
+    "OR substr(dedupe_key,1,13)='reply:source:') THEN '{}' ELSE payload END"
+)
+_REDACT_TERMINAL_PAYLOAD = (
+    "CASE WHEN kind IN ('voice_transcribe','voice_reply') THEN '{}' ELSE "
+    + _REDACT_DRAFT_PAYLOAD
+    + " END"
+)
 
 
 def delivery_concurrency():
@@ -51,10 +61,56 @@ def reply_context(user, payload):
             return None
         if not allowed(c, user, payload.get("context_origins", [])):
             return None
-        if "calendar_reminder" in payload:
-            from app.calendar_reminders import allowed as calendar_allowed
+        if "source_chat_guard" in payload:
+            from app.telegram_source_search import current as source_current
 
-            if not calendar_allowed(c, user, payload):
+            try:
+                if not source_current(
+                    c,
+                    user,
+                    payload["source_id"],
+                    payload["channel_id"],
+                    payload["source_chat_guard"],
+                ):
+                    return None
+            except HTTPException as error:
+                if error.status_code in (403, 404, 409, 413, 422):
+                    return None
+                raise
+        if "document_search" in payload and (
+            payload["document_search"] is not True or "search_snapshot" not in payload
+        ):
+            return None
+        if "search_snapshot" in payload:
+            from app.search_snapshot import current as search_current
+
+            if not search_current(c, user, payload["search_snapshot"]):
+                return None
+        if "web_search_guard" in payload:
+            from app.web_search import check as check_web
+
+            try:
+                check_web(c, user, expected=payload["web_search_guard"])
+            except HTTPException as error:
+                if error.status_code in (403, 409):
+                    return None
+                raise
+        if "page_read_guard" in payload:
+            from app.page_reader import check_page
+
+            try:
+                check_page(c, user, expected=payload["page_read_guard"])
+            except HTTPException as error:
+                if error.status_code in (403, 409):
+                    return None
+                raise
+        if "calendar_reminder" in payload:
+            from app.calendar_reminders import decision as calendar_decision
+
+            decision = calendar_decision(c, user, payload)
+            if decision == "defer":
+                raise OutboundDeferred(60)
+            if decision != "allow":
                 return None
         if "calendar_change" in payload:
             from app.calendar_reminders import change_allowed
@@ -162,12 +218,14 @@ def claim(lane=None, exclude_users=()):
             "CASE WHEN j.kind='reply' THEN 0 WHEN j.kind IN ('telegram_ui','telegram_edit') THEN 1 "
             "WHEN j.kind='telegram_typing' THEN 2 WHEN j.kind='erase_account' THEN 0 "
             "WHEN j.kind='delete_original' THEN 1 WHEN j.kind='renew' THEN 2 WHEN j.kind='replan' THEN 3 "
-            "WHEN j.kind IN ('chat','attachment','document_next','extract') THEN 0 WHEN j.kind='study' THEN 1 ELSE 2 END,j.available_at,j.id"
+            "WHEN j.kind IN ('chat','attachment','voice_transcribe','document_next','extract') THEN 0 WHEN j.kind='study' THEN 1 ELSE 2 END,j.available_at,j.id"
         )
         token = str(uuid4())
         if c.postgres:
             row = c.execute(
-                "WITH expired AS (UPDATE jobs SET status=CASE WHEN kind='reply' THEN 'delivery_unknown' ELSE 'failed' END,error='LeaseExpired' WHERE status='running' AND lease_until<? AND (attempts>=5 OR kind='reply') RETURNING user_id,kind), erasures AS (UPDATE account_erasure SET status='failed' WHERE status<>'completed' AND user_id IN (SELECT user_id FROM expired WHERE kind='erase_account')), picked AS (SELECT j.id FROM jobs j WHERE "
+                "WITH expired AS (UPDATE jobs SET status=CASE WHEN kind='reply' THEN 'delivery_unknown' ELSE 'failed' END,error='LeaseExpired',payload="
+                + _REDACT_TERMINAL_PAYLOAD
+                + " WHERE status='running' AND lease_until<? AND (attempts>=5 OR kind='reply') RETURNING user_id,kind), erasures AS (UPDATE account_erasure SET status='failed' WHERE status<>'completed' AND user_id IN (SELECT user_id FROM expired WHERE kind='erase_account')), picked AS (SELECT j.id FROM jobs j WHERE "
                 + eligible
                 + " ORDER BY "
                 + priority
@@ -214,7 +272,9 @@ def claim(lane=None, exclude_users=()):
             record_turn(c, job)
             return job
         c.execute(
-            "UPDATE jobs SET status=CASE WHEN kind='reply' THEN 'delivery_unknown' ELSE 'failed' END,error='LeaseExpired' WHERE status='running' AND lease_until<? AND (attempts>=5 OR kind='reply')",
+            "UPDATE jobs SET status=CASE WHEN kind='reply' THEN 'delivery_unknown' ELSE 'failed' END,error='LeaseExpired',payload="
+            + _REDACT_TERMINAL_PAYLOAD
+            + " WHERE status='running' AND lease_until<? AND (attempts>=5 OR kind='reply')",
             (now,),
         )
         c.execute(
@@ -257,6 +317,23 @@ class LeaseLost(RuntimeError):
     """The job was cancelled, reclaimed, or could not safely renew its lease."""
 
 
+def owns_lease(c, job, *, lock=False):
+    """Fence stale workers, including before another worker has reclaimed the row."""
+    return bool(
+        c.execute(
+            "SELECT 1 FROM jobs WHERE id=? AND user_id=? AND lease_token=? "
+            "AND status='running' AND lease_until>?"
+            + (" FOR UPDATE" if lock and c.postgres else ""),
+            (job["id"], job["user_id"], job["lease_token"], time.time()),
+        ).fetchone()
+    )
+
+
+def can_send_for_job(job):
+    with db(read_only=True) as c:
+        return owns_lease(c, job)
+
+
 def renew_lease(job):
     now = time.time()
     with db(write=True) as c:
@@ -277,20 +354,21 @@ async def dispatch_with_lease(job):
                 raise LeaseLost("Job lease no longer owned")
             activity("lease")
 
-    work = asyncio.create_task(dispatch(job))
-    guard = asyncio.create_task(heartbeat())
-    try:
-        done, _ = await asyncio.wait((work, guard), return_when=asyncio.FIRST_COMPLETED)
-        if guard in done:
-            try:
-                await guard
-            except Exception as error:
-                raise LeaseLost("Job lease renewal failed") from error
-        return await work
-    finally:
-        work.cancel()
-        guard.cancel()
-        await asyncio.gather(work, guard, return_exceptions=True)
+    with output_guard(lambda: can_send_for_job(job)):
+        work = asyncio.create_task(dispatch(job))
+        guard = asyncio.create_task(heartbeat())
+        try:
+            done, _ = await asyncio.wait((work, guard), return_when=asyncio.FIRST_COMPLETED)
+            if guard in done:
+                try:
+                    await guard
+                except Exception as error:
+                    raise LeaseLost("Job lease renewal failed") from error
+            return await work
+        finally:
+            work.cancel()
+            guard.cancel()
+            await asyncio.gather(work, guard, return_exceptions=True)
 
 
 def rebuild_plan(user, payload):
@@ -439,6 +517,14 @@ async def dispatch(job):
         from app.knowledge import index_chunk
 
         return await index_chunk(user, payload["chunk_id"])
+    if job["kind"] == "voice_transcribe":
+        from app.telegram_voice import process
+
+        return await process(user, payload, job)
+    if job["kind"] == "voice_reply":
+        from app.telegram_voice_reply import process
+
+        return await process(user, payload, job)
     if job["kind"] == "attachment":
         from app.service import process_attachment
 
@@ -482,7 +568,18 @@ async def dispatch(job):
             ):
                 return {"status": "discarded"}
         # Explicit confirmation command, processed only in a bound private agent chat.
-        if source["platform"] == "telegram" and not payload.get("document_id"):
+        if (
+            source["platform"] == "telegram"
+            and not payload.get("document_id")
+            and not payload.get("voice_input")
+        ):
+            from app.telegram_source_search import enqueue_result
+            from app.telegram_source_search import intent as source_search_intent
+
+            if source_search_intent(m["text"]) is not None:
+                return await asyncio.to_thread(
+                    enqueue_result, user, source["id"], m["channel_id"], m["id"], job
+                )
             from app.telegram_ui import command_action, process
 
             action = command_action(m["text"])
@@ -534,6 +631,35 @@ async def dispatch(job):
                 return {"status": "reply_queued"}
             if job["kind"] == "telegram_card":
                 return {"status": "discarded"}
+            if m["text"].strip() == "/cancel" or m["text"].startswith("/cancel "):
+                from app.agent_message_tools import cancel, latest_active
+
+                ident = m["text"][7:].strip()
+                binding = (source["id"], m["channel_id"])
+                if not ident:
+                    with db(read_only=True) as c:
+                        ident = latest_active(c, user, source["id"])
+                if ident:
+                    try:
+                        await asyncio.to_thread(cancel, user, ident, binding=binding)
+                        reply = "Черновик отменён."
+                    except HTTPException as error:
+                        reply = "Не удалось отменить черновик: " + str(error.detail)
+                else:
+                    reply = "Нет активного черновика для отмены."
+                with db(write=True) as c:
+                    enqueue(
+                        c,
+                        user,
+                        "reply",
+                        {
+                            "source_id": source["id"],
+                            "channel_id": m["channel_id"],
+                            "text": reply,
+                        },
+                        "reply:" + m["id"],
+                    )
+                return {"status": "reply_queued"}
             if m["text"].startswith(("/draft ", "/draftreply ")):
                 from app.agent_message_tools import create
                 from app.api_core import MessageDraft
@@ -620,33 +746,202 @@ async def dispatch(job):
                     "message:" + m["id"],
                     "reply:" + m["id"],
                 )
-        if m["text"].startswith("/apply ") and not payload.get("document_id"):
+        entities = []
+        search_documents = False
+        document_query = None
+        if (
+            m["text"].startswith("/apply ")
+            and not payload.get("document_id")
+            and not payload.get("voice_input")
+        ):
             r = await asyncio.to_thread(apply_proposal, user, m["text"][7:].strip())
             reply = "Изменения применены."
         else:
-            search_documents = m["text"].startswith("/find ") and not payload.get("document_id")
-            r = await chat(
-                user,
-                Chat(
-                    text=m["text"][6:8000] if search_documents else m["text"][:8000],
-                    request_id="message:" + m["id"],
-                    search_documents=search_documents,
-                ),
-                document_id=payload.get("document_id"),
-                message_id=m["id"],
+            from app.page_reader import intent as page_intent
+            from app.web_search import intent as web_intent
+
+            page = (
+                page_intent(m["text"])
+                if source["platform"] == "telegram"
+                and not payload.get("document_id")
+                and not payload.get("voice_input")
+                else None
             )
+            web = (
+                web_intent(m["text"])
+                if source["platform"] in ("telegram", "whatsapp", "ms_teams")
+                and not payload.get("document_id")
+                and (not payload.get("voice_input") or not m["text"].lstrip().startswith("/"))
+                else None
+            )
+            if not payload.get("document_id"):
+                if payload.get("voice_input") and source["platform"] == "telegram":
+                    from app.telegram_voice import document_search_query
+
+                    document_query = document_search_query(m["text"])
+                elif not payload.get("voice_input") and m["text"].startswith("/find "):
+                    document_query = m["text"][6:8000]
+            search_documents = document_query is not None
+            if page:
+                from pydantic import ValidationError
+
+                from app.page_reader import PageRequest, display, perform
+                from app.provenance import origins_for
+
+                try:
+                    request = PageRequest(url=page)
+                    found = await perform(
+                        user, request, binding=(source["id"], m["channel_id"]), message_id=m["id"]
+                    )
+                    r = {
+                        "reply": display(found),
+                        "actions": [],
+                        "proposal_id": None,
+                        "context_origins": found["context_origins"],
+                        "page_read_guard": found["guard"],
+                    }
+                except (HTTPException, ValidationError) as error:
+                    code = (
+                        error.detail.get("code")
+                        if isinstance(error, HTTPException) and isinstance(error.detail, dict)
+                        else None
+                    )
+                    messages = {
+                        "PAGE_CONSENT_REQUIRED": "Разрешите чтение страниц на час в настройках Mini App и повторите запрос.",
+                        "PAGE_URL_INVALID": "Отправьте публичную HTTPS-ссылку без параметров, паролей и якоря.",
+                        "PAGE_ADDRESS_FORBIDDEN": "Адрес страницы недоступен для безопасного чтения.",
+                        "PAGE_ROBOTS_BLOCKED": "Сайт запретил автоматическое чтение этой страницы.",
+                        "PAGE_ROBOTS_UNAVAILABLE": "Не удалось проверить правила сайта; страница не открыта.",
+                        "PAGE_SITE_RESTRICTED": "Настройки сайта ограничивают обработку этой страницы.",
+                        "PAGE_TOO_LARGE": "Страница слишком большая. Попробуйте более короткий материал.",
+                        "PAGE_TYPE_UNSUPPORTED": "Поддерживаются только обычные текстовые и HTML-страницы.",
+                        "PAGE_ENCODING_UNSUPPORTED": "Не удалось прочитать кодировку страницы.",
+                        "PAGE_NO_TEXT": "На странице не найден доступный текст.",
+                        "PAGE_FORMAT_INVALID": "Не удалось прочитать формат страницы.",
+                        "PAGE_DNS_UNAVAILABLE": "Не удалось найти сайт. Попробуйте позже.",
+                        "PAGE_NETWORK_UNAVAILABLE": "Не удалось связаться с сайтом. Попробуйте позже.",
+                        "PAGE_BUSY": "Сейчас читается много страниц. Попробуйте немного позже.",
+                        "PAGE_HTTP_UNAVAILABLE": "Сайт недоступен или перенаправляет на другой адрес.",
+                    }
+                    if code not in messages and not isinstance(error, ValidationError):
+                        raise
+                    with db(read_only=True) as c:
+                        origins = origins_for(c, user, "message", m["id"])
+                    r = {
+                        "reply": messages.get(
+                            code, "Отправьте одну публичную HTTPS-ссылку без параметров."
+                        ),
+                        "actions": [],
+                        "proposal_id": None,
+                        "context_origins": origins,
+                    }
+            elif web:
+                from pydantic import ValidationError
+
+                from app.provenance import origins_for
+                from app.web_search import SearchRequest, display, perform
+
+                try:
+                    request = SearchRequest(query=web[1], scope=web[0])
+                    found = await perform(
+                        user, request, binding=(source["id"], m["channel_id"]), message_id=m["id"]
+                    )
+                    r = {
+                        "reply": display(found, web[0]),
+                        "actions": [],
+                        "proposal_id": None,
+                        "context_origins": found["context_origins"],
+                        "web_search_guard": found["guard"],
+                    }
+                except (HTTPException, ValidationError) as error:
+                    code = (
+                        error.detail.get("code")
+                        if isinstance(error, HTTPException) and isinstance(error.detail, dict)
+                        else None
+                    )
+                    if code not in (
+                        "WEB_CONSENT_REQUIRED",
+                        "WEB_PROVIDER_NOT_CONFIGURED",
+                    ) and not isinstance(error, ValidationError):
+                        raise
+                    with db(read_only=True) as c:
+                        origins = origins_for(c, user, "message", m["id"])
+                    message = (
+                        "Разрешите поиск через Brave на час в настройках Knowly и повторите запрос."
+                        if code == "WEB_CONSENT_REQUIRED"
+                        else "Поиск пока не настроен."
+                        if code == "WEB_PROVIDER_NOT_CONFIGURED"
+                        else "Уточните запрос: до 550 символов и 65 слов в одной строке."
+                    )
+                    r = {
+                        "reply": message,
+                        "actions": [],
+                        "proposal_id": None,
+                        "context_origins": origins,
+                    }
+            else:
+                r = await chat(
+                    user,
+                    Chat(
+                        text=document_query[:8000] if search_documents else m["text"][:8000],
+                        request_id="message:" + m["id"],
+                        search_documents=search_documents,
+                    ),
+                    document_id=payload.get("document_id"),
+                    message_id=m["id"],
+                )
             reply = r["reply"][:1500]
+            if payload.get("voice_input") and (web or search_documents):
+                query = web[1] if web else document_query
+                recognized = query[:200] + ("…" if len(query) > 200 else "")
+                reply = f"🎙 Распознанный запрос: {recognized}\n\n" + reply
+            if source["platform"] == "telegram":
+                from app.telegram_format import format_reply
+
+                reply, entities = format_reply(reply)
             if search_documents and r.get("search_sources"):
                 reply += "\n\nНайденные источники: " + "; ".join(
                     f"{item['name'][:100]} · фрагмент {item['fragment']}"
                     for item in r["search_sources"]
                 )
-            if payload.get("document_id") and r["actions"]:
+                coverage = {item.get("coverage") for item in r["search_sources"]}
+                if "partial" in coverage:
+                    reply += "\n\nНекоторые документы прочитаны не полностью."
+                if "unknown" in coverage:
+                    reply += "\n\nПолнота разбора некоторых документов неизвестна."
+                reply += "\n\nПроверьте, что источники подтверждают ответ."
+            elif search_documents and r.get("search_status") == "no_matches_found":
+                reply += "\n\nСовпадающие фрагменты не найдены. Попробуйте уточнить запрос."
+            elif search_documents and r.get("search_status") == "scan_incomplete":
+                reply += "\n\nВ проверенной части совпадающие фрагменты не найдены."
+            if search_documents and r.get("search_scan_truncated"):
+                reply += (
+                    "\n\nПоиск не охватил все фрагменты. Уточните запрос или выберите документ."
+                )
+            if r["actions"]:
                 from app.telegram_ui import local_time, user_zone
 
                 zone = await asyncio.to_thread(user_zone, user)
                 reply += "\n\nПроверьте задачи перед подтверждением:"
                 for i, action in enumerate(r["actions"], 1):
+                    if action["tool"] != "create_task":
+                        names = {
+                            "resize_task": "Изменить длительность",
+                            "move_task": "Перенести",
+                            "complete_task": "Завершить",
+                            "cancel_task": "Отменить",
+                            "update_task": "Изменить",
+                        }
+                        reply += f"\n{i}. {names.get(action['tool'], 'Изменить задачу')} · ID {action['task_id']}"
+                        if action.get("duration_minutes"):
+                            reply += f" · {action['duration_minutes']} мин"
+                        if action.get("deadline"):
+                            reply += " · срок " + local_time(action["deadline"], user, zone)
+                        if action.get("not_before"):
+                            reply += " · не раньше " + local_time(action["not_before"], user, zone)
+                        if action["tool"] == "update_task" and action.get("task"):
+                            reply += " · новое название: " + action["task"]["title"][:100]
+                        continue
                     task = action["task"]
                     duration = (
                         f"{task['duration_minutes']} мин"
@@ -663,12 +958,69 @@ async def dispatch(job):
                         reply += "\nИсточник: «" + action["evidence"][:180] + "»"
                 reply += "\nЧасовой пояс: " + zone.key
             if r["proposal_id"]:
-                reply += "\n\nПодтвердить: /apply " + r["proposal_id"]
                 if source["platform"] == "telegram":
-                    from app.telegram_ui import proposal_buttons
+                    from app.agent import action_issues
+                    from app.telegram_ui import button, inline
 
-                    markup = proposal_buttons(r["proposal_id"], r["actions"])
+                    if len(reply) > 3700:
+                        reply = (
+                            reply[:3600]
+                            + "\n\nПредложение слишком длинное для проверки в чате. Отмените его и попросите разбить на части."
+                        )
+                        markup = inline([button("✖️ Отменить", "c:" + r["proposal_id"])])
+                    elif any(action_issues(action) for action in r["actions"]):
+                        reply += "\n\nУточните недостающие данные: отмените предложение и отправьте запрос заново."
+                        markup = inline([button("✖️ Отменить", "c:" + r["proposal_id"])])
+                    else:
+                        markup = inline(
+                            [
+                                button("✅ Подтвердить", "a:" + r["proposal_id"]),
+                                button("✖️ Отменить", "c:" + r["proposal_id"]),
+                            ]
+                        )
+                else:
+                    reply += "\n\nПодтвердить: /apply " + r["proposal_id"]
+        search_guard = None
+        if search_documents:
+            from app.search_snapshot import make as make_search_snapshot
+
+            search_guard = make_search_snapshot(r.get("search_sources"))
+        voice_request = None
         with db(write=True) as c:
+            if search_guard is not None:
+                from app.search_snapshot import current as search_current
+
+                if not search_current(c, user, search_guard):
+                    raise HTTPException(409, {"code": "SEARCH_SOURCE_CHANGED"})
+            if "web_search_guard" in r:
+                from app.web_search import check as check_web
+
+                check_web(c, user, expected=r["web_search_guard"])
+            if "page_read_guard" in r:
+                from app.page_reader import check_page
+
+                check_page(c, user, expected=r["page_read_guard"])
+            if source["platform"] == "telegram" and "context_origins" in r:
+                from app.telegram_voice_reply import requested, wants
+
+                # Optional audio selection must not block delivery of the text.
+                c.execute("SAVEPOINT voice_selection")
+                try:
+                    row = c.execute(
+                        "SELECT mode FROM telegram_voice_reply_settings WHERE user_id=? AND source_id=?",
+                        (user, source["id"]),
+                    ).fetchone()
+                    candidate = {
+                        "is_voice": payload.get("voice_input") is True,
+                        "asked": requested(m["text"]),
+                    }
+                    if row and wants(row["mode"], candidate["is_voice"], candidate["asked"]):
+                        voice_request = candidate
+                except Exception as error:
+                    c.execute("ROLLBACK TO SAVEPOINT voice_selection")
+                    _metrics.warning("voice_reply selection_failed type=%s", type(error).__name__)
+                finally:
+                    c.execute("RELEASE SAVEPOINT voice_selection")
             enqueue(
                 c,
                 user,
@@ -679,9 +1031,29 @@ async def dispatch(job):
                     "text": reply,
                     "ai_response": "context_origins" in r,
                     "context_origins": r.get("context_origins", []),
+                    **(
+                        {"document_search": True, "search_snapshot": search_guard}
+                        if search_guard is not None
+                        else {}
+                    ),
+                    **(
+                        {"web_search_guard": r["web_search_guard"]}
+                        if "web_search_guard" in r
+                        else {}
+                    ),
+                    **({"page_read_guard": r["page_read_guard"]} if "page_read_guard" in r else {}),
+                    **({"voice_request": voice_request} if voice_request is not None else {}),
+                    **({"entities": entities} if entities else {}),
                     **({"reply_markup": markup} if markup else {}),
                 },
-                "reply:" + m["id"],
+                (
+                    "reply:page:"
+                    if "page_read_guard" in r
+                    else "reply:web:"
+                    if "web_search_guard" in r
+                    else "reply:"
+                )
+                + m["id"],
             )
         return {"status": "reply_queued"}
     if job["kind"] == "reply":
@@ -698,6 +1070,18 @@ async def dispatch(job):
         context = await asyncio.to_thread(check)
         if not context:
             return {"status": "discarded"}
+        if "message_draft_id" in payload:
+            source, credentials, approved = context
+            # The destination and body come from the reviewed encrypted draft,
+            # never from extra untrusted queue fields.
+            with output_guard(lambda: check() == context):
+                return await send_reply(
+                    source,
+                    credentials,
+                    approved["channel_id"],
+                    approved["text"],
+                    reply_markup={"inline_keyboard": []},
+                )
         source, credentials = context
         with output_guard(lambda: check() == context):
             if source["platform"] == "telegram" and payload.get("message_id"):
@@ -711,20 +1095,60 @@ async def dispatch(job):
                     payload["text"],
                     payload.get("reply_markup", {"inline_keyboard": []}),
                 )
-            return await send_reply(
+            result = await send_reply(
                 source,
                 credentials,
                 payload["channel_id"],
                 payload["text"],
                 **({"reply_markup": payload["reply_markup"]} if "reply_markup" in payload else {}),
                 **({"reset_keyboard": True} if payload.get("reset_keyboard") else {}),
+                **({"entities": payload["entities"]} if payload.get("entities") else {}),
             )
+        if (
+            source["platform"] == "telegram"
+            and result.get("status") == "sent"
+            and payload.get("voice_request")
+        ):
+            try:
+                from app.telegram_voice_reply import schedule
+
+                await asyncio.to_thread(schedule, user, payload, job, credentials)
+            except Exception as error:
+                # The text has already been sent. Failure of optional audio must
+                # never cause that message to be resent or logged with content.
+                _metrics.warning("voice_reply enqueue_failed type=%s", type(error).__name__)
+        return result
     raise HTTPException(422, "Unknown job kind")
 
 
 def notify_failure(c, job, error, terminal):
     """Queue safe diagnostics only for a still-bound private chat; no raw exception text."""
-    if job["kind"] not in ("attachment", "chat", "document_next", "study") or (
+    if job["kind"] == "voice_reply":
+        detail = (
+            error.detail
+            if isinstance(error, HTTPException) and isinstance(error.detail, dict)
+            else {}
+        )
+        if not terminal or detail.get("code") == "VOICE_DELIVERY_UNKNOWN":
+            return
+        from app.service import enqueue
+        from app.telegram_navigation import access
+
+        payload = json.loads(job["payload"])
+        if access(c, job["user_id"], payload["source_id"], payload["channel_id"]):
+            enqueue(
+                c,
+                job["user_id"],
+                "reply",
+                {
+                    "source_id": payload["source_id"],
+                    "channel_id": payload["channel_id"],
+                    "text": "Текстовый ответ готов. Голосовой ответ не удалось подготовить; проверьте настройки синтеза или оставьте режим текста.",
+                },
+                "voice-reply-error:" + job["id"],
+            )
+        return
+    if job["kind"] not in ("attachment", "chat", "voice_transcribe", "document_next", "study") or (
         not terminal and job["attempts"] != 1
     ):
         return
@@ -749,9 +1173,12 @@ def notify_failure(c, job, error, terminal):
         text = "Возникла временная ошибка обработки. Попробую повторно; задачи пока не добавлены."
     elif isinstance(error, HTTPException) and error.status_code == 403:
         detail = error.detail if isinstance(error.detail, dict) else {}
+        code = detail.get("code")
         text = (
-            "Обработка остановлена: нет разрешения на использование документа. Проверьте доступ к документу в Knowly."
-            if detail.get("code") == "DOCUMENT_PERMISSION_REQUIRED"
+            "Загрузите файл субтитров в разделе «Материалы» Mini App и подтвердите право на его обработку."
+            if code == "CAPTION_RIGHTS_CONFIRMATION_REQUIRED"
+            else "Обработка остановлена: нет разрешения на использование документа. Проверьте доступ к документу в Knowly."
+            if code == "DOCUMENT_PERMISSION_REQUIRED"
             else "Обработка остановлена: разрешение на облачный ИИ отсутствует или истекло. Продлите разрешение в Knowly и отправьте запрос заново. Для файлов требуется отдельное разрешение на извлечение задач."
         )
     elif isinstance(error, HTTPException) and error.status_code == 413:
@@ -768,9 +1195,34 @@ def notify_failure(c, job, error, terminal):
     elif is_capacity_error(error):
         text = "Очередь обработки заполнена. Повторите запрос позже; задачи автоматически не добавлены."
     elif isinstance(error, HTTPException) and error.status_code == 429:
-        text = "Достигнут суточный лимит обращений к ИИ. Повторите запрос после обновления лимита."
+        detail = error.detail if isinstance(error.detail, dict) else {}
+        text = (
+            "Достигнут лимит интернет-запросов. Попробуйте позже."
+            if detail.get("resource") in ("web_search", "page_read", "page_read_host")
+            or detail.get("code") == "WEB_PROVIDER_RATE_LIMITED"
+            else "Достигнут суточный лимит обращений к ИИ. Повторите запрос после обновления лимита."
+        )
     else:
         text = "Обработку завершить не удалось. Проверьте подключение сервисов и повторите запрос. Задачи автоматически не добавлены."
+    if job["kind"] == "voice_transcribe":
+        detail = (
+            error.detail
+            if isinstance(error, HTTPException) and isinstance(error.detail, dict)
+            else {}
+        )
+        code = detail.get("code")
+        if code == "LOCAL_SPEECH_NOT_CONFIGURED":
+            text = "Локальное распознавание голоса не настроено. Можно разрешить Groq обработку аудио в настройках Knowly или отправить текст."
+        elif code in ("CLOUD_CONSENT_REQUIRED", "CLOUD_PROFILE_REQUIRED", "SOURCE_CONTEXT_CHANGED"):
+            text = "Распознавание остановлено: разрешение или настройки доступа изменились. Проверьте настройки и отправьте голосовое заново."
+        elif code == "VOICE_PROVIDER_NOT_CONFIGURED":
+            text = "Распознавание Groq пока не настроено. Отправьте текст или попробуйте позже."
+        elif code == "VOICE_TOO_LONG":
+            text = "Голосовое длиннее 3 минут. Разделите запись на несколько частей или отправьте текст."
+        elif terminal:
+            text = (
+                "Не удалось распознать голосовое. Попробуйте короткую запись или отправьте текст."
+            )
     retry_markup = {}
     if job["kind"] == "study":
         from app.telegram_ui import button, inline
@@ -838,8 +1290,10 @@ async def claim_async(lane, exclude_users=()):
 def complete(job, result):
     with db(write=True) as c:
         updated = c.execute(
-            "UPDATE jobs SET status='completed',result=?,error=NULL,lease_until=NULL WHERE id=? AND lease_token=? AND status='running'",
-            (json.dumps(result), job["id"], job["lease_token"]),
+            "UPDATE jobs SET status='completed',result=?,error=NULL,lease_until=NULL,payload="
+            + _REDACT_TERMINAL_PAYLOAD
+            + " WHERE id=? AND lease_token=? AND status='running' AND lease_until>?",
+            (json.dumps(result), job["id"], job["lease_token"], time.time()),
         )
 
         return updated.rowcount == 1
@@ -851,8 +1305,10 @@ def interrupted(job):
     status = "delivery_unknown" if job["kind"] == "reply" else "pending"
     with db(write=True) as c:
         c.execute(
-            "UPDATE jobs SET status=?,error='WorkerInterrupted',available_at=?,lease_until=NULL,lease_token=NULL,attempts=CASE WHEN kind<>'reply' AND attempts>0 THEN attempts-1 ELSE attempts END WHERE id=? AND lease_token=? AND status='running'",
-            (status, time.time() + 30, job["id"], job["lease_token"]),
+            "UPDATE jobs SET status=?,error='WorkerInterrupted',available_at=?,lease_until=NULL,lease_token=NULL,attempts=CASE WHEN kind<>'reply' AND attempts>0 THEN attempts-1 ELSE attempts END,payload="
+            + _REDACT_DRAFT_PAYLOAD
+            + " WHERE id=? AND lease_token=? AND status='running' AND lease_until>?",
+            (status, time.time() + 30, job["id"], job["lease_token"], time.time()),
         )
 
 
@@ -862,14 +1318,17 @@ def fail(job, error):
         with db(write=True) as c:
             updated = c.execute(
                 "UPDATE jobs SET status=?,error='OutboundDeferred',available_at=?,lease_until=NULL,"
-                "attempts=CASE WHEN ?=0 AND attempts>0 THEN attempts-1 ELSE attempts END "
-                "WHERE id=? AND lease_token=? AND status='running'",
+                "attempts=CASE WHEN ?=0 AND attempts>0 THEN attempts-1 ELSE attempts END,"
+                "payload=CASE WHEN ?=1 AND kind IN ('voice_transcribe','voice_reply') "
+                "THEN '{}' ELSE payload END WHERE id=? AND lease_token=? AND status='running' AND lease_until>?",
                 (
                     "failed" if terminal else "pending",
                     time.time() + error.retry_after,
                     int(error.charge_attempt),
+                    int(terminal),
                     job["id"],
                     job["lease_token"],
+                    time.time(),
                 ),
             )
         return updated.rowcount == 1
@@ -885,18 +1344,46 @@ def fail(job, error):
         429,
     )
     permanent = permanent and not is_capacity_error(error)
+    if (
+        job["kind"] == "voice_transcribe"
+        and isinstance(error, HTTPException)
+        and isinstance(error.detail, dict)
+    ):
+        permanent = permanent or error.detail.get("code") in (
+            "LOCAL_SPEECH_NOT_CONFIGURED",
+            "VOICE_PROVIDER_NOT_CONFIGURED",
+        )
+    if (
+        job["kind"] == "voice_reply"
+        and isinstance(error, HTTPException)
+        and isinstance(error.detail, dict)
+    ):
+        permanent = permanent or error.detail.get("code") == "LOCAL_TTS_NOT_CONFIGURED"
     terminal = permanent or job["attempts"] >= 5
     # Never resend after an ambiguous outbound result, even after lease loss.
-    status = "delivery_unknown" if job["kind"] == "reply" else ("failed" if terminal else "pending")
+    unknown_voice = (
+        job["kind"] == "voice_reply"
+        and isinstance(error, HTTPException)
+        and isinstance(error.detail, dict)
+        and error.detail.get("code") == "VOICE_DELIVERY_UNKNOWN"
+    )
+    status = (
+        "delivery_unknown"
+        if job["kind"] == "reply" or unknown_voice
+        else ("failed" if terminal else "pending")
+    )
     with db(write=True) as c:
         updated = c.execute(
-            "UPDATE jobs SET status=?,error=?,available_at=?,lease_until=NULL WHERE id=? AND lease_token=? AND status='running'",
+            "UPDATE jobs SET status=?,error=?,available_at=?,lease_until=NULL,payload="
+            + (_REDACT_TERMINAL_PAYLOAD if terminal else _REDACT_DRAFT_PAYLOAD)
+            + " WHERE id=? AND lease_token=? AND status='running' AND lease_until>?",
             (
                 status,
                 type(error).__name__,
                 time.time() + min(300, 2 ** job["attempts"] * 5),
                 job["id"],
                 job["lease_token"],
+                time.time(),
             ),
         )
         if updated.rowcount:
@@ -967,9 +1454,11 @@ async def loop(once=False):
     from app.db_pool import close_pools
     from app.http_client import close_http_client
     from app.queue_wake import Wake
+    from app.schema_guard import check_server_schema
     from app.telegram_activity import typing_loop
     from app.watch import invalidate_legacy_plans, tick
 
+    await asyncio.to_thread(check_server_schema)
     await asyncio.to_thread(invalidate_legacy_plans)
 
     wake_signals = {"fast": [], "service": [], "compute": []}

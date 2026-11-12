@@ -43,4 +43,23 @@ CREATE TABLE IF NOT EXISTS calendar_notifications(
  notify_changes INTEGER NOT NULL DEFAULT 0 CHECK(notify_changes IN (0,1)),
  version INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS calendar_change_outbox(
+ user_id TEXT NOT NULL,source_id TEXT NOT NULL,calendar_version INTEGER NOT NULL,
+ settings_version INTEGER NOT NULL,watch_version INTEGER NOT NULL,
+ added INTEGER NOT NULL,updated INTEGER NOT NULL,removed INTEGER NOT NULL,
+ created_at DOUBLE PRECISION NOT NULL,next_attempt DOUBLE PRECISION NOT NULL,
+ PRIMARY KEY(user_id,source_id),
+ FOREIGN KEY(user_id,source_id) REFERENCES calendar_sources(user_id,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS calendar_change_outbox_due ON calendar_change_outbox(next_attempt,user_id,source_id);
+CREATE TABLE IF NOT EXISTS calendar_oauth_sessions(
+ id TEXT PRIMARY KEY,user_id TEXT NOT NULL,source_id TEXT NOT NULL,state_hash TEXT NOT NULL UNIQUE,
+ ciphertext TEXT NOT NULL,status TEXT NOT NULL,expires_at DOUBLE PRECISION NOT NULL,
+ source_version INTEGER NOT NULL,watch_version INTEGER NOT NULL,
+ start_day TEXT NOT NULL,end_day TEXT NOT NULL,background INTEGER NOT NULL CHECK(background IN (0,1)),
+ binding_source TEXT,binding_channel TEXT,result TEXT,
+ FOREIGN KEY(user_id,source_id) REFERENCES calendar_sources(user_id,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS calendar_oauth_expiry ON calendar_oauth_sessions(expires_at);
+CREATE INDEX IF NOT EXISTS calendar_oauth_owner ON calendar_oauth_sessions(user_id,source_id);
 """

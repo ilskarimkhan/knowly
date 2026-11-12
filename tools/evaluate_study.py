@@ -185,6 +185,10 @@ def replay_orchestrator(cases, predictions, *, cross_tenant_probe=False):
             "KNOWLY_AUTH_MODE": "local",
             "PYTHONIOENCODING": "utf-8",
         }
+        if os.name == "nt":
+            for key in ("SYSTEMROOT", "WINDIR", "PATH"):
+                if os.getenv(key):
+                    env[key] = os.environ[key]
         proc = subprocess.run(
             [sys.executable, "-m", "tools.eval_orchestrator"],
             cwd=Path(__file__).resolve().parents[1],
@@ -197,6 +201,7 @@ def replay_orchestrator(cases, predictions, *, cross_tenant_probe=False):
                 ensure_ascii=False,
             ),
             text=True,
+            encoding="utf-8",
             capture_output=True,
             env=env,
             timeout=60,
@@ -236,7 +241,7 @@ def main():
     )
     parser.add_argument("--output", default="work/study-eval.json")
     args = parser.parse_args()
-    cases = json.loads(Path(args.cases).read_text())
+    cases = json.loads(Path(args.cases).read_text(encoding="utf-8"))
     if len({c["id"] for c in cases}) != len(cases):
         parser.error("Duplicate case IDs")
     for case in cases:
@@ -269,10 +274,10 @@ def main():
         )
         output = Path(args.output)
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(json.dumps(predictions, ensure_ascii=False, indent=2))
+        output.write_text(json.dumps(predictions, ensure_ascii=False, indent=2), encoding="utf-8")
         output.chmod(0o600)
     elif args.predictions:
-        predictions = json.loads(Path(args.predictions).read_text())
+        predictions = json.loads(Path(args.predictions).read_text(encoding="utf-8"))
     else:
         parser.error("Choose --validate, --predictions or --collect")
     for case in cases:

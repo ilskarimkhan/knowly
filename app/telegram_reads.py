@@ -1,8 +1,12 @@
 """Request-local batches for independent Telegram SELECTs. No cross-click data cache."""
 
+import json
 import time
 from contextlib import nullcontext
 
+from fastapi import HTTPException
+
+from app.source_evidence import READ_QUERY
 from app.study_progress import SELECT_FIELDS as PROGRESS_FIELDS
 
 ACCESS = "SELECT s.channels,o.agent_channels,o.enabled,r.mode,e.user_id AS erasing FROM sources s JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id LEFT JOIN runtime_preferences r ON r.user_id=s.user_id LEFT JOIN account_erasure e ON e.user_id=s.user_id WHERE s.id=? AND s.user_id=? AND s.platform='telegram'"
@@ -18,8 +22,8 @@ TASK_SNAPSHOT = (
     + PROGRESS_FIELDS
     + ",COALESCE(s.revision,0) AS revision FROM tasks t LEFT JOIN user_state s ON s.user_id=t.user_id WHERE t.id=? AND t.user_id=?"
 )
-STATUS = "SELECT status FROM task_details WHERE task_id=? AND user_id=?"
-EVIDENCE = "SELECT e.quote,e.locator,e.corrected_fields,d.name FROM task_evidence e JOIN documents d ON d.id=e.document_id AND d.user_id=e.user_id WHERE e.task_id=? AND e.user_id=?"
+STATUS = "SELECT status,not_before FROM task_details WHERE task_id=? AND user_id=?"
+EVIDENCE = "SELECT e.quote,e.locator,e.corrected_fields,e.document_id,d.name FROM task_evidence e JOIN documents d ON d.id=e.document_id AND d.user_id=e.user_id WHERE e.task_id=? AND e.user_id=?"
 DOCUMENTS = "SELECT name,kind FROM documents WHERE user_id=? ORDER BY id LIMIT 5"
 DOCUMENT_COUNT = "SELECT count(*) AS n FROM documents WHERE user_id=?"
 GRANTS = "SELECT purpose,expires_at FROM cloud_grants WHERE user_id=? AND provider='groq' AND expires_at>?"
@@ -36,6 +40,7 @@ def statements(user, source, action, now):
     elif action.startswith("t:"):
         ident = action[2:]
         queries.extend((sql, (ident, user)) for sql in (TASK_SNAPSHOT, STATUS, EVIDENCE))
+        queries.append((READ_QUERY, (user, ident)))
     elif action == "documents":
         queries.extend((sql, (user,)) for sql in (DOCUMENTS, DOCUMENT_COUNT))
     elif action == "settings":
@@ -86,6 +91,31 @@ class ReadFrame:
             failed = False
         finally:
             record("telegram_read_batch", started, failed)
+        self.evidence, self.evidence_origins = None, []
+        if action.startswith("t:"):
+            from app.provenance import document_origin, origins_for, require
+
+            ident = action[2:]
+            document = self.execute(EVIDENCE, (ident, user)).fetchone()
+            message = self.execute(READ_QUERY, (user, ident)).fetchone()
+            try:
+                if document:
+                    origins = [document_origin(document["document_id"])]
+                    require(connection, user, origins)
+                    self.evidence, self.evidence_origins = document, origins
+                elif message:
+                    origins = origins_for(connection, user, "message", message["message_id"])
+                    require(connection, user, origins)
+                    message["corrected_fields"] = json.loads(message["corrected_fields"])
+                    message.update(
+                        source_type="message",
+                        name="Сообщение источника",
+                        locator="Сообщение источника",
+                    )
+                    self.evidence, self.evidence_origins = message, origins
+            except HTTPException as error:
+                if error.status_code != 403:
+                    raise
 
     def execute(self, sql, args=()):
         return Rows(self.results[(sql, tuple(args))])

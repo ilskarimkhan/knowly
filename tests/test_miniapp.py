@@ -41,6 +41,73 @@ class MiniSignatures(unittest.TestCase):
 
 
 class MiniAccount(CalendarFixture):
+    async def test_uncertain_teacher_update_requires_correction_then_confirmation(self):
+        from uuid import uuid4
+
+        from app.db import revision
+        from app.security import encrypt
+
+        ident = str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            base = revision(c, self.user)
+            action = {
+                "tool": "update_task",
+                "task_id": self.task,
+                "evidence": "Срок перенесён",
+                "uncertain_fields": ["deadline"],
+            }
+            envelope = {
+                "actions": [action],
+                "context_documents": [],
+                "context_origins": [{"kind": "user", "id": self.task, "scope": "source"}],
+            }
+            c.execute(
+                "INSERT INTO proposals VALUES(?,?,?,?,?)",
+                (ident, self.user, base, json.dumps(envelope), "pending"),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        listed = await self.client.post(url + "/proposals", json={"init_data": token})
+        self.assertEqual(listed.status_code, 200, listed.text)
+        item = next(item for item in listed.json()["items"] if item["proposal_id"] == ident)
+        self.assertEqual(item["issues"], [["deadline"]])
+        self.assertEqual(item["action_targets"][0]["title"], "Algebra")
+        body = {
+            "init_data": token,
+            "proposal_id": ident,
+            "expected_version": item["version"],
+            "indices": [0],
+            "review_token": item["review_tokens"][0],
+        }
+        blocked = await self.client.post(url + "/proposal/apply", json=body)
+        self.assertEqual(blocked.status_code, 422, blocked.text)
+        edited = await self.client.post(
+            url + "/proposal/edit",
+            json={
+                "init_data": token,
+                "proposal_id": ident,
+                "expected_version": item["version"],
+                "index": 0,
+                "deadline": "2031-01-02T10:00:00Z",
+            },
+        )
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual(edited.json()["issues"], [[]])
+        body["expected_version"] = edited.json()["version"]
+        body["review_token"] = edited.json()["review_tokens"][0]
+        applied = await self.client.post(url + "/proposal/apply", json=body)
+        self.assertEqual(applied.status_code, 200, applied.text)
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute(
+                    "SELECT deadline FROM tasks WHERE user_id=? AND id=?", (self.user, self.task)
+                ).fetchone()["deadline"],
+                "2031-01-02T10:00:00+00:00",
+            )
+
     async def test_mini_study_generation_versions_and_revocation(self):
         import os
         from unittest.mock import AsyncMock, patch
@@ -128,6 +195,7 @@ class MiniAccount(CalendarFixture):
                 )
             ).json()
             self.assertEqual(ready["status"], "ready")
+            self.assertEqual(ready["review_question_ids"], [])
             self.assertNotIn("answer_index", ready["content"]["drills"][0])
             old = ready["resource_id"]
             answer = {
@@ -144,6 +212,66 @@ class MiniAccount(CalendarFixture):
             self.assertEqual(
                 (await self.client.post(url + "/study/pack/answer", json=answer)).json(),
                 submitted.json(),
+            )
+            mistakes = await self.client.post(
+                url + "/study/pack", json={"init_data": token, "task_id": self.task}
+            )
+            self.assertEqual(mistakes.status_code, 200, mistakes.text)
+            self.assertEqual(mistakes.headers["cache-control"], "private, no-store")
+            self.assertEqual(mistakes.json()["review_question_ids"], ["q"])
+            self.assertNotIn("answer_index", mistakes.json()["content"]["drills"][0])
+            self.assertNotIn("explanation", mistakes.json()["content"]["drills"][0])
+            selection = {
+                "init_data": token,
+                "task_id": self.task,
+                "expected_resource": old,
+                "question_id": "q",
+            }
+            preview = await self.client.post(url + "/study/pack/mistake", json=selection)
+            self.assertEqual(preview.status_code, 200, preview.text)
+            self.assertEqual(preview.json()["answer"], "4")
+            linked = {
+                **selection,
+                "subject": "Math",
+                "topic": "Sum",
+                "request_id": "linked-1",
+                "confirm_creation": True,
+            }
+            denied = await self.client.post(
+                url + "/card/from-mistake", json={**linked, "confirm_creation": False}
+            )
+            self.assertEqual(denied.status_code, 422)
+            created = await self.client.post(url + "/card/from-mistake", json=linked)
+            self.assertEqual(created.status_code, 201, created.text)
+            card_id = created.json()["id"]
+            replay = await self.client.post(url + "/card/from-mistake", json=linked)
+            self.assertEqual(replay.json(), {"id": card_id, "replayed": True})
+            card = await self.client.post(
+                url + "/card", json={"init_data": token, "card_id": card_id}
+            )
+            self.assertEqual(card.json()["answer"], "4")
+            self.assertEqual(
+                (
+                    await self.client.post(
+                        url + "/card",
+                        json={"init_data": signed("123:synthetic", uid=88), "card_id": card_id},
+                    )
+                ).status_code,
+                403,
+            )
+            corrected = {**answer, "answer_index": 1, "request_id": "attempt-corrected"}
+            self.assertTrue(
+                (await self.client.post(url + "/study/pack/answer", json=corrected)).json()[
+                    "correct"
+                ]
+            )
+            refreshed = await self.client.post(
+                url + "/study/pack", json={"init_data": token, "task_id": self.task}
+            )
+            self.assertEqual(refreshed.json()["review_question_ids"], [])
+            again = {**answer, "request_id": "attempt-wrong-again"}
+            self.assertFalse(
+                (await self.client.post(url + "/study/pack/answer", json=again)).json()["correct"]
             )
             regeneration = {
                 "init_data": token,
@@ -169,6 +297,32 @@ class MiniAccount(CalendarFixture):
             await self.client.post(url + "/settings/study-consent", json=consent)
             result = await dispatch(job)
             self.assertNotEqual(result["resource_id"], old)
+            new_pack = await self.client.post(
+                url + "/study/pack", json={"init_data": token, "task_id": self.task}
+            )
+            self.assertEqual(new_pack.json()["review_question_ids"], [])
+            self.assertEqual(
+                (
+                    await self.client.post(
+                        url + "/card", json={"init_data": token, "card_id": card_id}
+                    )
+                ).status_code,
+                409,
+            )
+            dashboard = await self.client.post(url + "/data", json={"init_data": token})
+            unavailable = next(item for item in dashboard.json()["cards"] if item["id"] == card_id)
+            self.assertTrue(unavailable["source_unavailable"])
+            self.assertNotIn("2+2?", unavailable["prompt"])
+            archived = await self.client.post(
+                url + "/card/archive",
+                json={
+                    "init_data": token,
+                    "card_id": card_id,
+                    "expected_version": unavailable["version"],
+                },
+            )
+            self.assertEqual(archived.status_code, 200, archived.text)
+            self.assertTrue(archived.json()["archived"])
             self.assertEqual(
                 (await self.client.post(url + "/study/pack/answer", json=answer)).status_code, 409
             )
@@ -184,7 +338,7 @@ class MiniAccount(CalendarFixture):
                     json={"init_data": token, "task_id": self.task, "resource_id": old},
                 )
             ).json()
-            self.assertEqual(len(previous["attempts"]), 1)
+            self.assertEqual(len(previous["attempts"]), 3)
             self.assertNotIn("answer_index", previous["content"]["drills"][0])
             self.assertEqual(model.await_count, 2)
 
@@ -316,6 +470,33 @@ class MiniAccount(CalendarFixture):
         self.assertEqual(item["graph_window"], {"start_at": 1894000000, "end_at": 1895000000})
         self.assertNotIn("secret-link", json.dumps(calendars))
         self.assertNotIn("graph_state", item)
+        self.assertFalse(item["change_notice_pending"])
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO calendar_notifications VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (self.user, 1, self.bot, "77", "UTC", None, None, 30, 1, 1),
+            )
+            c.execute(
+                "INSERT INTO calendar_change_outbox VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (
+                    self.user,
+                    self.calendar,
+                    item["version"],
+                    1,
+                    1,
+                    1,
+                    0,
+                    0,
+                    time.time(),
+                    time.time() + 60,
+                ),
+            )
+        pending = (await self.client.post(url + "/calendars", json={"init_data": token})).json()
+        self.assertTrue(pending["items"][0]["change_notice_pending"])
+        self.assertNotIn("notice_settings_version", pending["items"][0])
+        with db(write=True) as c:
+            c.execute("DELETE FROM calendar_notifications WHERE user_id=?", (self.user,))
+            c.execute("DELETE FROM calendar_change_outbox WHERE user_id=?", (self.user,))
         with db(write=True) as c:
             c.execute(
                 "UPDATE calendar_graph_watch SET last_success_at=? WHERE user_id=? AND source_id=?",
@@ -459,6 +640,74 @@ class MiniAccount(CalendarFixture):
                 ).fetchone()
             )
 
+    async def test_disabling_source_revokes_business_settings(self):
+        from uuid import uuid4
+
+        from app.db import revision
+        from app.security import encrypt
+
+        target = str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            c.execute(
+                "INSERT INTO sources VALUES(?,?,?,?)", (target, self.user, "telegram", '["77"]')
+            )
+            c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (target, self.user, '["77"]'))
+            c.execute(
+                "INSERT INTO telegram_business_bindings VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (self.user, target, "hash", "secret", "rules", "77", "key", 1, 0, 0.0),
+            )
+            current = revision(c, self.user)
+        result = await self.client.post(
+            "/mini/" + self.bot + "/settings/source",
+            json={
+                "init_data": signed("123:synthetic"),
+                "target_source_id": target,
+                "expected_revision": current,
+                "enabled": False,
+            },
+        )
+        self.assertEqual(result.status_code, 200, result.text)
+        with db(read_only=True) as c:
+            row = c.execute(
+                "SELECT revoked,version,connection_cipher,rules_cipher FROM telegram_business_bindings WHERE user_id=? AND source_id=?",
+                (self.user, target),
+            ).fetchone()
+            self.assertEqual(
+                (row["revoked"], row["version"], row["connection_cipher"], row["rules_cipher"]),
+                (1, 2, "", ""),
+            )
+        target2 = str(uuid4())
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO sources VALUES(?,?,?,?)",
+                (target2, self.user, "telegram", '["77","88"]'),
+            )
+            c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (target2, self.user, '["77"]'))
+            c.execute(
+                "INSERT INTO telegram_business_bindings VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (self.user, target2, "hash", "secret", "rules", "77", "key", 1, 0, 0.0),
+            )
+        changed = await self.client.post(
+            "/mini/" + self.bot + "/settings/source-channels",
+            json={
+                "init_data": signed("123:synthetic"),
+                "target_source_id": target2,
+                "expected_revision": result.json()["revision"],
+                "channels": ["88"],
+            },
+        )
+        self.assertEqual(changed.status_code, 200, changed.text)
+        with db(read_only=True) as c:
+            row = c.execute(
+                "SELECT revoked,version FROM telegram_business_bindings WHERE user_id=? AND source_id=?",
+                (self.user, target2),
+            ).fetchone()
+            self.assertEqual((row["revoked"], row["version"]), (1, 2))
+
     async def test_message_drafts_do_not_hide_task_proposals(self):
         from app.db import revision
         from app.security import encrypt
@@ -541,11 +790,58 @@ class MiniAccount(CalendarFixture):
         draft = created.json()
         listing = await self.client.post("/mini/" + self.bot + "/message-drafts", json=mine)
         self.assertEqual(listing.json()["items"], [])
+        from unittest.mock import patch
+
+        from fastapi import HTTPException
+
+        with patch("app.agent_message_tools.view", side_effect=HTTPException(409)):
+            listing = await self.client.post("/mini/" + self.bot + "/message-drafts", json=mine)
+        self.assertEqual(listing.json()["items"], [])
         response = await self.client.post(
             "/mini/" + self.bot + "/message-draft/confirm",
             json={**mine, "draft_id": draft["id"], "digest": draft["digest"]},
         )
         self.assertEqual(response.status_code, 403)
+
+    async def test_message_list_keeps_redacted_status_when_content_changes(self):
+        from unittest.mock import patch
+
+        from fastapi import HTTPException
+
+        from app.security import encrypt
+
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        response = await self.client.post(
+            url + "/message-draft/create",
+            json={
+                "init_data": token,
+                "channel_id": "77",
+                "text": "Secret draft",
+                "request_id": "redacted",
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        ident = response.json()["id"]
+        with patch("app.agent_message_tools.view", side_effect=HTTPException(409)):
+            listing = await self.client.post(url + "/message-drafts", json={"init_data": token})
+        self.assertEqual(listing.status_code, 200, listing.text)
+        self.assertEqual(
+            listing.json()["items"],
+            [
+                {
+                    "id": ident,
+                    "status": "pending",
+                    "delivery_state": "awaiting_confirmation",
+                    "content_redacted": True,
+                }
+            ],
+        )
+        self.assertNotIn("Secret draft", listing.text)
 
     async def test_message_draft_requires_explicit_confirmation_and_binding(self):
         from app.security import encrypt
@@ -796,6 +1092,32 @@ class MiniAccount(CalendarFixture):
             },
         )
         self.assertEqual(restore.status_code, 200, restore.text)
+        cancel = await self.client.post(
+            url + "/task/cancel",
+            json={
+                "init_data": token,
+                "task_id": self.task,
+                "expected_revision": restore.json()["revision"],
+                "request_id": "cancel-1",
+            },
+        )
+        self.assertEqual(cancel.status_code, 200, cancel.text)
+        with db(read_only=True) as c:
+            cancelled_row = c.execute(
+                "SELECT status FROM task_details WHERE user_id=? AND task_id=?",
+                (self.user, self.task),
+            ).fetchone()
+        self.assertEqual(cancelled_row["status"], "cancelled")
+        restore_again = await self.client.post(
+            url + "/task/restore",
+            json={
+                "init_data": token,
+                "task_id": self.task,
+                "expected_revision": cancel.json()["revision"],
+                "request_id": "restore-2",
+            },
+        )
+        self.assertEqual(restore_again.status_code, 200, restore_again.text)
         with db(read_only=True) as c:
             row = c.execute(
                 "SELECT status,not_before FROM task_details WHERE user_id=? AND task_id=?",
@@ -1309,6 +1631,132 @@ class MiniAccount(CalendarFixture):
             )
             self.assertEqual(denied.status_code, 403)
 
+    async def test_text_upload_can_disable_automatic_embedding(self):
+        import os
+        from unittest.mock import patch
+
+        from app.security import encrypt
+
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        with (
+            patch.dict(os.environ, {"KNOWLY_FILE_ROOT": self.tmp.name + "/files"}),
+            patch("app.knowledge.embedding_configured", return_value=True),
+        ):
+            response = await self.client.post(
+                url + "/document/upload",
+                data={"init_data": token, "index_document": "false"},
+                files={"file": ("selected-text.txt", "Срок не указан".encode(), "text/plain")},
+            )
+            self.assertEqual(response.status_code, 201, response.text)
+            ident = response.json()["id"]
+            with db(read_only=True) as c:
+                self.assertIsNotNone(
+                    c.execute(
+                        "SELECT id FROM documents WHERE user_id=? AND id=?", (self.user, ident)
+                    ).fetchone()
+                )
+                self.assertIsNone(
+                    c.execute(
+                        "SELECT id FROM jobs WHERE user_id=? AND dedupe_key=?",
+                        (self.user, "embed:" + ident),
+                    ).fetchone()
+                )
+            normal = await self.client.post(
+                url + "/document/upload",
+                data={"init_data": token},
+                files={"file": ("ordinary.txt", b"ordinary", "text/plain")},
+            )
+            self.assertEqual(normal.status_code, 201, normal.text)
+            with db(read_only=True) as c:
+                self.assertIsNotNone(
+                    c.execute(
+                        "SELECT id FROM jobs WHERE user_id=? AND dedupe_key=?",
+                        (self.user, "embed:" + normal.json()["id"]),
+                    ).fetchone()
+                )
+
+    async def test_selected_text_requires_grant_and_confirmation_before_tasks(self):
+        import os
+        from unittest.mock import AsyncMock, patch
+
+        from app.models import AgentReply
+        from app.security import encrypt
+
+        quote = "Геометрия: решить задачу 12 к 2031-01-10 18:00, длительность 25 минут."
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+            c.execute(
+                "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
+                (self.user, "cloud", "adult", "KZ"),
+            )
+        url, token = "/mini/" + self.bot, signed("123:synthetic")
+        reply = AgentReply(
+            reply="Проверьте",
+            actions=[
+                {
+                    "tool": "create_task",
+                    "task": {
+                        "title": "Геометрия: задача 12",
+                        "duration_minutes": 25,
+                        "deadline": "2031-01-10T13:00:00Z",
+                    },
+                    "evidence": quote,
+                }
+            ],
+        )
+        with (
+            patch.dict(os.environ, {"KNOWLY_FILE_ROOT": self.tmp.name + "/files"}),
+            patch("app.knowledge.embedding_configured", return_value=False),
+            patch("app.continuation_agent.ai.generate", AsyncMock(return_value=reply)) as model,
+        ):
+            uploaded = await self.client.post(
+                url + "/document/upload",
+                data={"init_data": token, "index_document": "false"},
+                files={"file": ("selected-text.txt", quote.encode(), "text/plain")},
+            )
+            self.assertEqual(uploaded.status_code, 201, uploaded.text)
+            ident = uploaded.json()["id"]
+            body = {"init_data": token, "document_id": ident, "request_id": "chosen-text"}
+            denied = await self.client.post(url + "/document/extract", json=body)
+            self.assertEqual(denied.status_code, 403, denied.text)
+            model.assert_not_awaited()
+            with db(write=True) as c:
+                c.execute(
+                    "INSERT INTO cloud_grants VALUES(?,?,?,?)",
+                    (self.user, "groq", "extraction", time.time() + 3600),
+                )
+                before = c.execute(
+                    "SELECT count(*) AS n FROM tasks WHERE user_id=?", (self.user,)
+                ).fetchone()["n"]
+            result = await self.client.post(url + "/document/extract", json=body)
+            self.assertEqual(result.status_code, 200, result.text)
+            proposal = result.json()["proposal_id"]
+            self.assertIsNotNone(proposal)
+            with db(read_only=True) as c:
+                self.assertEqual(
+                    c.execute(
+                        "SELECT count(*) AS n FROM tasks WHERE user_id=?", (self.user,)
+                    ).fetchone()["n"],
+                    before,
+                )
+            confirmed = await self.client.post(f"/api/agent/proposals/{proposal}/apply")
+            self.assertEqual(confirmed.status_code, 200, confirmed.text)
+            with db(read_only=True) as c:
+                self.assertEqual(
+                    c.execute(
+                        "SELECT count(*) AS n FROM tasks WHERE user_id=?", (self.user,)
+                    ).fetchone()["n"],
+                    before + 1,
+                )
+
     async def test_documents_are_private_and_mutations_are_versioned(self):
         from uuid import uuid4
 
@@ -1682,3 +2130,106 @@ class MiniAccount(CalendarFixture):
             (await self.client.post(url, json={"init_data": signed("123:synthetic")})).status_code,
             403,
         )
+
+    async def test_mini_task_create_idempotency_and_validation(self):
+        from app.security import encrypt
+
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE source_secrets SET ciphertext=? WHERE user_id=? AND source_id=?",
+                (encrypt(json.dumps({"bot_token": "123:synthetic"})), self.user, self.bot),
+            )
+        base_url = "/mini/" + self.bot
+        token = signed("123:synthetic")
+
+        # 1. Valid task creation
+        future_deadline = "2030-01-15T18:00:00+05:00"
+        create_payload = {
+            "init_data": token,
+            "title": "Практикум по физике",
+            "subject": "Физика",
+            "duration_minutes": 60,
+            "deadline": future_deadline,
+            "request_id": "task-req-1",
+        }
+        res = await self.client.post(base_url + "/task/create", json=create_payload)
+        self.assertEqual(res.status_code, 201, res.text)
+        data = res.json()
+        self.assertEqual(data["title"], "Практикум по физике")
+        self.assertEqual(data["status"], "scheduled")
+        created_id = data["id"]
+
+        # 2. Duplicate request with same request_id -> returns same id
+        res_dup = await self.client.post(base_url + "/task/create", json=create_payload)
+        self.assertEqual(res_dup.status_code, 201)
+        self.assertEqual(res_dup.json()["id"], created_id)
+
+        # 3. Duplicate request_id with differing title -> 409 Conflict
+        conflicting_payload = {**create_payload, "title": "Другая задача"}
+        res_conflict = await self.client.post(base_url + "/task/create", json=conflicting_payload)
+        self.assertEqual(res_conflict.status_code, 409)
+
+        # 4. Past deadline -> 422
+        past_payload = {
+            **create_payload,
+            "request_id": "task-req-past",
+            "deadline": "2020-01-01T12:00:00+05:00",
+        }
+        res_past = await self.client.post(base_url + "/task/create", json=past_payload)
+        self.assertEqual(res_past.status_code, 422)
+
+        # 5. Invalid duration -> 422
+        bad_duration = {
+            **create_payload,
+            "request_id": "task-req-dur",
+            "duration_minutes": 2,
+        }
+        res_dur = await self.client.post(base_url + "/task/create", json=bad_duration)
+        self.assertEqual(res_dur.status_code, 422)
+
+        # 6. Revision mismatch -> 409
+        bad_rev = {
+            **create_payload,
+            "request_id": "task-req-rev",
+            "expected_revision": 999999,
+        }
+        res_rev = await self.client.post(base_url + "/task/create", json=bad_rev)
+        self.assertEqual(res_rev.status_code, 409)
+
+        # 7. Check shell renders onboarding card and presets
+        shell_res = await self.client.get(base_url)
+        self.assertEqual(shell_res.status_code, 200)
+        self.assertIn("С чего начать", shell_res.text)
+        self.assertIn("Новая задача", shell_res.text)
+        self.assertIn("По будням 16:00–18:00", shell_res.text)
+        self.assertIn("Ежедневно 18:00–20:00", shell_res.text)
+
+    async def test_telegram_token_validation_and_menu_configuration(self):
+        from unittest.mock import patch
+
+        from app.connectors import configure_telegram_menu, validate_telegram_bot_token
+
+        # Validation checks
+        self.assertEqual(
+            validate_telegram_bot_token("  123456789:ABCdefGHIjklMNOpqrSTUvwxYZ_1234567  "),
+            "123456789:ABCdefGHIjklMNOpqrSTUvwxYZ_1234567",
+        )
+        with self.assertRaises(HTTPException) as ctx:
+            validate_telegram_bot_token("not-a-token")
+        self.assertEqual(ctx.exception.status_code, 422)
+
+        # Menu configuration with miniapp_url
+        calls = []
+
+        async def mock_request(method, url, **kwargs):
+            calls.append((method, url, kwargs))
+            return {"ok": True}
+
+        with patch("app.connectors.request_json", mock_request):
+            await configure_telegram_menu(
+                {"bot_token": "123456:secret"},
+                miniapp_url="https://example.com/mini/source-1",
+            )
+            methods_called = [c[1].split("/")[-1] for c in calls]
+            self.assertIn("setMyCommands", methods_called)
+            self.assertIn("setChatMenuButton", methods_called)

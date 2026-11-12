@@ -27,7 +27,8 @@ def check():
                 "SELECT j.id,t.id,d.id,o.user_id,s.id,p.user_id,g.user_id,q.user_id,l.scope,v.id,r.request_id,a.id "
                 "FROM jobs j,tasks t,documents d,artifact_origins o,study_sessions s,"
                 "device_task_progress p,cloud_grants g,queue_turns q,outbound_limits l,"
-                "study_pack_versions v,study_pack_regenerations r,study_pack_attempts a WHERE 1=0"
+                "study_pack_versions v,study_pack_regenerations r,study_pack_attempts a,"
+                "calendar_change_outbox co,calendar_oauth_sessions cs WHERE 1=0"
             ).fetchall()
             workers = status(c)
         worker = workers["status"] if required == "1" else "not_required"

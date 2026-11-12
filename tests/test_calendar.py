@@ -412,6 +412,109 @@ class GraphCalendarTests(CalendarFixture):
 
 
 class GraphWatchTests(CalendarFixture):
+    async def test_stale_graph_suppresses_new_and_queued_reminders(self):
+        from app.calendar_reminders import allowed, decision, due
+        from app.outbound import OutboundDeferred
+        from app.worker import fail, run_once
+
+        await self.setup_graph()
+        await self.enable_watch()
+        response = await self.client.put(
+            "/api/calendar/notifications",
+            json={
+                "enabled": True,
+                "source_id": self.bot,
+                "channel_id": "77",
+                "timezone": "UTC",
+                "lead_minutes": 30,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        now = time.time()
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE calendar_events SET start_at=?,end_at=? WHERE user_id=? AND source_id=?",
+                (now + 600, now + 1800, self.user, self.calendar),
+            )
+            c.execute(
+                "UPDATE calendar_graph_watch SET last_success_at=? WHERE user_id=? AND source_id=?",
+                (now - 3601, self.user, self.calendar),
+            )
+            self.assertEqual(due(c, now), 0)
+            c.execute(
+                "UPDATE calendar_graph_watch SET last_success_at=? WHERE user_id=? AND source_id=?",
+                (now, self.user, self.calendar),
+            )
+            self.assertEqual(due(c, now), 1)
+        job = claim("fast")
+        payload = json.loads(job["payload"])
+        with db(write=True) as c:
+            self.assertTrue(allowed(c, self.user, payload, now))
+            c.execute(
+                "UPDATE calendar_graph_watch SET last_success_at=? WHERE user_id=? AND source_id=?",
+                (now - 3601, self.user, self.calendar),
+            )
+            self.assertFalse(allowed(c, self.user, payload, now))
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE calendar_graph_watch SET last_error='reauthorization_required',enabled=0 WHERE user_id=? AND source_id=?",
+                (self.user, self.calendar),
+            )
+            self.assertEqual(decision(c, self.user, payload, now), "defer")
+            self.assertEqual(decision(c, self.user, payload, now + 601), "discard")
+        with patch("app.connectors.send_reply", AsyncMock()) as send:
+            with self.assertRaises(OutboundDeferred) as deferred:
+                await dispatch(job)
+            send.assert_not_awaited()
+            self.assertFalse(deferred.exception.charge_attempt)
+            fail(job, deferred.exception)
+            with db(write=True) as c:
+                queued = c.execute(
+                    "SELECT status,attempts FROM jobs WHERE id=?", (job["id"],)
+                ).fetchone()
+                self.assertEqual((queued["status"], queued["attempts"]), ("pending", 0))
+                c.execute(
+                    "UPDATE calendar_graph_watch SET last_error=NULL,enabled=1,last_success_at=? WHERE user_id=? AND source_id=?",
+                    (now, self.user, self.calendar),
+                )
+                c.execute("UPDATE jobs SET available_at=0 WHERE id=?", (job["id"],))
+                self.assertEqual(due(c, now), 0)
+            send.return_value = {"status": "sent"}
+            self.assertTrue(await run_once("fast"))
+            send.assert_awaited_once()
+            with db(read_only=True) as c:
+                result = c.execute(
+                    "SELECT status,result FROM jobs WHERE id=?", (job["id"],)
+                ).fetchone()
+                self.assertEqual(result["status"], "completed")
+                self.assertEqual(json.loads(result["result"])["status"], "sent")
+            self.assertIsNone(claim("fast"))
+
+    async def test_intentionally_paused_watch_keeps_confirmed_snapshot_reminders(self):
+        from app.calendar_reminders import due
+
+        await self.setup_graph()
+        await self.enable_watch()
+        await self.client.delete("/api/calendar/sources/" + self.calendar + "/graph-watch")
+        response = await self.client.put(
+            "/api/calendar/notifications",
+            json={
+                "enabled": True,
+                "source_id": self.bot,
+                "channel_id": "77",
+                "timezone": "UTC",
+                "lead_minutes": 30,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        now = time.time()
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE calendar_events SET start_at=?,end_at=? WHERE user_id=? AND source_id=?",
+                (now + 600, now + 1800, self.user, self.calendar),
+            )
+            self.assertEqual(due(c, now), 1)
+
     async def setup_graph(self):
         from contextlib import asynccontextmanager
 
@@ -537,6 +640,182 @@ class GraphWatchTests(CalendarFixture):
         self.assertFalse(watch["stale"])
         self.assertNotIn("rotated-refresh-token", json.dumps(watch))
 
+    async def test_full_queue_keeps_snapshot_and_coalesces_notice_until_capacity_returns(self):
+        from app.calendar_graph_watch import enqueue_due
+        from app.calendar_reminders import flush_changes, queue_change
+        from app.service import enqueue
+
+        state, client = await self.setup_graph()
+        await self.enable_watch()
+        await self.client.put(
+            "/api/calendar/notifications",
+            json={
+                "enabled": True,
+                "source_id": self.bot,
+                "channel_id": "77",
+                "timezone": "UTC",
+                "lead_minutes": 30,
+                "notify_changes": True,
+            },
+        )
+        with patch.dict(os.environ, {"KNOWLY_MAX_DELIVERY_PENDING_JOBS": "1"}):
+            with db(write=True) as c:
+                enqueue_due(c)
+                blocker = enqueue(c, self.user, "reply", {"text": "busy"}, "test-blocker")
+            job = claim("compute")
+            state["round"] = 2
+            with (
+                patch("app.calendar_graph.http_client", client),
+                patch("app.calendar_graph_watch.http_client", client),
+            ):
+                result = await dispatch(job)
+            self.assertEqual(result["updated"], 1)
+            with db(write=True) as c:
+                self.assertEqual(
+                    c.execute(
+                        "SELECT title FROM calendar_events WHERE user_id=?", (self.user,)
+                    ).fetchone()["title"],
+                    "Changed",
+                )
+                outbox = c.execute(
+                    "SELECT * FROM calendar_change_outbox WHERE user_id=?", (self.user,)
+                ).fetchone()
+                self.assertEqual(outbox["updated"], 1)
+                self.assertNotIn("Changed", json.dumps(dict(outbox)))
+                version = outbox["calendar_version"] + 1
+                c.execute(
+                    "UPDATE calendar_sources SET version=? WHERE user_id=? AND id=?",
+                    (version, self.user, self.calendar),
+                )
+                queue_change(
+                    c,
+                    self.user,
+                    self.calendar,
+                    version,
+                    outbox["watch_version"],
+                    {"added": 2, "updated": 0, "removed": 1},
+                )
+                outbox = c.execute(
+                    "SELECT * FROM calendar_change_outbox WHERE user_id=?", (self.user,)
+                ).fetchone()
+                self.assertEqual((outbox["added"], outbox["updated"], outbox["removed"]), (2, 1, 1))
+                c.execute("DELETE FROM jobs WHERE id=?", (blocker,))
+                c.execute(
+                    "UPDATE calendar_change_outbox SET next_attempt=0 WHERE user_id=?", (self.user,)
+                )
+                self.assertEqual(flush_changes(c), 1)
+                self.assertEqual(flush_changes(c), 0)
+                notice = c.execute(
+                    "SELECT payload FROM jobs WHERE user_id=? AND dedupe_key LIKE 'calendar-change:%'",
+                    (self.user,),
+                ).fetchall()
+                self.assertEqual(len(notice), 1)
+                text = json.loads(notice[0]["payload"])["text"]
+                self.assertIn("добавлено 2, изменено 1, удалено 1", text)
+
+    async def test_waiting_notice_is_discarded_after_notification_permission_changes(self):
+        from app.calendar_reminders import flush_changes, queue_change
+
+        await self.setup_graph()
+        await self.enable_watch()
+        await self.client.put(
+            "/api/calendar/notifications",
+            json={
+                "enabled": True,
+                "source_id": self.bot,
+                "channel_id": "77",
+                "timezone": "UTC",
+                "lead_minutes": 30,
+                "notify_changes": True,
+            },
+        )
+        from app.queueing import capacity_error
+
+        with patch("app.service.enqueue", side_effect=capacity_error("delivery")):
+            with db(write=True) as c:
+                version = c.execute(
+                    "SELECT version FROM calendar_sources WHERE user_id=? AND id=?",
+                    (self.user, self.calendar),
+                ).fetchone()["version"]
+                queue_change(
+                    c,
+                    self.user,
+                    self.calendar,
+                    version,
+                    1,
+                    {"added": 1, "updated": 0, "removed": 0},
+                )
+                self.assertIsNotNone(
+                    c.execute(
+                        "SELECT 1 FROM calendar_change_outbox WHERE user_id=?", (self.user,)
+                    ).fetchone()
+                )
+        await self.client.delete("/api/calendar/notifications")
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE calendar_change_outbox SET next_attempt=0 WHERE user_id=?", (self.user,)
+            )
+            self.assertEqual(flush_changes(c), 0)
+            self.assertIsNone(
+                c.execute(
+                    "SELECT 1 FROM calendar_change_outbox WHERE user_id=?", (self.user,)
+                ).fetchone()
+            )
+            self.assertIsNone(
+                c.execute(
+                    "SELECT 1 FROM jobs WHERE user_id=? AND dedupe_key LIKE 'calendar-change:%'",
+                    (self.user,),
+                ).fetchone()
+            )
+
+    async def test_waiting_notice_obeys_quiet_hours_and_expires(self):
+        from app.calendar_reminders import change_allowed, flush_changes
+
+        await self.setup_graph()
+        await self.enable_watch()
+        await self.client.put(
+            "/api/calendar/notifications",
+            json={
+                "enabled": True,
+                "source_id": self.bot,
+                "channel_id": "77",
+                "timezone": "UTC",
+                "lead_minutes": 30,
+                "notify_changes": True,
+                "quiet_start": "22:00",
+                "quiet_end": "08:00",
+            },
+        )
+        now = datetime(2030, 1, 7, 23, 0, tzinfo=timezone.utc).timestamp()
+        with db(write=True) as c:
+            version = c.execute(
+                "SELECT version FROM calendar_sources WHERE user_id=? AND id=?",
+                (self.user, self.calendar),
+            ).fetchone()["version"]
+            c.execute(
+                "INSERT INTO calendar_change_outbox VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (self.user, self.calendar, version, 1, 1, 1, 0, 0, now, now),
+            )
+            self.assertEqual(flush_changes(c, now), 1)
+            notice = c.execute(
+                "SELECT payload,available_at FROM jobs WHERE user_id=? AND dedupe_key LIKE 'calendar-change:%'",
+                (self.user,),
+            ).fetchone()
+            self.assertEqual(datetime.fromtimestamp(notice["available_at"], timezone.utc).hour, 8)
+            self.assertTrue(
+                change_allowed(c, self.user, json.loads(notice["payload"]), notice["available_at"])
+            )
+            c.execute(
+                "INSERT INTO calendar_change_outbox VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (self.user, self.calendar, version, 1, 1, 1, 0, 0, now - 49 * 3600, now),
+            )
+            self.assertEqual(flush_changes(c, now), 0)
+            self.assertIsNone(
+                c.execute(
+                    "SELECT 1 FROM calendar_change_outbox WHERE user_id=?", (self.user,)
+                ).fetchone()
+            )
+
     async def test_revocation_prevents_queued_poll_from_contacting_provider(self):
         from app.calendar_graph_watch import enqueue_due
 
@@ -591,6 +870,157 @@ class GraphWatchTests(CalendarFixture):
             plan_period(c, self.user, date(2030, 1, 7), now=datetime.now(timezone.utc))
         self.assertEqual(error.exception.detail["code"], "CALENDAR_STALE")
 
+    async def test_pausing_calendar_preserves_credentials_for_queued_poll(self):
+        from app.calendar_graph_watch import enqueue_due
+
+        state, client = await self.setup_graph()
+        await self.enable_watch()
+        with db(write=True) as c:
+            enqueue_due(c)
+        job = claim("compute")
+        before = len(state["calls"])
+        self.assertEqual(
+            (
+                await self.client.put(
+                    "/api/calendar/sources/" + self.calendar + "/enabled", json={"enabled": False}
+                )
+            ).status_code,
+            200,
+        )
+        with (
+            patch("app.calendar_graph_watch.http_client", client),
+            self.assertRaises(HTTPException),
+        ):
+            await dispatch(job)
+        self.assertEqual(len(state["calls"]), before)
+        with db(read_only=True) as c:
+            watch = c.execute(
+                "SELECT * FROM calendar_graph_watch WHERE user_id=?", (self.user,)
+            ).fetchone()
+            self.assertTrue(watch["enabled"])
+            self.assertTrue(watch["ciphertext"])
+            self.assertIsNone(watch["last_error"])
+
+    async def test_stale_provider_failure_cannot_clear_reenabled_calendar(self):
+        from contextlib import asynccontextmanager
+
+        from app.calendar_graph_watch import enqueue_due
+        from app.calendar_sources import toggle
+
+        await self.setup_graph()
+        await self.enable_watch()
+        with db(write=True) as c:
+            enqueue_due(c)
+        job = claim("compute")
+
+        async def respond(request):
+            toggle(self.user, self.calendar, False)
+            toggle(self.user, self.calendar, True)
+            return httpx.Response(400, json={"error": "invalid_grant"})
+
+        @asynccontextmanager
+        async def client():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as instance:
+                yield instance
+
+        with (
+            patch("app.calendar_graph_watch.http_client", client),
+            self.assertRaises(HTTPException),
+        ):
+            await dispatch(job)
+        with db(read_only=True) as c:
+            watch = c.execute(
+                "SELECT * FROM calendar_graph_watch WHERE user_id=?", (self.user,)
+            ).fetchone()
+            self.assertTrue(watch["enabled"])
+            self.assertTrue(watch["ciphertext"])
+            self.assertIsNone(watch["last_error"])
+
+    async def test_unrelated_internal_forbidden_does_not_remove_credentials(self):
+        from app.calendar_graph_watch import enqueue_due
+
+        _, client = await self.setup_graph()
+        await self.enable_watch()
+        with db(write=True) as c:
+            enqueue_due(c)
+        job = claim("compute")
+        with (
+            patch("app.calendar_graph_watch.http_client", client),
+            patch(
+                "app.calendar_graph.prepare",
+                AsyncMock(side_effect=HTTPException(403, "Internal restriction")),
+            ),
+            self.assertRaises(HTTPException),
+        ):
+            await dispatch(job)
+        with db(read_only=True) as c:
+            watch = c.execute(
+                "SELECT * FROM calendar_graph_watch WHERE user_id=?", (self.user,)
+            ).fetchone()
+            self.assertTrue(watch["enabled"])
+            self.assertTrue(watch["ciphertext"])
+            self.assertIsNone(watch["last_error"])
+
+    async def test_worker_tick_cleans_expired_oauth_in_bounded_batches(self):
+        from app.watch import tick
+
+        now = time.time()
+        with db(write=True) as c:
+            for _ in range(105):
+                c.execute(
+                    "INSERT INTO calendar_oauth_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        str(uuid4()),
+                        self.user,
+                        self.calendar,
+                        str(uuid4()),
+                        "encrypted",
+                        "review",
+                        now - 10,
+                        1,
+                        0,
+                        "2030-01-01",
+                        "2030-01-02",
+                        0,
+                        None,
+                        None,
+                        None,
+                    ),
+                )
+            c.execute(
+                "INSERT INTO calendar_oauth_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    str(uuid4()),
+                    self.user,
+                    self.calendar,
+                    str(uuid4()),
+                    "encrypted",
+                    "review",
+                    now + 100,
+                    1,
+                    0,
+                    "2030-01-01",
+                    "2030-01-02",
+                    0,
+                    None,
+                    None,
+                    None,
+                ),
+            )
+        tick()
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute(
+                    "SELECT count(*) AS n FROM calendar_oauth_sessions WHERE expires_at<=?", (now,)
+                ).fetchone()["n"],
+                5,
+            )
+        tick()
+        with db(read_only=True) as c:
+            self.assertEqual(
+                c.execute("SELECT count(*) AS n FROM calendar_oauth_sessions").fetchone()["n"], 1
+            )
+
     async def test_planner_refuses_dates_outside_graph_snapshot(self):
         await self.setup_graph()
         with db(write=True) as c, self.assertRaises(HTTPException) as error:
@@ -615,6 +1045,139 @@ class CalendarPostgreSQL(unittest.TestCase):
 
         PostgreSQL.tearDownClass()
 
+    def test_oauth_expiry_cleanup_on_postgres(self):
+        from app.watch import purge_expired_oauth
+
+        user, calendar, expired, current = (str(uuid4()) for _ in range(4))
+        now = 1.0
+        with db(write=True) as c:
+            c.execute("SAVEPOINT oauth_cleanup_test")
+            c.execute(
+                "INSERT INTO calendar_sources VALUES(?,?,?,?,?,?,?)",
+                (calendar, user, "Calendar", "UTC", 0, 1, now),
+            )
+            for ident, expires in ((expired, 0.0), (current, 100.0)):
+                c.execute(
+                    "INSERT INTO calendar_oauth_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        ident,
+                        user,
+                        calendar,
+                        str(uuid4()),
+                        "encrypted",
+                        "review",
+                        expires,
+                        0,
+                        0,
+                        "2030-01-01",
+                        "2030-01-02",
+                        0,
+                        None,
+                        None,
+                        None,
+                    ),
+                )
+            purge_expired_oauth(c, now)
+            self.assertIsNone(
+                c.execute("SELECT 1 FROM calendar_oauth_sessions WHERE id=?", (expired,)).fetchone()
+            )
+            self.assertIsNotNone(
+                c.execute("SELECT 1 FROM calendar_oauth_sessions WHERE id=?", (current,)).fetchone()
+            )
+            c.execute("ROLLBACK TO SAVEPOINT oauth_cleanup_test")
+            c.execute("RELEASE SAVEPOINT oauth_cleanup_test")
+
+    def test_change_outbox_survives_backpressure_and_respects_queue_admission(self):
+        from app.calendar_reminders import flush_changes, queue_change
+        from app.calendar_sources import create_source
+        from app.queueing import capacity_error
+
+        user, bot = str(uuid4()), str(uuid4())
+        now = time.time()
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO users VALUES(?,?)", (user, hashlib.sha256(user.encode()).hexdigest())
+            )
+            c.execute("INSERT INTO sources VALUES(?,?,?,?)", (bot, user, "telegram", '["77"]'))
+            c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (bot, user, '["77"]'))
+            c.execute(
+                "INSERT INTO calendar_notifications VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (user, 1, bot, "77", "UTC", None, None, 30, 1, 1),
+            )
+        calendar = create_source(user, "Calendar", "UTC")["id"]
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO calendar_graph_watch VALUES(?,?,?,?,?,?,?,?,?)",
+                (user, calendar, 1, "encrypted", 1, now, 15, now, None),
+            )
+            version = c.execute(
+                "SELECT version FROM calendar_sources WHERE user_id=? AND id=?", (user, calendar)
+            ).fetchone()["version"]
+            with patch("app.service.enqueue", side_effect=capacity_error("delivery")):
+                queue_change(
+                    c, user, calendar, version, 1, {"added": 1, "updated": 2, "removed": 0}
+                )
+            self.assertIsNotNone(
+                c.execute(
+                    "SELECT 1 FROM calendar_change_outbox WHERE user_id=?", (user,)
+                ).fetchone()
+            )
+        with db(write=True) as c:
+            c.execute("UPDATE calendar_change_outbox SET next_attempt=0 WHERE user_id=?", (user,))
+            self.assertEqual(flush_changes(c, user=user, calendar_id=calendar), 1)
+            self.assertEqual(flush_changes(c, user=user, calendar_id=calendar), 0)
+            self.assertEqual(
+                c.execute(
+                    "SELECT count(*) AS n FROM jobs WHERE user_id=? AND dedupe_key LIKE ?",
+                    (user, "calendar-change:%"),
+                ).fetchone()["n"],
+                1,
+            )
+
+    def test_graph_freshness_filters_reminders_on_postgres(self):
+        from app.calendar_reminders import allowed
+        from app.calendar_sources import create_source
+
+        user, bot, event_id = (str(uuid4()) for _ in range(3))
+        now = 2200000000.0  # Keep unrelated disposable-fixture events outside this window.
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO users VALUES(?,?)", (user, hashlib.sha256(user.encode()).hexdigest())
+            )
+            c.execute("INSERT INTO sources VALUES(?,?,?,?)", (bot, user, "telegram", '["77"]'))
+            c.execute("INSERT INTO source_options VALUES(?,?,?,1)", (bot, user, '["77"]'))
+            c.execute(
+                "INSERT INTO calendar_notifications VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (user, 1, bot, "77", "UTC", None, None, 30, 0, 1),
+            )
+        calendar_id = create_source(user, "Calendar", "UTC")["id"]
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO calendar_events VALUES(?,?,?,?,?,?,?)",
+                (event_id, user, calendar_id, now + 600, now + 1800, "Event", "a" * 64),
+            )
+            c.execute(
+                "INSERT INTO calendar_graph_watch VALUES(?,?,?,?,?,?,?,?,?)",
+                (user, calendar_id, 1, "encrypted", 1, now, 15, now - 3601, None),
+            )
+            self.assertEqual(due(c, now), 0)
+            c.execute(
+                "UPDATE calendar_graph_watch SET last_success_at=? WHERE user_id=? AND source_id=?",
+                (now, user, calendar_id),
+            )
+            self.assertEqual(due(c, now), 1)
+            payload = json.loads(
+                c.execute(
+                    "SELECT payload FROM jobs WHERE user_id=? AND kind='reply'", (user,)
+                ).fetchone()["payload"]
+            )
+            self.assertTrue(allowed(c, user, payload, now))
+            c.execute(
+                "UPDATE calendar_graph_watch SET last_success_at=? WHERE user_id=? AND source_id=?",
+                (now - 3601, user, calendar_id),
+            )
+            self.assertFalse(allowed(c, user, payload, now))
+
     def test_backend_only_tables_and_account_isolation(self):
         from app.calendar_sources import create_source, source
 
@@ -626,9 +1189,9 @@ class CalendarPostgreSQL(unittest.TestCase):
                 with self.assertRaises(HTTPException):
                     source(c, other, ident)
                 rows = c.execute(
-                    "SELECT c.relname,c.relrowsecurity,has_table_privilege('anon',c.oid,'SELECT') AS anon_read,has_table_privilege('authenticated',c.oid,'SELECT') AS auth_read FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname IN ('calendar_sources','calendar_events','calendar_imports','calendar_graph_state','calendar_graph_watch','calendar_notifications')"
+                    "SELECT c.relname,c.relrowsecurity,has_table_privilege('anon',c.oid,'SELECT') AS anon_read,has_table_privilege('authenticated',c.oid,'SELECT') AS auth_read FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname IN ('calendar_sources','calendar_events','calendar_imports','calendar_graph_state','calendar_graph_watch','calendar_notifications','calendar_change_outbox')"
                 ).fetchall()
-                self.assertEqual(len(rows), 6)
+                self.assertEqual(len(rows), 7)
                 for row in rows:
                     self.assertTrue(row["relrowsecurity"], row["relname"])
                     self.assertFalse(row["anon_read"], row["relname"])

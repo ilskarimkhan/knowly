@@ -5,7 +5,18 @@ from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import Field, SecretStr, field_validator, model_validator
 
 from app.blocking import run
@@ -88,8 +99,46 @@ class GraphWatch(Model):
         return value
 
 
+class GraphWindow(Model):
+    enabled: bool = Field(strict=True)
+    expected_watch_version: int = Field(strict=True, ge=1)
+    expected_policy_version: int = Field(strict=True, ge=0)
+    acknowledges_expanded_access: bool = Field(default=False, strict=True)
+    lookback_days: int = Field(default=7, strict=True, ge=0, le=30)
+    ahead_days: int = Field(default=84, strict=True, ge=14, le=90)
+    trigger_days: int = Field(default=21, strict=True, ge=1, le=30)
+
+    @model_validator(mode="after")
+    def policy_valid(self):
+        if self.enabled and not self.acknowledges_expanded_access:
+            raise ValueError("Expanded calendar access requires separate consent")
+        if self.lookback_days + self.ahead_days > 93 or self.trigger_days >= self.ahead_days:
+            raise ValueError("Invalid rolling calendar window")
+        return self
+
+
 class Enabled(Model):
     enabled: bool = Field(strict=True)
+
+
+class MicrosoftStart(Model):
+    start: date
+    end_exclusive: date
+    acknowledges_calendar_access: Literal[True]
+    background: bool = Field(strict=True)
+    acknowledges_background_access: bool = Field(default=False, strict=True)
+    interval_minutes: int = Field(default=15, strict=True, ge=15, le=1440)
+    reset_cursor: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def background_consent(self):
+        if self.background and not self.acknowledges_background_access:
+            raise ValueError("Background calendar access requires separate consent")
+        return self
+
+
+class MicrosoftApply(Model):
+    confirm_import: Literal[True]
 
 
 class ReminderSettings(CalendarCreate):
@@ -120,6 +169,146 @@ async def create(body: CalendarCreate, response: Response, user=Depends(owner)):
 
     response.headers["Cache-Control"] = "no-store"
     return await run(create_source, user, body.name, body.timezone)
+
+
+@router.post("/sources/{source_id}/microsoft/start", status_code=201)
+async def microsoft_start(
+    source_id: UUID, body: MicrosoftStart, response: Response, user=Depends(owner)
+):
+    from app.calendar_oauth import start
+
+    response.headers["Cache-Control"] = "no-store"
+    return await run(
+        start,
+        user,
+        str(source_id),
+        body.start,
+        body.end_exclusive,
+        body.background,
+        body.interval_minutes,
+        None,
+        body.reset_cursor,
+    )
+
+
+@router.post("/microsoft/callback", include_in_schema=False)
+async def microsoft_callback(request: Request):
+    from app.calendar_oauth import callback
+
+    form = await request.form()
+    states, codes, errors = form.getlist("state"), form.getlist("code"), form.getlist("error")
+    valid = (
+        len(states) == 1 and len(codes) + len(errors) == 1 and len(codes) <= 1 and len(errors) <= 1
+    )
+    accepted = False
+    if valid:
+        accepted = await run(
+            callback,
+            states[0],
+            codes[0] if codes else "",
+            bool(errors),
+            request.cookies.get("knowly_ms_oauth"),
+        )
+    response = HTMLResponse(
+        "<!doctype html><html lang='ru'><meta charset='utf-8'><title>Knowly</title><p>Вернитесь в Knowly и проверьте состояние подключения.</p></html>",
+        headers={
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+    if accepted:
+        response.delete_cookie(
+            "knowly_ms_oauth",
+            path="/api/calendar/microsoft/callback",
+            secure=True,
+            httponly=True,
+            samesite="none",
+        )
+    return response
+
+
+@router.get("/microsoft/launch/{session_id}", include_in_schema=False)
+async def microsoft_launch_page(session_id: UUID):
+    return HTMLResponse(
+        "<!doctype html><html lang='ru'><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>Knowly</title><h1>Подключение Microsoft</h1><p>Введите восьмизначный код, показанный в Knowly. Никому не сообщайте его.</p><form method='post'><label>Код <input name='code' inputmode='numeric' pattern='[0-9]{8}' maxlength='8' required></label><button type='submit'>Продолжить</button></form></html>",
+        headers={
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post("/microsoft/launch/{session_id}", include_in_schema=False)
+async def microsoft_launch_submit(session_id: UUID, request: Request):
+    from app.calendar_oauth import launch
+
+    form = await request.form()
+    codes = form.getlist("code")
+    result = await run(launch, str(session_id), codes[0] if len(codes) == 1 else "")
+    if not result:
+        return HTMLResponse(
+            "<!doctype html><html lang='ru'><meta charset='utf-8'><p>Код неверный, подключение истекло или отменено. Вернитесь в Knowly.</p></html>",
+            status_code=400,
+            headers={
+                "Cache-Control": "no-store",
+                "Referrer-Policy": "no-referrer",
+                "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+            },
+        )
+    url, browser = result
+    response = RedirectResponse(
+        url,
+        status_code=303,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+    response.set_cookie(
+        "knowly_ms_oauth",
+        browser,
+        max_age=900,
+        path="/api/calendar/microsoft/callback",
+        secure=True,
+        httponly=True,
+        samesite="none",
+    )
+    return response
+
+
+@router.get("/microsoft/sessions/{session_id}")
+async def microsoft_status(session_id: UUID, response: Response, user=Depends(owner)):
+    from app.calendar_oauth import status
+
+    response.headers["Cache-Control"] = "no-store"
+    return await run(status, user, str(session_id))
+
+
+@router.post("/microsoft/sessions/{session_id}/preview")
+async def microsoft_preview(session_id: UUID, response: Response, user=Depends(owner)):
+    from app.calendar_oauth import preview
+
+    response.headers["Cache-Control"] = "no-store"
+    return await preview(user, str(session_id))
+
+
+@router.post("/microsoft/sessions/{session_id}/apply")
+async def microsoft_apply(
+    session_id: UUID, body: MicrosoftApply, response: Response, user=Depends(owner)
+):
+    from app.calendar_oauth import apply
+
+    response.headers["Cache-Control"] = "no-store"
+    return await run(apply, user, str(session_id))
+
+
+@router.delete("/microsoft/sessions/{session_id}")
+async def microsoft_cancel(session_id: UUID, response: Response, user=Depends(owner)):
+    from app.calendar_oauth import cancel
+
+    response.headers["Cache-Control"] = "no-store"
+    return await run(cancel, user, str(session_id))
 
 
 @router.get("/sources")
@@ -192,6 +381,24 @@ async def graph_watch_disable(source_id: str, user=Depends(owner)):
     from app.calendar_graph_watch import disable
 
     return await run(disable, user, source_id)
+
+
+@router.put("/sources/{source_id}/graph-window")
+async def graph_window(source_id: UUID, body: GraphWindow, response: Response, user=Depends(owner)):
+    from app.calendar_window import set_policy
+
+    response.headers["Cache-Control"] = "no-store"
+    return await run(
+        set_policy,
+        user,
+        str(source_id),
+        body.enabled,
+        body.expected_watch_version,
+        body.expected_policy_version,
+        body.lookback_days,
+        body.ahead_days,
+        body.trigger_days,
+    )
 
 
 @router.get("/sources/{source_id}/events")

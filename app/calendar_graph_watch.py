@@ -29,42 +29,52 @@ def require_watch(c, user, ident, version):
 
 def configure(user, ident, body):
     with db(write=True) as c:
-        revision(c, user)
-        parent = source(c, user, ident)
-        state = c.execute(
-            "SELECT ciphertext FROM calendar_graph_state WHERE user_id=? AND source_id=?",
-            (user, ident),
-        ).fetchone()
-        if not parent["enabled"] or not state:
-            raise HTTPException(409, "Connect and confirm a Graph calendar first")
-        graph = json.loads(decrypt(state["ciphertext"]))
-        if type(graph.get("synced_at")) not in (int, float):
-            raise HTTPException(409, "Graph synchronization time is unavailable")
-        old = c.execute(
-            "SELECT version FROM calendar_graph_watch WHERE user_id=? AND source_id=?",
-            (user, ident),
-        ).fetchone()
-        version = (old["version"] if old else 0) + 1
-        credentials = {
-            "client_id": str(body.client_id),
-            "tenant": body.tenant,
-            "refresh_token": body.refresh_token.get_secret_value(),
-            "client_secret": body.client_secret.get_secret_value() if body.client_secret else None,
-        }
-        c.execute(
-            "INSERT INTO calendar_graph_watch VALUES(?,?,?,?,?,?,?,?,NULL) ON CONFLICT(user_id,source_id) DO UPDATE SET enabled=1,ciphertext=excluded.ciphertext,version=excluded.version,next_poll=excluded.next_poll,interval_minutes=excluded.interval_minutes,last_success_at=excluded.last_success_at,last_error=NULL",
-            (
-                user,
-                ident,
-                1,
-                encrypt(json.dumps(credentials)),
-                version,
-                time.time(),
-                body.interval_minutes,
-                graph["synced_at"],
-            ),
-        )
-        return {"enabled": True, "version": version, "interval_minutes": body.interval_minutes}
+        return configure_in_transaction(c, user, ident, body)
+
+
+def configure_in_transaction(c, user, ident, body, *, binding=None, expected_version=None):
+    revision(c, user)
+    from app.calendar_sources import require_binding
+
+    require_binding(c, user, binding)
+    parent = source(c, user, ident)
+    state = c.execute(
+        "SELECT ciphertext FROM calendar_graph_state WHERE user_id=? AND source_id=?",
+        (user, ident),
+    ).fetchone()
+    if not parent["enabled"] or not state:
+        raise HTTPException(409, "Connect and confirm a Graph calendar first")
+    graph = json.loads(decrypt(state["ciphertext"]))
+    if type(graph.get("synced_at")) not in (int, float):
+        raise HTTPException(409, "Graph synchronization time is unavailable")
+    old = c.execute(
+        "SELECT version FROM calendar_graph_watch WHERE user_id=? AND source_id=?",
+        (user, ident),
+    ).fetchone()
+    old_version = old["version"] if old else 0
+    if expected_version is not None and old_version != expected_version:
+        raise HTTPException(409, "Calendar monitoring changed; restart connection")
+    version = old_version + 1
+    credentials = {
+        "client_id": str(body.client_id),
+        "tenant": body.tenant,
+        "refresh_token": body.refresh_token.get_secret_value(),
+        "client_secret": body.client_secret.get_secret_value() if body.client_secret else None,
+    }
+    c.execute(
+        "INSERT INTO calendar_graph_watch VALUES(?,?,?,?,?,?,?,?,NULL) ON CONFLICT(user_id,source_id) DO UPDATE SET enabled=1,ciphertext=excluded.ciphertext,version=excluded.version,next_poll=excluded.next_poll,interval_minutes=excluded.interval_minutes,last_success_at=excluded.last_success_at,last_error=NULL",
+        (
+            user,
+            ident,
+            1,
+            encrypt(json.dumps(credentials)),
+            version,
+            time.time(),
+            body.interval_minutes,
+            graph["synced_at"],
+        ),
+    )
+    return {"enabled": True, "version": version, "interval_minutes": body.interval_minutes}
 
 
 def disable(user, ident, *, binding=None, expected_version=None):
@@ -84,7 +94,11 @@ def disable(user, ident, *, binding=None, expected_version=None):
         ):
             raise HTTPException(409, "Calendar monitoring changed; refresh it")
         c.execute(
-            "UPDATE calendar_graph_watch SET enabled=0,ciphertext='',version=version+1,last_error=NULL WHERE user_id=? AND source_id=? AND enabled=1",
+            "UPDATE calendar_graph_watch SET enabled=0,ciphertext='',version=version+1,last_error=NULL WHERE user_id=? AND source_id=? AND (enabled=1 OR last_error IS NOT NULL)",
+            (user, ident),
+        )
+        c.execute(
+            "DELETE FROM calendar_oauth_sessions WHERE user_id=? AND source_id=? AND status<>'applied'",
             (user, ident),
         )
     return {"enabled": False}
@@ -94,12 +108,18 @@ def status(user, ident):
     with db(read_only=True) as c:
         source(c, user, ident)
         row = c.execute(
-            "SELECT enabled,version,next_poll,interval_minutes,last_success_at,last_error FROM calendar_graph_watch WHERE user_id=? AND source_id=?",
+            "SELECT enabled,version,next_poll,interval_minutes,last_success_at,last_error,ciphertext FROM calendar_graph_watch WHERE user_id=? AND source_id=?",
             (user, ident),
         ).fetchone()
         if not row:
             return {"enabled": False}
         result = dict(row)
+        credentials = result.pop("ciphertext")
+        from app.calendar_window import get_policy, policy_version
+
+        settings = json.loads(decrypt(credentials)) if row["enabled"] else {}
+        result["window_policy"] = get_policy(settings)
+        result["window_policy_version"] = policy_version(settings)
         state = c.execute(
             "SELECT ciphertext FROM calendar_graph_state WHERE user_id=? AND source_id=?",
             (user, ident),
@@ -186,6 +206,7 @@ def snapshot(user, ident, version):
             json.loads(decrypt(row["ciphertext"])),
             json.loads(decrypt(state["ciphertext"])),
             parent["timezone"],
+            parent["version"],
         )
 
 
@@ -201,9 +222,14 @@ def rotate(user, ident, version, new_refresh):
         )
 
 
-def stop_for_reauthorization(user, ident, version, reason):
+def stop_for_reauthorization(user, ident, version, reason, source_version):
     with db(write=True) as c:
         revision(c, user)
+        parent = source(c, user, ident)
+        # A queued request must not erase credentials after the user paused or
+        # changed the calendar, even if it was enabled again in the meantime.
+        if not parent["enabled"] or parent["version"] != source_version:
+            return
         c.execute(
             "UPDATE calendar_graph_watch SET enabled=0,ciphertext='',version=version+1,last_error=? WHERE user_id=? AND source_id=? AND enabled=1 AND version=?",
             (reason, user, ident, version),
@@ -235,7 +261,13 @@ async def refresh(user, ident, version, credentials):
 
 async def _read_refresh_response(response, user, ident, version):
     if response.status_code in (400, 401, 403):
-        raise HTTPException(403, "Microsoft authorization expired; reconnect the calendar")
+        raise HTTPException(
+            403,
+            {
+                "code": "MICROSOFT_AUTH_INVALID",
+                "detail": "Microsoft authorization expired; reconnect the calendar",
+            },
+        )
     if response.status_code != 200:
         raise HTTPException(502, "Microsoft authorization is unavailable")
     data, size = [], 0
@@ -261,23 +293,59 @@ async def _read_refresh_response(response, user, ident, version):
 async def execute(user, payload):
     from app.calendar_graph import prepare
     from app.calendar_sources import apply
+    from app.calendar_window import next_window, policy_version, require_policy
 
     ident, version = payload["source_id"], payload["watch_version"]
+    source_version = None
     try:
-        credentials, state, zone = await run(snapshot, user, ident, version)
+        credentials, state, zone, source_version = await run(snapshot, user, ident, version)
+        rolling = next_window(state, zone, credentials)
+        policy_revision = policy_version(credentials)
         token = await refresh(user, ident, version, credentials)
         local = ZoneInfo(zone)
         start = datetime.fromtimestamp(state["start_at"], timezone.utc).astimezone(local).date()
         end = datetime.fromtimestamp(state["end_at"], timezone.utc).astimezone(local).date()
-        draft = await prepare(user, ident, token, start, end, watch_version=version)
-        return await run(apply, user, ident, draft["id"], draft["digest"], version)
+        if rolling:
+            start, end = rolling
+
+        def guard(c):
+            require_policy(c, user, ident, version, policy_revision)
+
+        draft = await prepare(
+            user,
+            ident,
+            token,
+            start,
+            end,
+            watch_version=version,
+            extra_guard=guard if rolling else None,
+            reset_cursor=bool(rolling),
+            replace_window=bool(rolling),
+        )
+        result = await run(
+            apply,
+            user,
+            ident,
+            draft["id"],
+            draft["digest"],
+            version,
+            None,
+            guard if rolling else None,
+        )
+        if rolling:
+            result["window_advanced"] = True
+            result["coverage_start"] = start.isoformat()
+            result["coverage_end_exclusive"] = end.isoformat()
+        return result
     except TimeoutError:
         raise HTTPException(504, "Graph calendar request timed out") from None
     except HTTPException as error:
         code = error.detail.get("code") if isinstance(error.detail, dict) else None
-        if (
-            error.status_code == 403 and code not in ("OFFLINE_MODE", "ACCOUNT_ERASURE_REQUESTED")
-        ) or code == "GRAPH_CURSOR_EXPIRED":
+        if source_version is not None and code in (
+            "GRAPH_AUTH_INVALID",
+            "MICROSOFT_AUTH_INVALID",
+            "GRAPH_CURSOR_EXPIRED",
+        ):
             try:
                 await run(
                     stop_for_reauthorization,
@@ -287,6 +355,7 @@ async def execute(user, payload):
                     "cursor_expired"
                     if code == "GRAPH_CURSOR_EXPIRED"
                     else "reauthorization_required",
+                    source_version,
                 )
             except HTTPException:
                 pass

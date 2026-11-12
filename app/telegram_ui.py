@@ -295,6 +295,7 @@ def parse_action(data):
     if schedule_action(action) or preset_action(action):
         return action
     if action in (
+        "welcome",
         "menu",
         "today",
         "week",
@@ -443,6 +444,8 @@ def command_action(text):
     value = text.strip()
     if value.startswith("/apply "):
         return parse_action("k:a:" + value[7:].strip())
+    if value.startswith("/cancel ") and value[7:].strip():
+        return "cancel_draft:" + value[7:].strip()
     labels = {
         "📋 Задачи": "tasks",
         "📅 План на сегодня": "today",
@@ -452,7 +455,7 @@ def command_action(text):
         "❓ Помощь": "help",
     }
     commands = {
-        "/start": "menu",
+        "/start": "welcome",
         "/menu": "menu",
         "/tasks": "tasks",
         "/today": "today",
@@ -488,6 +491,11 @@ def render(user, action, connection=None):
     nav = inline(
         [button("📋 Задачи", "tasks"), button("📅 Сегодня", "today")], [button("🏠 Меню", "menu")]
     )
+    if action == "welcome":
+        return (
+            "Привет! Напишите мне вопрос или пришлите учебный документ. Открыть Knowly можно через кнопку меню Telegram.",
+            None,
+        )
     if action == "menu":
         return (
             "Knowly\n\nСначала настройте учебные окна: когда вам удобно заниматься. Затем напишите агенту или пришлите учебный документ. Изменения задач подтверждаются отдельно.",
@@ -512,18 +520,29 @@ def render(user, action, connection=None):
             ).fetchall()
         text, buttons = ["📋 Ваши задачи · страница " + str(page + 1)], []
         for row in rows[:5]:
-            mark = "✅" if row["status"] == "completed" else "▫️"
+            mark = (
+                "✅"
+                if row["status"] == "completed"
+                else ("❌" if row["status"] == "cancelled" else "▫️")
+            )
             duration = (
                 "Выполнено"
                 if row["status"] == "completed"
-                else f"Осталось по оценке: {row['remaining_minutes']} мин"
+                else (
+                    "Отменено"
+                    if row["status"] == "cancelled"
+                    else f"Осталось по оценке: {row['remaining_minutes']} мин"
+                )
             )
             text.append(
                 f"\n{mark} {row['title'][:160]}\n{duration} · сдать до {local_time(row['deadline'], user, zone)}"
             )
             buttons.append([button(mark + " " + row["title"][:45], "t:" + row["id"])])
         if not rows:
-            text.append("\nЗадач пока нет. Напишите агенту или пришлите документ.")
+            text.append(
+                "\nЗадач пока нет. Напишите агенту задание, пришлите документ с заданиями или задайте учебное время."
+            )
+            buttons.append([button("🕒 Учебные окна", "schedule")])
         paging = ([button("← Назад", f"tasks:{page - 1}")] if page else []) + (
             [button("Далее →", f"tasks:{page + 1}")] if len(rows) > 5 else []
         )
@@ -547,37 +566,95 @@ def render(user, action, connection=None):
                 reads.EVIDENCE,
                 (ident, user),
             ).fetchone()
+            evidence_origins = []
+            if isinstance(c, reads.ReadFrame):
+                evidence, evidence_origins = c.evidence, c.evidence_origins
+            elif evidence:
+                from app.provenance import document_origin, require
+
+                evidence_origins = [document_origin(evidence["document_id"])]
+                require(c, user, evidence_origins)
+            if not evidence and not isinstance(c, reads.ReadFrame):
+                from app.source_evidence import read as read_source_evidence
+
+                evidence = read_source_evidence(c, user, ident)
+                if evidence:
+                    from app.provenance import origins_for
+
+                    evidence_origins = origins_for(c, user, "message", evidence["message_id"])
         complete = details and details["status"] == "completed"
+        cancelled = details and details["status"] == "cancelled"
+        status_label = "✅ Выполнено" if complete else ("❌ Отменено" if cancelled else "📌 Задача")
+        studied = task["studied_minutes"] if "studied_minutes" in task.keys() else 0
+        remaining = task["remaining_minutes"] if "remaining_minutes" in task.keys() else 0
+        not_before = details["not_before"] if (details and "not_before" in details.keys()) else None
         progress_text = (
-            f"Исходная оценка: {task['minutes']} мин\nЗаписано занятий: {task['studied_minutes']} мин\n"
-            + (f"Осталось по оценке: {task['remaining_minutes']} мин\n" if not complete else "")
+            f"Оценка длительности: {task['minutes']} мин\n"
+            + (f"Записано занятий: {studied} мин\n" if studied else "")
+            + (f"Осталось по оценке: {remaining} мин\n" if not complete and not cancelled else "")
         )
+        not_before_text = ""
+        if not_before:
+            not_before_text = f"\nНачать не ранее: {local_time(not_before, user, zone)}"
         source_text = ""
         if evidence:
             source_text = f"\n\nИсточник: {evidence['name'][:120]}\n{evidence['locator']}\n«{evidence['quote'][:500]}»"
-            if json.loads(evidence["corrected_fields"]):
+            corrected = (
+                evidence["corrected_fields"]
+                if isinstance(evidence["corrected_fields"], list)
+                else json.loads(evidence["corrected_fields"])
+            )
+            if corrected:
                 source_text += "\nПоля уточнены пользователем."
-        return (
-            f"{'✅ Выполнено' if complete else '📌 Задача'}\n{task['title']}\n\n{progress_text}Дедлайн: {local_time(task['deadline'], user, zone)}\nЧасовой пояс: {zone.key}"
+        if complete or cancelled:
+            primary_action = [
+                button(
+                    "↩️ Вернуть в работу",
+                    f"ts:r:{task['revision']}:{ident}",
+                )
+            ]
+        else:
+            primary_action = [
+                button(
+                    "✅ Завершить задачу",
+                    f"ts:c:{task['revision']}:{ident}",
+                ),
+                button(
+                    "❌ Отменить задачу",
+                    f"ts:x:{task['revision']}:{ident}",
+                ),
+            ]
+        text_and_buttons = (
+            f"{status_label}\n{task['title']}\n\n{progress_text}Срок сдачи (дедлайн): {local_time(task['deadline'], user, zone)}"
+            + not_before_text
+            + f"\nЧасовой пояс: {zone.key}"
             + (
                 "\n\nОценочный объём исчерпан. Подтвердите выполнение отдельно, если задача готова."
-                if not complete and not task["remaining_minutes"]
+                if not complete and not cancelled and not task["remaining_minutes"]
                 else ""
             )
             + source_text,
             inline(
-                [
-                    button(
-                        "↩️ Вернуть в работу" if complete else "✅ Завершить задачу",
-                        f"ts:{'r' if complete else 'c'}:{task['revision']}:{ident}",
-                    )
-                ],
-                *([[button("Перенести занятие", "mv:" + ident)]] if not complete else []),
-                *([[button("⏱ Записать занятие", "lp:" + ident)]] if not complete else []),
+                primary_action,
+                *(
+                    [[button("Перенести занятие", "mv:" + ident)]]
+                    if not complete and not cancelled
+                    else []
+                ),
+                *(
+                    [[button("⏱ Записать занятие", "lp:" + ident)]]
+                    if not complete and not cancelled
+                    else []
+                ),
                 [button("История занятий", "lh:0:" + ident)],
                 [button("📚 Учебные материалы", "st:" + ident)],
                 [button("📋 К списку", "tasks")],
             ),
+        )
+        return (
+            DraftScreen(*text_and_buttons, evidence_origins)
+            if evidence_origins
+            else text_and_buttons
         )
     if action in ("today", "week"):
         with store(write=True) as c:
@@ -620,10 +697,17 @@ def render(user, action, connection=None):
                 text.append(f"{start}–{end} · {step['title'][:65]}")
             if not plan["steps"]:
                 text.append("Нет запланированных шагов.")
-            if action == "today" and plan["unscheduled"]:
-                text.append(
-                    f"Не размещено задач: {len(plan['unscheduled'])}. Проверьте окна и дедлайны."
-                )
+            if plan.get("unscheduled"):
+                text.append("⚠️ Не хватило времени в расписании:")
+                for item in plan["unscheduled"][:3]:
+                    title = item.get("title") or item["task_id"][:8]
+                    rem = item["remaining_minutes"]
+                    expl = item.get("explanation") or (
+                        "срок сдачи уже прошёл"
+                        if item.get("reason") == "deadline_passed"
+                        else "нет свободных окон до дедлайна"
+                    )
+                    text.append(f"• {title[:40]} ({rem} мин) — {expl}")
         return "\n".join(text), inline(
             [button("🕒 Учебные окна и часовой пояс", "schedule")],
             [
@@ -734,10 +818,15 @@ def remember_effect(c, user, job_id):
 
 def draft_card(user, ident, index, connection=None):
     from app.agent import proposal_view
+    from app.provenance import origins_for
 
     with nullcontext(connection) if connection is not None else db() as c:
         view = proposal_view(c, user, ident)
         origins = proposal_origins(c, user, ident)
+        duplicates = [d for d in view["duplicate_suggestions"] if d["action_index"] == index]
+        for duplicate in duplicates:
+            if duplicate["task_id"]:
+                origins.extend(origins_for(c, user, "task", duplicate["task_id"]))
     if view["status"] != "pending" or not 0 <= index < len(view["actions"]):
         raise HTTPException(409, "Proposal no longer pending")
     if view["action_states"][index] != "pending":
@@ -761,13 +850,29 @@ def draft_card(user, ident, index, connection=None):
     text = f"Задание {index + 1}: {task['title']}\n{duration_label}: {task.get('duration_minutes') or 'не указана'} мин\n{deadline_label}: {deadline}\nЧасовой пояс: {user_zone(user, connection).key}"
     if raw.get("evidence"):
         text += "\n\nИсточник: «" + raw["evidence"][:700] + "»"
+    if duplicates:
+        text += "\n\n⚠️ Найдены похожие задачи или предложения:"
+        for duplicate in duplicates:
+            label = (
+                f"Предложение {duplicate['proposal_action_index'] + 1}: "
+                if duplicate.get("proposal_action_index") is not None
+                else "Задача: "
+            )
+            text += "\n• " + label + duplicate["title"][:100]
+            text += " · до " + local_time(duplicate["deadline"], user, user_zone(user, connection))
+        text += "\nПроверьте, не повторяется ли задание."
     if view["issues"][index]:
         text += "\n\nПеред подтверждением уточните срок или длительность отмеченных заданий."
     return DraftScreen(
         text,
         inline(
             [
-                button("✅ Добавить только это", f"pa:{index}:{view['version']}:{ident}"),
+                button(
+                    "✅ Добавить несмотря на совпадение"
+                    if duplicates
+                    else "✅ Добавить только это",
+                    f"{'pd' if duplicates else 'pa'}:{index}:{view['version']}:{ident}",
+                ),
                 button("Не добавлять", f"pr:{index}:{view['version']}:{ident}"),
             ],
             [
@@ -784,34 +889,35 @@ def draft_card(user, ident, index, connection=None):
 
 def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
     if action.startswith(("md:", "mx:", "ms:")):
-        from app.agent_message_tools import cancel, confirm, view
+        from app.agent_message_tools import cancel, confirm, receipt, view
 
         ident = action[3:]
         if action.startswith("mx:"):
             cancel(user, ident, binding=binding)
             return "Черновик отменён.", MENU
-        with db(read_only=True) as c:
-            draft = view(c, user, ident)
-        if binding[0] != draft["content"]["source_id"]:
-            raise HTTPException(403, "Draft belongs to another source")
-        result = (
-            confirm(user, ident, draft["digest"], binding=binding)
-            if action.startswith("md:")
-            else draft
-        )
-        state = result["delivery"]["status"] if result["delivery"] else "unknown"
-        if result["delivery"] and result["delivery"]["result"] == {"status": "discarded"}:
-            state = "discarded"
+        if not binding:
+            raise HTTPException(403, "Private chat is no longer bound")
+        if action.startswith("ms:"):
+            with db(read_only=True) as c:
+                result = receipt(c, user, ident, binding=binding)
+        else:
+            with db(read_only=True) as c:
+                draft = view(c, user, ident)
+            if binding[0] != draft["content"]["source_id"]:
+                raise HTTPException(403, "Draft belongs to another source")
+            result = confirm(user, ident, draft["digest"], binding=binding)
+        state = result["delivery_state"]
         label = {
-            "pending": "ожидает отправки",
-            "running": "отправляется",
-            "completed": "отправлено провайдеру",
-            "delivery_unknown": "результат неизвестен — проверьте чат перед повтором",
+            "awaiting_confirmation": "ожидает подтверждения",
+            "expired": "срок подтверждения истёк",
+            "queued": "ожидает отправки",
+            "sending": "отправляется",
+            "accepted_by_provider": "провайдер принял отправку; прочтение не подтверждено",
+            "not_sent": "не отправлено: условия изменились или проверка не пройдена",
+            "unknown": "результат неизвестен — проверьте чат перед повтором",
             "cancelled": "отменено",
-            "discarded": "не отправлено: доступ отозван",
-            "failed": "ошибка",
-            "unknown": "не подтверждено",
-        }.get(state, state)
+            "failed": "ошибка — проверьте чат перед повтором",
+        }.get(state, "результат неизвестен — проверьте чат перед повтором")
         return f"Статус сообщения: {label}.", inline(
             [button("🔄 Обновить статус", "ms:" + ident)], [button("🏠 Меню", "menu")]
         )
@@ -849,17 +955,32 @@ def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
         return schedule_handle(user, action, binding, job_id)
     if preset_action(action):
         return preset_handle(user, action, binding, job_id)
-    if action == "cancel_edit":
+    if action == "cancel_edit" or action.startswith("cancel_draft:"):
         with db(write=True) as c:
             revision(c, user)
             if not bound(c, user, *binding):
                 raise HTTPException(403, "Private chat no longer bound")
-            c.execute(
+            deleted = c.execute(
                 "DELETE FROM telegram_edits WHERE user_id=? AND source_id=? AND channel_id=?",
                 (user, *binding),
-            )
+            ).rowcount
             remember_effect(c, user, job_id)
-        return "Редактирование отменено.", MENU
+        if deleted and action == "cancel_edit":
+            return "Редактирование отменено.", MENU
+        from app.agent_message_tools import cancel as cancel_draft
+        from app.agent_message_tools import latest_active
+
+        ident = action.partition(":")[2] if action.startswith("cancel_draft:") else None
+        if not ident:
+            with db(read_only=True) as c:
+                ident = latest_active(c, user, binding[0] if binding else None)
+        if ident:
+            try:
+                cancel_draft(user, ident, binding=binding)
+                return "Черновик отменён.", MENU
+            except HTTPException as error:
+                return "Не удалось отменить черновик: " + str(error.detail), MENU
+        return "Нет активного черновика для отмены.", MENU
     if action.startswith(("e:", "d:", "m:")):
         from app.agent import proposal_view
 
@@ -930,14 +1051,22 @@ def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
             remember_effect(c, user, job_id)
         return draft_card(user, pending["proposal_id"], pending["action_index"])
     if action.startswith(("a:", "c:")):
-        from app.agent import apply_proposal
+        from app.agent import apply_proposal, proposal_view
 
         kind, ident = action.split(":")
         if kind == "a":
+            with db() as c:
+                check_binding(c, user, binding)
+                row = c.execute(
+                    "SELECT status FROM proposals WHERE user_id=? AND id=?", (user, ident)
+                ).fetchone()
+                if row and row["status"] == "pending":
+                    view = proposal_view(c, user, ident)
+                    duplicate = next(iter(view["duplicate_suggestions"]), None)
+                    if duplicate:
+                        return draft_card(user, ident, duplicate["action_index"], c)
             apply_proposal(user, ident, binding=binding)
-            return "✅ Изменения применены. Задачи доступны в списке.", inline(
-                [button("📋 Задачи", "tasks"), button("📅 Сегодня", "today")]
-            )
+            return "✅ Изменения применены. Задачи доступны в списке.", inline()
         with db(write=True) as c:
             revision(c, user)
             check_binding(c, user, binding)
@@ -949,16 +1078,15 @@ def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
             if not row:
                 raise HTTPException(404, "Proposal not found")
             if row["status"] == "applied":
-                return "Это предложение уже применено. Изменить задачи можно через список.", inline(
-                    [button("📋 Задачи", "tasks")]
+                return (
+                    "Это предложение уже применено. Изменить задачи можно через список.",
+                    inline(),
                 )
             c.execute(
                 "UPDATE proposals SET status='cancelled' WHERE id=? AND user_id=?", (ident, user)
             )
             remember_effect(c, user, job_id)
-        return "Предложение отменено. Уже добавленные задачи сохраняются.", inline(
-            [button("🏠 Меню", "menu")]
-        )
+        return "Предложение отменено. Уже добавленные задачи сохраняются.", inline()
     if action.startswith(("done:", "restore:")):
         kind, ident = action.split(":")
         target = "completed" if kind == "done" else "scheduled"
@@ -1062,7 +1190,11 @@ def process(user, payload, key):
 
             with db() as c:
                 markup = continuation_markup(c, user, action[2:], markup)
-            screen = (text, markup)
+            screen = (
+                DraftScreen(text, markup, screen.context_origins)
+                if isinstance(screen, DraftScreen)
+                else (text, markup)
+            )
     except HTTPException as error:
         messages = {
             403: "Действие недоступно. Проверьте разрешения и настройки аккаунта.",
@@ -1144,7 +1276,7 @@ def process(user, payload, key):
                 **({"message_id": payload["message_id"]} if payload.get("message_id") else {}),
                 **(
                     {"reset_keyboard": True}
-                    if action == "menu" and not payload.get("message_id")
+                    if action in ("menu", "welcome") and not payload.get("message_id")
                     else {}
                 ),
             },

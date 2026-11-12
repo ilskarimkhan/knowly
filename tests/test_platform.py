@@ -141,9 +141,10 @@ class Platform(unittest.IsolatedAsyncioTestCase):
 
     async def test_worker_extraction_review_and_dedupe(self):
         source = await self.source()
+        text = "Physics test 2030-01-10, 30 minutes"
         r = await self.client.post(
             f"/api/sources/{source}/messages",
-            json={"event_id": "1", "channel_id": "school", "text": "Physics test tomorrow"},
+            json={"event_id": "1", "channel_id": "school", "text": text},
         )
         self.assertEqual(r.status_code, 200, r.text)
         result = Extraction(
@@ -153,7 +154,7 @@ class Platform(unittest.IsolatedAsyncioTestCase):
                     duration_minutes=30,
                     deadline="2030-01-10T20:00:00Z",
                     confidence=0.9,
-                    evidence="Physics test",
+                    evidence=text,
                 )
             ]
         )
@@ -165,14 +166,14 @@ class Platform(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tasks[0]["status"], "needs_review")
         repeat = await self.client.post(
             f"/api/sources/{source}/messages",
-            json={"event_id": "1", "channel_id": "school", "text": "Physics test tomorrow"},
+            json={"event_id": "1", "channel_id": "school", "text": text},
         )
         self.assertEqual(repeat.json()["status"], "duplicate")
         self.assertIsNone(claim())
 
     async def test_webhook_binding_and_signature(self):
         source = await self.source()
-        cred = {"bot_token": "123:abc", "webhook_secret": "s" * 32}
+        cred = {"bot_token": "123:abc12345", "webhook_secret": "s" * 32}
         r = await self.client.put(f"/api/sources/{source}/credentials", json=cred)
         self.assertEqual(r.status_code, 200, r.text)
         code = (await self.client.post(f"/api/sources/{source}/link-code")).json()["code"]
@@ -201,7 +202,7 @@ class Platform(unittest.IsolatedAsyncioTestCase):
         with db() as c:
             self.assertIsNotNone(c.execute("SELECT id FROM jobs WHERE kind='chat'").fetchone())
             self.assertNotIn(
-                "123:abc",
+                "123:abc12345",
                 c.execute("SELECT ciphertext FROM source_secrets").fetchone()["ciphertext"],
             )
         whatsapp = await self.source("whatsapp")
@@ -363,7 +364,7 @@ class Platform(unittest.IsolatedAsyncioTestCase):
         from app.service import ingest_message, process_attachment
 
         source = await self.source()
-        cred = {"bot_token": "123:abc", "webhook_secret": "s" * 32}
+        cred = {"bot_token": "123:abc12345", "webhook_secret": "s" * 32}
         await self.client.put(f"/api/sources/{source}/credentials", json=cred)
         body = Message(
             event_id="file1",

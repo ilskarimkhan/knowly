@@ -171,7 +171,7 @@ def ingest_message(source_id, body, user):
         return {"id": ident, "status": "accepted", "job_id": job}
 
 
-def add_task(c, user, task, status="scheduled", confidence=1):
+def add_task(c, user, task, status="scheduled", confidence=1, task_id=None):
     revision(c, user)
     if (
         task.message_id
@@ -187,7 +187,7 @@ def add_task(c, user, task, status="scheduled", confidence=1):
         ).fetchone()
     ):
         raise HTTPException(409, "Task already exists for message")
-    ident = str(uuid4())
+    ident = task_id or str(uuid4())
     c.execute(
         "INSERT INTO tasks VALUES(?,?,?,?,?,?)",
         (
@@ -282,19 +282,40 @@ async def extract_message(user, message_id, provider=None):
     from uuid import NAMESPACE_URL, uuid5
 
     from app.ai import pre_wire_guard
-    from app.models import Action
-    from app.provenance import allowed, origins_for
+    from app.models import Action, TaskDraft
+    from app.provenance import add_origins, allowed, origins_for
+    from app.source_revisions import require_current_message
+    from app.source_task_context import select as select_task_context
+    from app.source_task_context import unchanged as task_context_unchanged
 
     # One durable draft per source event and content revision, independent of
     # worker retries. An in-place change must be eligible for fresh extraction.
     proposal_id = None
 
+    def current_zone(c):
+        try:
+            return load_schedule(c, user).timezone
+        except HTTPException:
+            return "Asia/Qyzylorda"
+
+    def current_message(c):
+        try:
+            return require_current_message(c, user, message_id) is not None
+        except HTTPException as error:
+            if error.status_code == 409:
+                return False
+            raise
+
     def previous(c):
         existing = c.execute(
             "SELECT id FROM tasks WHERE user_id=? AND message_id=?", (user, message_id)
-        ).fetchone()
+        ).fetchall()
         if existing:
-            return {"task_id": existing["id"]}
+            return {
+                "task_id": existing[0]["id"],
+                "task_ids": [r["id"] for r in existing],
+                "status": "needs_review",
+            }
         draft = c.execute(
             "SELECT status FROM proposals WHERE user_id=? AND id=?", (user, proposal_id)
         ).fetchone()
@@ -314,6 +335,8 @@ async def extract_message(user, message_id, provider=None):
         ).fetchone()
         if not message:
             raise HTTPException(404, "Message not found")
+        if not current_message(c):
+            return {"status": "discarded"}
         content_hash = hashlib.sha256(message["text"].encode()).hexdigest()
         proposal_id = str(
             uuid5(
@@ -334,10 +357,11 @@ async def extract_message(user, message_id, provider=None):
         existing = previous(c)
         if existing:
             return existing
-        try:
-            zone = load_schedule(c, user).timezone
-        except HTTPException:
-            zone = "Asia/Qyzylorda"
+        zone = current_zone(c)
+        open_tasks, task_origins, context_origins, tasks_incomplete, candidate_ids = (
+            select_task_context(c, user, origins)
+        )
+        task_ids = {task["id"] for task in open_tasks}
 
     def check_pre_wire():
         from app.privacy import active
@@ -359,7 +383,10 @@ async def extract_message(user, message_id, provider=None):
                     for key in ("text", "source_id", "channel_id", "occurred_at")
                 )
                 or not allowed(c, user, origins)
+                or not current_message(c)
                 or origins_for(c, user, "message", message_id) != origins
+                or current_zone(c) != zone
+                or not task_context_unchanged(c, user, open_tasks, task_origins, candidate_ids)
                 or message["channel_id"] not in json.loads(current_source["channels"])
                 or (current_options and not current_options["enabled"])
             ):
@@ -372,11 +399,23 @@ async def extract_message(user, message_id, provider=None):
                 provider or os.getenv("KNOWLY_EXTRACT_PROVIDER", "auto"),
                 Extraction,
                 UNTRUSTED
-                + " Extract at most one concrete study task. Use occurred_at and timezone for relative dates. Preserve known fields and set missing or ambiguous deadline and duration_minutes to null; list uncertain fields and set needs_clarification=true. Never invent a deadline or duration. Evidence must be a verbatim substring supporting the task and any explicit fields. Optional deadline_spans must be short verbatim substrings of evidence containing the source's partial or conflicting deadline wording; never infer spans. Do not set message_id. Return an empty task list for a non-assignment.",
+                + " Extract concrete study tasks (up to 8) and teacher edits/cancellations for existing tasks. "
+                "Use occurred_at and timezone for relative dates. Preserve known fields and set missing or "
+                "ambiguous deadline and duration_minutes to null; list uncertain fields and set needs_clarification=true. "
+                "Never invent a deadline or duration. Evidence must be a verbatim substring supporting the task/edit "
+                "and any explicit fields. Optional deadline_spans must be short verbatim substrings of evidence "
+                "containing the source's partial or conflicting deadline wording; never infer spans. Do not set message_id. "
+                "If an existing task deadline is updated or cancelled by the teacher, report it under edits with the target task_id. "
+                "Only use task IDs in open_tasks; if a task is missing or ambiguous, never guess an ID: "
+                "set needs_clarification instead. open_tasks_incomplete means other tasks may be omitted. "
+                "For an uncertain edit, include the affected uncertain_fields. "
+                "Return empty tasks and edits lists for a non-assignment.",
                 {
                     "message": message["text"],
                     "occurred_at": message["occurred_at"],
                     "timezone": zone,
+                    "open_tasks": open_tasks,
+                    "open_tasks_incomplete": tasks_incomplete,
                 },
                 purpose="extraction",
             )
@@ -387,7 +426,13 @@ async def extract_message(user, message_id, provider=None):
     with db(write=True) as c:
         revision(c, user)
         source = source_owned(c, user, message["source_id"])
-        if not allowed(c, user, origins) or origins_for(c, user, "message", message_id) != origins:
+        if (
+            not allowed(c, user, origins)
+            or not current_message(c)
+            or origins_for(c, user, "message", message_id) != origins
+            or current_zone(c) != zone
+            or not task_context_unchanged(c, user, open_tasks, task_origins, candidate_ids)
+        ):
             return {"status": "discarded"}
         current = c.execute(
             "SELECT m.text,m.source_id,d.channel_id,d.occurred_at FROM messages m JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id WHERE m.id=? AND m.user_id=?",
@@ -408,70 +453,151 @@ async def extract_message(user, message_id, provider=None):
         existing = previous(c)
         if existing:
             return existing
-        if not extracted.tasks:
+        if not extracted.tasks and not extracted.edits:
             return {
                 "status": "needs_clarification"
                 if extracted.needs_clarification
                 else "not_actionable"
             }
-        candidate = extracted.tasks[0]
-        if not candidate.evidence.strip() or candidate.evidence not in message["text"]:
-            raise HTTPException(502, "Extraction evidence is not present in source")
-        if any(span not in candidate.evidence for span in candidate.deadline_spans):
-            raise HTTPException(502, "Deadline span is not present in source evidence")
-        if candidate.message_id:
-            raise HTTPException(422, "Model cannot assign source message IDs")
-        uncertain = set(candidate.uncertain_fields)
-        uncertain.update(
-            field for field in ("deadline", "duration_minutes") if getattr(candidate, field) is None
-        )
-        if extracted.needs_clarification and not uncertain:
-            uncertain.update(("deadline", "duration_minutes"))
-        if uncertain:
-            action = Action(
-                tool="create_task",
-                task=candidate.model_dump(
-                    exclude={"confidence", "evidence", "uncertain_fields", "deadline_spans"}
-                ),
-                evidence=candidate.evidence,
-                uncertain_fields=sorted(uncertain),
-            )
-            envelope = {
-                "document_id": None,
-                "source_message_id": message_id,
-                "source_text_sha256": content_hash,
-                "context_documents": sorted({o["id"] for o in origins if o["kind"] == "document"}),
-                "context_origins": origins,
-                "actions": [action.model_dump(mode="json")],
-                "corrections": {},
-                "source_values": action.task.model_dump(mode="json"),
-                "deadline_spans": candidate.deadline_spans,
-                "confidence": candidate.confidence,
-            }
-            c.execute(
-                "INSERT INTO proposals VALUES(?,?,?,?,?)",
-                (proposal_id, user, revision(c, user), json.dumps(envelope), "pending"),
-            )
-            c.execute(
-                "INSERT INTO proposal_details(proposal_id,user_id,version) VALUES(?,?,0)",
-                (proposal_id, user),
-            )
-            return {
-                "proposal_id": proposal_id,
-                "status": "needs_clarification",
-                "confidence": candidate.confidence,
-            }
-        task = Task(
-            **candidate.model_dump(
-                exclude={"confidence", "evidence", "uncertain_fields", "deadline_spans"}
-            )
-        )
-        task.message_id = message_id
-        ident = add_task(c, user, task, "needs_review", candidate.confidence)
-        from app.source_evidence import save
+        for candidate in extracted.tasks:
+            if not candidate.evidence.strip() or candidate.evidence not in message["text"]:
+                raise HTTPException(502, "Extraction evidence is not present in source")
+            if any(span not in candidate.evidence for span in candidate.deadline_spans):
+                raise HTTPException(502, "Deadline span is not present in source evidence")
+            if candidate.message_id:
+                raise HTTPException(422, "Model cannot assign source message IDs")
+        for edit in extracted.edits:
+            if not edit.evidence.strip() or edit.evidence not in message["text"]:
+                raise HTTPException(502, "Extraction evidence is not present in source")
+            if edit.task_id not in task_ids:
+                raise HTTPException(422, "Referenced task was not in the permitted context")
 
-        save(c, user, ident, message_id, candidate.evidence)
-    return {"task_id": ident, "status": "needs_review", "confidence": candidate.confidence}
+        actions = []
+        from app.extraction_uncertainty import review_fields
+
+        for candidate in extracted.tasks:
+            uncertain = set(candidate.uncertain_fields)
+            uncertain.update(
+                field
+                for field in ("deadline", "duration_minutes")
+                if getattr(candidate, field) is None
+            )
+            if extracted.needs_clarification and not uncertain:
+                uncertain.update(("deadline", "duration_minutes"))
+            review_required = review_fields(candidate.evidence, candidate)
+            uncertain.update(review_required)
+            actions.append(
+                Action(
+                    tool="create_task",
+                    task={
+                        **candidate.model_dump(
+                            exclude={"confidence", "evidence", "uncertain_fields", "deadline_spans"}
+                        ),
+                        **{field: None for field in review_required},
+                    },
+                    evidence=candidate.evidence,
+                    uncertain_fields=sorted(uncertain),
+                )
+            )
+        for edit in extracted.edits:
+            uncertain = set(edit.uncertain_fields)
+            # An unmentioned field on a cancellation or title-only edit is not
+            # itself a requested change. Preserve any uncertainty the model
+            # explicitly attached, but review only supplied field values here.
+            review_required = review_fields(edit.evidence, edit) & {
+                field
+                for field in ("deadline", "duration_minutes")
+                if getattr(edit, field) is not None
+            }
+            uncertain.update(review_required)
+            if (
+                edit.action == "update_task"
+                and not any(
+                    getattr(edit, field) is not None
+                    for field in ("deadline", "duration_minutes", "title")
+                )
+                and not uncertain
+            ):
+                return {"status": "needs_clarification", "reason": "EDIT_FIELD_UNSPECIFIED"}
+            if extracted.needs_clarification and not uncertain:
+                uncertain.update(
+                    field
+                    for field in ("deadline", "duration_minutes", "title")
+                    if getattr(edit, field) is not None
+                )
+                if not uncertain:
+                    uncertain.add("title")
+            actions.append(
+                Action(
+                    tool=edit.action,
+                    task_id=edit.task_id,
+                    evidence=edit.evidence,
+                    deadline=None if "deadline" in review_required else edit.deadline,
+                    duration_minutes=None
+                    if "duration_minutes" in review_required
+                    else edit.duration_minutes,
+                    task=TaskDraft(title=edit.title)
+                    if edit.action == "update_task" and edit.title
+                    else None,
+                    uncertain_fields=sorted(uncertain),
+                )
+            )
+
+        if (
+            len(extracted.tasks) == 1
+            and not extracted.edits
+            and not actions[0].uncertain_fields
+            and not extracted.needs_clarification
+        ):
+            candidate = extracted.tasks[0]
+            task = Task(
+                **candidate.model_dump(
+                    exclude={"confidence", "evidence", "uncertain_fields", "deadline_spans"}
+                )
+            )
+            task.message_id = message_id
+            ident = add_task(c, user, task, "needs_review", candidate.confidence)
+            add_origins(c, user, "task", ident, context_origins)
+            from app.source_evidence import save
+
+            save(c, user, ident, message_id, candidate.evidence)
+            return {
+                "task_id": ident,
+                "task_ids": [ident],
+                "status": "needs_review",
+                "confidence": candidate.confidence,
+            }
+
+        envelope = {
+            "document_id": None,
+            "source_message_id": message_id,
+            "source_text_sha256": content_hash,
+            "context_documents": sorted(
+                {o["id"] for o in context_origins if o["kind"] == "document"}
+            ),
+            "context_origins": context_origins,
+            "actions": [a.model_dump(mode="json") for a in actions],
+            "corrections": {},
+            "source_values": actions[0].task.model_dump(mode="json") if actions[0].task else {},
+            "deadline_spans": extracted.tasks[0].deadline_spans if extracted.tasks else [],
+            "confidence": min(
+                [c.confidence for c in extracted.tasks] + [e.confidence for e in extracted.edits]
+            ),
+        }
+        c.execute(
+            "INSERT INTO proposals VALUES(?,?,?,?,?)",
+            (proposal_id, user, revision(c, user), json.dumps(envelope), "pending"),
+        )
+        c.execute(
+            "INSERT INTO proposal_details(proposal_id,user_id,version) VALUES(?,?,0)",
+            (proposal_id, user),
+        )
+        return {
+            "proposal_id": proposal_id,
+            "status": "needs_clarification",
+            "confidence": envelope["confidence"],
+            "count": len(actions),
+        }
 
 
 async def study_pack(
@@ -771,7 +897,14 @@ async def process_attachment(user, payload):
     from uuid import NAMESPACE_URL, uuid5
 
     from app.connectors import download_attachment, source_credentials
-    from app.documents import delete_original, inspect_file, parse_async, store_original
+    from app.documents import (
+        activate_staged_original,
+        discard_staged_original,
+        inspect_file,
+        parse_async,
+        reserve_staged_cleanup,
+        store_original,
+    )
 
     with db() as c:
         source = source_owned(c, user, payload["source_id"])
@@ -794,9 +927,16 @@ async def process_attachment(user, payload):
         ):
             return {"status": "discarded"}
     attachment = payload["attachment"]
+    if attachment["filename"].rsplit(".", 1)[-1].lower() in ("vtt", "srt"):
+        raise HTTPException(403, {"code": "CAPTION_RIGHTS_CONFIRMATION_REQUIRED"})
     agent = m["mode"] == "agent"
     ident = str(uuid5(NAMESPACE_URL, "knowly:" + user + ":" + payload["message_id"]))
     with db() as c:
+        if c.execute(
+            "SELECT 1 FROM origin_tombstones WHERE user_id=? AND origin_kind='document' AND origin_id=?",
+            (user, ident),
+        ).fetchone():
+            return {"status": "discarded"}
         if c.execute("SELECT 1 FROM documents WHERE id=? AND user_id=?", (ident, user)).fetchone():
             return {"document_id": ident}
     data = await download_attachment(source, source_credentials(user, source["id"]), attachment)
@@ -810,8 +950,14 @@ async def process_attachment(user, payload):
     from app.document_coverage import require_complete
 
     require_complete(parsed)
-    await store_original(user, ident, ext, data)
+    generation, activated = str(uuid4()), False
+    with db(write=True) as c:
+        revision(c, user)
+        cleanup_job = reserve_staged_cleanup(c, user, ident, ext, generation)
     try:
+        # Each attempt writes a private generation. A stale or failed worker
+        # can never overwrite or clean up another attempt's active original.
+        await store_original(user, ident, ext, data, generation=generation)
         with db(write=True) as c:
             revision(c, user)
             # Check permissions again after network and parsing.
@@ -828,9 +974,13 @@ async def process_attachment(user, payload):
                     and (not opts or m["channel_id"] not in json.loads(opts["agent_channels"]))
                 )
             ):
-                await delete_original(user, ident, ext)
                 return {"status": "discarded"}
-            c.execute(
+            if c.execute(
+                "SELECT 1 FROM origin_tombstones WHERE user_id=? AND origin_kind='document' AND origin_id=?",
+                (user, ident),
+            ).fetchone():
+                return {"status": "discarded"}
+            inserted = c.execute(
                 "INSERT INTO documents VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
                 (
                     ident,
@@ -841,6 +991,13 @@ async def process_attachment(user, payload):
                     scrub(parsed["text"]),
                 ),
             )
+            if inserted.rowcount != 1:
+                if not c.execute(
+                    "SELECT 1 FROM documents WHERE id=? AND user_id=?", (ident, user)
+                ).fetchone():
+                    raise HTTPException(409, "Document identifier unavailable")
+                return {"document_id": ident}
+            activate_staged_original(c, user, ident, ext, generation, cleanup_job)
             from app.limits import register_document
 
             register_document(c, user, ident, len(data))
@@ -882,7 +1039,8 @@ async def process_attachment(user, payload):
             changed(c, user, "document.created", ident)
             if embedding_configured():
                 enqueue(c, user, "embed", {"document_id": ident}, "embed:" + ident)
-    except BaseException:
-        await delete_original(user, ident, ext)
-        raise
+        activated = True
+    finally:
+        if not activated:
+            await discard_staged_original(user, ident, ext, generation)
     return {"document_id": ident, "extract_job_id": job}

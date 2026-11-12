@@ -6,9 +6,10 @@ import hashlib
 import json
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
@@ -65,6 +66,341 @@ class SyncIntegrity(unittest.IsolatedAsyncioTestCase):
                 "policies": [{"kind": "document", "id": ident, "scope": "agent", "allowed": allow}],
             },
         }
+
+    async def test_failed_sync_staging_cleanup_is_retried_by_worker(self):
+        from app.worker import claim, complete, dispatch
+
+        document = str(uuid4())
+        op = Operation(
+            id=uuid4(),
+            entity_type="document",
+            entity_id=document,
+            base_version=0,
+            payload=self.document_payload(document, "study"),
+            deleted=False,
+            original_b64=base64.b64encode(b"study").decode(),
+        )
+
+        async def interrupted_upload(user, ident, kind, data, generation=None):
+            await store_original(user, ident, kind, data, generation=generation)
+            raise RuntimeError("synthetic upload failure")
+
+        with (
+            patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}),
+            patch("app.documents.store_original", interrupted_upload),
+            patch(
+                "app.documents.delete_original",
+                AsyncMock(side_effect=RuntimeError("synthetic cleanup failure")),
+            ),
+            self.assertRaisesRegex(RuntimeError, "synthetic upload failure"),
+        ):
+            await receive(self.user, op)
+        files = list(Path(self.tmp.name + "/device-files").rglob("original-*"))
+        self.assertEqual(len(files), 1)
+        with db(write=True) as c:
+            job = c.execute(
+                "SELECT id,status FROM jobs WHERE user_id=? AND kind='delete_original'",
+                (self.user,),
+            ).fetchone()
+            self.assertEqual(job["status"], "pending")
+            c.execute("UPDATE jobs SET available_at=0 WHERE id=?", (job["id"],))
+        with patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}):
+            taken = claim("service")
+            self.assertEqual(taken["id"], job["id"])
+            self.assertTrue(complete(taken, await dispatch(taken)))
+        self.assertEqual(list(Path(self.tmp.name + "/device-files").rglob("original-*")), [])
+
+    async def test_server_pull_does_not_block_event_loop_during_database_work(self):
+        from app import api_sync
+
+        original_seed = api_sync.seed
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), threading.Event()
+
+        def slow(c, user):
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(2):
+                raise AssertionError("event loop did not release database work")
+            return original_seed(c, user)
+
+        with (
+            patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}),
+            patch("app.api_sync.seed", slow),
+        ):
+            task = asyncio.create_task(
+                api_sync.pull(after=0, user=self.user, x_knowly_sync_protocol=str(PROTOCOL))
+            )
+            try:
+                await asyncio.wait_for(started.wait(), 1)
+                await asyncio.wait_for(asyncio.sleep(0.01), 0.5)
+                self.assertFalse(task.done())
+            finally:
+                release.set()
+            self.assertIn("items", await task)
+
+    async def test_device_initial_snapshot_does_not_block_event_loop(self):
+        from app import sync
+
+        original_seed = sync.seed
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), threading.Event()
+
+        def slow(c, user):
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(2):
+                raise AssertionError("event loop did not release device snapshot")
+            return original_seed(c, user)
+
+        def remote(request):
+            if request.url.path == "/api/sync/identity":
+                return httpx.Response(200, json={"user_id": self.remote_user, "protocol": PROTOCOL})
+            if request.url.path == "/api/sync/pull":
+                return httpx.Response(200, json={"items": [], "next_cursor": 0, "has_more": False})
+            raise AssertionError("Unexpected request")
+
+        with patch("app.sync.seed", slow):
+            task = asyncio.create_task(run(self.user, "token", httpx.MockTransport(remote)))
+            try:
+                await asyncio.wait_for(started.wait(), 1)
+                await asyncio.wait_for(asyncio.sleep(0.01), 0.5)
+                self.assertFalse(task.done())
+            finally:
+                release.set()
+            self.assertEqual((await task)["pulled"], 0)
+
+    async def test_sync_seed_batches_existing_state_without_changing_pending_edits(self):
+        from app.sync import seed
+
+        class CountingConnection:
+            def __init__(self, connection):
+                self.connection = connection
+                self.postgres = connection.postgres
+                self.lookups = 0
+
+            def execute(self, sql, args=()):
+                if sql.startswith("SELECT entity_id,payload,deleted FROM sync_"):
+                    self.lookups += 1
+                return self.connection.execute(sql, args)
+
+        with db(write=True) as c:
+            for _ in range(205):
+                ident = str(uuid4())
+                c.execute(
+                    "INSERT INTO tasks VALUES(?,?,NULL,?,?,?)",
+                    (ident, self.user, "Synthetic task", 30, "2030-01-01T10:00:00Z"),
+                )
+                c.execute(
+                    "INSERT INTO task_details VALUES(?,?,?,?,?,?,?)",
+                    (ident, self.user, "scheduled", "", 0, 1, None),
+                )
+            seed(c, self.user)
+            before = {
+                row["entity_id"]: row["id"]
+                for row in c.execute(
+                    "SELECT entity_id,id FROM sync_outbox WHERE user_id=?", (self.user,)
+                ).fetchall()
+            }
+            counted = CountingConnection(c)
+            seed(counted, self.user)
+            after = {
+                row["entity_id"]: row["id"]
+                for row in c.execute(
+                    "SELECT entity_id,id FROM sync_outbox WHERE user_id=?", (self.user,)
+                ).fetchall()
+            }
+        self.assertEqual(len(before), 205)
+        self.assertEqual(before, after)
+        self.assertLessEqual(counted.lookups, 6)
+
+    async def test_cancelled_push_waits_for_commit_before_cleaning_original(self):
+        from app import sync
+        from app.documents import original_generation
+
+        document = str(uuid4())
+        operation = Operation(
+            id=uuid4(),
+            entity_type="document",
+            entity_id=document,
+            base_version=0,
+            payload=self.document_payload(document, "private study text"),
+            original_b64=base64.b64encode(b"private study text").decode(),
+        )
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), threading.Event()
+        apply = sync.apply_data
+
+        def slow(*args, **kwargs):
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(2):
+                raise AssertionError("commit was not released")
+            return apply(*args, **kwargs)
+
+        with (
+            patch.dict(os.environ, {"KNOWLY_NODE_ROLE": "server"}),
+            patch("app.sync.apply_data", slow),
+        ):
+            task = asyncio.create_task(receive(self.user, operation))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                task.cancel()
+                await asyncio.sleep(0)
+                task.cancel()
+            finally:
+                release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            with db(read_only=True) as c:
+                self.assertIsNotNone(original_generation(c, self.user, document))
+            self.assertEqual(await original(self.user, document, "txt"), b"private study text")
+
+    async def test_cancelled_device_pull_keeps_original_after_commit(self):
+        from app import sync
+        from app.documents import original_generation
+
+        document = str(uuid4())
+        remote = {
+            "entity_type": "document",
+            "entity_id": document,
+            "version": 1,
+            "seq": 1,
+            "payload": self.document_payload(document, "private study text"),
+            "deleted": False,
+        }
+
+        def respond(request):
+            if request.url.path == "/api/sync/identity":
+                return httpx.Response(200, json={"user_id": self.remote_user, "protocol": PROTOCOL})
+            if request.url.path == "/api/sync/pull":
+                return httpx.Response(
+                    200, json={"items": [remote], "next_cursor": 1, "has_more": False}
+                )
+            if request.url.path.endswith("/download"):
+                return httpx.Response(200, content=b"private study text")
+            raise AssertionError("Unexpected request")
+
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), threading.Event()
+        apply = sync.apply_data
+
+        def slow(*args, **kwargs):
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(2):
+                raise AssertionError("commit was not released")
+            return apply(*args, **kwargs)
+
+        with patch("app.sync.apply_data", slow):
+            task = asyncio.create_task(run(self.user, "token", httpx.MockTransport(respond)))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                await asyncio.wait_for(asyncio.sleep(0.01), 0.5)
+                task.cancel()
+                await asyncio.sleep(0)
+                task.cancel()
+            finally:
+                release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        with db(read_only=True) as c:
+            self.assertIsNotNone(original_generation(c, self.user, document))
+        self.assertEqual(await original(self.user, document, "txt"), b"private study text")
+
+    async def test_disabling_sync_during_push_keeps_local_pending_change(self):
+        task_id = None
+        with db(write=True) as c:
+            task_id = add_task(
+                c,
+                self.user,
+                Task(title="Private task", duration_minutes=30, deadline="2030-01-01T10:00:00Z"),
+            )
+        waiting, release = asyncio.Event(), asyncio.Event()
+
+        async def respond(request):
+            if request.url.path == "/api/sync/identity":
+                return httpx.Response(200, json={"user_id": self.remote_user, "protocol": PROTOCOL})
+            if request.url.path == "/api/sync/push":
+                waiting.set()
+                await release.wait()
+                payload = json.loads(request.content)
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "accepted",
+                        "current": {
+                            "entity_type": "task",
+                            "entity_id": task_id,
+                            "version": 1,
+                            "seq": 1,
+                            "payload": payload["payload"],
+                            "deleted": False,
+                        },
+                    },
+                )
+            raise AssertionError("Sync should stop after revocation")
+
+        task = asyncio.create_task(run(self.user, "token", httpx.MockTransport(respond)))
+        try:
+            await asyncio.wait_for(waiting.wait(), 2)
+            with db(write=True) as c:
+                c.execute("UPDATE sync_settings SET enabled=0 WHERE user_id=?", (self.user,))
+        finally:
+            release.set()
+        with self.assertRaises(HTTPException) as error:
+            await task
+        self.assertEqual(error.exception.status_code, 403)
+        with db(read_only=True) as c:
+            self.assertIsNotNone(
+                c.execute(
+                    "SELECT 1 FROM sync_outbox WHERE user_id=? AND entity_id=?",
+                    (self.user, task_id),
+                ).fetchone()
+            )
+
+    async def test_disabling_sync_during_download_does_not_activate_original(self):
+        document = str(uuid4())
+        remote = {
+            "entity_type": "document",
+            "entity_id": document,
+            "version": 1,
+            "seq": 1,
+            "payload": self.document_payload(document, "private study text"),
+            "deleted": False,
+        }
+        waiting, release = asyncio.Event(), asyncio.Event()
+
+        async def respond(request):
+            if request.url.path == "/api/sync/identity":
+                return httpx.Response(200, json={"user_id": self.remote_user, "protocol": PROTOCOL})
+            if request.url.path == "/api/sync/pull":
+                return httpx.Response(
+                    200, json={"items": [remote], "next_cursor": 1, "has_more": False}
+                )
+            if request.url.path.endswith("/download"):
+                waiting.set()
+                await release.wait()
+                return httpx.Response(200, content=b"private study text")
+            raise AssertionError("Unexpected request")
+
+        task = asyncio.create_task(run(self.user, "token", httpx.MockTransport(respond)))
+        try:
+            await asyncio.wait_for(waiting.wait(), 2)
+            with db(write=True) as c:
+                c.execute("UPDATE sync_settings SET enabled=0 WHERE user_id=?", (self.user,))
+        finally:
+            release.set()
+        with self.assertRaises(HTTPException) as error:
+            await task
+        self.assertEqual(error.exception.status_code, 403)
+        with db(read_only=True) as c:
+            self.assertIsNone(
+                c.execute("SELECT 1 FROM documents WHERE id=?", (document,)).fetchone()
+            )
+            self.assertEqual(
+                c.execute(
+                    "SELECT cursor FROM sync_settings WHERE user_id=?", (self.user,)
+                ).fetchone()["cursor"],
+                0,
+            )
+        self.assertEqual(list(Path(self.tmp.name + "/device-files").rglob("original-*")), [])
 
     def cached_document(self, document):
         from app.sync import apply_data, remember
@@ -268,7 +604,11 @@ class SyncIntegrity(unittest.IsolatedAsyncioTestCase):
             await receive(self.user, operation(0))
             await receive(self.user, operation(1, deleted=True))
             with db() as c:
-                job = dict(c.execute("SELECT * FROM jobs WHERE kind='delete_original'").fetchone())
+                job = dict(
+                    c.execute(
+                        "SELECT * FROM jobs WHERE kind='delete_original' AND status='pending'"
+                    ).fetchone()
+                )
                 old_generation = json.loads(job["payload"])["generation"]
             await receive(self.user, operation(2))
             await dispatch(job)
@@ -522,6 +862,18 @@ class SyncIntegrity(unittest.IsolatedAsyncioTestCase):
                 headers={"Authorization": "Bearer token"},
             ) as client:
                 self.assertEqual((await client.get("/api/sync/pull")).status_code, 409)
+                self.assertEqual(
+                    (
+                        await client.get("/api/sync/pull", headers={"X-Knowly-Sync-Protocol": "4"})
+                    ).status_code,
+                    409,
+                )
+                self.assertEqual(
+                    (
+                        await client.get("/api/sync/pull", headers={"X-Knowly-Sync-Protocol": "3"})
+                    ).status_code,
+                    409,
+                )
                 self.assertEqual(
                     (
                         await client.get(

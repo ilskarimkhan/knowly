@@ -15,4 +15,6 @@ if __name__ == "__main__":
     data = sys.stdin.buffer.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise ValueError("Too large")
-    print(json.dumps(parse_bytes(sys.argv[1], data), ensure_ascii=False))
+    sys.stdout.buffer.write(
+        json.dumps(parse_bytes(sys.argv[1], data), ensure_ascii=False).encode("utf-8")
+    )
