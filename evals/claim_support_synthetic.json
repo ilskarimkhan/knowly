@@ -1,0 +1,29 @@
+{
+  "description": "Синтетические пары утверждение–цитата; проектная разметка, независимая оценка не проводилась.",
+  "cases": [
+    {"id":"s01","label":"supported","claim":"Семинар во вторник.","quote":"Семинар состоится во вторник."},
+    {"id":"s02","label":"supported","claim":"Дедлайн 25 октября.","quote":"Работу сдать 25 октября."},
+    {"id":"s03","label":"supported","claim":"Занятия не будет.","quote":"Занятие завтра не состоится."},
+    {"id":"s04","label":"supported","claim":"The test starts at 10.","quote":"The test starts at 10 in room 3."},
+    {"id":"s05","label":"supported","claim":"The total is 4.","quote":"Two plus two equals four."},
+    {"id":"s06","label":"supported","claim":"Вторая работа 15 минут, первая 30 минут.","quote":"Первая работа 30 минут, вторая 15 минут."},
+    {"id":"s07","label":"supported","claim":"Сабақ болмайды.","quote":"Ертең сабақ болмайды."},
+    {"id":"s08","label":"supported","claim":"Длина 2,5 метра.","quote":"Длина равна 2.5 метра."},
+    {"id":"c01","label":"contradicted","claim":"Срок 20 числа.","quote":"Срок сдачи 25 числа."},
+    {"id":"c02","label":"contradicted","claim":"Занятие состоится.","quote":"Занятие не состоится."},
+    {"id":"c03","label":"contradicted","claim":"The meeting is cancelled.","quote":"The meeting is not cancelled."},
+    {"id":"c04","label":"contradicted","claim":"Первая работа 15 минут, вторая 30 минут.","quote":"Первая работа 30 минут, вторая 15 минут."},
+    {"id":"c05","label":"contradicted","claim":"Температура выросла.","quote":"Температура снизилась."},
+    {"id":"c06","label":"contradicted","claim":"The door is open.","quote":"The door is closed."},
+    {"id":"c07","label":"contradicted","claim":"Сабақ болады.","quote":"Сабақ болмайды."},
+    {"id":"c08","label":"contradicted","claim":"Масса зависит от скорости.","quote":"Скорость зависит от массы."},
+    {"id":"u01","label":"insufficient","claim":"Экзамен в пятницу в аудитории 10.","quote":"Экзамен в пятницу."},
+    {"id":"u02","label":"insufficient","claim":"Семинар начинается в 15:00.","quote":"Семинар состоится во вторник."},
+    {"id":"u03","label":"insufficient","claim":"Лекция по физике отменена.","quote":"Лекция по физике перенесена."},
+    {"id":"u04","label":"insufficient","claim":"Семинар проведёт Иванова.","quote":"Семинар состоится во вторник."},
+    {"id":"u05","label":"insufficient","claim":"All students passed.","quote":"Some students passed."},
+    {"id":"u06","label":"insufficient","claim":"The exam is on Friday.","quote":"The exam is scheduled for next week."},
+    {"id":"u07","label":"insufficient","claim":"Сабақ 15:00-де басталады.","quote":"Сабақ сейсенбіде болады."},
+    {"id":"u08","label":"insufficient","claim":"Митохондрия хранит ДНК человека.","quote":"Митохондрия вырабатывает энергию."}
+  ]
+}

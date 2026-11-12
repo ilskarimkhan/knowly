@@ -33,7 +33,7 @@ const all=n=>[n,...n.children.flatMap(all)];
  approved=true;await submit.onclick();assert.deepEqual(calls.at(-1),{path:'/document/ask',body:{document_id:'doc',question:'Объясни'}});
  assert(all(details).some(n=>n.textContent==='<img src=x>'));assert(all(details).some(n=>n.textContent==='«Точный фрагмент»'));
  assert(all(details).some(n=>n.textContent.includes('смысл ответа автоматически не проверен')));
- assert(all(details).some(n=>n.textContent.includes('числа или отрицание в ответе и цитате отличаются')));
+ assert(all(details).some(n=>n.textContent.includes('числа, их порядок или отрицание в ответе и цитате отличаются')));
  details.open=false;details.events.toggle();assert(!all(details).some(n=>n.textContent==='<img src=x>'));
  process.stdout.write('ok');
 })().catch(e=>{process.stderr.write(String(e.stack||e));process.exitCode=1});

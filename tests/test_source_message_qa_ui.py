@@ -32,7 +32,7 @@ const all=n=>[n,...n.children.flatMap(all)];
  await ask.onclick();assert.equal(calls.length,2,'rights required');rights.checked=true;
  await ask.onclick();assert.equal(calls.length,2,'confirmation required');approved=true;await ask.onclick();
  assert.deepEqual(calls.at(-1),{path:'/source-message/ask',body:{message_id:'message',question:'Когда?',confirms_rights:true,review_token:'a'.repeat(64)}});
- assert(find('blockquote','«Задание сдать завтра»'));assert(all(card).some(n=>n.textContent.includes('числа или отрицание в ответе и цитате отличаются')));api.hide();api.unhide();await ask.onclick();assert.equal(calls.length,3,'must reopen after hidden');
+ assert(find('blockquote','«Задание сдать завтра»'));assert(all(card).some(n=>n.textContent.includes('числа, их порядок или отрицание в ответе и цитате отличаются')));api.hide();api.unhide();await ask.onclick();assert.equal(calls.length,3,'must reopen after hidden');
  process.stdout.write('ok');
 })().catch(e=>{process.stderr.write(String(e.stack||e));process.exitCode=1});
 """
