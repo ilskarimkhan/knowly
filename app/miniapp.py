@@ -15,7 +15,7 @@ from typing import Annotated, Literal
 from urllib.parse import parse_qsl
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import Field, field_validator, model_validator
 
@@ -1036,6 +1036,27 @@ async def plan(source_id: UUID, body: RequestData):
             }
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post(
+    "/mini/{source_id}/plan/export.ics",
+    response_class=Response,
+    responses={
+        200: {"content": {"text/calendar": {"schema": {"type": "string", "format": "binary"}}}}
+    },
+)
+async def mini_export_plan(source_id: UUID, body: RequestData):
+    from app.plan_export import build, response
+    from app.telegram_navigation import access
+
+    def work():
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            return build(c, user)
+
+    return response(await run(work))
 
 
 @router.post("/mini/{source_id}/schedule")

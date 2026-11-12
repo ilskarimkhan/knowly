@@ -137,6 +137,23 @@ async def plan_horizon_endpoint(
     return await run(work)
 
 
+@router.get(
+    "/api/plan/export.ics",
+    response_class=Response,
+    responses={
+        200: {"content": {"text/calendar": {"schema": {"type": "string", "format": "binary"}}}}
+    },
+)
+async def export_plan(user=Depends(owner)):
+    from app.plan_export import build, response
+
+    def work():
+        with db(write=True) as c:
+            return build(c, user)
+
+    return response(await run(work))
+
+
 class SavePlan(Model):
     plan_date: date
     expected_version: int = Field(ge=0)
