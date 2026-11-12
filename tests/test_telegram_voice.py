@@ -82,6 +82,128 @@ class TelegramVoice(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job["kind"], kind)
         return job
 
+    async def transcribed_chat(self, source, text, update):
+        self.assertEqual((await self.send_voice(source, update)).status_code, 200)
+        job = self.claim("voice_transcribe")
+        with (
+            patch("app.connectors.download_attachment", AsyncMock(return_value=VOICE_OGG)),
+            patch("app.local_media.transcribe", AsyncMock(return_value={"text": text})),
+        ):
+            result = await worker.dispatch(job)
+        self.assertEqual(result["status"], "transcribed")
+        self.assertTrue(worker.complete(job, result))
+        return self.claim("chat")
+
+    async def test_spoken_web_search_requires_consent_and_sends_only_recognized_query(self):
+        source, _ = await self.prepare()
+        requests = []
+
+        @asynccontextmanager
+        async def fake_client():
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(
+                    lambda request: (
+                        requests.append(request)
+                        or httpx.Response(200, json={"web": {"results": []}})
+                    )
+                )
+            ) as client:
+                yield client
+
+        with (
+            patch.dict(os.environ, {"BRAVE_SEARCH_API_KEY": "synthetic"}),
+            patch("app.web_search.http_client", fake_client),
+            patch("app.agent.chat", AsyncMock()) as chat,
+        ):
+            job = await self.transcribed_chat(source, "Найди в интернете закон Кулона", 901)
+            result = await worker.dispatch(job)
+            self.assertTrue(worker.complete(job, result))
+            self.assertEqual(requests, [])
+            reply = worker.claim("fast")
+            self.assertIn("Разрешите", json.loads(reply["payload"])["text"])
+            self.assertTrue(worker.complete(reply, {"status": "sent"}))
+
+            grant = await self.client.put(
+                "/api/runtime/web-search-consent",
+                json={"enabled": True, "confirms_data_processing": True},
+            )
+            self.assertEqual(grant.status_code, 200, grant.text)
+            job = await self.transcribed_chat(source, "Найди в интернете закон Кулона", 902)
+            result = await worker.dispatch(job)
+            self.assertTrue(worker.complete(job, result))
+            self.assertEqual(len(requests), 1)
+            self.assertEqual(requests[0].url.params["q"], "закон Кулона")
+            reply = worker.claim("fast")
+            text = json.loads(reply["payload"])["text"]
+            self.assertIn("Распознанный запрос: закон Кулона", text)
+            chat.assert_not_awaited()
+
+    async def test_spoken_material_search_uses_existing_read_only_path(self):
+        from uuid import uuid4
+
+        from app.models import AgentReply
+
+        source, _ = await self.prepare()
+        permitted, forbidden = str(uuid4()), str(uuid4())
+        with db(write=True) as c:
+            for document, allow in ((permitted, 1), (forbidden, 0)):
+                c.execute(
+                    "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                    (document, self.user, "Материал.txt", "txt", "{}", "алгебра примеры"),
+                )
+                c.execute(
+                    "INSERT INTO document_policy VALUES(?,?,?,NULL,NULL)",
+                    (self.user, document, allow),
+                )
+                c.execute(
+                    "INSERT INTO chunks VALUES(?,?,?,?,?)",
+                    (str(uuid4()), self.user, document, 0, "алгебра примеры"),
+                )
+        job = await self.transcribed_chat(source, "Поищи в моих материалах алгебра", 903)
+        model = AsyncMock(return_value=AgentReply(reply="Пример с источником"))
+        with patch("app.agent.ai.generate", model):
+            result = await worker.dispatch(job)
+        self.assertEqual(result["status"], "reply_queued")
+        excerpts = model.await_args.args[4]["search_excerpts"]
+        self.assertEqual([item["document_id"] for item in excerpts], [permitted])
+        reply = worker.claim("fast")
+        payload = json.loads(reply["payload"])
+        self.assertTrue(payload["document_search"])
+        self.assertEqual(payload["search_snapshot"]["sources"][0]["document_id"], permitted)
+        self.assertIn("Распознанный запрос: алгебра", payload["text"])
+
+    async def test_voice_slash_search_is_not_executed(self):
+        source, _ = await self.prepare()
+        job = await self.transcribed_chat(source, "/web закон Кулона", 904)
+        response = {
+            "reply": "Уточните запрос",
+            "actions": [],
+            "proposal_id": None,
+            "context_origins": [],
+        }
+        with (
+            patch("app.web_search.perform", AsyncMock()) as search,
+            patch("app.agent.chat", AsyncMock(return_value=response)) as chat,
+        ):
+            result = await worker.dispatch(job)
+        self.assertEqual(result["status"], "reply_queued")
+        search.assert_not_awaited()
+        self.assertFalse(chat.await_args.args[1].search_documents)
+
+    def test_spoken_material_intent_is_narrow_and_single_line(self):
+        from app.telegram_voice import document_search_query
+
+        self.assertEqual(document_search_query("Найди в моих документах физику"), "физику")
+        self.assertEqual(document_search_query("поищи по моим материалам: закон"), "закон")
+        for text in (
+            "/find физика",
+            "найди документы",
+            "найди в моих материалах",
+            "найди в моих материалах\nфизику",
+            "объясни физику",
+        ):
+            self.assertIsNone(document_search_query(text))
+
     async def test_local_voice_becomes_safe_chat_not_command(self):
         source, _ = await self.prepare()
         incoming = await self.send_voice(source)

@@ -22,6 +22,20 @@ MAX_SECONDS = 180
 PLACEHOLDER = "Голосовое сообщение обрабатывается."
 
 
+def document_search_query(text):
+    """Recognize only a direct, single-line spoken request for the user's materials."""
+    if not isinstance(text, str) or "\n" in text or "\r" in text:
+        return None
+    match = re.fullmatch(
+        r"\s*(?:найди|найдите|поищи|поищите)\s+(?:пожалуйста\s+)?"
+        r"(?:в\s+моих\s+(?:материалах|документах)|по\s+моим\s+(?:материалам|документам))"
+        r"[\s,:]+(.+?)\s*",
+        text,
+        re.IGNORECASE,
+    )
+    return match.group(1).strip() if match and match.group(1).strip() else None
+
+
 def parse(payload):
     """Return only a new private voice note addressed to the chat owner."""
     update = payload.get("update_id")

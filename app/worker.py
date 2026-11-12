@@ -706,6 +706,7 @@ async def dispatch(job):
                 )
         entities = []
         search_documents = False
+        document_query = None
         if (
             m["text"].startswith("/apply ")
             and not payload.get("document_id")
@@ -728,14 +729,17 @@ async def dispatch(job):
                 web_intent(m["text"])
                 if source["platform"] == "telegram"
                 and not payload.get("document_id")
-                and not payload.get("voice_input")
+                and (not payload.get("voice_input") or not m["text"].lstrip().startswith("/"))
                 else None
             )
-            search_documents = (
-                m["text"].startswith("/find ")
-                and not payload.get("document_id")
-                and not payload.get("voice_input")
-            )
+            if not payload.get("document_id"):
+                if payload.get("voice_input") and source["platform"] == "telegram":
+                    from app.telegram_voice import document_search_query
+
+                    document_query = document_search_query(m["text"])
+                elif not payload.get("voice_input") and m["text"].startswith("/find "):
+                    document_query = m["text"][6:8000]
+            search_documents = document_query is not None
             if page:
                 from pydantic import ValidationError
 
@@ -837,7 +841,7 @@ async def dispatch(job):
                 r = await chat(
                     user,
                     Chat(
-                        text=m["text"][6:8000] if search_documents else m["text"][:8000],
+                        text=document_query[:8000] if search_documents else m["text"][:8000],
                         request_id="message:" + m["id"],
                         search_documents=search_documents,
                     ),
@@ -845,6 +849,10 @@ async def dispatch(job):
                     message_id=m["id"],
                 )
             reply = r["reply"][:1500]
+            if payload.get("voice_input") and (web or search_documents):
+                query = web[1] if web else document_query
+                recognized = query[:200] + ("…" if len(query) > 200 else "")
+                reply = f"🎙 Распознанный запрос: {recognized}\n\n" + reply
             if source["platform"] == "telegram":
                 from app.telegram_format import format_reply
 
