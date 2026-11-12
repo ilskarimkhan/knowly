@@ -141,9 +141,10 @@ class Platform(unittest.IsolatedAsyncioTestCase):
 
     async def test_worker_extraction_review_and_dedupe(self):
         source = await self.source()
+        text = "Physics test 2030-01-10, 30 minutes"
         r = await self.client.post(
             f"/api/sources/{source}/messages",
-            json={"event_id": "1", "channel_id": "school", "text": "Physics test tomorrow"},
+            json={"event_id": "1", "channel_id": "school", "text": text},
         )
         self.assertEqual(r.status_code, 200, r.text)
         result = Extraction(
@@ -153,7 +154,7 @@ class Platform(unittest.IsolatedAsyncioTestCase):
                     duration_minutes=30,
                     deadline="2030-01-10T20:00:00Z",
                     confidence=0.9,
-                    evidence="Physics test",
+                    evidence=text,
                 )
             ]
         )
@@ -165,7 +166,7 @@ class Platform(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tasks[0]["status"], "needs_review")
         repeat = await self.client.post(
             f"/api/sources/{source}/messages",
-            json={"event_id": "1", "channel_id": "school", "text": "Physics test tomorrow"},
+            json={"event_id": "1", "channel_id": "school", "text": text},
         )
         self.assertEqual(repeat.json()["status"], "duplicate")
         self.assertIsNone(claim())

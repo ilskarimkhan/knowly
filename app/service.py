@@ -460,7 +460,7 @@ async def extract_message(user, message_id, provider=None):
                 raise HTTPException(422, "Referenced task was not in the permitted context")
 
         actions = []
-        from app.extraction_uncertainty import explicitly_unknown
+        from app.extraction_uncertainty import review_fields
 
         for candidate in extracted.tasks:
             uncertain = set(candidate.uncertain_fields)
@@ -471,8 +471,8 @@ async def extract_message(user, message_id, provider=None):
             )
             if extracted.needs_clarification and not uncertain:
                 uncertain.update(("deadline", "duration_minutes"))
-            explicitly_missing = explicitly_unknown(candidate.evidence)
-            uncertain.update(explicitly_missing)
+            review_required = review_fields(candidate.evidence, candidate)
+            uncertain.update(review_required)
             actions.append(
                 Action(
                     tool="create_task",
@@ -480,7 +480,7 @@ async def extract_message(user, message_id, provider=None):
                         **candidate.model_dump(
                             exclude={"confidence", "evidence", "uncertain_fields", "deadline_spans"}
                         ),
-                        **{field: None for field in explicitly_missing},
+                        **{field: None for field in review_required},
                     },
                     evidence=candidate.evidence,
                     uncertain_fields=sorted(uncertain),
@@ -488,6 +488,15 @@ async def extract_message(user, message_id, provider=None):
             )
         for edit in extracted.edits:
             uncertain = set(edit.uncertain_fields)
+            # An unmentioned field on a cancellation or title-only edit is not
+            # itself a requested change. Preserve any uncertainty the model
+            # explicitly attached, but review only supplied field values here.
+            review_required = review_fields(edit.evidence, edit) & {
+                field
+                for field in ("deadline", "duration_minutes")
+                if getattr(edit, field) is not None
+            }
+            uncertain.update(review_required)
             if (
                 edit.action == "update_task"
                 and not any(
@@ -510,8 +519,10 @@ async def extract_message(user, message_id, provider=None):
                     tool=edit.action,
                     task_id=edit.task_id,
                     evidence=edit.evidence,
-                    deadline=edit.deadline,
-                    duration_minutes=edit.duration_minutes,
+                    deadline=None if "deadline" in review_required else edit.deadline,
+                    duration_minutes=None
+                    if "duration_minutes" in review_required
+                    else edit.duration_minutes,
                     task=TaskDraft(title=edit.title)
                     if edit.action == "update_task" and edit.title
                     else None,

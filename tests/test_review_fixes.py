@@ -140,7 +140,7 @@ class ReviewFlow(unittest.IsolatedAsyncioTestCase):
 
     async def document(self):
         ident, source = str(uuid4()), str(uuid4())
-        self.quote = "Алгебра: решить задачи 1–5."
+        self.quote = "Алгебра: решить задачи 1–5 к 2030-01-10, 30 минут."
         with db() as c:
             c.execute(
                 "INSERT INTO sources VALUES(?,?,?,?)", (source, self.user, "telegram", '["77"]')

@@ -39,7 +39,7 @@ class SourceDrafts(unittest.IsolatedAsyncioTestCase):
         self.user, self.other, self.source, self.message, self.document = [
             str(uuid4()) for _ in range(5)
         ]
-        self.text = "Решить квадратные уравнения к пятнице. Время выполнения нужно уточнить."
+        self.text = "Решить квадратные уравнения к пятнице. Время выполнения 30 минут."
         with db(write=True) as c:
             for user in (self.user, self.other):
                 c.execute(
@@ -156,6 +156,64 @@ class SourceDrafts(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as error:
             apply_proposal(self.user, result["proposal_id"])
         self.assertEqual(error.exception.status_code, 422)
+
+    async def test_missing_cues_require_correction_before_source_task_is_applied(self):
+        self.text = "Решить квадратные уравнения."
+        with db(write=True) as c:
+            c.execute("UPDATE messages SET text=? WHERE id=?", (self.text, self.message))
+        prediction = self.result(duration_minutes=30).model_copy(
+            update={"needs_clarification": False}
+        )
+        result, _ = await self.extract(prediction)
+        proposal = result["proposal_id"]
+        with db(write=True) as c:
+            draft = proposal_view(c, self.user, proposal)
+            self.assertEqual(draft["issues"], [["deadline", "duration_minutes"]])
+            self.assertIsNone(draft["actions"][0]["task"]["deadline"])
+            self.assertIsNone(draft["actions"][0]["task"]["duration_minutes"])
+        with self.assertRaises(HTTPException):
+            apply_proposal(self.user, proposal)
+        with db(write=True) as c:
+            edit_proposal(
+                c,
+                self.user,
+                proposal,
+                0,
+                draft["version"],
+                {"deadline": "2030-11-15T12:00:00Z", "duration_minutes": 30},
+            )
+        self.assertEqual(apply_proposal(self.user, proposal)["status"], "applied")
+
+    async def test_teacher_duration_conflict_requires_manual_correction(self):
+        task, _ = self.context_task()
+        self.text = "На выполнение задания выделено 40 минут."
+        with db(write=True) as c:
+            c.execute("UPDATE messages SET text=? WHERE id=?", (self.text, self.message))
+        edit = ExtractedEdit(
+            action="update_task", task_id=task, duration_minutes=30, evidence=self.text
+        )
+        result, _ = await self.extract(Extraction(edits=[edit]))
+        proposal = result["proposal_id"]
+        with db(write=True) as c:
+            draft = proposal_view(c, self.user, proposal)
+            self.assertEqual(draft["issues"], [["duration_minutes"]])
+            self.assertIsNone(draft["actions"][0]["duration_minutes"])
+        with self.assertRaises(HTTPException):
+            apply_proposal(self.user, proposal)
+        with db(write=True) as c:
+            edit_proposal(c, self.user, proposal, 0, draft["version"], {"duration_minutes": 40})
+        self.assertEqual(apply_proposal(self.user, proposal)["status"], "applied")
+
+    async def test_cancellation_does_not_require_an_unrelated_missing_deadline(self):
+        task, _ = self.context_task()
+        self.text = "Задание отменено. Срок не указан."
+        with db(write=True) as c:
+            c.execute("UPDATE messages SET text=? WHERE id=?", (self.text, self.message))
+        edit = ExtractedEdit(action="cancel_task", task_id=task, evidence=self.text)
+        result, _ = await self.extract(Extraction(edits=[edit]))
+        with db(read_only=True) as c:
+            self.assertEqual(proposal_view(c, self.user, result["proposal_id"])["issues"], [[]])
+        self.assertEqual(apply_proposal(self.user, result["proposal_id"])["status"], "applied")
 
     async def test_retry_is_idempotent_and_does_not_repeat_ai(self):
         first, model = await self.extract()
@@ -453,7 +511,7 @@ class SourceDrafts(unittest.IsolatedAsyncioTestCase):
 
     async def test_multiple_assignments_single_message_creates_reviewable_proposal(self):
         msg_id = str(uuid4())
-        text = "Задания на неделю: Физика параграф 12 к 2026-11-01 12:00:00+00:00. Химия задачи 3-5 к 2026-11-02 15:00:00+00:00."
+        text = "Задания на неделю: Физика параграф 12 к 2026-11-01 12:00:00+00:00, 45 минут. Химия задачи 3-5 к 2026-11-02 15:00:00+00:00, 60 минут."
         with db(write=True) as c:
             c.execute(
                 "INSERT INTO messages VALUES(?,?,?,?,?)",
@@ -478,14 +536,14 @@ class SourceDrafts(unittest.IsolatedAsyncioTestCase):
                     deadline="2026-11-01T12:00:00Z",
                     duration_minutes=45,
                     confidence=0.9,
-                    evidence="Физика параграф 12 к 2026-11-01 12:00:00+00:00",
+                    evidence="Физика параграф 12 к 2026-11-01 12:00:00+00:00, 45 минут",
                 ),
                 ExtractedTask(
                     title="Химия: задачи 3-5",
                     deadline="2026-11-02T15:00:00Z",
                     duration_minutes=60,
                     confidence=0.9,
-                    evidence="Химия задачи 3-5 к 2026-11-02 15:00:00+00:00",
+                    evidence="Химия задачи 3-5 к 2026-11-02 15:00:00+00:00, 60 минут",
                 ),
             ],
             needs_clarification=False,
@@ -930,6 +988,9 @@ class SourceDrafts(unittest.IsolatedAsyncioTestCase):
 
     async def test_teacher_edit_subject_correction_is_not_silently_dropped(self):
         task, _ = self.context_task("Сохранить название")
+        self.text = "Срок пятница, длительность 40 минут."
+        with db(write=True) as c:
+            c.execute("UPDATE messages SET text=? WHERE id=?", (self.text, self.message))
         edit = ExtractedEdit(
             action="update_task",
             task_id=task,

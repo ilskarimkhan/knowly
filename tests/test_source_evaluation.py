@@ -15,7 +15,13 @@ def ideal_prediction(case):
     """Construct answers from the labels solely to test the evaluator, not a model."""
     result = {"tasks": [], "edits": [], "needs_clarification": False}
     for expected in case["expected"]:
-        common = {"evidence": case["text"], "uncertain_fields": expected["uncertain_fields"]}
+        spans = expected["evidence_support"]
+        start = min(case["text"].index(span) for span in spans)
+        end = max(case["text"].index(span) + len(span) for span in spans)
+        common = {
+            "evidence": case["text"][start:end],
+            "uncertain_fields": expected["uncertain_fields"],
+        }
         if expected["kind"] == "create_task":
             result["tasks"].append(
                 {

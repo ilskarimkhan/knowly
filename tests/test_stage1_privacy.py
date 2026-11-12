@@ -41,7 +41,7 @@ class Stage1Privacy(unittest.IsolatedAsyncioTestCase):
                     "INSERT INTO users VALUES(?,?)",
                     (user, hashlib.sha256(user.encode()).hexdigest()),
                 )
-        self.quote = "Алгебра: решить упражнения 1–5."
+        self.quote = "Алгебра: решить упражнения 1–5 к 2030-01-01, 30 минут."
         self.document = self.make_document(self.user)
 
     asyncTearDown = fixtures.AgentSecurity.asyncTearDown
