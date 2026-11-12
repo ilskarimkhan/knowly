@@ -727,7 +727,7 @@ async def dispatch(job):
             )
             web = (
                 web_intent(m["text"])
-                if source["platform"] == "telegram"
+                if source["platform"] in ("telegram", "whatsapp", "ms_teams")
                 and not payload.get("document_id")
                 and (not payload.get("voice_input") or not m["text"].lstrip().startswith("/"))
                 else None
@@ -825,7 +825,7 @@ async def dispatch(job):
                     with db(read_only=True) as c:
                         origins = origins_for(c, user, "message", m["id"])
                     message = (
-                        "Разрешите поиск через Brave на час в настройках Mini App и повторите запрос."
+                        "Разрешите поиск через Brave на час в настройках Knowly и повторите запрос."
                         if code == "WEB_CONSENT_REQUIRED"
                         else "Поиск пока не настроен."
                         if code == "WEB_PROVIDER_NOT_CONFIGURED"

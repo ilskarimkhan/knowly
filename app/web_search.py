@@ -118,7 +118,7 @@ def check(
     purpose="web_search",
 ):
     from app.privacy import active
-    from app.provenance import origins_for, require
+    from app.provenance import origins_for, require, source_allowed
     from app.runtime import deployment_mode
     from app.telegram_navigation import access
 
@@ -149,7 +149,18 @@ def check(
         raise HTTPException(409, {"code": "WEB_CONTEXT_CHANGED"})
     origins = []
     if binding:
-        if not access(c, user, binding[0], binding[1]):
+        source = c.execute(
+            "SELECT platform FROM sources WHERE id=? AND user_id=?", (binding[0], user)
+        ).fetchone()
+        platform = source["platform"] if source else None
+        allowed = (
+            access(c, user, binding[0], binding[1])
+            if platform == "telegram"
+            else purpose == "web_search"
+            and platform in ("whatsapp", "ms_teams")
+            and source_allowed(c, user, binding[0], binding[1], "agent")
+        )
+        if not allowed:
             raise HTTPException(403, {"code": "WEB_CONTEXT_CHANGED"})
         message = c.execute(
             "SELECT m.text,m.source_id,d.channel_id,d.mode FROM messages m "
