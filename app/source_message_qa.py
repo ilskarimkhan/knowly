@@ -73,7 +73,7 @@ def _load(c, user, source, ident):
     return snapshot, origins
 
 
-def listing(user, binding):
+def listing(user, binding, query=None):
     source, channel, init_data = binding
     with db(read_only=True) as c:
         _authorize(c, user, source, channel, init_data)
@@ -84,6 +84,7 @@ def listing(user, binding):
             (user, source),
         ).fetchall()
         items = []
+        needle = " ".join(query.casefold().split()) if query else None
         for row in rows:
             try:
                 snapshot, _ = _load(c, user, source, row["id"])
@@ -91,6 +92,8 @@ def listing(user, binding):
                 if error.status_code in (403, 404, 409, 413, 422):
                     continue
                 raise
+            if needle and needle not in " ".join(snapshot["text"].casefold().split()):
+                continue
             items.append({key: snapshot[key] for key in ("id", "channel_id", "occurred_at")})
             if len(items) == 20:
                 break

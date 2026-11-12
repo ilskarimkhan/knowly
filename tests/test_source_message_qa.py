@@ -116,6 +116,44 @@ class SourceMessageQATests(unittest.IsolatedAsyncioTestCase):
                 0,
             )
 
+    async def test_search_is_bounded_case_insensitive_and_respects_source_access(self):
+        second = self.insert("Урок: АЛГЕБРА\n домашнее задание.")
+        self.insert("алгебра два дня назад", date=datetime.now(timezone.utc) - timedelta(days=2))
+        self.insert("алгебра личная сессия", mode="personal")
+        self.insert("алгебра агент", mode="agent")
+        with patch("app.source_message_qa.ai.generate", AsyncMock()) as model:
+            response = await self.client.post(
+                self.base + "/source-messages",
+                json={"init_data": self.init, "query": "  алгебра   ДОМАШНЕЕ "},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual([item["id"] for item in response.json()["items"]], [second])
+            self.assertNotIn("домашнее задание", response.text)
+            self.assertEqual(response.headers["cache-control"], "private, no-store")
+            model.assert_not_awaited()
+        for query in (" ", "a", "x" * 121):
+            response = await self.client.post(
+                self.base + "/source-messages", json={"init_data": self.init, "query": query}
+            )
+            self.assertEqual(response.status_code, 422, response.text)
+        with db(write=True) as c:
+            c.execute("UPDATE sources SET channels=? WHERE id=?", (json.dumps(["77"]), self.bot))
+        response = await self.client.post(
+            self.base + "/source-messages", json={"init_data": self.init, "query": "алгебра"}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["items"], [])
+
+    async def test_search_does_not_scan_older_than_100_records(self):
+        for _ in range(100):
+            self.insert("Другое сообщение")
+        response = await self.client.post(
+            self.base + "/source-messages", json={"init_data": self.init, "query": "алгебру"}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["items"], [])
+        self.assertEqual(response.json()["scan_limit"], 100)
+
     async def test_wrong_binding_forbidden_modes_and_changed_preview(self):
         for mode in ("personal", "business", "agent"):
             ident = self.insert("Не нужно передавать модели", mode=mode)

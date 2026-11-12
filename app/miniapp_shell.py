@@ -161,10 +161,12 @@ async function showDocuments(ticket){
   content.append(controls);
 }
 async function showSourceMessages(){
+  const query=typeof arguments[0]==='string'?arguments[0]:'';
   const ticket=++navVersion;content.replaceChildren();status.textContent='Загружаем список источника…';
-  const result=await call('/source-messages');if(ticket!==navVersion)return;
+  const result=await call('/source-messages',query?{query}:{});if(ticket!==navVersion)return;
   const info=base('Сообщения за последние 24 часа');info.append(element('div','Показано до 20 доступных сообщений из последних 100 записей этого подключения; список может быть неполным. Чаты и сообщения личной QR-сессии здесь недоступны.','meta'),button('← К материалам',()=>action(show)));
-  if(!result.items.length)info.append(element('p','Доступных сообщений нет.'));
+  const search=document.createElement('input');search.type='search';search.maxLength=120;search.value=query;search.placeholder='Например, алгебра';const searchLabel=element('label','Найти в сообщениях');searchLabel.append(search);info.append(searchLabel,element('div','Поиск по точному фрагменту текста без ИИ. Если совпадений нет, сообщение всё равно может существовать вне списка.','meta'),button('Найти',()=>action(async()=>{const value=search.value.trim();if(value.length<2){status.textContent='Введите не менее двух символов.';return}await showSourceMessages(value)})),button('Показать все',()=>action(showSourceMessages)));
+  if(!result.items.length)info.append(element('p',query?'Совпадений в просмотренных сообщениях нет.':'Доступных сообщений нет.'));
   for(const item of result.items){
     const card=base('Чат '+item.channel_id+' · '+new Date(item.occurred_at).toLocaleString('ru-RU')),preview=element('div','','document-answer'),output=element('div','','document-answer'),form=element('div','','form'),question=document.createElement('textarea');
     let token=null,previewEpoch=-1;question.rows=3;question.maxLength=2000;question.placeholder='Что вы хотите узнать из сообщения?';

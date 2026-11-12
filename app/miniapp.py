@@ -17,7 +17,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from app.api_calendar import CalendarCreate
 from app.blocking import run
@@ -34,6 +34,15 @@ router = APIRouter(tags=["telegram-miniapp"])
 class RequestData(Model):
     init_data: str = Field(min_length=1, max_length=8192)
     page: int = Field(default=0, strict=True, ge=0, le=1000)
+
+
+class MiniSourceList(RequestData):
+    query: str | None = Field(default=None, min_length=2, max_length=120)
+
+    @field_validator("query", mode="before")
+    @classmethod
+    def clean_query(cls, value):
+        return " ".join(value.split()) if isinstance(value, str) else value
 
 
 class MiniMicrosoftStart(RequestData):
@@ -1580,11 +1589,11 @@ async def document_excerpts(source_id: UUID, body: DocumentAsk):
 
 
 @router.post("/mini/{source_id}/source-messages")
-async def source_messages(source_id: UUID, body: RequestData):
+async def source_messages(source_id: UUID, body: MiniSourceList):
     from app.source_message_qa import listing
 
     user, binding = await run(calendar_identity, str(source_id), body.init_data)
-    result = await run(listing, user, (*binding, body.init_data))
+    result = await run(listing, user, (*binding, body.init_data), body.query)
     return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
 
 
