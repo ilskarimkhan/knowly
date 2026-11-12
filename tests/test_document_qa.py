@@ -85,6 +85,74 @@ class DocumentQuestionTests(unittest.IsolatedAsyncioTestCase):
                 0,
             )
 
+    async def test_local_excerpts_need_no_cloud_grant_and_never_invent_a_match(self):
+        url = f"/api/documents/{self.document}/excerpts"
+        with patch("app.document_qa.ai.generate", AsyncMock()) as model:
+            response = await self.client.post(url, json={"question": "закон Кулона"})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.headers["cache-control"], "private, no-store")
+            item = response.json()["excerpts"][0]
+            self.assertEqual(self.text[item["start"] : item["end"]], item["text"])
+            self.assertFalse(response.json()["semantic_support_verified"])
+            missing = await self.client.post(url, json={"question": "космическая музыка"})
+            self.assertEqual(missing.status_code, 200, missing.text)
+            self.assertEqual(missing.json()["excerpts"], [])
+            self.assertEqual(
+                (await self.client.post(url, json={"question": "как и это"})).status_code, 422
+            )
+            model.assert_not_awaited()
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE document_policy SET ai_allowed=0 WHERE document_id=?", (self.document,)
+            )
+        denied = await self.client.post(url, json={"question": "закон"})
+        self.assertEqual(denied.status_code, 403, denied.text)
+
+    async def test_mini_excerpts_recheck_binding_and_account(self):
+        source, credentials = await self.source("telegram", ["77"])
+        path = f"/mini/{source}/document/excerpts"
+        body = {
+            "init_data": signed(credentials["bot_token"]),
+            "document_id": self.document,
+            "question": "Кулона",
+        }
+        response = await self.client.post(path, json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["excerpts"][0]["text"], self.text)
+        rejected = await self.client.post(
+            path, json={**body, "init_data": signed(credentials["bot_token"], uid=88)}
+        )
+        self.assertEqual(rejected.status_code, 403, rejected.text)
+
+    async def test_excerpts_are_bounded_and_recheck_revocation(self):
+        from app.lexical_terms import score
+
+        text = ("алгебра " + "x" * 1192) * 5
+        with db(write=True) as c:
+            c.execute("UPDATE documents SET text=? WHERE id=?", (text, self.document))
+        path = f"/api/documents/{self.document}/excerpts"
+        response = await self.client.post(path, json={"question": "алгебра"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(response.json()["excerpts"]), 4)
+        self.assertTrue(response.json()["more_matches"])
+
+        revoked = False
+
+        def revoke_during_scoring(*args):
+            nonlocal revoked
+            if not revoked:
+                with db(write=True) as c:
+                    c.execute(
+                        "UPDATE document_policy SET ai_allowed=0 WHERE document_id=?",
+                        (self.document,),
+                    )
+                revoked = True
+            return score(*args)
+
+        with patch("app.lexical_terms.score", side_effect=revoke_during_scoring):
+            denied = await self.client.post(path, json={"question": "алгебра"})
+        self.assertEqual(denied.status_code, 403, denied.text)
+
     async def test_rejects_unsupported_citation(self):
         self.grant()
         with patch(

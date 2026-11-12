@@ -121,7 +121,14 @@ async function showDocuments(ticket){
     const ask=element('details','','edit'),askForm=element('div','','form'),question=document.createElement('textarea'),answerBox=element('div','','document-answer');
     ask.append(element('summary','Спросить по материалу'));question.rows=3;question.maxLength=2000;question.placeholder='Что нужно узнать из этого материала?';
     const questionLabel=element('label','Ваш вопрос');questionLabel.append(question);askForm.append(questionLabel);
-    askForm.append(element('div','Агент получит ваш вопрос и до четырёх фрагментов только этого материала. При облачной обработке их получит провайдер ИИ. Ответ не сохраняется в истории; цитаты и выводы нужно проверить.','meta'));
+    askForm.append(element('div','Можно найти до четырёх фрагментов по словам без вызова ИИ либо отдельно запросить ответ агента. При облачном ответе провайдер получит ваш вопрос и фрагменты материала. Поиск требует разрешения на использование этого материала.','meta'));
+    askForm.append(button('Найти фрагменты без ИИ',()=>action(async()=>{
+      const value=question.value.trim();if(!value){status.textContent='Напишите слова для поиска.';return}const epoch=documentQuestionEpoch;answerBox.replaceChildren();status.textContent='Ищем фрагменты…';
+      const response=await call('/document/excerpts',{document_id:item.id,question:value});if(ticket!==navVersion||epoch!==documentQuestionEpoch||!ask.isConnected||!ask.open||document.hidden)return;
+      if(!response.excerpts.length)answerBox.append(element('p','Совпадений по словам не найдено. Попробуйте другие формулировки.'));
+      for(const excerpt of response.excerpts)answerBox.append(element('blockquote',excerpt.text));
+      answerBox.append(element('div',(response.more_matches?'Показана только часть совпадений. ':'')+(response.coverage!=='complete'?'Полнота чтения материала не подтверждена. ':'')+'Поиск приблизительный: фрагмент может не содержать ответа. ИИ не вызывался.','meta'));status.textContent='Фрагменты материала';
+    })));
     askForm.append(button('Получить ответ',()=>action(async()=>{
       const value=question.value.trim();if(!value){status.textContent='Напишите вопрос.';return}if(!confirm('Передать вопрос и выбранные фрагменты материала настроенному ИИ?'))return;
       const epoch=documentQuestionEpoch;answerBox.replaceChildren();status.textContent='Ищем ответ в материале…';

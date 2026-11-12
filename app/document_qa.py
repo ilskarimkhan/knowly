@@ -101,6 +101,45 @@ def _document(user, document_id, binding):
     return snapshot, summary(preview)["coverage"]
 
 
+async def excerpts(user, document_id, body, *, binding=None):
+    """Find literal source text locally without invoking a model or persisting a query."""
+    from app.lexical_terms import score, terms
+
+    snapshot, coverage = await run(_document, user, document_id, binding)
+    query_terms = terms(scrub(body.question))
+    if not query_terms:
+        raise HTTPException(422, {"code": "DOCUMENT_QUERY_TOO_BROAD"})
+
+    def find():
+        text = snapshot["text"]
+        ranked = []
+        for start in range(0, len(text), FRAGMENT_CHARS):
+            part = text[start : start + FRAGMENT_CHARS]
+            value = score(query_terms, part)
+            if value:
+                ranked.append((value, start, part))
+        ranked.sort(key=lambda item: (-item[0], item[1]))
+        return ranked
+
+    ranked = await run(find)
+    selected = ranked[:MAX_FRAGMENTS]
+    # Check authorization and source integrity again before returning any text.
+    current, current_coverage = await run(_document, user, document_id, binding)
+    if current != snapshot or current_coverage != coverage:
+        raise HTTPException(409, {"code": "DOCUMENT_CONTEXT_CHANGED"})
+    return {
+        "document_id": document_id,
+        "document_name": snapshot["name"],
+        "excerpts": [
+            {"text": part, "start": start, "end": start + len(part)} for _, start, part in selected
+        ],
+        "coverage": coverage,
+        "more_matches": len(ranked) > len(selected),
+        "method": "approximate_lexical",
+        "semantic_support_verified": False,
+    }
+
+
 async def answer(user, document_id, body, *, binding=None):
     """No task changes or conversation history; no persistent answer or query."""
     snapshot, coverage = await run(_document, user, document_id, binding)

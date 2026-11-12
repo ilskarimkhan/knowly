@@ -1565,6 +1565,20 @@ async def document_ask(source_id: UUID, body: DocumentAsk):
     return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
 
 
+@router.post("/mini/{source_id}/document/excerpts")
+async def document_excerpts(source_id: UUID, body: DocumentAsk):
+    from app.document_qa import excerpts
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    result = await excerpts(
+        user,
+        str(body.document_id),
+        DocumentQuestion(question=body.question),
+        binding=(*binding, body.init_data),
+    )
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
+
+
 @router.post("/mini/{source_id}/source-messages")
 async def source_messages(source_id: UUID, body: RequestData):
     from app.source_message_qa import listing

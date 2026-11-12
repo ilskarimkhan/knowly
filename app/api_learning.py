@@ -46,6 +46,15 @@ async def document_ask(document_id: UUID, body: DocumentQuestion, user=Depends(o
     )
 
 
+@router.post("/api/documents/{document_id}/excerpts")
+async def document_excerpts(document_id: UUID, body: DocumentQuestion, user=Depends(owner)):
+    from app.document_qa import excerpts
+
+    return JSONResponse(
+        await excerpts(user, str(document_id), body), headers={"Cache-Control": "private, no-store"}
+    )
+
+
 @router.post("/api/documents/{document_id}/extract/next")
 async def document_extract_next(
     document_id: str, body: DocumentExtractionRequest, user=Depends(owner)
