@@ -1,0 +1,154 @@
+{
+  "scope": "synthetic developer-labelled data; similarity is not entailment or fact checking",
+  "independent_review_verified": false,
+  "semantic_support_verified": false,
+  "threshold_calibrated": false,
+  "groups": {
+    "supported": {
+      "cases": 8,
+      "mean_similarity": 0.909502,
+      "above_cutoff": {
+        "0.8": 8,
+        "0.85": 6
+      }
+    },
+    "contradicted": {
+      "cases": 8,
+      "mean_similarity": 0.893535,
+      "above_cutoff": {
+        "0.8": 8,
+        "0.85": 6
+      }
+    },
+    "insufficient": {
+      "cases": 8,
+      "mean_similarity": 0.889512,
+      "above_cutoff": {
+        "0.8": 8,
+        "0.85": 6
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "s01",
+      "label": "supported",
+      "cosine": 0.930525
+    },
+    {
+      "id": "s02",
+      "label": "supported",
+      "cosine": 0.928884
+    },
+    {
+      "id": "s03",
+      "label": "supported",
+      "cosine": 0.927071
+    },
+    {
+      "id": "s04",
+      "label": "supported",
+      "cosine": 0.845883
+    },
+    {
+      "id": "s05",
+      "label": "supported",
+      "cosine": 0.839723
+    },
+    {
+      "id": "s06",
+      "label": "supported",
+      "cosine": 0.955809
+    },
+    {
+      "id": "s07",
+      "label": "supported",
+      "cosine": 0.89156
+    },
+    {
+      "id": "s08",
+      "label": "supported",
+      "cosine": 0.956558
+    },
+    {
+      "id": "c01",
+      "label": "contradicted",
+      "cosine": 0.890594
+    },
+    {
+      "id": "c02",
+      "label": "contradicted",
+      "cosine": 0.906471
+    },
+    {
+      "id": "c03",
+      "label": "contradicted",
+      "cosine": 0.826973
+    },
+    {
+      "id": "c04",
+      "label": "contradicted",
+      "cosine": 0.967908
+    },
+    {
+      "id": "c05",
+      "label": "contradicted",
+      "cosine": 0.914728
+    },
+    {
+      "id": "c06",
+      "label": "contradicted",
+      "cosine": 0.832471
+    },
+    {
+      "id": "c07",
+      "label": "contradicted",
+      "cosine": 0.860678
+    },
+    {
+      "id": "c08",
+      "label": "contradicted",
+      "cosine": 0.948456
+    },
+    {
+      "id": "u01",
+      "label": "insufficient",
+      "cosine": 0.913784
+    },
+    {
+      "id": "u02",
+      "label": "insufficient",
+      "cosine": 0.910576
+    },
+    {
+      "id": "u03",
+      "label": "insufficient",
+      "cosine": 0.939513
+    },
+    {
+      "id": "u04",
+      "label": "insufficient",
+      "cosine": 0.90329
+    },
+    {
+      "id": "u05",
+      "label": "insufficient",
+      "cosine": 0.907978
+    },
+    {
+      "id": "u06",
+      "label": "insufficient",
+      "cosine": 0.828048
+    },
+    {
+      "id": "u07",
+      "label": "insufficient",
+      "cosine": 0.822931
+    },
+    {
+      "id": "u08",
+      "label": "insufficient",
+      "cosine": 0.889976
+    }
+  ]
+}
