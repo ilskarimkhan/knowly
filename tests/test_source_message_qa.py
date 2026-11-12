@@ -1,3 +1,4 @@
+import json
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -22,6 +23,11 @@ class SourceMessageQATests(unittest.IsolatedAsyncioTestCase):
         self.text = "Преподаватель: сдать алгебру в пятницу до шести."
         self.message = self.insert(self.text)
         with db(write=True) as c:
+            # The bot's private agent chat and the group source are distinct.
+            c.execute(
+                "UPDATE source_options SET agent_channels=? WHERE source_id=?",
+                (json.dumps(["77"]), self.bot),
+            )
             c.execute(
                 "INSERT INTO runtime_preferences VALUES(?,?,?,?)",
                 (self.user, "cloud", "adult", "KZ"),
@@ -208,3 +214,129 @@ class SourceMessageQATests(unittest.IsolatedAsyncioTestCase):
         with patch("app.source_message_qa.ai.generate", side_effect=revoke_before_wire):
             result = await self.ask(token)
         self.assertEqual(result.status_code, 403, result.text)
+
+    async def test_webhook_to_review_and_newer_edit_blocks_queued_extraction(self):
+        from app.models import Extraction
+        from app.worker import dispatch
+
+        stamp = int(time.time())
+        payload = {
+            "update_id": 100,
+            "message": {
+                "message_id": 700,
+                "date": stamp,
+                "chat": {"id": -456, "type": "group"},
+                "from": {"id": 55},
+                "text": self.text,
+            },
+        }
+
+        async def webhook(data):
+            return await self.client.post(
+                "/hooks/telegram/" + self.bot,
+                headers={"x-telegram-bot-api-secret-token": "s" * 32},
+                json=data,
+            )
+
+        incoming = await webhook(payload)
+        self.assertEqual(incoming.status_code, 200, incoming.text)
+        received = incoming.json()["results"][0]
+        message, job_id = received["id"], received["job_id"]
+        with db(read_only=True) as c:
+            job = dict(c.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+        self.assertEqual(job["kind"], "extract")
+        listing = await self.client.post(
+            self.base + "/source-messages", json={"init_data": self.init}
+        )
+        self.assertIn(message, [item["id"] for item in listing.json()["items"]])
+        seen = await self.preview(message)
+        self.assertEqual(seen.status_code, 200, seen.text)
+        with patch("app.source_message_qa.ai.generate", AsyncMock(return_value=self.draft())):
+            result = await self.ask(seen.json()["review_token"], ident=message)
+        self.assertEqual(result.status_code, 200, result.text)
+
+        edited = await webhook(
+            {
+                "update_id": 101,
+                "edited_message": {
+                    **payload["message"],
+                    "edit_date": stamp + 1,
+                    "text": "Сдать в среду.",
+                },
+            }
+        )
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual((await self.preview(message)).status_code, 409)
+        with patch("app.service.ai.generate", AsyncMock(return_value=Extraction())) as model:
+            result = await dispatch(job)
+        self.assertEqual(result["status"], "discarded")
+        model.assert_not_awaited()
+
+    async def test_source_edit_during_extraction_discards_old_response(self):
+        from app.models import Extraction
+        from app.service import extract_message
+
+        async def edit_before_response(*args, **kwargs):
+            with db(write=True) as c:
+                old = c.execute(
+                    "SELECT external_id,occurred_at FROM message_details WHERE message_id=?",
+                    (self.message,),
+                ).fetchone()
+                newer = str(uuid4())
+                c.execute(
+                    "INSERT INTO messages VALUES(?,?,?,?,?)",
+                    (newer, self.user, self.bot, str(uuid4()), "Срок изменён"),
+                )
+                c.execute(
+                    "INSERT INTO message_details VALUES(?,?,?,?,?,?)",
+                    (
+                        newer,
+                        self.user,
+                        "-456",
+                        old["external_id"],
+                        (
+                            datetime.fromisoformat(old["occurred_at"]) + timedelta(seconds=1)
+                        ).isoformat(),
+                        "source",
+                    ),
+                )
+            return Extraction()
+
+        with patch("app.service.ai.generate", side_effect=edit_before_response):
+            result = await extract_message(self.user, self.message)
+        self.assertEqual(result["status"], "discarded")
+
+    async def test_source_edit_immediately_before_wire_blocks_old_text(self):
+        from app.ai import check_pre_wire_guards
+        from app.service import extract_message
+
+        async def edit_before_wire(*args, **kwargs):
+            with db(write=True) as c:
+                old = c.execute(
+                    "SELECT external_id,occurred_at FROM message_details WHERE message_id=?",
+                    (self.message,),
+                ).fetchone()
+                newer = str(uuid4())
+                c.execute(
+                    "INSERT INTO messages VALUES(?,?,?,?,?)",
+                    (newer, self.user, self.bot, str(uuid4()), "Изменение срока"),
+                )
+                c.execute(
+                    "INSERT INTO message_details VALUES(?,?,?,?,?,?)",
+                    (
+                        newer,
+                        self.user,
+                        "-456",
+                        old["external_id"],
+                        (
+                            datetime.fromisoformat(old["occurred_at"]) + timedelta(seconds=1)
+                        ).isoformat(),
+                        "source",
+                    ),
+                )
+            check_pre_wire_guards()
+            self.fail("stale source text reached the provider")
+
+        with patch("app.service.ai.generate", side_effect=edit_before_wire):
+            result = await extract_message(self.user, self.message)
+        self.assertEqual(result["status"], "discarded")

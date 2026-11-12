@@ -284,6 +284,7 @@ async def extract_message(user, message_id, provider=None):
     from app.ai import pre_wire_guard
     from app.models import Action, TaskDraft
     from app.provenance import add_origins, allowed, origins_for
+    from app.source_revisions import require_current_message
     from app.source_task_context import select as select_task_context
     from app.source_task_context import unchanged as task_context_unchanged
 
@@ -296,6 +297,14 @@ async def extract_message(user, message_id, provider=None):
             return load_schedule(c, user).timezone
         except HTTPException:
             return "Asia/Qyzylorda"
+
+    def current_message(c):
+        try:
+            return require_current_message(c, user, message_id) is not None
+        except HTTPException as error:
+            if error.status_code == 409:
+                return False
+            raise
 
     def previous(c):
         existing = c.execute(
@@ -326,6 +335,8 @@ async def extract_message(user, message_id, provider=None):
         ).fetchone()
         if not message:
             raise HTTPException(404, "Message not found")
+        if not current_message(c):
+            return {"status": "discarded"}
         content_hash = hashlib.sha256(message["text"].encode()).hexdigest()
         proposal_id = str(
             uuid5(
@@ -372,6 +383,7 @@ async def extract_message(user, message_id, provider=None):
                     for key in ("text", "source_id", "channel_id", "occurred_at")
                 )
                 or not allowed(c, user, origins)
+                or not current_message(c)
                 or origins_for(c, user, "message", message_id) != origins
                 or current_zone(c) != zone
                 or not task_context_unchanged(c, user, open_tasks, task_origins, candidate_ids)
@@ -416,6 +428,7 @@ async def extract_message(user, message_id, provider=None):
         source = source_owned(c, user, message["source_id"])
         if (
             not allowed(c, user, origins)
+            or not current_message(c)
             or origins_for(c, user, "message", message_id) != origins
             or current_zone(c) != zone
             or not task_context_unchanged(c, user, open_tasks, task_origins, candidate_ids)

@@ -42,6 +42,7 @@ const all=n=>[n,...n.children.flatMap(all)];
 class SourceMessageQuestionUI(unittest.TestCase):
     def test_preview_confirmation_and_hide(self):
         html = render("synthetic")
+        self.assertIn("Выбор здесь не отключает фоновую обработку.", html)
         source = (
             "async function showSourceMessages(){"
             + html.split("async function showSourceMessages(){", 1)[1].split(
