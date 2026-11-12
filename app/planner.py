@@ -74,6 +74,32 @@ def _parse_utc(value, fallback=None):
     return dt.astimezone(timezone.utc)
 
 
+def available_intervals(schedule, day, now, occupied=()):
+    """Return disjoint schedule windows after clipping all busy intervals."""
+    zone = ZoneInfo(schedule.timezone)
+    windows = [
+        (max(wall(day, slot.start, zone), now), wall(day, slot.end, zone))
+        for slot in schedule.available_windows
+        if slot.weekday == day.weekday()
+    ]
+    windows = [window for window in windows if window[0] < window[1]]
+    busy = [
+        (wall(day, slot.start, zone), wall(day, slot.end, zone))
+        for slot in schedule.blocked_windows
+        if slot.weekday == day.weekday()
+    ]
+    busy += [
+        (wall(day, item.start, zone), wall(day, item.end, zone))
+        for item in schedule.exceptions
+        if item.date == day
+    ]
+    return sorted(subtract(windows, busy + list(occupied)))
+
+
+def interval_minutes(intervals):
+    return sum(int((end - start).total_seconds() // 60) for start, end in intervals)
+
+
 def make_plan(
     schedule,
     tasks,
@@ -85,26 +111,10 @@ def make_plan(
     occupied=None,
     max_daily_minutes=None,
     chunk_counts=None,
+    existing_daily_minutes=0,
 ):
     now = _parse_utc(now, datetime.now(timezone.utc))
-    zone = ZoneInfo(schedule.timezone)
-    windows = [
-        (max(wall(day, s.start, zone), now), wall(day, s.end, zone))
-        for s in schedule.available_windows
-        if s.weekday == day.weekday()
-    ]
-    windows = [w for w in windows if w[0] < w[1]]
-    busy = [
-        (wall(day, s.start, zone), wall(day, s.end, zone))
-        for s in schedule.blocked_windows
-        if s.weekday == day.weekday()
-    ]
-    busy += [
-        (wall(day, s.start, zone), wall(day, s.end, zone))
-        for s in schedule.exceptions
-        if s.date == day
-    ]
-    windows = sorted(subtract(windows, busy + list(occupied or ())))
+    windows = available_intervals(schedule, day, now, occupied or ())
     steps, unscheduled = [], []
     if chunk_counts is None:
         chunk_counts = {}
@@ -134,7 +144,7 @@ def make_plan(
         for left, right in windows:
             while remaining and (max_steps is None or len(steps) < max_steps):
                 if max_daily_minutes is not None:
-                    day_spent = sum(s["duration_minutes"] for s in steps)
+                    day_spent = existing_daily_minutes + sum(s["duration_minutes"] for s in steps)
                     if day_spent >= max_daily_minutes:
                         break
                 start = max(left, not_before)
@@ -142,7 +152,10 @@ def make_plan(
                 minutes = min(remaining, 45, capacity)
                 if max_daily_minutes is not None:
                     day_remaining = max(
-                        0, max_daily_minutes - sum(s["duration_minutes"] for s in steps)
+                        0,
+                        max_daily_minutes
+                        - existing_daily_minutes
+                        - sum(s["duration_minutes"] for s in steps),
                     )
                     minutes = min(minutes, day_remaining)
                 if minutes <= 0 or (minutes < 5 and minutes < remaining):
@@ -181,7 +194,7 @@ def make_plan(
                 free.append((left, right))
         windows = free
         if remaining:
-            day_spent = sum(s["duration_minutes"] for s in steps)
+            day_spent = existing_daily_minutes + sum(s["duration_minutes"] for s in steps)
             if max_daily_minutes is not None and day_spent >= max_daily_minutes:
                 reason = "daily_pacing_limit"
                 explanation = f"Достигнут дневной лимит занятий ({max_daily_minutes} мин); оставшаяся часть задачи переносится"
@@ -249,6 +262,7 @@ def plan_period(
     max_daily_minutes=None,
     *,
     _locked_snapshot=None,
+    _capacity_windows=None,
 ):
     """Current saved days reserve minutes; stale snapshots never reserve work.
 
@@ -264,7 +278,7 @@ def plan_period(
         # Internal optimization only: caller must already hold the account
         # revision lock on this same transaction and supply unfiltered tasks.
         current, schedule, tasks = _locked_snapshot
-    now = now or datetime.now(timezone.utc)
+    now = _parse_utc(now, datetime.now(timezone.utc))
     today = now.astimezone(ZoneInfo(schedule.timezone)).date()
     stale = c.execute(
         "SELECT s.id FROM calendar_sources s JOIN calendar_graph_watch w ON w.source_id=s.id AND w.user_id=s.user_id "
@@ -347,6 +361,10 @@ def plan_period(
     for offset in range(count):
         target = day + timedelta(days=offset)
         existing = saved.get(target.isoformat())
+        if _capacity_windows is not None:
+            _capacity_windows[target.isoformat()] = available_intervals(
+                schedule, target, now, calendar_busy
+            )
         occupied = calendar_busy + (
             [
                 (datetime.fromisoformat(step["start"]), datetime.fromisoformat(step["end"]))
@@ -364,12 +382,17 @@ def plan_period(
             occupied=occupied,
             max_daily_minutes=max_daily_minutes,
             chunk_counts=chunk_counts,
+            existing_daily_minutes=sum(step_minutes(existing["steps"]).values()) if existing else 0,
         )
         result["revision"] = current
         for ident, minutes in step_minutes(result["steps"]).items():
             reserved[ident] = reserved.get(ident, 0) + minutes
         if existing:
-            if not result["steps"] and target.isoformat() not in expired_days:
+            if (
+                not result["steps"]
+                and target.isoformat() not in expired_days
+                and result["unscheduled"] == existing.get("unscheduled", [])
+            ):
                 days.append(existing)
                 continue
             # Keep the user's remaining saved sessions in place, and refill only
@@ -425,6 +448,7 @@ def plan_horizon(
     else:
         start_day = start_date
 
+    capacity_windows = {}
     day_plans = plan_period(
         c,
         user,
@@ -433,38 +457,32 @@ def plan_horizon(
         now=now,
         max_daily_minutes=max_daily_minutes,
         _locked_snapshot=(current, schedule, tasks),
+        _capacity_windows=capacity_windows,
     )
 
     # Compute daily metrics for each day plan
-    for offset, d in enumerate(day_plans):
-        target = start_day + timedelta(days=offset)
-        win_mins = sum(
-            int((wall(target, s.end, zone) - wall(target, s.start, zone)).total_seconds() // 60)
-            for s in schedule.available_windows
-            if s.weekday == target.weekday()
-        )
-        busy_mins = sum(
-            int((wall(target, s.end, zone) - wall(target, s.start, zone)).total_seconds() // 60)
-            for s in schedule.blocked_windows
-            if s.weekday == target.weekday()
-        ) + sum(
-            int((wall(target, s.end, zone) - wall(target, s.start, zone)).total_seconds() // 60)
-            for s in schedule.exceptions
-            if s.date == target
-        )
-        avail_capacity = max(0, win_mins - busy_mins)
+    for d in day_plans:
+        windows = capacity_windows[d["plan_date"]]
+        avail_capacity = interval_minutes(windows)
         scheduled_mins = sum(s["duration_minutes"] for s in d["steps"])
-        utilization = round(scheduled_mins / avail_capacity, 4) if avail_capacity > 0 else 0.0
+        occupied = [(_parse_utc(s["start"]), _parse_utc(s["end"])) for s in d["steps"]]
+        free_minutes = interval_minutes(subtract(windows, occupied))
+        utilization = (
+            round((avail_capacity - free_minutes) / avail_capacity, 4) if avail_capacity else 0.0
+        )
 
         pacing_limited = bool(max_daily_minutes is not None and scheduled_mins >= max_daily_minutes)
         d["daily_metrics"] = {
             "window_capacity_minutes": avail_capacity,
             "scheduled_minutes": scheduled_mins,
-            "free_minutes": max(0, avail_capacity - scheduled_mins),
+            "free_minutes": free_minutes,
             "utilization_rate": utilization,
             "steps_count": len(d["steps"]),
             "unscheduled_count": len(d["unscheduled"]),
             "pacing_limited": pacing_limited,
+            "pacing_over_limit": bool(
+                max_daily_minutes is not None and scheduled_mins > max_daily_minutes
+            ),
         }
 
     # Cross-day task allocations
