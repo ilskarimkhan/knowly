@@ -167,7 +167,9 @@ class RetrievalEvaluation(unittest.IsolatedAsyncioTestCase):
                 min_similarity=0.5,
                 split="held_out",
             )
-        self.assertTrue(indep_thresh["independent_evaluation"])
-        self.assertFalse(indep_thresh["synthetic_fixture"])
-        self.assertTrue(indep_thresh["threshold_calibrated"])
+        self.assertFalse(indep_thresh["independent_evaluation"])
+        self.assertTrue(indep_thresh["independent_review_claimed"])
+        self.assertFalse(indep_thresh["independence_verified"])
+        self.assertIsNone(indep_thresh["synthetic_fixture"])
+        self.assertFalse(indep_thresh["threshold_calibrated"])
         self.assertEqual(indep_thresh["threshold_partition"], "held_out")

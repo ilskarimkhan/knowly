@@ -146,16 +146,22 @@ async def evaluate(
                 )
             positive = [row for row in results if row["recall"] is not None]
             denied = {doc["id"] for doc in cases["documents"] if not doc["allowed"]}
-            independent_review = bool(cases.get("independent_review", False))
+            independent_review_claimed = cases.get("independent_review") is True
             report = {
                 "method": "production "
                 + path
                 + " retrieval; "
-                + ("independent review" if independent_review else "synthetic fixture")
+                + (
+                    "review claimed, independence unverified"
+                    if independent_review_claimed
+                    else "synthetic fixture"
+                )
                 + "; "
                 + ("local model only" if path == "semantic" else "no external calls"),
-                "independent_evaluation": independent_review,
-                "synthetic_fixture": not independent_review,
+                "independent_evaluation": False,
+                "independent_review_claimed": independent_review_claimed,
+                "independence_verified": False,
+                "synthetic_fixture": None if independent_review_claimed else True,
                 "split": split,
                 "provider": provider if path == "semantic" else None,
                 "model": model if path == "semantic" else None,
@@ -180,15 +186,13 @@ async def evaluate(
                 "results": results,
             }
             if min_similarity is not None:
-                if not independent_review:
-                    report["threshold_calibrated"] = False
-                    report["threshold_warning"] = (
-                        "Similarity threshold was evaluated on synthetic project data and CANNOT be treated "
-                        "as calibrated for production. Independent review validation on held-out data is required."
-                    )
-                else:
-                    report["threshold_calibrated"] = True
-                    report["threshold_partition"] = cases.get("partition", split)
+                report["threshold_calibrated"] = False
+                report["threshold_partition"] = cases.get("partition", split)
+                report["threshold_warning"] = (
+                    "This single run CANNOT be treated as calibrated for production. "
+                    "The input's independence claim is unverified; tuning, held-out validation "
+                    "and a documented decision are required."
+                )
             return report
 
 
