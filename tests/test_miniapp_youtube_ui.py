@@ -46,6 +46,10 @@ const all=node=>[node,...node.children.flatMap(all)];
 class MiniYoutubeUI(unittest.TestCase):
     def test_lookup_confirmation_and_consent_controls(self):
         html = render("synthetic")
+        self.assertIn(
+            "if(view==='documents'){youtubeMetadataCard(ticket);await showDocuments(ticket);return}",
+            html,
+        )
         card = (
             "function youtubeMetadataCard("
             + html.split("function youtubeMetadataCard(", 1)[1].split(

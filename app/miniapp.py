@@ -38,6 +38,8 @@ class RequestData(Model):
 
 class MiniSourceList(RequestData):
     query: str | None = Field(default=None, min_length=2, max_length=120)
+    hours: int = Field(default=24, strict=True, ge=1, le=24)
+    chat_id: str | None = Field(default=None, pattern=r"^-?[0-9]{1,20}$")
 
     @field_validator("query", mode="before")
     @classmethod
@@ -1805,7 +1807,9 @@ async def source_messages(source_id: UUID, body: MiniSourceList):
     from app.source_message_qa import listing
 
     user, binding = await run(calendar_identity, str(source_id), body.init_data)
-    result = await run(listing, user, (*binding, body.init_data), body.query)
+    result = await run(
+        listing, user, (*binding, body.init_data), body.query, body.hours, body.chat_id
+    )
     return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
 
 

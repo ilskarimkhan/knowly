@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from app.db import db
 from app.lexical_terms import score, terms
 from app.provenance import normalize, origins_for, require
-from app.source_message_qa import _load
+from app.source_message_qa import _load, recent
 from app.telegram_navigation import access
 
 MAX_QUERY = 300
@@ -33,6 +33,31 @@ def intent(text):
         r"^(?:/sources(?:@\w+)?|найди\s+в\s+источниках)(?:\s+|$)(.*)$", value, re.I | re.S
     )
     return match.group(1).strip() if match else None
+
+
+def parse_filters(value):
+    """Optional flags must precede the query; invalid flags never broaden search."""
+    parts = value.split()
+    hours, chat_id = 24, None
+    seen = set()
+    while parts and parts[0].startswith("--"):
+        item = parts.pop(0)
+        match = re.fullmatch(r"--(hours|chat)=([^\s]+)", item)
+        if not match or match.group(1) in seen:
+            raise ValueError("Invalid source filter")
+        name, setting = match.groups()
+        seen.add(name)
+        if name == "hours":
+            if not re.fullmatch(r"(?:[1-9]|1[0-9]|2[0-4])", setting):
+                raise ValueError("Invalid source filter")
+            hours = int(setting)
+        else:
+            if not re.fullmatch(r"-?[0-9]{1,20}", setting):
+                raise ValueError("Invalid source filter")
+            chat_id = setting
+    if any(part.startswith("--") for part in parts):
+        raise ValueError("Source filters must precede the query")
+    return " ".join(parts), hours, chat_id
 
 
 def prepare(c, user, source, channel, request_id):
@@ -64,7 +89,13 @@ def prepare(c, user, source, channel, request_id):
         raise HTTPException(409, "Source request changed")
     request_origins = origins_for(c, user, "message", request_id)
     require(c, user, request_origins)
-    query_terms = terms(query) if len(query) <= MAX_QUERY else []
+    raw_query = query
+    invalid_filter = False
+    try:
+        query, hours, chat_id = parse_filters(query)
+    except ValueError:
+        query, hours, chat_id, invalid_filter = "", 24, None, True
+    query_terms = terms(query) if len(raw_query) <= MAX_QUERY else []
     found = []
     if query_terms:
         rows = c.execute(
@@ -91,15 +122,23 @@ def prepare(c, user, source, channel, request_id):
                 raise
             if message["text"] != row["text"]:
                 raise HTTPException(409, "Source message changed during search")
+            if chat_id is not None and message["channel_id"] != chat_id:
+                continue
+            if not recent(message["occurred_at"], hours=hours):
+                continue
             found.append((relevance, index, message, origins))
             if len(found) == MAX_RESULTS:
                 break
     origins = normalize(request_origins + [origin for item in found for origin in item[3]])
     body = (
-        "Поиск по словам в разрешённых источниках за последние 24 часа "
+        f"Поиск по словам в разрешённых источниках за последние {hours} ч. "
         "(до 100 последних записей). Поиск приблизительный и может пропустить сообщения.\n\n"
     )
-    if not query_terms:
+    if invalid_filter:
+        body += (
+            "Неверные фильтры. Пример: /sources --hours=6 --chat=-123 алгебра. Период: 1–24 часа."
+        )
+    elif not query_terms:
         body += "Укажите тему: например, «Найди в источниках алгебра». До 300 символов."
     elif not found:
         body += "Совпадений в доступной части источников не найдено."

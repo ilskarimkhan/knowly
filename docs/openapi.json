@@ -18448,6 +18448,25 @@
               }
             ],
             "title": "Query"
+          },
+          "hours": {
+            "type": "integer",
+            "maximum": 24.0,
+            "minimum": 1.0,
+            "title": "Hours",
+            "default": 24
+          },
+          "chat_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?[0-9]{1,20}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chat Id"
           }
         },
         "additionalProperties": false,

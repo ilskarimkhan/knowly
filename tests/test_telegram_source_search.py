@@ -154,6 +154,38 @@ class TelegramSourceSearch(unittest.IsolatedAsyncioTestCase):
         _, _, payload = await self.query("Найди в источниках биология")
         self.assertIn("не найдено", payload["text"])
 
+    async def test_user_can_restrict_time_and_chat_without_broadening_invalid_filters(self):
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE sources SET channels=? WHERE id=?",
+                (json.dumps(["77", "-456", "-789"]), self.bot),
+            )
+        self.insert("Алгебра подходящая задача", channel="-456")
+        self.insert("Алгебра старое сообщение", channel="-456", age=8)
+        self.insert("Алгебра другой чат", channel="-789")
+        self.insert("Алгебра запретный чат", channel="-999")
+        _, reply, payload = await self.query("/sources --hours=6 --chat=-456 алгебра")
+        self.assertIn("подходящая задача", payload["text"])
+        for text in ("старое сообщение", "другой чат", "запретный чат"):
+            self.assertNotIn(text, payload["text"])
+        self.assertIn("6 ч", payload["text"])
+        self.assertTrue(worker.complete(reply, {"status": "sent"}))
+        _, reply, payload = await self.query("/sources --chat=-789 --hours=1 алгебра")
+        self.assertIn("другой чат", payload["text"])
+        self.assertNotIn("подходящая задача", payload["text"])
+        self.assertTrue(worker.complete(reply, {"status": "sent"}))
+        for command in (
+            "/sources --hours=25 алгебра",
+            "/sources --chat=all алгебра",
+            "/sources --unknown=1 алгебра",
+            "/sources алгебра --chat=-789",
+            "/sources --hours=1 --hours=2 алгебра",
+        ):
+            _, reply, payload = await self.query(command)
+            self.assertIn("Неверные фильтры", payload["text"])
+            self.assertNotIn("подходящая задача", payload["text"])
+            self.assertTrue(worker.complete(reply, {"status": "sent"}))
+
     async def test_telegram_webhook_routes_a_private_request_to_source_search(self):
         self.insert("Алгебра: работа к пятнице.")
         with patch("app.agent.chat", AsyncMock()) as agent:

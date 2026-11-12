@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 
 from cryptography.fernet import Fernet
@@ -24,11 +25,10 @@ from app.security import scrub
 from app.source_revisions import require_current_message
 
 MAX_SOURCE_CHARS = 2000
-MAX_AGE = timedelta(hours=24)
 FUTURE_TOLERANCE = timedelta(minutes=2)
 
 
-def recent(value, now=None):
+def recent(value, now=None, hours=24):
     try:
         date = datetime.fromisoformat(value)
         if date.tzinfo is None or date.utcoffset() is None:
@@ -37,7 +37,9 @@ def recent(value, now=None):
     except (ValueError, TypeError, OverflowError):
         return False
     now = now or datetime.now(timezone.utc)
-    return now - MAX_AGE < date <= now + FUTURE_TOLERANCE
+    if type(hours) is not int or not 1 <= hours <= 24:
+        return False
+    return now - timedelta(hours=hours) < date <= now + FUTURE_TOLERANCE
 
 
 def _authorize(c, user, source, channel, init_data):
@@ -73,7 +75,7 @@ def _load(c, user, source, ident):
     return snapshot, origins
 
 
-def listing(user, binding, query=None):
+def listing(user, binding, query=None, hours=24, chat_id=None):
     source, channel, init_data = binding
     with db(read_only=True) as c:
         _authorize(c, user, source, channel, init_data)
@@ -84,6 +86,8 @@ def listing(user, binding, query=None):
             (user, source),
         ).fetchall()
         items = []
+        channels = set()
+        now = datetime.now(timezone.utc)
         needle = " ".join(query.casefold().split()) if query else None
         for row in rows:
             try:
@@ -92,12 +96,26 @@ def listing(user, binding, query=None):
                 if error.status_code in (403, 404, 409, 413, 422):
                     continue
                 raise
+            if isinstance(snapshot["channel_id"], str) and re.fullmatch(
+                r"-?[0-9]{1,20}", snapshot["channel_id"]
+            ):
+                channels.add(snapshot["channel_id"])
+            if chat_id is not None and snapshot["channel_id"] != chat_id:
+                continue
+            if not recent(snapshot["occurred_at"], now, hours):
+                continue
             if needle and needle not in " ".join(snapshot["text"].casefold().split()):
                 continue
             items.append({key: snapshot[key] for key in ("id", "channel_id", "occurred_at")})
             if len(items) == 20:
                 break
-        return {"items": items, "hours": 24, "scan_limit": 100, "result_limit": 20}
+        return {
+            "items": items,
+            "channels": sorted(channels),
+            "hours": hours,
+            "scan_limit": 100,
+            "result_limit": 20,
+        }
 
 
 def snapshot(user, message_id, binding):

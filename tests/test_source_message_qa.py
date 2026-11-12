@@ -170,6 +170,57 @@ class SourceMessageQATests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()["items"], [])
         self.assertEqual(response.json()["scan_limit"], 100)
 
+    async def test_recent_chat_and_time_filters_exclude_unavailable_sources(self):
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE sources SET channels=? WHERE id=?",
+                (json.dumps(["77", "-456", "-789"]), self.bot),
+            )
+        other_chat = self.insert("Алгебра в другом чате")
+        old = self.insert(
+            "Алгебра восемь часов назад", date=datetime.now(timezone.utc) - timedelta(hours=8)
+        )
+        forbidden = self.insert("Алгебра приватная")
+        personal = self.insert("Алгебра личная", mode="personal")
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE message_details SET channel_id='-789' WHERE message_id=?", (other_chat,)
+            )
+            c.execute(
+                "UPDATE message_details SET channel_id='-999' WHERE message_id=?", (forbidden,)
+            )
+        response = await self.client.post(
+            self.base + "/source-messages",
+            json={"init_data": self.init, "hours": 6, "chat_id": "-456", "query": "алгебр"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual([item["id"] for item in payload["items"]], [self.message])
+        self.assertEqual(payload["hours"], 6)
+        self.assertEqual(payload["channels"], ["-456", "-789"])
+        self.assertNotIn(forbidden, response.text)
+        self.assertNotIn(personal, response.text)
+        self.assertNotIn(old, response.text)
+        for extra in ({"hours": 25}, {"hours": "6"}, {"hours": 0}, {"chat_id": "-789 or 1=1"}):
+            bad = await self.client.post(
+                self.base + "/source-messages", json={"init_data": self.init, **extra}
+            )
+            self.assertEqual(bad.status_code, 422, bad.text)
+        other = await self.client.post(
+            self.base + "/source-messages",
+            json={"init_data": self.init, "hours": 1, "chat_id": "-789"},
+        )
+        self.assertEqual([item["id"] for item in other.json()["items"]], [other_chat])
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE sources SET channels=? WHERE id=?", (json.dumps(["77", "-456"]), self.bot)
+            )
+        revoked = await self.client.post(
+            self.base + "/source-messages", json={"init_data": self.init, "chat_id": "-789"}
+        )
+        self.assertEqual(revoked.json()["items"], [])
+        self.assertNotIn("-789", revoked.json()["channels"])
+
     async def test_selected_messages_answer_cites_each_reviewed_source(self):
         second = self.insert("Преподаватель: решить задачи по физике к среде.")
         messages = [await self.reviewed(self.message), await self.reviewed(second)]
