@@ -21,7 +21,8 @@ HEARTBEAT_SECONDS = 30
 _metrics = logging.getLogger("knowly.performance")
 _REDACT_DRAFT_PAYLOAD = (
     "CASE WHEN kind='reply' AND (substr(dedupe_key,1,14)='agent-message:' "
-    "OR substr(dedupe_key,1,10)='reply:web:' OR substr(dedupe_key,1,11)='reply:page:') THEN '{}' ELSE payload END"
+    "OR substr(dedupe_key,1,10)='reply:web:' OR substr(dedupe_key,1,11)='reply:page:' "
+    "OR substr(dedupe_key,1,13)='reply:source:') THEN '{}' ELSE payload END"
 )
 _REDACT_TERMINAL_PAYLOAD = (
     "CASE WHEN kind IN ('voice_transcribe','voice_reply') THEN '{}' ELSE "
@@ -60,6 +61,22 @@ def reply_context(user, payload):
             return None
         if not allowed(c, user, payload.get("context_origins", [])):
             return None
+        if "source_chat_guard" in payload:
+            from app.telegram_source_search import current as source_current
+
+            try:
+                if not source_current(
+                    c,
+                    user,
+                    payload["source_id"],
+                    payload["channel_id"],
+                    payload["source_chat_guard"],
+                ):
+                    return None
+            except HTTPException as error:
+                if error.status_code in (403, 404, 409, 413, 422):
+                    return None
+                raise
         if "document_search" in payload and (
             payload["document_search"] is not True or "search_snapshot" not in payload
         ):
@@ -538,6 +555,13 @@ async def dispatch(job):
             and not payload.get("document_id")
             and not payload.get("voice_input")
         ):
+            from app.telegram_source_search import enqueue_result
+            from app.telegram_source_search import intent as source_search_intent
+
+            if source_search_intent(m["text"]) is not None:
+                return await asyncio.to_thread(
+                    enqueue_result, user, source["id"], m["channel_id"], m["id"]
+                )
             from app.telegram_ui import command_action, process
 
             action = command_action(m["text"])
