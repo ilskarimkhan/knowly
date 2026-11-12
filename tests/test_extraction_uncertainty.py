@@ -32,6 +32,7 @@ class ExtractionUncertaintyTests(unittest.TestCase):
             uncertain_fields=["subject"],
         )
         guarded = protect_action(action)
-        self.assertEqual(guarded.uncertain_fields, ["deadline", "subject"])
+        self.assertEqual(guarded.uncertain_fields, ["deadline", "duration_minutes", "subject"])
         self.assertIsNone(guarded.task.deadline)
+        self.assertIsNone(guarded.task.duration_minutes)
         self.assertEqual(action.uncertain_fields, ["subject"])

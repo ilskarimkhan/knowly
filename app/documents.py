@@ -8,6 +8,7 @@ import stat
 import subprocess
 import time
 import zipfile
+from copy import deepcopy
 from pathlib import Path
 from uuid import UUID
 
@@ -331,8 +332,17 @@ def parse_bytes(ext, data):
         for i, page in enumerate(reader.pages):
             title = f"Page {i + 1}"
             text = page.extract_text() or ""
-            if len(page.images):
+            has_images = bool(len(page.images))
+            if has_images:
                 issue("pdf_image_content", title, "Image content was not read; OCR may be needed.")
+            elif not text.strip():
+                content = page.get_contents()
+                if content is not None and content.get_data().strip():
+                    issue(
+                        "pdf_page_no_text",
+                        title,
+                        "Page contains graphics or other content without extractable text.",
+                    )
             pages.append({"title": title, "blocks": [{"type": "paragraph", "text": text}]})
     text = "\n".join(
         b.get("text", "")
@@ -758,6 +768,59 @@ async def delete_original(user, document, ext, generation=None):
     return True
 
 
+def merge_pdf_ocr(parsed, ocr, selected):
+    """Add OCR only to selected textless pages, without declaring full coverage."""
+    try:
+        ocr = validate_parsed(ocr)
+        if (
+            parsed.get("partial") is not True
+            or ocr.get("fidelity") != "ocr_text"
+            or len(ocr["pages"]) != len(selected)
+            or [page["title"] for page in ocr["pages"]] != [f"Page {number}" for number in selected]
+        ):
+            return parsed
+        result = deepcopy(parsed)
+        changed = False
+        for number, page in zip(selected, ocr["pages"], strict=True):
+            target = result["pages"][number - 1]
+            blocks = page["blocks"]
+            if (
+                target["title"] != f"Page {number}"
+                or any(block.get("text", "").strip() for block in target["blocks"])
+                or not {"pdf_image_content", "pdf_page_no_text"}.intersection(
+                    target["coverage"]["warnings"]
+                )
+                or len(blocks) != 1
+                or blocks[0]["type"] != "paragraph"
+            ):
+                return parsed
+            text = blocks[0]["text"]
+            if not text.strip():
+                continue
+            target["blocks"] = [{"type": "paragraph", "text": text}]
+            notice = {
+                "code": "pdf_ocr_unverified",
+                "location": target["title"],
+                "detail": "Page contains OCR text; compare it with the original.",
+            }
+            result["warnings"].append(notice)
+            result["omitted_ranges"].append(notice.copy())
+            target["coverage"]["warnings"].append(notice["code"])
+            changed = True
+        if not changed:
+            return parsed
+        result["text"] = "\n".join(
+            block["text"] for page in result["pages"] for block in page["blocks"]
+        )
+        result["needs_ocr"] = not bool(result["text"].strip())
+        result["fidelity"] = "ocr_text"
+        result["engine"] = "tesseract-local-mixed"
+        return validate_parsed(result)
+    except (HTTPException, IndexError, KeyError, TypeError, ValueError):
+        # An invalid optional OCR result must not replace the native extraction.
+        return parsed
+
+
 async def parse_async(name, data):
     from app.local_process import run
 
@@ -809,4 +872,25 @@ async def parse_async(name, data):
         except HTTPException as error:
             if error.status_code != 503:
                 raise
+    elif (
+        ext == "pdf" and parsed.get("partial") is True and os.getenv("KNOWLY_OCR_MIXED_PDF") == "1"
+    ):
+        # Only textless pages with a known omission qualify; never replace a
+        # native text layer or exceed three OCR pages per request.
+        selected = [
+            number
+            for number, page in enumerate(parsed["pages"], 1)
+            if {"pdf_image_content", "pdf_page_no_text"}.intersection(page["coverage"]["warnings"])
+            and not any(block.get("text", "").strip() for block in page["blocks"])
+        ][:3]
+        if selected:
+            from app.local_media import recognize
+
+            try:
+                parsed = merge_pdf_ocr(
+                    parsed, await recognize(name, data, pages=selected), selected
+                )
+            except HTTPException as error:
+                if error.status_code not in (422, 503):
+                    raise
     return parsed

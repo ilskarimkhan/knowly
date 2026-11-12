@@ -20,32 +20,99 @@ if __name__ == "__main__":
     data = sys.stdin.buffer.read(10 * 1024 * 1024 + 1)
     if len(data) > 10 * 1024 * 1024:
         raise ValueError("Too large")
-    if action == "ocr":
+    if action in ("ocr", "ocr_pages"):
         kind, tesseract, raster, languages = sys.argv[2:6]
         source = Path("source." + kind)
         source.write_bytes(data)
         if kind == "pdf":
-            # Explicit 30-page OCR limit; never silently omit the rest of a PDF.
             from pypdf import PdfReader
 
-            if len(PdfReader(source).pages) > 30:
-                raise ValueError("OCR is limited to 30 pages")
-            execute(
-                [raster, "-f", "1", "-l", "30", "-scale-to", "2000", "-png", str(source), "page"],
-                stdout=subprocess.DEVNULL,
-            )
-            images = sorted(Path(".").glob("page-*.png"), key=lambda p: int(p.stem.split("-")[-1]))
+            count = len(PdfReader(source).pages)
+            if action == "ocr_pages":
+                numbers = [int(part) for part in sys.argv[6].split(",")]
+                if (
+                    not 1 <= len(numbers) <= 3
+                    or numbers != sorted(set(numbers))
+                    or any(not 1 <= number <= min(count, 100) for number in numbers)
+                ):
+                    raise ValueError("Invalid selected PDF pages")
+                images = []
+                for number in numbers:
+                    target = "page-" + str(number)
+                    execute(
+                        [
+                            raster,
+                            "-f",
+                            str(number),
+                            "-l",
+                            str(number),
+                            "-singlefile",
+                            "-scale-to",
+                            "2000",
+                            "-png",
+                            str(source),
+                            target,
+                        ],
+                        stdout=subprocess.DEVNULL,
+                    )
+                    image = Path(target + ".png")
+                    if not image.is_file():
+                        raise ValueError("Selected page was not rasterized")
+                    images.append(image)
+            else:
+                # Explicit 30-page OCR limit; never silently omit the rest of a PDF.
+                if count > 30:
+                    raise ValueError("OCR is limited to 30 pages")
+                execute(
+                    [
+                        raster,
+                        "-f",
+                        "1",
+                        "-l",
+                        "30",
+                        "-scale-to",
+                        "2000",
+                        "-png",
+                        str(source),
+                        "page",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                )
+                images = sorted(
+                    Path(".").glob("page-*.png"), key=lambda p: int(p.stem.split("-")[-1])
+                )
+                numbers = [int(image.stem.split("-")[-1]) for image in images]
+                if numbers != list(range(1, count + 1)):
+                    raise ValueError("PDF pages were not rasterized completely")
         else:
+            if action == "ocr_pages":
+                raise ValueError("Selected OCR requires a PDF")
             images = [source]
-        pages, texts = [], []
-        for i, image in enumerate(images):
+            numbers = [1]
+        pages, texts, warnings = [], [], []
+        for number, image in zip(numbers, images, strict=True):
             result = execute(
                 [tesseract, str(image), "stdout", "-l", languages], stdout=subprocess.PIPE
             )
             text = result.stdout.decode("utf-8").strip()
             texts.append(text)
+            title = f"Page {number}"
+            codes = []
+            if not text:
+                codes.append("ocr_page_empty")
+                warnings.append(
+                    {
+                        "code": "ocr_page_empty",
+                        "location": title,
+                        "detail": "OCR found no readable text on this page.",
+                    }
+                )
             pages.append(
-                {"title": f"Page {i + 1}", "blocks": [{"type": "paragraph", "text": text}]}
+                {
+                    "title": title,
+                    "blocks": [{"type": "paragraph", "text": text}],
+                    "coverage": {"status": "partial" if codes else "complete", "warnings": codes},
+                }
             )
         text = "\n".join(texts)
         if len(text) > 200000:
@@ -56,10 +123,13 @@ if __name__ == "__main__":
                     "kind": "document",
                     "pages": pages,
                     "text": text,
-                    "needs_ocr": not bool(text),
+                    "needs_ocr": not any(part.strip() for part in texts),
                     "fidelity": "ocr_text",
                     "supports_fullscreen": True,
                     "engine": "tesseract-local",
+                    "partial": bool(warnings),
+                    "warnings": warnings,
+                    "omitted_ranges": warnings,
                 }
             )
         )

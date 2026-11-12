@@ -22,6 +22,21 @@ def saved(document):
 
 
 class ParserCoverage(unittest.TestCase):
+    def test_pdf_textless_graphics_page_is_partial_but_blank_page_is_not(self):
+        writer = PdfWriter()
+        graphics = writer.add_blank_page(width=200, height=200)
+        stream = DecodedStreamObject()
+        stream.set_data(b"q 10 10 80 80 re f Q")
+        graphics[NameObject("/Contents")] = writer._add_object(stream)
+        writer.add_blank_page(width=200, height=200)
+        output = io.BytesIO()
+        writer.write(output)
+        parsed = validate_parsed(parse_bytes("pdf", output.getvalue()))
+        self.assertTrue(parsed["needs_ocr"])
+        self.assertTrue(parsed["partial"])
+        self.assertEqual(parsed["pages"][0]["coverage"]["warnings"], ["pdf_page_no_text"])
+        self.assertEqual(parsed["pages"][1]["coverage"]["status"], "complete")
+
     def test_docx_keeps_paragraph_table_correction_order(self):
         doc = Document()
         doc.add_paragraph("Исходное задание")

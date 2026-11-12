@@ -12,7 +12,7 @@ from app.local_process import run
 MAX_BYTES = 10 * 1024 * 1024
 
 
-async def recognize(name, data):
+async def recognize(name, data, pages=None):
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "Maximum file size is 10 MiB")
     if not shutil.which("tesseract"):
@@ -27,14 +27,23 @@ async def recognize(name, data):
         kind = "jpg"
     else:
         raise HTTPException(415, "Local OCR supports PNG, JPEG and PDF")
+    if pages is not None and (
+        kind != "pdf"
+        or not isinstance(pages, list)
+        or not 1 <= len(pages) <= 3
+        or any(type(page) is not int or not 1 <= page <= 100 for page in pages)
+        or pages != sorted(set(pages))
+    ):
+        raise HTTPException(422, "Select up to three distinct PDF pages")
     result = await run(
         "media_process.py",
         [
-            "ocr",
+            "ocr_pages" if pages is not None else "ocr",
             kind,
             shutil.which("tesseract"),
             shutil.which("pdftoppm") or "",
             os.getenv("KNOWLY_OCR_LANGUAGES", "eng"),
+            *([",".join(map(str, pages))] if pages is not None else []),
         ],
         data,
         90,
