@@ -38,11 +38,11 @@ def intent(text):
 def parse_filters(value):
     """Optional flags must precede the query; invalid flags never broaden search."""
     parts = value.split()
-    hours, chat_id = 24, None
+    hours, chat_id, quiet = 24, None, False
     seen = set()
     while parts and parts[0].startswith("--"):
         item = parts.pop(0)
-        match = re.fullmatch(r"--(hours|chat)=([^\s]+)", item)
+        match = re.fullmatch(r"--(hours|chat|quiet)=([^\s]+)", item)
         if not match or match.group(1) in seen:
             raise ValueError("Invalid source filter")
         name, setting = match.groups()
@@ -51,13 +51,17 @@ def parse_filters(value):
             if not re.fullmatch(r"(?:[1-9]|1[0-9]|2[0-4])", setting):
                 raise ValueError("Invalid source filter")
             hours = int(setting)
-        else:
+        elif name == "chat":
             if not re.fullmatch(r"-?[0-9]{1,20}", setting):
                 raise ValueError("Invalid source filter")
             chat_id = setting
+        else:
+            if setting not in ("0", "1"):
+                raise ValueError("Invalid source filter")
+            quiet = setting == "1"
     if any(part.startswith("--") for part in parts):
         raise ValueError("Source filters must precede the query")
-    return " ".join(parts), hours, chat_id
+    return " ".join(parts), hours, chat_id, quiet
 
 
 def prepare(c, user, source, channel, request_id):
@@ -92,11 +96,13 @@ def prepare(c, user, source, channel, request_id):
     raw_query = query
     invalid_filter = False
     try:
-        query, hours, chat_id = parse_filters(query)
+        query, hours, chat_id, quiet = parse_filters(query)
     except ValueError:
-        query, hours, chat_id, invalid_filter = "", 24, None, True
+        query, hours, chat_id, quiet, invalid_filter = "", 24, None, False, True
     query_terms = terms(query) if len(raw_query) <= MAX_QUERY else []
     found = []
+    hidden = 0
+    seen = set()
     if query_terms:
         rows = c.execute(
             "SELECT m.id,m.text FROM messages m JOIN message_details d "
@@ -126,6 +132,12 @@ def prepare(c, user, source, channel, request_id):
                 continue
             if not recent(message["occurred_at"], hours=hours):
                 continue
+            if quiet:
+                from app.source_triage import low_signal
+
+                if low_signal(message, seen):
+                    hidden += 1
+                    continue
             found.append((relevance, index, message, origins))
             if len(found) == MAX_RESULTS:
                 break
@@ -149,13 +161,29 @@ def prepare(c, user, source, channel, request_id):
                 f"{message['text']}\n\n"
             )
         body += "Для вопроса по сообщениям откройте «Материалы» в Mini App."
+    if quiet:
+        body += (
+            f"\nВ проверенной части скрыто коротких ответов и точных повторов: {hidden}. "
+            "Они могут быть важны; повторите поиск без --quiet=1, чтобы увидеть их."
+        )
     try:
         key = os.getenv("KNOWLY_ENCRYPTION_KEY", "").encode()
         Fernet(key)
     except (ValueError, TypeError):
         raise HTTPException(503, "Source review key unavailable") from None
+    guard_data = [
+        "telegram-source-search-v1",
+        user,
+        source,
+        channel,
+        request_id,
+        dict(request),
+        found,
+    ]
+    if quiet:
+        guard_data.append(hidden)
     data = json.dumps(
-        ["telegram-source-search-v1", user, source, channel, request_id, dict(request), found],
+        guard_data,
         sort_keys=True,
         ensure_ascii=False,
         separators=(",", ":"),

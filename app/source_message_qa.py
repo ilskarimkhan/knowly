@@ -75,7 +75,9 @@ def _load(c, user, source, ident):
     return snapshot, origins
 
 
-def listing(user, binding, query=None, hours=24, chat_id=None):
+def listing(user, binding, query=None, hours=24, chat_id=None, hide_low_signal=False):
+    from app.source_triage import low_signal
+
     source, channel, init_data = binding
     with db(read_only=True) as c:
         _authorize(c, user, source, channel, init_data)
@@ -87,6 +89,8 @@ def listing(user, binding, query=None, hours=24, chat_id=None):
         ).fetchall()
         items = []
         channels = set()
+        seen = set()
+        hidden = 0
         now = datetime.now(timezone.utc)
         needle = " ".join(query.casefold().split()) if query else None
         for row in rows:
@@ -106,6 +110,9 @@ def listing(user, binding, query=None, hours=24, chat_id=None):
                 continue
             if needle and needle not in " ".join(snapshot["text"].casefold().split()):
                 continue
+            if hide_low_signal and low_signal(snapshot, seen):
+                hidden += 1
+                continue
             items.append({key: snapshot[key] for key in ("id", "channel_id", "occurred_at")})
             if len(items) == 20:
                 break
@@ -115,6 +122,7 @@ def listing(user, binding, query=None, hours=24, chat_id=None):
             "hours": hours,
             "scan_limit": 100,
             "result_limit": 20,
+            "hidden_low_signal": hidden,
         }
 
 

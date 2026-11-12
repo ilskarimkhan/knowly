@@ -18467,6 +18467,11 @@
               }
             ],
             "title": "Chat Id"
+          },
+          "hide_low_signal": {
+            "type": "boolean",
+            "title": "Hide Low Signal",
+            "default": false
           }
         },
         "additionalProperties": false,

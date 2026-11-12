@@ -40,6 +40,7 @@ class MiniSourceList(RequestData):
     query: str | None = Field(default=None, min_length=2, max_length=120)
     hours: int = Field(default=24, strict=True, ge=1, le=24)
     chat_id: str | None = Field(default=None, pattern=r"^-?[0-9]{1,20}$")
+    hide_low_signal: bool = Field(default=False, strict=True)
 
     @field_validator("query", mode="before")
     @classmethod
@@ -1808,7 +1809,13 @@ async def source_messages(source_id: UUID, body: MiniSourceList):
 
     user, binding = await run(calendar_identity, str(source_id), body.init_data)
     result = await run(
-        listing, user, (*binding, body.init_data), body.query, body.hours, body.chat_id
+        listing,
+        user,
+        (*binding, body.init_data),
+        body.query,
+        body.hours,
+        body.chat_id,
+        body.hide_low_signal,
     )
     return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
 

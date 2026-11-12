@@ -221,6 +221,52 @@ class SourceMessageQATests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(revoked.json()["items"], [])
         self.assertNotIn("-789", revoked.json()["channels"])
 
+    async def test_optional_noise_filter_counts_only_authorized_in_scope_messages(self):
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE sources SET channels=? WHERE id=?",
+                (json.dumps(["77", "-456", "-789"]), self.bot),
+            )
+        older = self.insert("Задание: решить номер 8")
+        latest = self.insert("Задание: решить номер 8")
+        different_chat = self.insert("Задание: решить номер 8")
+        short = self.insert("нет")
+        forbidden = self.insert("ок")
+        expired = self.insert("ок", date=datetime.now(timezone.utc) - timedelta(hours=30))
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE message_details SET channel_id='-789' WHERE message_id=?", (different_chat,)
+            )
+            c.execute(
+                "UPDATE message_details SET channel_id='-999' WHERE message_id=?", (forbidden,)
+            )
+        all_results = await self.client.post(
+            self.base + "/source-messages", json={"init_data": self.init}
+        )
+        self.assertEqual(all_results.status_code, 200)
+        self.assertEqual(all_results.json()["hidden_low_signal"], 0)
+        self.assertIn(older, [item["id"] for item in all_results.json()["items"]])
+        self.assertIn(short, [item["id"] for item in all_results.json()["items"]])
+        filtered = await self.client.post(
+            self.base + "/source-messages", json={"init_data": self.init, "hide_low_signal": True}
+        )
+        self.assertEqual(filtered.status_code, 200, filtered.text)
+        ids = [item["id"] for item in filtered.json()["items"]]
+        self.assertEqual(filtered.json()["hidden_low_signal"], 2)
+        self.assertIn(latest, ids)
+        self.assertIn(different_chat, ids)
+        for ident in (older, short, forbidden, expired):
+            self.assertNotIn(ident, ids)
+        by_query = await self.client.post(
+            self.base + "/source-messages",
+            json={"init_data": self.init, "hide_low_signal": True, "query": "Задание"},
+        )
+        self.assertEqual(by_query.json()["hidden_low_signal"], 1)
+        invalid = await self.client.post(
+            self.base + "/source-messages", json={"init_data": self.init, "hide_low_signal": "true"}
+        )
+        self.assertEqual(invalid.status_code, 422)
+
     async def test_selected_messages_answer_cites_each_reviewed_source(self):
         second = self.insert("Преподаватель: решить задачи по физике к среде.")
         messages = [await self.reviewed(self.message), await self.reviewed(second)]

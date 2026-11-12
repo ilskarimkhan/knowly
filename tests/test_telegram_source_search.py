@@ -186,6 +186,36 @@ class TelegramSourceSearch(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("подходящая задача", payload["text"])
             self.assertTrue(worker.complete(reply, {"status": "sent"}))
 
+    async def test_optional_noise_filter_and_delivery_guard(self):
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE sources SET channels=? WHERE id=?",
+                (json.dumps(["77", "-456", "-789"]), self.bot),
+            )
+        duplicate = self.insert("Алгебра: повторить параграф", channel="-456")
+        self.insert("Алгебра: повторить параграф", channel="-456")
+        self.insert("Алгебра: повторить параграф", channel="-789")
+        _, reply, payload = await self.query("/sources --quiet=1 алгебра")
+        self.assertEqual(payload["text"].count("Алгебра: повторить параграф"), 2)
+        self.assertIn("скрыто коротких ответов и точных повторов: 1", payload["text"])
+        with db(write=True) as c:
+            c.execute("UPDATE messages SET text=? WHERE id=?", ("изменено", duplicate))
+        with patch("app.connectors.send_reply", AsyncMock()) as send:
+            self.assertEqual((await worker.dispatch(reply))["status"], "discarded")
+            send.assert_not_awaited()
+        self.assertTrue(worker.complete(reply, {"status": "discarded"}))
+        self.insert("нет")
+        _, reply, payload = await self.query("/sources --quiet=1 нет")
+        self.assertNotIn("\nнет\n", payload["text"])
+        self.assertIn("скрыто коротких ответов и точных повторов: 1", payload["text"])
+        self.assertTrue(worker.complete(reply, {"status": "sent"}))
+        _, reply, payload = await self.query("/sources нет")
+        self.assertIn("\nнет\n", payload["text"])
+        self.assertTrue(worker.complete(reply, {"status": "sent"}))
+        _, reply, payload = await self.query("/sources --quiet=2 алгебра")
+        self.assertIn("Неверные фильтры", payload["text"])
+        self.assertTrue(worker.complete(reply, {"status": "sent"}))
+
     async def test_telegram_webhook_routes_a_private_request_to_source_search(self):
         self.insert("Алгебра: работа к пятнице.")
         with patch("app.agent.chat", AsyncMock()) as agent:
