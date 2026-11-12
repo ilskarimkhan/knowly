@@ -305,7 +305,8 @@ def review(user, ident, body, binding=None):
 
             if not access(c, user, *binding):
                 raise HTTPException(403, "Private chat no longer bound")
-        card, _ = resolve(c, user, owned(c, user, "learning_cards", ident))
+        raw_card = owned(c, user, "learning_cards", ident)
+        card, _ = resolve(c, user, raw_card)
         old = c.execute(
             "SELECT fingerprint,result FROM learning_reviews WHERE user_id=? AND request_id=?",
             (user, body.request_id),
@@ -313,7 +314,9 @@ def review(user, ident, body, binding=None):
         if old:
             if old["fingerprint"] != fingerprint:
                 raise HTTPException(409, "Request id already used")
-            return json.loads(old["result"])
+            from app.learning_fsrs_guard import public_receipt
+
+            return public_receipt(old["result"])
         if card["archived"] or card["version"] != body.expected_version:
             raise HTTPException(409, "Card changed or archived; reload it")
         if body.rating == "again":
@@ -327,26 +330,9 @@ def review(user, ident, body, binding=None):
             "SELECT result FROM learning_reviews WHERE user_id=? AND card_id=? ORDER BY reviewed_at DESC, id DESC LIMIT 1",
             (user, ident),
         ).fetchone()
-        prev_fsrs = None
-        if prev_row:
-            try:
-                prev_res = json.loads(prev_row["result"])
-                if isinstance(prev_res, dict) and "fsrs" in prev_res:
-                    f = prev_res["fsrs"]
-                    from app.fsrs import FSRSItem
+        from app.learning_fsrs_guard import GUARD_KEY, guard, state
 
-                    prev_fsrs = FSRSItem(
-                        stability=float(f["stability"]),
-                        difficulty=float(f["difficulty"]),
-                        retrievability=float(f["retrievability"]),
-                        interval_days=float(f["interval_days"]),
-                        state=f["state"],
-                        repetitions=int(f["repetitions"]),
-                        lapses=int(f["lapses"]),
-                        last_reviewed_at=float(f["last_reviewed_at"]),
-                    )
-            except Exception:
-                prev_fsrs = None
+        prev_fsrs, _ = state(c, user, raw_card, prev_row)
 
         from app.fsrs import step as fsrs_step
 
@@ -374,7 +360,10 @@ def review(user, ident, body, binding=None):
                 fingerprint,
                 body.rating,
                 now,
-                json.dumps(result, separators=(",", ":")),
+                json.dumps(
+                    {**result, GUARD_KEY: guard(c, user, raw_card, due_at=due_at)},
+                    separators=(",", ":"),
+                ),
             ),
         )
         changed(c, user, "learning.card.reviewed", ident)
@@ -447,6 +436,28 @@ def update_card(user, ident, body, binding=None):
             row["prompt"] != body.prompt.strip() or row["answer"] != body.answer.strip()
         )
         due_at, box = (time.time(), 0) if content_changed else (row["due_at"], row["box"])
+        if content_changed:
+            # Even a clock collision or reverting text must not revive an old FSRS state.
+            import math
+
+            latest = c.execute(
+                "SELECT result FROM learning_reviews WHERE user_id=? AND card_id=? "
+                "ORDER BY reviewed_at DESC,id DESC LIMIT 1",
+                (user, ident),
+            ).fetchone()
+            forbidden = {float(row["due_at"])}
+            if latest:
+                try:
+                    receipt = (
+                        json.loads(latest["result"])
+                        if isinstance(latest["result"], str)
+                        else latest["result"]
+                    )
+                    forbidden.add(float(receipt["due_at"]))
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    pass
+            while due_at in forbidden:
+                due_at = math.nextafter(due_at, math.inf)
         c.execute(
             "UPDATE learning_cards SET topic_id=?,kind=?,prompt=?,answer=?,note=?,due_at=?,box=?,version=version+1 WHERE user_id=? AND id=?",
             (
@@ -651,10 +662,10 @@ def fsrs_card_state(user, card_id):
     from app.fsrs import (
         DEFAULT_TARGET_RETENTION,
         INTERPRETATION,
-        FSRSItem,
         card_retrievability_now,
         intervals_preview,
     )
+    from app.learning_fsrs_guard import state
 
     now = time.time()
     with db(read_only=True) as c:
@@ -665,24 +676,7 @@ def fsrs_card_state(user, card_id):
             (user, card_id),
         ).fetchone()
 
-        item = None
-        if row:
-            try:
-                res = json.loads(row["result"])
-                if isinstance(res, dict) and "fsrs" in res:
-                    f = res["fsrs"]
-                    item = FSRSItem(
-                        stability=float(f["stability"]),
-                        difficulty=float(f["difficulty"]),
-                        retrievability=float(f["retrievability"]),
-                        interval_days=float(f["interval_days"]),
-                        state=f["state"],
-                        repetitions=int(f["repetitions"]),
-                        lapses=int(f["lapses"]),
-                        last_reviewed_at=float(f["last_reviewed_at"]),
-                    )
-            except Exception:
-                item = None
+        item, history_status = state(c, user, card, row)
 
         if item is not None:
             r_now = card_retrievability_now(item, now)
@@ -699,7 +693,7 @@ def fsrs_card_state(user, card_id):
                 "repetitions": 0,
                 "lapses": 0,
                 "last_reviewed_at": None,
-                "current_retrievability": 1.0,
+                "current_retrievability": 1.0 if history_status == "no_history" else None,
             }
             preview = intervals_preview(None, now)
 
@@ -709,6 +703,7 @@ def fsrs_card_state(user, card_id):
             "box": card["box"],
             "due_at": card["due_at"],
             "fsrs": state_dict,
+            "fsrs_history_status": history_status,
             "next_intervals": preview,
             "target_retention": DEFAULT_TARGET_RETENTION,
             "interpretation": INTERPRETATION,
@@ -719,9 +714,9 @@ def fsrs_deck_analytics(user, topic_id=None):
     from app.fsrs import (
         DEFAULT_TARGET_RETENTION,
         INTERPRETATION,
-        FSRSItem,
         card_retrievability_now,
     )
+    from app.learning_fsrs_guard import batch_context, state
 
     now = time.time()
     with db(read_only=True) as c:
@@ -732,7 +727,8 @@ def fsrs_deck_analytics(user, topic_id=None):
             owned(c, user, "learning_topics", topic_id)
 
         card_rows = c.execute(
-            "SELECT id, box, due_at FROM learning_cards WHERE user_id=? AND archived=0" + where,
+            "SELECT id, box, due_at, prompt, answer FROM learning_cards WHERE user_id=? AND archived=0"
+            + where,
             tuple(args),
         ).fetchall()
 
@@ -745,6 +741,7 @@ def fsrs_deck_analytics(user, topic_id=None):
                 "review_cards": 0,
                 "relearning_cards": 0,
                 "due_cards": 0,
+                "unverified_history_cards": 0,
                 "average_retrievability": None,
                 "average_stability_days": None,
                 "average_difficulty": None,
@@ -768,11 +765,14 @@ def fsrs_deck_analytics(user, topic_id=None):
             if cid not in latest_by_card:
                 latest_by_card[cid] = r
 
+        fsrs_cache = batch_context(c, user)
+
         new_count = 0
         learning_count = 0
         review_count = 0
         relearning_count = 0
         due_count = 0
+        unverified_count = 0
 
         stabilities = []
         difficulties = []
@@ -786,24 +786,9 @@ def fsrs_deck_analytics(user, topic_id=None):
                 due_count += 1
 
             lr = latest_by_card.get(cid)
-            item = None
-            if lr:
-                try:
-                    res = json.loads(lr["result"])
-                    if isinstance(res, dict) and "fsrs" in res:
-                        f = res["fsrs"]
-                        item = FSRSItem(
-                            stability=float(f["stability"]),
-                            difficulty=float(f["difficulty"]),
-                            retrievability=float(f["retrievability"]),
-                            interval_days=float(f["interval_days"]),
-                            state=f["state"],
-                            repetitions=int(f["repetitions"]),
-                            lapses=int(f["lapses"]),
-                            last_reviewed_at=float(f["last_reviewed_at"]),
-                        )
-                except Exception:
-                    item = None
+            item, history_status = state(c, user, card, lr, cache=fsrs_cache)
+            if history_status not in ("verified", "no_history"):
+                unverified_count += 1
 
             if item is None:
                 new_count += 1
@@ -842,6 +827,7 @@ def fsrs_deck_analytics(user, topic_id=None):
             "review_cards": review_count,
             "relearning_cards": relearning_count,
             "due_cards": due_count,
+            "unverified_history_cards": unverified_count,
             "average_retrievability": avg_r,
             "average_stability_days": avg_s,
             "average_difficulty": avg_d,
@@ -863,9 +849,9 @@ def adaptive_study_session(
 
     from app.fsrs import (
         DEFAULT_TARGET_RETENTION,
-        FSRSItem,
         card_retrievability_now,
     )
+    from app.learning_fsrs_guard import batch_context, state
     from app.learning_linked import listed
 
     target_r = max(
@@ -914,6 +900,8 @@ def adaptive_study_session(
             if cid not in latest_by_card:
                 latest_by_card[cid] = r
 
+        fsrs_cache = batch_context(c, user)
+
         due_pool = []
         new_pool = []
         early_pool = []
@@ -924,32 +912,18 @@ def adaptive_study_session(
             due_at = row["due_at"]
 
             lr = latest_by_card.get(cid)
-            item = None
-            if lr:
-                try:
-                    res = json.loads(lr["result"])
-                    if isinstance(res, dict) and "fsrs" in res:
-                        f = res["fsrs"]
-                        item = FSRSItem(
-                            stability=float(f["stability"]),
-                            difficulty=float(f["difficulty"]),
-                            retrievability=float(f["retrievability"]),
-                            interval_days=float(f["interval_days"]),
-                            state=f["state"],
-                            repetitions=int(f["repetitions"]),
-                            lapses=int(f["lapses"]),
-                            last_reviewed_at=float(f["last_reviewed_at"]),
-                        )
-                except Exception:
-                    item = None
+            item, history_status = state(c, user, row, lr, cache=fsrs_cache)
 
             sanitized = listed(c, user, row)
             sanitized.pop("answer", None)
             sanitized.pop("note", None)
+            sanitized["fsrs_history_status"] = history_status
 
             if item is None:
                 priority = 10.0 + (5.0 if kind == "mistake" else 0.0)
-                sanitized["current_retrievability"] = 1.0
+                sanitized["current_retrievability"] = (
+                    1.0 if history_status == "no_history" else None
+                )
                 sanitized["priority_score"] = round(priority, 2)
                 sanitized["is_new"] = True
                 sanitized["fsrs_state"] = "new"
