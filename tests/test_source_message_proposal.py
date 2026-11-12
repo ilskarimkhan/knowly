@@ -207,6 +207,13 @@ class SourceMessageProposal(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual([item["proposal_id"] for item in selected.json()["items"]], [ident])
 
+    async def test_existing_direct_request_data_call_stays_compatible(self):
+        from app.miniapp import RequestData, proposals
+
+        response = await proposals(self.bot, RequestData(init_data=self.init))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.body)["items"], [])
+
     async def test_similar_existing_task_requires_explicit_duplicate_review(self):
         from app.models import Task
         from app.service import add_task

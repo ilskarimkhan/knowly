@@ -325,6 +325,11 @@ class MiniProposalList(RequestData):
     proposal_id: UUID | None = None
 
 
+class MiniPlanHorizon(RequestData):
+    days: int = Field(default=7, strict=True, ge=1, le=30)
+    max_daily_minutes: int | None = Field(default=None, strict=True, ge=30, le=720)
+
+
 class ReviewedSource(Model):
     message_id: UUID
     review_token: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -1193,6 +1198,15 @@ async def card_delete(source_id: UUID, body: CardDelete):
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 
 
+def require_plan_sources(c, user, task_ids):
+    from app.provenance import Reader
+
+    reader = Reader(c, user)
+    for task_id in task_ids:
+        if not reader.allowed(reader.for_task(task_id)):
+            raise HTTPException(403, {"code": "PLAN_SOURCE_UNAVAILABLE"})
+
+
 @router.post("/mini/{source_id}/plan")
 async def plan(source_id: UUID, body: RequestData):
     def work():
@@ -1206,6 +1220,9 @@ async def plan(source_id: UUID, body: RequestData):
             schedule = load_schedule(c, user)
             today = datetime.now(timezone.utc).astimezone(ZoneInfo(schedule.timezone)).date()
             days = plan_period(c, user, today, count=7)
+            task_ids = {step["task_id"] for day in days for step in day["steps"]}
+            task_ids.update(item["task_id"] for day in days for item in day.get("unscheduled", []))
+            require_plan_sources(c, user, task_ids)
             pending = days[-1].get("unscheduled", []) if days else []
             names = {}
             if pending:
@@ -1224,6 +1241,52 @@ async def plan(source_id: UUID, body: RequestData):
                 "days": days,
                 "unplanned": unplanned,
                 "unplanned_count": len(pending),
+            }
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/plan/horizon")
+async def mini_plan_horizon(source_id: UUID, body: MiniPlanHorizon):
+    def work():
+        from app.limits import paired
+        from app.planner import load_schedule, plan_horizon
+        from app.telegram_navigation import access
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            paired(c, "mini_plan_horizon", user, 20, 200, seconds=60)
+            schedule = load_schedule(c, user)
+            result = plan_horizon(c, user, days=body.days, max_daily_minutes=body.max_daily_minutes)
+            task_ids = {item["task_id"] for item in result["task_allocations"]}
+            task_ids.update(step["task_id"] for day in result["days"] for step in day["steps"])
+            require_plan_sources(c, user, task_ids)
+            alerts = result["deadline_alerts"]
+            return {
+                "timezone": schedule.timezone,
+                "revision": result["revision"],
+                "horizon_metrics": result["horizon_metrics"],
+                "days": [
+                    {"plan_date": day["plan_date"], **day["daily_metrics"]}
+                    for day in result["days"]
+                ],
+                "deadline_alerts": [
+                    {
+                        key: item[key]
+                        for key in (
+                            "task_id",
+                            "title",
+                            "deadline",
+                            "deficit_minutes",
+                            "allocated_minutes",
+                        )
+                    }
+                    for item in alerts[:20]
+                ],
+                "deadline_alerts_truncated": len(alerts) > 20,
+                "interpretation": result["interpretation"],
             }
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
@@ -2001,8 +2064,9 @@ async def proposals(source_id: UUID, body: MiniProposalList):
                 + marker
                 + ")"
             )
-            if body.proposal_id is not None:
-                rows = c.execute(sql + " AND id=?", (user, str(body.proposal_id))).fetchall()
+            proposal_id = getattr(body, "proposal_id", None)
+            if proposal_id is not None:
+                rows = c.execute(sql + " AND id=?", (user, str(proposal_id))).fetchall()
             else:
                 rows = c.execute(sql + " ORDER BY id LIMIT 20", (user,)).fetchall()
             result = []

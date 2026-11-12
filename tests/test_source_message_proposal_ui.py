@@ -38,7 +38,7 @@ const all=node=>[node,...node.children.flatMap(all)];
  await find('Подготовить предложение').onclick();assert.equal(ids,1,'retry must reuse request ID');
  assert.deepEqual(calls.at(-1),{path:'/source-message/proposal',body:{message_id:'message',review_token:'a'.repeat(64),request_id:'00000000000000000000000000000001',title:'Сдать алгебру',quote:'алгебру в пятницу',confirms_rights:true}});
  assert.equal(api.state().view,'proposals');assert.equal(api.state().selectedProposalId,'proposal-1');assert.equal(shows,1);
- content.replaceChildren();await api.showProposals(api.state().navVersion);assert.deepEqual(calls.at(-1),{path:'/proposals',body:{proposal_id:'proposal-1'}});
+ content.replaceChildren();await api.showProposals(api.state().navVersion,api.state().selectedProposalId);assert.deepEqual(calls.at(-1),{path:'/proposals',body:{proposal_id:'proposal-1'}});
  const allProposals=all(content).find(n=>n.tag==='button'&&n.textContent==='Все предложения');assert(allProposals);await allProposals.onclick();assert.equal(api.state().selectedProposalId,null);
  process.stdout.write('ok');
 })().catch(e=>{process.stderr.write(String(e.stack||e));process.exitCode=1});
