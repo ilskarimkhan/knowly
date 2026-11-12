@@ -11,6 +11,30 @@ from tools.evaluate_retrieval import evaluate
 
 
 class RetrievalEvaluation(unittest.IsolatedAsyncioTestCase):
+    def test_hard_negative_labels_are_bounded_and_new(self):
+        hard = json.loads(Path("evals/retrieval_hard_negative_synthetic.json").read_text())
+        earlier = [
+            json.loads(Path(path).read_text())
+            for path in (
+                "evals/retrieval_multilingual_cases.json",
+                "evals/retrieval_holdout_synthetic.json",
+            )
+        ]
+        self.assertEqual(hard["partition"], "held_out")
+        self.assertFalse(hard["independent_review"])
+        prior_queries = {q["text"] for data in earlier for q in data["queries"]}
+        self.assertFalse(prior_queries & {q["text"] for q in hard["queries"]})
+        allowed = {
+            f"{d['id']}:{i}"
+            for d in hard["documents"]
+            if d["allowed"]
+            for i, _ in enumerate(d["chunks"])
+        }
+        self.assertEqual(len({q["id"] for q in hard["queries"]}), len(hard["queries"]))
+        self.assertEqual(sum(not q["relevant"] for q in hard["queries"]), 8)
+        for query in hard["queries"]:
+            self.assertTrue(set(query["relevant"]).issubset(allowed))
+
     def test_synthetic_holdout_is_disjoint_and_labels_are_valid(self):
         tuning = json.loads(Path("evals/retrieval_multilingual_cases.json").read_text())
         holdout = json.loads(Path("evals/retrieval_holdout_synthetic.json").read_text())
