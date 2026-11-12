@@ -136,7 +136,10 @@ def document_context(c, user, document_id, *, allow_long=False):
 
 def search_context(c, user, query, policies):
     """Bounded lexical search; document permission is checked before exposure."""
-    terms = set(re.findall(r"[^\W_]{3,}", query.casefold()))
+    from app.lexical_terms import score as lexical_score
+    from app.lexical_terms import terms as lexical_terms
+
+    terms = lexical_terms(query)
     if not terms:
         return [], False
     scored, cursor, scanned, truncated = [], "", 0, False
@@ -150,7 +153,7 @@ def search_context(c, user, query, policies):
         ).fetchall()
         page = rows[:size]
         for row in page:
-            score = sum(term in row["text"].casefold() for term in terms)
+            score = lexical_score(terms, row["text"])
             if score and policies.allowed([document_origin(row["document_id"])]):
                 scored.append((score, dict(row)))
         scored.sort(key=lambda item: (-item[0], item[1]["id"]))

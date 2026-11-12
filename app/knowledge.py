@@ -410,7 +410,10 @@ async def retrieve(user, query, limit=10):
             return result
 
     def lexical_search():
-        terms = list(dict.fromkeys(query.casefold().split()))
+        from app.lexical_terms import score as lexical_score
+        from app.lexical_terms import terms as lexical_terms
+
+        terms = lexical_terms(query)
         scores = []
         scanned = 0
         cursor = ""
@@ -426,7 +429,7 @@ async def retrieve(user, query, limit=10):
                 page = rows[:size]
                 for row in page:
                     if row["document_id"] in allowed:
-                        score = sum(term in row["text"].casefold() for term in terms)
+                        score = lexical_score(terms, row["text"])
                         if score:
                             scores.append((score, dict(row)))
                 scores.sort(key=lambda item: (-item[0], item[1]["id"]))
