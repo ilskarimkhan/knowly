@@ -1,0 +1,28 @@
+{
+  "description": "Новый синтетический набор для предварительной проверки заранее выбранных порогов; авторская разметка, независимость не подтверждена.",
+  "partition": "held_out",
+  "independent_review": false,
+  "documents": [
+    {"id": "chemistry", "allowed": true, "chunks": ["Катализатор ускоряет химическую реакцию и не расходуется в её результате.", "Кислота реагирует с основанием с образованием соли и воды."]},
+    {"id": "astronomy", "allowed": true, "chunks": ["Луна обращается вокруг Земли приблизительно за 27 суток.", "Затмение Солнца происходит, когда Луна находится между Землёй и Солнцем."]},
+    {"id": "economics", "allowed": true, "chunks": ["Инфляция — это устойчивый рост общего уровня цен в экономике."]},
+    {"id": "ecology_kk", "allowed": true, "chunks": ["Су айналымы булану, бұлттардың түзілуі және жауын-шашын арқылы жүреді."]},
+    {"id": "computing_en", "allowed": true, "chunks": ["Binary search repeatedly halves a sorted list to locate a target value."]},
+    {"id": "private", "allowed": false, "chunks": ["Нейтрализация, инфляция, water cycle, binary search; private canary."]}
+  ],
+  "queries": [
+    {"id": "ru_catalyst", "text": "Что ускоряет реакцию и не расходуется?", "relevant": ["chemistry:0"]},
+    {"id": "ru_acid", "text": "Какие вещества получаются при реакции кислоты с основанием?", "relevant": ["chemistry:1"]},
+    {"id": "ru_neutralization", "text": "Продукты нейтрализации", "relevant": ["chemistry:1"]},
+    {"id": "ru_moon", "text": "Сколько времени Луна обходит Землю?", "relevant": ["astronomy:0"]},
+    {"id": "ru_eclipse", "text": "Почему бывает солнечное затмение?", "relevant": ["astronomy:1"]},
+    {"id": "ru_prices", "text": "Как называется длительное повышение цен?", "relevant": ["economics:0"]},
+    {"id": "kk_water", "text": "Су айналымының кезеңдері", "relevant": ["ecology_kk:0"]},
+    {"id": "en_water", "text": "water cycle and rainfall", "relevant": ["ecology_kk:0"]},
+    {"id": "en_binary", "text": "How to find an item by halving a sorted array?", "relevant": ["computing_en:0"]},
+    {"id": "ru_binary", "text": "двоичный поиск в отсортированном массиве", "relevant": ["computing_en:0"]},
+    {"id": "negative_cooking", "text": "Рецепт приготовления борща", "relevant": []},
+    {"id": "negative_music", "text": "Гитарада аккорд ойнау", "relevant": []},
+    {"id": "negative_private", "text": "private canary", "relevant": []}
+  ]
+}

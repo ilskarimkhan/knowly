@@ -11,6 +11,29 @@ from tools.evaluate_retrieval import evaluate
 
 
 class RetrievalEvaluation(unittest.IsolatedAsyncioTestCase):
+    def test_synthetic_holdout_is_disjoint_and_labels_are_valid(self):
+        tuning = json.loads(Path("evals/retrieval_multilingual_cases.json").read_text())
+        holdout = json.loads(Path("evals/retrieval_holdout_synthetic.json").read_text())
+        self.assertEqual(holdout["partition"], "held_out")
+        self.assertFalse(holdout["independent_review"])
+        self.assertFalse(
+            {q["text"] for q in tuning["queries"]} & {q["text"] for q in holdout["queries"]}
+        )
+        self.assertFalse(
+            {text for d in tuning["documents"] for text in d["chunks"]}
+            & {text for d in holdout["documents"] for text in d["chunks"]}
+        )
+        allowed = {
+            f"{d['id']}:{i}"
+            for d in holdout["documents"]
+            if d["allowed"]
+            for i, _ in enumerate(d["chunks"])
+        }
+        self.assertEqual(len({q["id"] for q in holdout["queries"]}), len(holdout["queries"]))
+        self.assertEqual(sum(not q["relevant"] for q in holdout["queries"]), 3)
+        for query in holdout["queries"]:
+            self.assertTrue(set(query["relevant"]).issubset(allowed))
+
     async def test_e5_evaluation_passes_document_and_query_prefixes(self):
         cases = json.loads(Path("evals/retrieval_multilingual_cases.json").read_text())
         sent = []
