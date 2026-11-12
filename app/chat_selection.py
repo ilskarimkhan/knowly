@@ -1,4 +1,4 @@
-"""Offline selection prototype; deliberately disconnected from live chat and AI.
+"""Bounded local selection hints; disconnected from AI and message collection.
 
 The caller owns the input and must already have a lawful basis for processing it.
 Scores are simple review hints, never classifications of truth or intent.

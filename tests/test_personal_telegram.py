@@ -1045,6 +1045,69 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertFalse(session.monitoring)
 
+    async def test_contextual_review_uses_only_current_allowed_local_snapshots(self):
+        from telethon.tl.types import MessageReplyHeader
+
+        await self.authorized()
+        await self.client.get(self.path + "/chats")
+        await self.manager.select(self.user, ["123"])
+        await self.manager.set_rules(
+            self.user,
+            [
+                {
+                    "chat_id": "123",
+                    "topic": "study",
+                    "direction": "all",
+                    "include": ["алгебра"],
+                    "exclude": ["секрет"],
+                    "review_unmatched": True,
+                }
+            ],
+        )
+        await self.manager.monitoring(self.user, True)
+        session = self.manager.sessions[self.user]
+        now = datetime.now(timezone.utc)
+
+        async def send(ident, value, reply=None, outgoing=False):
+            message = SimpleNamespace(
+                id=ident,
+                message=value,
+                date=now,
+                out=outgoing,
+                reply_to=MessageReplyHeader(reply_to_msg_id=reply) if reply else None,
+            )
+            await self.manager._event(
+                self.user, session, SimpleNamespace(chat_id=123, message=message), False
+            )
+
+        await send(1, "алгебра: задание")
+        await send(2, "напомни пожалуйста", reply=1)
+        await send(3, "алгебра: задание")
+        await send(4, "алгебра " + "x" * 2000)
+        await send(5, "алгебра направление неизвестно", outgoing=None)
+        await send(6, "секрет алгебра")
+        response = await self.client.get(self.path + "/events/index")
+        self.assertEqual(response.status_code, 200, response.text)
+        items = response.json()["items"]
+        self.assertEqual(len(items), 5)
+        first, child, repeat, truncated, unknown = items
+        self.assertEqual(child["contextual_hint"]["priority"], "normal")
+        self.assertIn("reply_to_matching_message", child["contextual_hint"]["reasons"])
+        self.assertEqual(child["reply_to_sequence"], first["sequence"])
+        self.assertEqual(repeat["contextual_hint"]["priority"], "low")
+        self.assertNotIn("contextual_hint", truncated)
+        self.assertNotIn("contextual_hint", unknown)
+        self.assertNotIn("напомни", response.text)
+        self.assertTrue(all("text" not in item and "message_id" not in item for item in items))
+        found = await self.client.post(self.path + "/events/search", json={"query": "напомни"})
+        self.assertEqual(found.json()["items"][0]["contextual_hint"], child["contextual_hint"])
+
+        await self.manager.dismiss(self.user, session.buffer_id, first["sequence"])
+        changed = (await self.client.get(self.path + "/events/index")).json()["items"]
+        self.assertEqual(changed[0]["contextual_hint"]["priority"], "unmatched")
+        self.assertNotIn("reply_to_sequence", changed[0])
+        self.assertEqual(changed[1]["contextual_hint"]["priority"], "normal")
+
     async def test_index_hints_are_local_bounded_and_never_hide_messages(self):
         await self.authorized()
         await self.client.get(self.path + "/chats")

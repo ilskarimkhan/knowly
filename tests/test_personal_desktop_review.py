@@ -18,14 +18,14 @@ class Element {
   querySelectorAll(q) { const cls = q.slice(1); return this.children.flatMap(n => [ ...(n.className === cls ? [n] : []), ...n.querySelectorAll(q) ]); }
 }
 const elements = new Map(), calls = [], listeners = {}, timers = new Map();
-let timerId = 0, exists = true, deferPreview = false, finishPreview, approved = false, guardFull = false, withContext = false;
+let timerId = 0, exists = true, deferPreview = false, finishPreview, approved = false, guardFull = false, withContext = false, withHints = false;
 const document = {hidden:false, getElementById(id) { if (!elements.has(id)) elements.set(id,new Element('div')); return elements.get(id); }, createElement:tag=>new Element(tag), createTextNode:s=>{const n=new Element('text');n.textContent=s;return n;}, addEventListener(name,fn){listeners[name]=fn}};
 const window = {addEventListener(name,fn){listeners[name]=fn;}, knowly: {async request(path, options){
   calls.push([path,options]); let status=200, data={};
   if(path.endsWith('/status')) data={state:'ready',monitoring:true};
   else if(path.endsWith('/chats')) data={items:[{id:'123',title:'Тестовый чат'}]};
   else if(path.endsWith('/rules')) data={rules:[{chat_id:'123',topic:'study',direction:'incoming',match_all:false,review_unmatched:true,include:['алгебра'],exclude:[]}],selected_count:1};
-  else if(path.endsWith('/events/index')) data={buffer_id:'a'.repeat(32),items:exists?[{sequence:7,chat_id:'123',topic:'study',match_category:'unmatched',review_hints:['short_reply','repeated_text','unknown']},...(withContext?[{sequence:8,chat_id:'123',reply_to_sequence:7}]:[])]:[],dropped:2,coverage_gap:true,gap_log:{items:[{reason:'connection_lost',detected_at:'2026-11-10T10:00:00+00:00',resumed_at:'2026-11-10T10:10:00+00:00'}],omitted:0}};
+  else if(path.endsWith('/events/index')) data={buffer_id:'a'.repeat(32),items:exists?(withHints?[{sequence:7,chat_id:'123',contextual_hint:{priority:'normal',reasons:['reply_to_matching_message']}},{sequence:8,chat_id:'123',contextual_hint:{priority:'low',reasons:['repeated_text']}},{sequence:9,chat_id:'123',truncated:true}]:[{sequence:7,chat_id:'123',topic:'study',match_category:'unmatched',review_hints:['short_reply','repeated_text','unknown']},...(withContext?[{sequence:8,chat_id:'123',reply_to_sequence:7}]:[])]):[],dropped:2,coverage_gap:true,gap_log:{items:[{reason:'connection_lost',detected_at:'2026-11-10T10:00:00+00:00',resumed_at:'2026-11-10T10:10:00+00:00'}],omitted:0}};
   else if(path.endsWith('/events/search')) data={buffer_id:'a'.repeat(32),items:withContext?[{sequence:8,chat_id:'123',reply_to_sequence:7}]:[],dropped:2,coverage_gap:false,gap_log:{items:[],omitted:0}};
   else if(path.endsWith('/events/preview')) {if(deferPreview)await new Promise(resolve=>finishPreview=resolve);if(exists)data={item:{text:'Секретный тестовый текст',truncated:false}};else status=404;}
   else if(path.endsWith('/events/context')) {if(exists)data={item:{text:'Секретный тестовый контекст',truncated:false}};else status=404;}
@@ -110,6 +110,17 @@ function find(root,tag,label){if(root.tag===tag&&root.textContent===label)return
   assert(!find(target,'p','Секретный тестовый контекст'));
   assert.equal(timers.size,0);
   assert(document.getElementById('personal-status').textContent.includes('Не удалось перепроверить'));
+  exists=true;withHints=true;withContext=false;
+  await document.getElementById('personal-events-button').onclick();
+  const cards=target.children.filter(n=>n.className==='personal-event'),filter=find(target,'select','');
+  assert.equal(cards.length,3);assert(filter);
+  assert(find(cards[0],'p','Чат · 123 · ответ на сообщение с ключевыми словами'));
+  await find(cards[0],'button','Открыть').onclick();assert.equal(timers.size,1);
+  const count=calls.length;filter.value='low';filter.onchange();
+  assert.deepEqual(cards.map(c=>c.hidden),[true,false,true]);assert.equal(timers.size,0);
+  assert(!find(target,'p','Секретный тестовый текст'));assert.equal(calls.length,count);
+  filter.value='unknown';filter.onchange();assert.deepEqual(cards.map(c=>c.hidden),[true,true,false]);
+  filter.value='all';filter.onchange();assert.deepEqual(cards.map(c=>c.hidden),[false,false,false]);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
 

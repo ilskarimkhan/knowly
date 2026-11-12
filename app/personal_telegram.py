@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from app.personal_review_hints import review_hints
+from app.personal_review_hints import contextual_hints, review_hints
 from app.personal_rules import PersonalRules, matches
 
 
@@ -1112,6 +1112,7 @@ class PersonalTelegram:
 
     def _index_response(self, session, events):
         hints = review_hints(events)
+        contextual = contextual_hints(list(session.events), session.rules)
         # A search match may reply to another permitted snapshot that does not
         # itself match the query. Return only its transient sequence, never text.
         contexts = _buffer_context(list(session.events))
@@ -1132,6 +1133,11 @@ class PersonalTelegram:
                     if key in event
                 }
                 | ({"review_hints": hints[event["sequence"]]} if event["sequence"] in hints else {})
+                | (
+                    {"contextual_hint": contextual[event["sequence"]]}
+                    if event["sequence"] in contextual
+                    else {}
+                )
                 | (
                     {"reply_to_sequence": contexts[event["sequence"]]}
                     if event["sequence"] in contexts

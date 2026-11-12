@@ -185,10 +185,21 @@ window.addEventListener('knowlyready', async () => {
       await updatePreview();
       if (current === reviewGeneration && preview.textContent) previewTimer = setInterval(updatePreview, 5000);
     }
+    const reviewCards = [];
+    let reviewFilter = null;
+    if (data.items.some(event => event.contextual_hint)) {
+      const box = document.createElement('div');
+      reviewFilter = select([['all','Все сообщения'],['normal','Без понижения'],['low','Пониженные'],['unmatched','Без совпадения с правилами или контекстом'],['unknown','Не оценены']], 'all');
+      label(box, 'Показать в текущем буфере', reviewFilter);
+      box.append(text('p', 'Это приблизительные подсказки по словам, повторам и связанным ответам, а не оценка важности или достоверности. Фильтр только скрывает карточки на экране; сообщения остаются в буфере.'));
+      target.append(box);
+    }
     for (const event of data.items) {
       const item = document.createElement('div'); item.className = 'personal-event';
       const hints = Array.isArray(event.review_hints) ? event.review_hints : [];
-      item.append(text('p', (event.topic || 'Чат') + ' · ' + event.chat_id + (event.source_time ? ' · ' + new Date(event.source_time).toLocaleString() : '') + (event.match_category === 'unmatched' ? ' · без совпадения слов' : '') + (event.edited ? ' · изменено' : '') + (event.truncated ? ' · текст сокращён' : '') + (hints.includes('short_reply') ? ' · короткий ответ' : '') + (hints.includes('repeated_text') ? ' · похожий текст уже в буфере' : '')));
+      const suggestion = event.contextual_hint, reasons = Array.isArray(suggestion?.reasons) ? suggestion.reasons : [];
+      const priority = ['normal','low','unmatched'].includes(suggestion?.priority) ? suggestion.priority : 'unknown';
+      item.append(text('p', (event.topic || 'Чат') + ' · ' + event.chat_id + (event.source_time ? ' · ' + new Date(event.source_time).toLocaleString() : '') + (event.match_category === 'unmatched' ? ' · без совпадения слов' : '') + (event.edited ? ' · изменено' : '') + (event.truncated ? ' · текст сокращён' : '') + (hints.includes('short_reply') ? ' · короткий ответ' : '') + (hints.includes('repeated_text') ? ' · похожий текст уже в буфере' : '') + (priority === 'low' ? ' · понижено для просмотра' : '') + (reasons.includes('reply_to_matching_message') ? ' · ответ на сообщение с ключевыми словами' : '')));
       const preview = text('p', '');
       const open = text('button', 'Открыть'); open.type = 'button'; open.className = 'personal-preview-toggle';
       const remove = text('button', 'Убрать из буфера'); remove.type = 'button';
@@ -210,6 +221,16 @@ window.addEventListener('knowlyready', async () => {
         context.onclick = () => run(() => toggleSnapshot(parentPreview, context, '/events/context', contextBody, 'Открыть исходное сообщение', 'Скрыть исходное сообщение'));
         item.append(context, parentPreview);
       }
+      reviewCards.push({item, priority});
+    }
+    if (reviewFilter) {
+      reviewFilter.onchange = () => {
+        reviewGeneration++; if (previewTimer) clearInterval(previewTimer); previewTimer = null;
+        for (const node of target.querySelectorAll('.personal-preview')) node.textContent = '';
+        for (const node of target.querySelectorAll('.personal-preview-toggle')) node.textContent = 'Открыть';
+        for (const node of target.querySelectorAll('.personal-context-toggle')) node.textContent = 'Открыть исходное сообщение';
+        for (const card of reviewCards) card.item.hidden = reviewFilter.value !== 'all' && card.priority !== reviewFilter.value;
+      };
     }
     $('status').textContent = (search ? 'Найдено в текущем локальном буфере: ' : 'Локальный буфер: ') + data.items.length + '; потеряно при переполнении: ' + data.dropped + '; истекло: ' + (data.expired || 0) + '; отклонено по дате: ' + (data.stale_rejected || 0) + '. ' + (data.coverage_gap ? 'Были паузы: пропущенные сообщения не восстанавливаются.' : 'Не все сообщения сохраняются: проверьте правила и состояние соединения.');
   }
