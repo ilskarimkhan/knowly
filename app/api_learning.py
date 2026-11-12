@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import Field, StrictInt
 
 from app.db import changed, db, revision
+from app.document_qa import DocumentQuestion
 from app.documents import (
     MAX_BYTES,
     MIMES,
@@ -34,6 +35,15 @@ router = APIRouter()
 class DocumentExtractionRequest(Model):
     request_id: str = Field(min_length=1, max_length=200)
     provider: Provider = "auto"
+
+
+@router.post("/api/documents/{document_id}/ask")
+async def document_ask(document_id: UUID, body: DocumentQuestion, user=Depends(owner)):
+    from app.document_qa import answer
+
+    return JSONResponse(
+        await answer(user, str(document_id), body), headers={"Cache-Control": "private, no-store"}
+    )
 
 
 @router.post("/api/documents/{document_id}/extract/next")

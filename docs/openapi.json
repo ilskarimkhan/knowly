@@ -2807,6 +2807,64 @@
         }
       }
     },
+    "/api/documents/{document_id}/ask": {
+      "post": {
+        "summary": "Document Ask",
+        "operationId": "document_ask_api_documents__document_id__ask_post",
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Document Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentQuestion"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/documents/{document_id}/extract/next": {
       "post": {
         "summary": "Document Extract Next",
@@ -12775,6 +12833,57 @@
         }
       }
     },
+    "/mini/{source_id}/document/ask": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Document Ask",
+        "operationId": "document_ask_mini__source_id__document_ask_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentAsk"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/mini/{source_id}/document/permission": {
       "post": {
         "tags": [
@@ -15604,6 +15713,54 @@
         ],
         "title": "DismissEvent"
       },
+      "DocumentAsk": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Question"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "ollama",
+              "llamacpp",
+              "groq",
+              "gemini"
+            ],
+            "title": "Provider",
+            "default": "auto"
+          },
+          "init_data": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Init Data"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "default": 0
+          },
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question",
+          "init_data",
+          "document_id"
+        ],
+        "title": "DocumentAsk"
+      },
       "DocumentExtract": {
         "properties": {
           "init_data": {
@@ -15702,6 +15859,34 @@
           "expected_revision"
         ],
         "title": "DocumentMutation"
+      },
+      "DocumentQuestion": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Question"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "ollama",
+              "llamacpp",
+              "groq",
+              "gemini"
+            ],
+            "title": "Provider",
+            "default": "auto"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question"
+        ],
+        "title": "DocumentQuestion"
       },
       "DocumentRead": {
         "properties": {

@@ -22,6 +22,7 @@ from pydantic import Field, model_validator
 from app.api_calendar import CalendarCreate
 from app.blocking import run
 from app.db import db
+from app.document_qa import DocumentQuestion
 from app.models import Model, Schedule
 from app.personal_rules import ChatRule
 from app.security import decrypt, encrypt
@@ -222,6 +223,10 @@ class DocumentRead(RequestData):
 
 class DocumentExtract(DocumentRead):
     request_id: str = Field(min_length=1, max_length=180)
+
+
+class DocumentAsk(DocumentRead, DocumentQuestion):
+    pass
 
 
 class DocumentMutation(DocumentRead):
@@ -1529,6 +1534,20 @@ async def document_extract(source_id: UUID, body: DocumentExtract):
         },
         headers={"Cache-Control": "private, no-store"},
     )
+
+
+@router.post("/mini/{source_id}/document/ask")
+async def document_ask(source_id: UUID, body: DocumentAsk):
+    from app.document_qa import answer
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    result = await answer(
+        user,
+        str(body.document_id),
+        DocumentQuestion(question=body.question, provider=body.provider),
+        binding=(*binding, body.init_data),
+    )
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
 
 
 def document_write(c, source_id, body):
