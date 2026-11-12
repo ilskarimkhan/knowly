@@ -229,6 +229,21 @@ class DocumentAsk(DocumentRead, DocumentQuestion):
     pass
 
 
+class MiniSourceMessage(RequestData):
+    message_id: UUID
+
+
+class MiniSourceQuestion(MiniSourceMessage, DocumentQuestion):
+    confirms_rights: bool = Field(strict=True)
+    review_token: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def confirmed(self):
+        if not self.confirms_rights:
+            raise ValueError("Confirm rights to process this message")
+        return self
+
+
 class DocumentMutation(DocumentRead):
     expected_revision: int = Field(strict=True, ge=0)
 
@@ -1546,6 +1561,45 @@ async def document_ask(source_id: UUID, body: DocumentAsk):
         str(body.document_id),
         DocumentQuestion(question=body.question, provider=body.provider),
         binding=(*binding, body.init_data),
+    )
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/source-messages")
+async def source_messages(source_id: UUID, body: RequestData):
+    from app.source_message_qa import listing
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data)
+    result = await run(listing, user, (*binding, body.init_data))
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/source-message")
+async def source_message(source_id: UUID, body: MiniSourceMessage):
+    from app.source_message_qa import review_token, snapshot
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data)
+    bound = (*binding, body.init_data)
+    result, origins = await run(snapshot, user, str(body.message_id), bound)
+    return JSONResponse(
+        {key: result[key] for key in ("id", "text", "occurred_at", "channel_id")}
+        | {"review_token": review_token(user, bound, result, origins)},
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@router.post("/mini/{source_id}/source-message/ask")
+async def source_message_ask(source_id: UUID, body: MiniSourceQuestion):
+    from app.source_message_qa import answer
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    result = await answer(
+        user,
+        str(body.message_id),
+        body.question,
+        body.provider,
+        (*binding, body.init_data),
+        body.review_token,
     )
     return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
 

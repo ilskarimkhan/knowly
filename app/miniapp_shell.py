@@ -114,6 +114,7 @@ async function showDocuments(ticket){
     const messages={scanned:'Доступный текст просмотрен. Это не гарантия, что ИИ нашёл все задания.',completed:'Часть текста просмотрена. Новых заданий нет; можно продолжить.',split:'Текст разделён на меньшие части. Продолжите обработку в материалах.',unresolved:'Не удалось надёжно разобрать часть текста.',busy:'Материал уже обрабатывается.',needs_review:'Сначала проверьте предыдущее предложение.'};documentPage=0;await show();status.textContent='Текст сохранён. '+(messages[extracted.status]||'Проверьте состояние материала.');
   }
   const pasteActions=element('div','','actions');pasteActions.append(button('Сохранить без ИИ',()=>action(()=>savePastedText(false))),button('Передать агенту',()=>action(()=>savePastedText(true)),'primary'));pasteForm.append(pasteActions);paste.append(pasteForm);
+  const sourceInbox=base('Сообщения подключённого источника');sourceInbox.append(element('div','Можно вручную открыть недавнее сообщение, проверить его и отдельно задать вопрос. Личные чаты через QR здесь не подключены.','meta'),button('Посмотреть сообщения',()=>action(showSourceMessages)));
   for(const item of result.items){
     const c=base(item.name),row=element('div','','actions'),allowed=item.ai_allowed===1;
     c.append(element('div',(item.kind||'Файл')+' · '+(allowed?'ИИ может использовать материал при наличии отдельного разрешения':'Использование ИИ запрещено'),'meta'));
@@ -151,6 +152,23 @@ async function showDocuments(ticket){
   if(documentPage>0)controls.append(button('← Назад',()=>action(async()=>{documentPage--;await show()})));
   if(result.has_next)controls.append(button('Дальше →',()=>action(async()=>{documentPage++;await show()})));
   content.append(controls);
+}
+async function showSourceMessages(){
+  const ticket=++navVersion;content.replaceChildren();status.textContent='Загружаем список источника…';
+  const result=await call('/source-messages');if(ticket!==navVersion)return;
+  const info=base('Сообщения за последние 24 часа');info.append(element('div','Показано до 20 доступных сообщений из последних 100 записей этого подключения; список может быть неполным. Чаты и сообщения личной QR-сессии здесь недоступны.','meta'),button('← К материалам',()=>action(show)));
+  if(!result.items.length)info.append(element('p','Доступных сообщений нет.'));
+  for(const item of result.items){
+    const card=base('Чат '+item.channel_id+' · '+new Date(item.occurred_at).toLocaleString('ru-RU')),preview=element('div','','document-answer'),output=element('div','','document-answer'),form=element('div','','form'),question=document.createElement('textarea');
+    let token=null,previewEpoch=-1;question.rows=3;question.maxLength=2000;question.placeholder='Что вы хотите узнать из сообщения?';
+    const questionLabel=element('label','Вопрос');questionLabel.append(question);
+    const rights=document.createElement('input');rights.type='checkbox';const rightsLabel=element('label','');rightsLabel.append(rights,document.createTextNode(' У меня есть необходимые права и разрешения для передачи этого сообщения на обработку'));
+    const open=button('Открыть сообщение',()=>action(async()=>{const epoch=documentQuestionEpoch;token=null;preview.replaceChildren();output.replaceChildren();rights.checked=false;const current=await call('/source-message',{message_id:item.id});if(ticket!==navVersion||epoch!==documentQuestionEpoch||document.hidden)return;token=current.review_token;previewEpoch=epoch;preview.append(element('p',current.text,'message-text'));status.textContent='Проверьте сообщение и права на его обработку.'}));
+    form.append(questionLabel,rightsLabel,element('div','При облачной обработке провайдер получит вопрос и текст выбранного сообщения. Флажок не устанавливает права других участников или разрешение платформы. Ответ не сохраняется в истории.','meta'));
+    form.append(button('Задать вопрос',()=>action(async()=>{const value=question.value.trim();if(!token||previewEpoch!==documentQuestionEpoch){status.textContent='Сначала откройте сообщение заново.';return}if(!value){status.textContent='Напишите вопрос.';return}if(!rights.checked){status.textContent='Подтвердите права на обработку.';return}if(!confirm('Передать вопрос и показанное сообщение настроенному ИИ?'))return;const epoch=documentQuestionEpoch;output.replaceChildren();status.textContent='Ищем ответ…';const response=await call('/source-message/ask',{message_id:item.id,question:value,confirms_rights:true,review_token:token});if(ticket!==navVersion||epoch!==documentQuestionEpoch||document.hidden)return;if(response.status==='insufficient_evidence')output.append(element('p','В этом сообщении недостаточно данных для ответа.'));for(const finding of response.findings)output.append(element('p',finding.statement),element('blockquote','«'+finding.quote+'»'));output.append(element('div','Цитата найдена в сообщении; смысл ответа автоматически не проверен.','meta'));status.textContent='Ответ по сообщению';}),'primary'));
+    card.append(open,preview,form,output);
+  }
+  status.textContent='Выберите сообщение для просмотра.';
 }
 async function showDocument(ident){
   const ticket=navVersion;status.textContent='Загружаем материал…';const value=await call('/document',{document_id:ident});if(ticket!==navVersion)return;const preview=value.preview,pages=preview.pages||[];
