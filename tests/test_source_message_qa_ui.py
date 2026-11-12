@@ -18,9 +18,10 @@ const all=n=>[n,...n.children.flatMap(all)];
  const element=(tag,text)=>new E(tag,text),button=(text,fn)=>{const e=element('button',text);e.onclick=fn;return e};
  const base=title=>{const e=element('section',title);content.append(e);return e};
  const action=fn=>fn(),confirm=()=>approved,show=async()=>{};
- const call=async(path,body)=>{calls.push({path,body});if(path==='/source-messages')return {items:[{id:'message',channel_id:'-100',occurred_at:'2030-01-01T12:00:00Z'}]};
+ const call=async(path,body)=>{calls.push({path,body});if(path==='/source-messages')return {items:[{id:'message',channel_id:'-100',occurred_at:'2030-01-01T12:00:00Z'},{id:'second',channel_id:'-101',occurred_at:'2030-01-01T13:00:00Z'}]};
   if(path==='/source-message')return {text:'<img src=x> Задание сдать завтра',review_token:'a'.repeat(64)};
-  if(path==='/source-message/ask')return {status:'answered',findings:[{statement:'Сдать завтра',quote:'Задание сдать завтра',comparison_warnings:['negation_differs']}]};throw Error(path)};
+  if(path==='/source-message/ask')return {status:'answered',findings:[{statement:'Сдать завтра',quote:'Задание сдать завтра',comparison_warnings:['negation_differs']}]};
+  if(path==='/source-messages/ask')return {status:'answered',findings:[{statement:'Сдать завтра',quote:'Задание сдать завтра',channel_id:'-101',occurred_at:'2030-01-01T13:00:00Z'}]};throw Error(path)};
  const api=new Function('content','status','document','element','button','base','action','confirm','show','call',
   'let navVersion=0,documentQuestionEpoch=0;'+source+';return {showSourceMessages,hide:()=>{document.hidden=true;documentQuestionEpoch++},unhide:()=>{document.hidden=false}}')(
    content,status,document,element,button,base,action,confirm,show,call);
@@ -33,6 +34,14 @@ const all=n=>[n,...n.children.flatMap(all)];
  await ask.onclick();assert.equal(calls.length,2,'confirmation required');approved=true;await ask.onclick();
  assert.deepEqual(calls.at(-1),{path:'/source-message/ask',body:{message_id:'message',question:'Когда?',confirms_rights:true,review_token:'a'.repeat(64)}});
  assert(find('blockquote','«Задание сдать завтра»'));assert(all(card).some(n=>n.textContent.includes('числа, их порядок или отрицание в ответе и цитате отличаются')));api.hide();api.unhide();await ask.onclick();assert.equal(calls.length,3,'must reopen after hidden');
+ const group=content.children[0],second=content.children[2],groupAsk=all(group).find(n=>n.tag==='button'&&n.textContent==='Спросить по выбранным');
+ all(group).find(n=>n.tag==='textarea').value='Что нужно сделать?';await groupAsk.onclick();assert.equal(calls.length,3,'must select reviewed messages');
+ await find('button','Открыть сообщение').onclick();await find('button','Добавить в общий вопрос').onclick();
+ await all(second).find(n=>n.tag==='button'&&n.textContent==='Открыть сообщение').onclick();await all(second).find(n=>n.tag==='button'&&n.textContent==='Добавить в общий вопрос').onclick();
+ await groupAsk.onclick();assert.equal(calls.length,5,'rights required for selected messages');
+ all(group).find(n=>n.tag==='input'&&n.type==='checkbox').checked=true;await groupAsk.onclick();
+ assert.deepEqual(calls.at(-1),{path:'/source-messages/ask',body:{messages:[{message_id:'message',review_token:'a'.repeat(64)},{message_id:'second',review_token:'a'.repeat(64)}],question:'Что нужно сделать?',confirms_rights:true}});
+ assert(all(group).some(n=>n.tag==='blockquote'&&n.textContent==='«Задание сдать завтра»'));
  const search=all(content).find(n=>n.tag==='input'&&n.type==='search');search.value='  алгебра  ';
  await all(content).find(n=>n.tag==='button'&&n.textContent==='Найти').onclick();
  assert.deepEqual(calls.at(-1),{path:'/source-messages',body:{query:'алгебра'}});

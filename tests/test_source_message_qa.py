@@ -80,6 +80,22 @@ class SourceMessageQATests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
+    async def ask_selected(self, messages, rights=True):
+        return await self.client.post(
+            self.base + "/source-messages/ask",
+            json={
+                "init_data": self.init,
+                "messages": messages,
+                "question": "Что задали?",
+                "confirms_rights": rights,
+            },
+        )
+
+    async def reviewed(self, ident):
+        response = await self.preview(ident)
+        self.assertEqual(response.status_code, 200, response.text)
+        return {"message_id": ident, "review_token": response.json()["review_token"]}
+
     async def test_recent_metadata_preview_and_explicit_read_only_question(self):
         self.insert("Старое сообщение", date=datetime.now(timezone.utc) - timedelta(days=2))
         self.insert("Личная сессия", mode="personal")
@@ -153,6 +169,111 @@ class SourceMessageQATests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["items"], [])
         self.assertEqual(response.json()["scan_limit"], 100)
+
+    async def test_selected_messages_answer_cites_each_reviewed_source(self):
+        second = self.insert("Преподаватель: решить задачи по физике к среде.")
+        messages = [await self.reviewed(self.message), await self.reviewed(second)]
+        draft = DocumentAnswerDraft(
+            findings=[
+                SupportedFinding(
+                    statement="Алгебра — в пятницу.",
+                    quote="сдать алгебру в пятницу",
+                    fragment=1,
+                ),
+                SupportedFinding(
+                    statement="Физика — к среде.",
+                    quote="решить задачи по физике к среде",
+                    fragment=2,
+                ),
+            ]
+        )
+        with patch("app.source_message_qa.ai.generate", AsyncMock(return_value=draft)) as model:
+            self.assertEqual((await self.ask_selected(messages, rights=False)).status_code, 422)
+            self.assertEqual((await self.ask_selected([messages[0], messages[0]])).status_code, 422)
+            self.assertEqual((await self.ask_selected(messages * 2)).status_code, 422)
+            model.assert_not_awaited()
+            response = await self.ask_selected(messages)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "private, no-store")
+        findings = response.json()["findings"]
+        self.assertEqual([item["message_id"] for item in findings], [self.message, second])
+        self.assertEqual([item["channel_id"] for item in findings], ["-456", "-456"])
+        self.assertFalse(response.json()["semantic_support_verified"])
+        self.assertEqual(
+            [item["text"] for item in model.await_args.args[4]["fragments"]],
+            [self.text, "Преподаватель: решить задачи по физике к среде."],
+        )
+
+    async def test_selected_messages_reject_wrong_citation_and_stale_review(self):
+        second = self.insert("Преподаватель: решить задачи по физике к среде.")
+        messages = [await self.reviewed(self.message), await self.reviewed(second)]
+        invalid = DocumentAnswerDraft(
+            findings=[
+                SupportedFinding(
+                    statement="Алгебра — в пятницу.",
+                    quote="сдать алгебру в пятницу",
+                    fragment=2,
+                )
+            ]
+        )
+        with patch("app.source_message_qa.ai.generate", AsyncMock(return_value=invalid)):
+            self.assertEqual((await self.ask_selected(messages)).status_code, 502)
+        with db(write=True) as c:
+            c.execute("UPDATE messages SET text=? WHERE id=?", ("Новое сообщение", second))
+        with patch("app.source_message_qa.ai.generate", AsyncMock()) as model:
+            response = await self.ask_selected(messages)
+            self.assertEqual(response.status_code, 409, response.text)
+            model.assert_not_awaited()
+
+    async def test_selected_messages_revoke_during_model_discards_answer(self):
+        second = self.insert("Преподаватель: решить задачи по физике к среде.")
+        messages = [await self.reviewed(self.message), await self.reviewed(second)]
+
+        async def revoke(*args, **kwargs):
+            with db(write=True) as c:
+                c.execute("UPDATE source_options SET enabled=0 WHERE source_id=?", (self.bot,))
+            return self.draft()
+
+        with patch("app.source_message_qa.ai.generate", side_effect=revoke):
+            response = await self.ask_selected(messages)
+        self.assertEqual(response.status_code, 403, response.text)
+        self.assertNotIn("Срок — пятница", response.text)
+
+    async def test_selected_message_edit_immediately_before_provider_is_blocked(self):
+        from app.ai import check_pre_wire_guards
+
+        second = self.insert("Преподаватель: решить задачи по физике к среде.")
+        messages = [await self.reviewed(self.message), await self.reviewed(second)]
+
+        async def edit_before_wire(*args, **kwargs):
+            with db(write=True) as c:
+                c.execute("UPDATE messages SET text=? WHERE id=?", ("Срок изменён", second))
+            check_pre_wire_guards()
+            self.fail("changed message reached the provider")
+
+        with patch("app.source_message_qa.ai.generate", side_effect=edit_before_wire):
+            response = await self.ask_selected(messages)
+        self.assertEqual(response.status_code, 409, response.text)
+
+    async def test_selected_messages_each_require_current_chat_access(self):
+        second = self.insert("Преподаватель: решить задачи по физике к среде.")
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE sources SET channels=? WHERE id=?",
+                (json.dumps(["77", "-456", "-457"]), self.bot),
+            )
+            c.execute(
+                "UPDATE message_details SET channel_id=? WHERE message_id=?", ("-457", second)
+            )
+        messages = [await self.reviewed(self.message), await self.reviewed(second)]
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE sources SET channels=? WHERE id=?", (json.dumps(["77", "-456"]), self.bot)
+            )
+        with patch("app.source_message_qa.ai.generate", AsyncMock()) as model:
+            response = await self.ask_selected(messages)
+            self.assertEqual(response.status_code, 403, response.text)
+            model.assert_not_awaited()
 
     async def test_wrong_binding_forbidden_modes_and_changed_preview(self):
         for mode in ("personal", "business", "agent"):

@@ -253,6 +253,24 @@ class MiniSourceQuestion(MiniSourceMessage, DocumentQuestion):
         return self
 
 
+class ReviewedSource(Model):
+    message_id: UUID
+    review_token: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class MiniSourcesQuestion(RequestData, DocumentQuestion):
+    messages: list[ReviewedSource] = Field(min_length=1, max_length=3)
+    confirms_rights: bool = Field(strict=True)
+
+    @model_validator(mode="after")
+    def confirmed(self):
+        if not self.confirms_rights:
+            raise ValueError("Confirm rights to process the selected messages")
+        if len({item.message_id for item in self.messages}) != len(self.messages):
+            raise ValueError("Select each message only once")
+        return self
+
+
 class DocumentMutation(DocumentRead):
     expected_revision: int = Field(strict=True, ge=0)
 
@@ -1623,6 +1641,21 @@ async def source_message_ask(source_id: UUID, body: MiniSourceQuestion):
         body.provider,
         (*binding, body.init_data),
         body.review_token,
+    )
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/source-messages/ask")
+async def source_messages_ask(source_id: UUID, body: MiniSourcesQuestion):
+    from app.source_message_qa import answer_selected
+
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    result = await answer_selected(
+        user,
+        [(str(item.message_id), item.review_token) for item in body.messages],
+        body.question,
+        body.provider,
+        (*binding, body.init_data),
     )
     return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
 

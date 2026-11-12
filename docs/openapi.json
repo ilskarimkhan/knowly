@@ -13146,6 +13146,57 @@
         }
       }
     },
+    "/mini/{source_id}/source-messages/ask": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Source Messages Ask",
+        "operationId": "source_messages_ask_mini__source_id__source_messages_ask_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MiniSourcesQuestion"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/mini/{source_id}/document/permission": {
       "post": {
         "tags": [
@@ -17981,6 +18032,63 @@
         ],
         "title": "MiniSourceToggle"
       },
+      "MiniSourcesQuestion": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Question"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "ollama",
+              "llamacpp",
+              "groq",
+              "gemini"
+            ],
+            "title": "Provider",
+            "default": "auto"
+          },
+          "init_data": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Init Data"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "default": 0
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewedSource"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Messages"
+          },
+          "confirms_rights": {
+            "type": "boolean",
+            "title": "Confirms Rights"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question",
+          "init_data",
+          "messages",
+          "confirms_rights"
+        ],
+        "title": "MiniSourcesQuestion"
+      },
       "MiniStudyJob": {
         "properties": {
           "init_data": {
@@ -19390,6 +19498,27 @@
           "request_id"
         ],
         "title": "Review"
+      },
+      "ReviewedSource": {
+        "properties": {
+          "message_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Message Id"
+          },
+          "review_token": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Review Token"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "message_id",
+          "review_token"
+        ],
+        "title": "ReviewedSource"
       },
       "RuleUpdate": {
         "properties": {
