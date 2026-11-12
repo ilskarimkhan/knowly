@@ -6,104 +6,6 @@
     "version": "0.3.0"
   },
   "paths": {
-    "/api/agent/message-drafts/{draft_id}/receipt": {
-      "get": {
-        "summary": "Message Draft Receipt",
-        "operationId": "message_draft_receipt_api_agent_message_drafts__draft_id__receipt_get",
-        "parameters": [
-          {
-            "name": "draft_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Draft Id"
-            }
-          },
-          {
-            "name": "authorization",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "default": "",
-              "title": "Authorization"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/personal/telegram/events/search": {
-      "post": {
-        "tags": [
-          "personal-source"
-        ],
-        "summary": "Search Events",
-        "operationId": "search_events_api_personal_telegram_events_search_post",
-        "parameters": [
-          {
-            "name": "authorization",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "default": "",
-              "title": "Authorization"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BufferSearch"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/privacy/erase": {
       "post": {
         "summary": "Erase Data",
@@ -1287,6 +1189,53 @@
       "get": {
         "summary": "Get Message Draft",
         "operationId": "get_message_draft_api_agent_message_drafts__draft_id__get",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Draft Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/message-drafts/{draft_id}/receipt": {
+      "get": {
+        "summary": "Message Draft Receipt",
+        "operationId": "message_draft_receipt_api_agent_message_drafts__draft_id__receipt_get",
         "parameters": [
           {
             "name": "draft_id",
@@ -9412,6 +9361,57 @@
         }
       }
     },
+    "/api/personal/telegram/events/search": {
+      "post": {
+        "tags": [
+          "personal-source"
+        ],
+        "summary": "Search Events",
+        "operationId": "search_events_api_personal_telegram_events_search_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BufferSearch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/personal/telegram/events/preview": {
       "post": {
         "tags": [
@@ -9437,6 +9437,57 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/DismissEvent"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/personal/telegram/events/context": {
+      "post": {
+        "tags": [
+          "personal-source"
+        ],
+        "summary": "Preview Context",
+        "operationId": "preview_context_api_personal_telegram_events_context_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContextEvent"
               }
             }
           }
@@ -14231,54 +14282,6 @@
   },
   "components": {
     "schemas": {
-      "BufferSearch": {
-        "properties": {
-          "query": {
-            "type": "string",
-            "maxLength": 120,
-            "minLength": 2,
-            "format": "password",
-            "title": "Query",
-            "writeOnly": true
-          },
-          "chat_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^-?[0-9]{1,20}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Chat Id"
-          },
-          "topic": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "study",
-                  "work",
-                  "leisure",
-                  "competitions",
-                  "other"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Topic"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "query"
-        ],
-        "title": "BufferSearch"
-      },
       "Archive": {
         "properties": {
           "archived": {
@@ -14628,6 +14631,54 @@
           "file"
         ],
         "title": "Body_upload_document_api_documents_post"
+      },
+      "BufferSearch": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 2,
+            "format": "password",
+            "title": "Query",
+            "writeOnly": true
+          },
+          "chat_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?[0-9]{1,20}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chat Id"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "study",
+                  "work",
+                  "leisure",
+                  "competitions",
+                  "other"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "title": "BufferSearch"
       },
       "CalendarCreate": {
         "properties": {
@@ -15189,6 +15240,35 @@
           "confirms_data_processing"
         ],
         "title": "ConsentAction"
+      },
+      "ContextEvent": {
+        "properties": {
+          "buffer_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Buffer Id"
+          },
+          "sequence": {
+            "type": "integer",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Sequence"
+          },
+          "context_sequence": {
+            "type": "integer",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 1.0,
+            "title": "Context Sequence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "buffer_id",
+          "sequence",
+          "context_sequence"
+        ],
+        "title": "ContextEvent"
       },
       "CreateVoiceSessionRequest": {
         "properties": {

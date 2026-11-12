@@ -951,7 +951,58 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
             await self.client.post(self.path + "/events/search", json={"query": "ответ"})
         ).json()
         found = next(item for item in search["items"] if item["sequence"] == child["sequence"])
-        self.assertNotIn("reply_to_sequence", found)
+        self.assertEqual(found["reply_to_sequence"], parent["sequence"])
+        self.assertNotIn("text", found)
+        context_body = {
+            "buffer_id": data["buffer_id"],
+            "sequence": child["sequence"],
+            "context_sequence": parent["sequence"],
+        }
+        context = await self.client.post(self.path + "/events/context", json=context_body)
+        self.assertEqual(context.status_code, 200, context.text)
+        self.assertEqual(context.headers["cache-control"], "no-store")
+        self.assertEqual(context.json()["item"]["text"], "родитель")
+        self.assertNotIn("_reply_to_id", context.json()["item"])
+        await send(123, 12, "временный ответ", MessageReplyHeader(reply_to_msg_id=1))
+        expiring = session.events[-1]
+        expiring["_expires_at"] = 0
+        self.assertEqual(
+            (
+                await self.client.post(
+                    self.path + "/events/context",
+                    json={**context_body, "sequence": expiring["sequence"]},
+                )
+            ).status_code,
+            404,
+        )
+        foreign_parent = next(item for item in data["items"] if item["chat_id"] == "-456")
+        self.assertEqual(
+            (
+                await self.client.post(
+                    self.path + "/events/context",
+                    json={**context_body, "context_sequence": foreign_parent["sequence"]},
+                )
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            (
+                await self.client.post(
+                    self.path + "/events/context", json={**context_body, "buffer_id": "f" * 32}
+                )
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            (
+                await self.client.post(
+                    self.path + "/events/context",
+                    json=context_body,
+                    headers={"Authorization": "Bearer " + self.other},
+                )
+            ).status_code,
+            404,
+        )
         raw = (await self.client.get(self.path + "/events")).json()
         self.assertTrue(all("_reply_to_id" not in item for item in raw["items"]))
         body = {"buffer_id": data["buffer_id"], "sequence": child["sequence"]}
@@ -965,12 +1016,34 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             (await self.client.post(self.path + "/events/preview", json=body)).status_code, 404
         )
+        self.assertEqual(
+            (await self.client.post(self.path + "/events/context", json=context_body)).status_code,
+            404,
+        )
 
         # Removing a parent invalidates the relationship without fetching history.
         await send(123, 11, "другой ответ", MessageReplyHeader(reply_to_msg_id=1))
+        new_child = (await self.client.get(self.path + "/events/index")).json()["items"][-1]
+        new_context = {**context_body, "sequence": new_child["sequence"]}
+        self.assertEqual(
+            (await self.client.post(self.path + "/events/context", json=new_context)).status_code,
+            200,
+        )
         await self.manager.dismiss(self.user, session.buffer_id, parent["sequence"])
+        self.assertEqual(
+            (await self.client.post(self.path + "/events/context", json=new_context)).status_code,
+            404,
+        )
         after = (await self.client.get(self.path + "/events/index")).json()
         self.assertTrue(all("reply_to_sequence" not in item for item in after["items"]))
+        with patch("app.personal_telegram.check_network", side_effect=HTTPException(403)):
+            self.assertEqual(
+                (
+                    await self.client.post(self.path + "/events/context", json=new_context)
+                ).status_code,
+                403,
+            )
+        self.assertFalse(session.monitoring)
 
     async def test_index_hints_are_local_bounded_and_never_hide_messages(self):
         await self.authorized()

@@ -26,8 +26,9 @@ const window = {addEventListener(name,fn){listeners[name]=fn;}, knowly: {async r
   else if(path.endsWith('/chats')) data={items:[{id:'123',title:'Тестовый чат'}]};
   else if(path.endsWith('/rules')) data={rules:[{chat_id:'123',topic:'study',direction:'incoming',match_all:false,review_unmatched:true,include:['алгебра'],exclude:[]}],selected_count:1};
   else if(path.endsWith('/events/index')) data={buffer_id:'a'.repeat(32),items:exists?[{sequence:7,chat_id:'123',topic:'study',match_category:'unmatched',review_hints:['short_reply','repeated_text','unknown']},...(withContext?[{sequence:8,chat_id:'123',reply_to_sequence:7}]:[])]:[],dropped:2,coverage_gap:true,gap_log:{items:[{reason:'connection_lost',detected_at:'2026-11-10T10:00:00+00:00',resumed_at:'2026-11-10T10:10:00+00:00'}],omitted:0}};
-  else if(path.endsWith('/events/search')) data={buffer_id:'a'.repeat(32),items:[],dropped:2,coverage_gap:false,gap_log:{items:[],omitted:0}};
+  else if(path.endsWith('/events/search')) data={buffer_id:'a'.repeat(32),items:withContext?[{sequence:8,chat_id:'123',reply_to_sequence:7}]:[],dropped:2,coverage_gap:false,gap_log:{items:[],omitted:0}};
   else if(path.endsWith('/events/preview')) {if(deferPreview)await new Promise(resolve=>finishPreview=resolve);if(exists)data={item:{text:'Секретный тестовый текст',truncated:false}};else status=404;}
+  else if(path.endsWith('/events/context')) {if(exists)data={item:{text:'Секретный тестовый контекст',truncated:false}};else status=404;}
   else if(path.endsWith('/events/dismiss')) {exists=false;data={removed:true,...(guardFull?{monitoring_paused:true}:{})};}
   else if(path.endsWith('/catch-up')) data={status:'requested',coverage:'unverified',account_wide:true};
   else throw Error('Unexpected request '+path);
@@ -95,16 +96,19 @@ function find(root,tag,label){if(root.tag===tag&&root.textContent===label)return
   finishPreview(); await pending;
   assert.equal(target.children.length,0); assert.equal(timers.size,0);
   document.hidden=false; deferPreview=false; withContext=true;
-  await document.getElementById('personal-events-button').onclick();
+  document.getElementById('personal-search-query').value='ответ';
+  await document.getElementById('personal-search-button').onclick();
   const openContext=find(target,'button','Открыть исходное сообщение');
   assert(openContext);
+  assert(!find(target,'p','Секретный тестовый контекст'));
   await openContext.onclick();
-  const previewCalls=calls.filter(([p])=>p.endsWith('/events/preview'));
-  assert.equal(JSON.parse(previewCalls[previewCalls.length-1][1].body).sequence,7);
-  assert(find(target,'p','Секретный тестовый текст'));
+  const contextCalls=calls.filter(([p])=>p.endsWith('/events/context'));
+  assert.deepEqual(JSON.parse(contextCalls.at(-1)[1].body),{buffer_id:'a'.repeat(32),sequence:8,context_sequence:7});
+  assert(find(target,'p','Секретный тестовый контекст'));
   exists=false;
-  await openContext.onclick();
-  assert(!find(target,'p','Секретный тестовый текст'));
+  await [...timers.values()][0]();
+  assert(!find(target,'p','Секретный тестовый контекст'));
+  assert.equal(timers.size,0);
   assert(document.getElementById('personal-status').textContent.includes('Не удалось перепроверить'));
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """

@@ -161,7 +161,30 @@ window.addEventListener('knowlyready', async () => {
     }
     if (!data.items.length) target.append(text('p',search ? 'Ничего не найдено в текущем буфере.' : 'Буфер пуст.'));
     if (data.items.some(event => Array.isArray(event.review_hints) && (event.review_hints.includes('short_reply') || event.review_hints.includes('repeated_text')))) target.append(text('p','Подсказки основаны на тексте текущего буфера. Повтор или короткий ответ могут быть важными.'));
-    const previewBySequence = new Map();
+    async function toggleSnapshot(preview, button, path, body, closedLabel, openLabel) {
+      if (previewTimer) clearInterval(previewTimer);
+      previewTimer = null; reviewGeneration++;
+      const current = reviewGeneration, wasOpen = !!preview.textContent;
+      let previewBusy = false;
+      for (const node of target.querySelectorAll('.personal-preview')) node.textContent = '';
+      for (const node of target.querySelectorAll('.personal-preview-toggle')) node.textContent = 'Открыть';
+      for (const node of target.querySelectorAll('.personal-context-toggle')) node.textContent = 'Открыть исходное сообщение';
+      if (wasOpen) return;
+      async function updatePreview() {
+        if (previewBusy || current !== reviewGeneration) return;
+        previewBusy = true;
+        try {
+          const result = await api(path, 'POST', body);
+          if (current !== reviewGeneration) return;
+          preview.textContent = result.item.text + (result.item.truncated ? '\n[текст сокращён]' : '');
+          button.textContent = openLabel;
+        } catch {
+          if (current === reviewGeneration) { preview.textContent = ''; button.textContent = closedLabel; if (previewTimer) clearInterval(previewTimer); previewTimer = null; $('status').textContent = 'Не удалось перепроверить сообщение или его контекст. Обновите список.'; }
+        } finally { previewBusy = false; }
+      }
+      await updatePreview();
+      if (current === reviewGeneration && preview.textContent) previewTimer = setInterval(updatePreview, 5000);
+    }
     for (const event of data.items) {
       const item = document.createElement('div'); item.className = 'personal-event';
       const hints = Array.isArray(event.review_hints) ? event.review_hints : [];
@@ -170,32 +193,7 @@ window.addEventListener('knowlyready', async () => {
       const open = text('button', 'Открыть'); open.type = 'button'; open.className = 'personal-preview-toggle';
       const remove = text('button', 'Убрать из буфера'); remove.type = 'button';
       const body = {buffer_id: data.buffer_id, sequence: event.sequence};
-      async function togglePreview() {
-        if (previewTimer) clearInterval(previewTimer);
-        previewTimer = null; reviewGeneration++;
-        const current = reviewGeneration;
-        let previewBusy = false;
-        const wasOpen = !!preview.textContent;
-        // Hide every previously opened snapshot before requesting a fresh one.
-        for (const node of target.querySelectorAll('.personal-preview')) node.textContent = '';
-        for (const node of target.querySelectorAll('.personal-preview-toggle')) node.textContent = 'Открыть';
-        if (wasOpen) return;
-        async function updatePreview() {
-          if (previewBusy || current !== reviewGeneration) return;
-          previewBusy = true;
-          try {
-            const result = await api('/events/preview', 'POST', body);
-            if (current !== reviewGeneration) return;
-            preview.textContent = result.item.text + (result.item.truncated ? '\n[текст сокращён]' : '');
-            open.textContent = 'Скрыть';
-          } catch {
-            if (current === reviewGeneration) { preview.textContent = ''; open.textContent = 'Открыть'; if (previewTimer) clearInterval(previewTimer); previewTimer = null; $('status').textContent = 'Не удалось перепроверить сообщение. Обновите список.'; }
-          } finally { previewBusy = false; }
-        }
-        await updatePreview();
-        if (current === reviewGeneration && preview.textContent) previewTimer = setInterval(updatePreview, 5000);
-      }
-      open.onclick = () => run(togglePreview);
+      open.onclick = () => run(() => toggleSnapshot(preview, open, '/events/preview', body, 'Открыть', 'Скрыть'));
       remove.onclick = () => run(async () => {
         if (!confirm('Скрыть сообщение до завершения локальной сессии? В Telegram оно останется.')) return;
         clearReview();
@@ -205,17 +203,12 @@ window.addEventListener('knowlyready', async () => {
         $('status').textContent = (result.monitoring_paused ? 'Сообщение скрыто, наблюдение остановлено: память защиты заполнена. Переподключитесь для продолжения. ' : result.removed ? 'Скрыто до завершения локальной сессии. В Telegram сообщение не изменено. ' : 'Сообщение уже исчезло из буфера. ') + $('status').textContent;
       });
       preview.className = 'personal-preview'; item.append(open, remove, preview); target.append(item);
-      previewBySequence.set(event.sequence, {item, togglePreview, preview});
       if (Number.isSafeInteger(event.reply_to_sequence)) {
-        const context = text('button', 'Открыть исходное сообщение'); context.type = 'button';
-        context.onclick = () => run(async () => {
-          const parent = previewBySequence.get(event.reply_to_sequence);
-          if (!parent) throw new Error('Исходное сообщение больше не доступно. Обновите список.');
-          if (parent.preview.textContent) await parent.togglePreview();
-          await parent.togglePreview();
-          if (parent.preview.textContent && typeof parent.item.scrollIntoView === 'function') parent.item.scrollIntoView({behavior:'smooth', block:'center'});
-        });
-        item.append(context);
+        const context = text('button', 'Открыть исходное сообщение'), parentPreview = text('p', '');
+        context.type = 'button'; context.className = 'personal-context-toggle'; parentPreview.className = 'personal-preview';
+        const contextBody = {...body, context_sequence: event.reply_to_sequence};
+        context.onclick = () => run(() => toggleSnapshot(parentPreview, context, '/events/context', contextBody, 'Открыть исходное сообщение', 'Скрыть исходное сообщение'));
+        item.append(context, parentPreview);
       }
     }
     $('status').textContent = (search ? 'Найдено в текущем локальном буфере: ' : 'Локальный буфер: ') + data.items.length + '; потеряно при переполнении: ' + data.dropped + '; истекло: ' + (data.expired || 0) + '; отклонено по дате: ' + (data.stale_rejected || 0) + '. ' + (data.coverage_gap ? 'Были паузы: пропущенные сообщения не восстанавливаются.' : 'Не все сообщения сохраняются: проверьте правила и состояние соединения.');
@@ -240,3 +233,4 @@ window.addEventListener('knowlyready', async () => {
   try { const response = await window.knowly.request(prefix + '/status', {cache:'no-store'}); if (response.status === 404) return; panel.hidden = false; if (!response.ok) throw new Error('Настройка недоступна на этом устройстве.'); showStatus(await response.json()); }
   catch { panel.hidden = false; $('status').textContent = 'Настройка недоступна на этом устройстве.'; }
 });
+

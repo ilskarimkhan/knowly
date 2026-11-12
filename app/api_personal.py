@@ -95,6 +95,10 @@ class DismissEvent(Model):
     sequence: int = Field(strict=True, ge=1, le=2**63 - 1)
 
 
+class ContextEvent(DismissEvent):
+    context_sequence: int = Field(strict=True, ge=1, le=2**63 - 1)
+
+
 class BufferSearch(Model):
     query: SecretStr = Field(min_length=2, max_length=120)
     chat_id: str | None = Field(default=None, pattern=r"^-?[0-9]{1,20}$")
@@ -232,6 +236,13 @@ async def search_events(body: BufferSearch, user=Depends(local_owner)):
 @router.post("/events/preview")
 async def preview_event(body: DismissEvent, user=Depends(local_owner)):
     return private(await manager.preview(user, body.buffer_id, body.sequence))
+
+
+@router.post("/events/context")
+async def preview_context(body: ContextEvent, user=Depends(local_owner)):
+    return private(
+        await manager.context(user, body.buffer_id, body.sequence, body.context_sequence)
+    )
 
 
 @router.post("/events/dismiss")

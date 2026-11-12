@@ -1112,7 +1112,9 @@ class PersonalTelegram:
 
     def _index_response(self, session, events):
         hints = review_hints(events)
-        contexts = _buffer_context(events)
+        # A search match may reply to another permitted snapshot that does not
+        # itself match the query. Return only its transient sequence, never text.
+        contexts = _buffer_context(list(session.events))
         return {
             "buffer_id": session.buffer_id,
             "items": [
@@ -1161,6 +1163,29 @@ class PersonalTelegram:
                 "item": {
                     key: value
                     for key, value in item.items()
+                    if key not in ("_expires_at", "_outgoing", "_reply_to_id")
+                }
+            }
+
+    async def context(self, user, buffer_id, sequence, context_sequence):
+        """Read a still-current direct parent already in this local buffer."""
+        async with self.lock:
+            session = self._ready(user)
+            self._pause_disconnected(session)
+            await self._require_policy(user, session)
+            self._expire(session)
+            if not secrets.compare_digest(session.buffer_id, buffer_id):
+                raise HTTPException(409, "Personal buffer changed; refresh it")
+            events = list(session.events)
+            if _buffer_context(events).get(sequence) != context_sequence:
+                raise HTTPException(404, "Reply context is no longer available")
+            parent = next((item for item in events if item["sequence"] == context_sequence), None)
+            if not parent:
+                raise HTTPException(404, "Reply context is no longer available")
+            return {
+                "item": {
+                    key: value
+                    for key, value in parent.items()
                     if key not in ("_expires_at", "_outgoing", "_reply_to_id")
                 }
             }
