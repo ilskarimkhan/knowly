@@ -401,10 +401,15 @@ def archive(user, ident, version, archived, binding=None):
         return {"id": ident, "archived": archived, "version": version + 1}
 
 
-def delete_card(user, ident, version):
+def delete_card(user, ident, version, binding=None):
     with db(write=True) as c:
         revision(c, user)
         active(c, user)
+        if binding is not None:
+            from app.telegram_navigation import access
+
+            if not access(c, user, *binding):
+                raise HTTPException(403, "Private chat no longer bound")
         row = owned(c, user, "learning_cards", ident)
         if row["version"] != version:
             raise HTTPException(409, "Card changed; reload it")
@@ -413,7 +418,7 @@ def delete_card(user, ident, version):
     return {"deleted": True}
 
 
-def update_card(user, ident, body):
+def update_card(user, ident, body, binding=None):
     from app.learning_linked import LINKED_PROMPT
 
     if body.prompt.strip() == LINKED_PROMPT:
@@ -421,8 +426,18 @@ def update_card(user, ident, body):
     with db(write=True) as c:
         revision(c, user)
         active(c, user)
+        if binding is not None:
+            from app.telegram_navigation import access
+
+            if not access(c, user, *binding):
+                raise HTTPException(403, "Private chat no longer bound")
         row = owned(c, user, "learning_cards", ident)
-        if row["prompt"] == LINKED_PROMPT:
+        if (
+            row["prompt"] == LINKED_PROMPT
+            or c.execute(
+                "SELECT 1 FROM learning_linked_cards WHERE user_id=? AND card_id=?", (user, ident)
+            ).fetchone()
+        ):
             raise HTTPException(409, "Linked cards cannot be edited; archive or delete the card")
         if row["version"] != body.expected_version:
             raise HTTPException(409, "Card changed; reload it")

@@ -171,6 +171,36 @@ class CardPage(RequestData):
 
 class CardArchive(CardRead):
     expected_version: int = Field(strict=True, ge=1)
+    archived: bool = Field(default=True, strict=True)
+
+
+class CardManagePage(CardPage):
+    archived: bool = Field(default=False, strict=True)
+
+
+class CardEdit(CardRead):
+    expected_version: int = Field(strict=True, ge=1)
+    prompt: str = Field(min_length=1, max_length=2000)
+    answer: str = Field(min_length=1, max_length=4000)
+    note: str = Field(default="", max_length=4000)
+
+    @field_validator("prompt", "answer")
+    @classmethod
+    def nonblank(cls, value):
+        if not value.strip():
+            raise ValueError("Text cannot be blank")
+        return value
+
+
+class CardDelete(CardRead):
+    expected_version: int = Field(strict=True, ge=1)
+    confirm_delete: bool = Field(strict=True)
+
+    @model_validator(mode="after")
+    def confirmed(self):
+        if not self.confirm_delete:
+            raise ValueError("Confirm permanent card deletion")
+        return self
 
 
 class CardCreate(RequestData):
@@ -996,7 +1026,126 @@ async def card_archive(source_id: UUID, body: CardArchive):
             user, channel = authenticate(c, str(source_id), body.init_data)
             paired(c, "mini_write", user, 120, 1200, seconds=60)
         return archive(
-            user, str(body.card_id), body.expected_version, True, (str(source_id), channel)
+            user, str(body.card_id), body.expected_version, body.archived, (str(source_id), channel)
+        )
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/cards/manage")
+async def cards_manage(source_id: UUID, body: CardManagePage):
+    def work():
+        from app.learning_linked import LINKED_PROMPT, UNAVAILABLE, listed
+        from app.telegram_navigation import access
+
+        with db(read_only=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            where = ""
+            args = [user, int(body.archived)]
+            if body.after_id is not None:
+                where = " AND (k.due_at>? OR (k.due_at=? AND k.id>?))"
+                args.extend((body.after_due, body.after_due, str(body.after_id)))
+            rows = c.execute(
+                "SELECT k.id,k.topic_id,k.kind,k.prompt,k.due_at,k.box,k.version,k.archived,"
+                "t.name AS topic,s.name AS subject,"
+                "EXISTS(SELECT 1 FROM learning_linked_cards l WHERE l.user_id=k.user_id AND l.card_id=k.id) AS is_linked "
+                "FROM learning_cards k JOIN learning_topics t ON t.id=k.topic_id AND t.user_id=k.user_id "
+                "JOIN learning_subjects s ON s.id=t.subject_id AND s.user_id=t.user_id "
+                "WHERE k.user_id=? AND k.archived=?" + where + " ORDER BY k.due_at,k.id LIMIT 6",
+                tuple(args),
+            ).fetchall()
+            items = []
+            for row in rows[:5]:
+                linked = bool(row["is_linked"]) or row["prompt"] == LINKED_PROMPT
+                if row["is_linked"] and row["prompt"] != LINKED_PROMPT:
+                    item = dict(row)
+                    item.update(prompt=UNAVAILABLE, source_unavailable=True)
+                else:
+                    item = listed(c, user, row)
+                item.pop("answer", None)
+                item.pop("note", None)
+                item.pop("is_linked", None)
+                item["linked"] = linked
+                items.append(item)
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Private chat no longer bound")
+            next_cursor = (
+                {"after_due": rows[4]["due_at"], "after_id": rows[4]["id"]}
+                if len(rows) > 5
+                else None
+            )
+            return {"items": items, "next_cursor": next_cursor}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/card/manage")
+async def card_manage(source_id: UUID, body: CardRead):
+    def work():
+        from app.learning import owned
+        from app.learning_linked import LINKED_PROMPT, resolve
+        from app.telegram_navigation import access
+
+        with db(read_only=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            row = owned(c, user, "learning_cards", str(body.card_id))
+            linked = row["prompt"] == LINKED_PROMPT or bool(
+                c.execute(
+                    "SELECT 1 FROM learning_linked_cards WHERE user_id=? AND card_id=?",
+                    (user, str(body.card_id)),
+                ).fetchone()
+            )
+            if linked and row["prompt"] != LINKED_PROMPT:
+                raise HTTPException(403, "Linked card source cannot be verified")
+            item, _ = resolve(c, user, row)
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Private chat no longer bound")
+            return {
+                **{
+                    key: item[key]
+                    for key in ("id", "prompt", "answer", "note", "version", "archived")
+                },
+                "linked": linked,
+            }
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/card/edit")
+async def card_edit(source_id: UUID, body: CardEdit):
+    def work():
+        from app.api_review import EditCard
+        from app.learning import owned, update_card
+        from app.limits import paired
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            original = owned(c, user, "learning_cards", str(body.card_id))
+            edit = EditCard(
+                topic_id=original["topic_id"],
+                kind=original["kind"],
+                prompt=body.prompt,
+                answer=body.answer,
+                note=body.note,
+                expected_version=body.expected_version,
+            )
+        return update_card(user, str(body.card_id), edit, binding=(str(source_id), channel))
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/card/delete")
+async def card_delete(source_id: UUID, body: CardDelete):
+    def work():
+        from app.learning import delete_card
+        from app.limits import paired
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+        return delete_card(
+            user, str(body.card_id), body.expected_version, binding=(str(source_id), channel)
         )
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})

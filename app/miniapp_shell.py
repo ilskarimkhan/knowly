@@ -443,11 +443,31 @@ async function showCards(ticket){
   status.textContent='Загружаем карточки…';
   const result=cardPage===0?{items:state.cards,next_cursor:state.cards_next_cursor}:await call('/cards/page',cardCursors[cardPage]);
   if(ticket!==navVersion)return;status.textContent=result.items.length?'Карточки к повторению':'На этой странице карточек нет.';
+  const manage=base('Вся колода');manage.append(element('div','Просматривайте будущие и архивные карточки, исправляйте свои вопросы и ответы.','meta'),button('Управлять карточками',()=>action(()=>showManagedCards(false))));
   for(const item of result.items){const c=base(item.prompt||'Карточка');if(item.source_unavailable){c.append(element('div','Карточка недоступна: проверьте источник и текущую версию материалов.','meta'));archiveCard(item,c);continue}
     const row=element('div','','actions');row.append(button('Показать ответ',()=>action(async()=>{const value=await call('/card',{card_id:item.id});row.replaceChildren();c.append(element('div','Ответ: '+value.answer));if(value.note)c.append(element('div',value.note,'meta'));for(const [label,rating] of [['Не помню','again'],['Сложно','hard'],['Хорошо','good'],['Легко','easy']])row.append(button(label,()=>action(async()=>{await call('/card/review',{card_id:item.id,expected_version:value.version,rating,request_id:id()});await refresh()})))}),'primary'));c.append(row);archiveCard(item,c);
   }
   const pages=element('div','','actions');if(cardPage>0)pages.append(button('← Назад',()=>action(async()=>{cardPage--;await show()})));if(result.next_cursor)pages.append(button('Дальше →',()=>action(async()=>{cardCursors=cardCursors.slice(0,cardPage+1);cardCursors.push(result.next_cursor);cardPage++;await show()})));content.append(pages);
   const c=base('Новая карточка'),form=element('div','','form');function field(label){const box=element('label',label),input=document.createElement('input');box.append(input);form.append(box);return input}const subject=field('Предмет'),topic=field('Тема'),question=field('Вопрос'),answer=field('Ответ');form.append(button('Создать',()=>action(async()=>{if(!subject.value.trim()||!topic.value.trim()||!question.value.trim()||!answer.value.trim()){status.textContent='Заполните все поля карточки.';return}await call('/card/create',{subject:subject.value.trim(),topic:topic.value.trim(),prompt:question.value.trim(),answer:answer.value.trim(),request_id:id()});cardPage=0;cardCursors=[null];await refresh()}),'primary'));c.append(form);
+}
+async function showManagedCards(archived=false,cursor=null,previous=[]){
+  if(document.hidden)return;const ticket=++navVersion;content.replaceChildren();status.textContent='Загружаем колоду…';
+  const result=await call('/cards/manage',{archived,...(cursor||{})});if(ticket!==navVersion||document.hidden)return;
+  const head=base(archived?'Архив карточек':'Все активные карточки');head.append(element('div','Будущие карточки здесь тоже видны. Ответ открывается отдельно.','meta'),button(archived?'Активные карточки':'Архив',()=>action(()=>showManagedCards(!archived))),button('← К повторению',()=>action(show)));
+  if(!result.items.length)head.append(element('div','На этой странице карточек нет.','meta'));
+  for(const item of result.items){
+    const card=base(item.prompt||'Карточка'),details=element('div','','document-answer'),row=element('div','','actions');
+    card.append(element('div',(item.subject||'Предмет')+' · '+(item.topic||'Тема')+' · '+(archived?'в архиве':'следующий повтор: '+new Date(item.due_at*1000).toLocaleString('ru-RU',{timeZone:state.timezone})),'meta'));
+    if(item.source_unavailable)card.append(element('div','Источник недоступен. Его текст не показывается; карточку можно убрать или удалить.','meta'));
+    else row.append(button('Открыть',()=>action(async()=>{const epoch=documentQuestionEpoch;details.replaceChildren();const data=await call('/card/manage',{card_id:item.id});if(ticket!==navVersion||epoch!==documentQuestionEpoch||document.hidden)return;
+      if(data.linked){details.append(element('div','Связанная карточка: для изменения создайте новую.','meta'),element('div','Ответ: '+data.answer));if(data.note)details.append(element('div',data.note,'meta'));return}
+      const form=element('div','','form');function field(label,value,max){const wrap=element('label',label),input=document.createElement('textarea');input.value=value;input.maxLength=max;input.rows=3;wrap.append(input);form.append(wrap);return input}
+      const prompt=field('Вопрос',data.prompt,2000),answer=field('Ответ',data.answer,4000),note=field('Примечание',data.note||'',4000);form.append(element('div','Изменение вопроса или ответа вернёт карточку к повторению.','meta'),button('Сохранить',()=>action(async()=>{if(!prompt.value.trim()||!answer.value.trim()){status.textContent='Заполните вопрос и ответ.';return}if(!confirm('Сохранить изменения карточки?'))return;await call('/card/edit',{card_id:item.id,expected_version:data.version,prompt:prompt.value,answer:answer.value,note:note.value});if(ticket===navVersion&&!document.hidden)await showManagedCards(archived,cursor,previous)}),'primary'));details.append(form);
+    })));
+    row.append(button(archived?'Восстановить':'В архив',()=>action(async()=>{if(!confirm(archived?'Вернуть карточку в колоду?':'Убрать карточку в архив?'))return;await call('/card/archive',{card_id:item.id,expected_version:item.version,archived:!archived});if(ticket===navVersion&&!document.hidden)await showManagedCards(archived,cursor,previous)})));
+    row.append(button('Удалить',()=>action(async()=>{if(!confirm('Удалить карточку и историю её оценок без возможности восстановления?'))return;await call('/card/delete',{card_id:item.id,expected_version:item.version,confirm_delete:true});if(ticket===navVersion&&!document.hidden)await showManagedCards(archived,cursor,previous)})));card.append(row,details);
+  }
+  const pages=element('div','','actions');if(previous.length)pages.append(button('← Назад',()=>action(()=>showManagedCards(archived,previous[previous.length-1],previous.slice(0,-1)))));if(result.next_cursor)pages.append(button('Дальше →',()=>action(()=>showManagedCards(archived,result.next_cursor,[...previous,cursor]))));content.append(pages);status.textContent=archived?'Архив карточек':'Все активные карточки';
 }
 function voiceConsent(cfg){
   const c=base('Голосовые сообщения'),enabled=!!cfg.grants.voice_stt;
