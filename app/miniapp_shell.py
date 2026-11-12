@@ -56,6 +56,21 @@ async function showSchedule(ticket){
     await refresh();status.textContent='Учебное время сохранено.';
   }),'primary'));c.append(form);
 }
+function redactPastedContacts(text){
+  let emails=0,phones=0;
+  let value=text.replace(/[A-Z0-9._%+-]{1,64}@[A-Z0-9.-]{1,253}\\.[A-Z]{2,63}/gi,()=>{emails++;return '[адрес скрыт]'});
+  value=value.replace(/(^|[^\\w+])([+]?\\d[\\d ()-]{8,26}\\d)(?!\\d)/g,(whole,prefix,candidate)=>{
+    const digits=candidate.replace(/\\D/g,'');
+    if(digits.length<10||digits.length>15||/^\\d{4}-\\d{1,2}-\\d{1,2}(?:\\s|$)/.test(candidate)||/^\\d{1,2}-\\d{1,2}-\\d{2,4}(?:\\s|$)/.test(candidate))return whole;
+    phones++;return prefix+'[номер скрыт]';
+  });
+  return {text:value,emails,phones};
+}
+function redactPastedLinks(text){
+  let links=0;const value=text.replace(/https?:\\/\\/[^\\s<>"']+/gi,match=>{
+    const suffix=match.match(/[.,!?;:)\\]]+$/)?.[0]||'';links++;return '[ссылка скрыта]'+suffix;
+  });return {text:value,links};
+}
 async function showDocuments(ticket){
   status.textContent='Загружаем материалы…';
   const result=await call('/documents',{page:documentPage});if(ticket!==navVersion)return;
@@ -78,19 +93,27 @@ async function showDocuments(ticket){
   const paste=base('Найти задания в тексте'),pasteForm=element('div','','form'),input=document.createElement('textarea');
   input.rows=6;input.maxLength=20000;input.placeholder='Вставьте текст, который вы можете передать на обработку';
   const inputLabel=element('label','Текст');inputLabel.append(input);pasteForm.append(inputLabel);
+  const cleanup=element('div','','actions');
+  cleanup.append(button('Скрыть контакты',()=>{const result=redactPastedContacts(input.value);input.value=result.text;status.textContent='Скрыто адресов: '+result.emails+', возможных номеров: '+result.phones+'. Проверьте текст перед отправкой.'}));
+  cleanup.append(button('Скрыть ссылки',()=>{const result=redactPastedLinks(input.value);input.value=result.text;status.textContent='Скрыто ссылок: '+result.links+'. Проверьте текст перед отправкой.'}));pasteForm.append(cleanup);
+  pasteForm.append(element('div','Кнопки меняют текст только в этом поле. Они находят не все личные данные: имена и другие сведения могут остаться. Проверьте результат и при необходимости исправьте вручную.','meta'));
   const rightsLabel=element('label',''),rights=document.createElement('input');rights.type='checkbox';rightsLabel.append(rights,document.createTextNode(' У меня есть право передать этот текст на обработку'));pasteForm.append(rightsLabel);
-  pasteForm.append(element('div','Текст сохранится в ваших материалах. При действующем разрешении облачный ИИ получит его для поиска заданий. Для переписок учитывайте права участников и условия сервиса. Найденные задания нужно проверить.','meta'));
-  pasteForm.append(button('Передать агенту',()=>action(async()=>{
+  pasteForm.append(element('div','Текст сохранится в ваших материалах и может участвовать в поиске по ним, пока доступ ИИ разрешён. При действующем разрешении облачный ИИ получит его для поиска заданий. Для переписок учитывайте права участников и условия сервиса. Найденные задания нужно проверить.','meta'));
+  async function savePastedText(extract){
     const value=input.value;if(!value.trim()){status.textContent='Вставьте текст.';return}if(value.length>20000){status.textContent='Текст слишком длинный: не более 20 000 символов.';return}if(!rights.checked){status.textContent='Подтвердите право на передачу текста.';return}
-    if(!confirm('Сохранить текст в материалах и передать его настроенному ИИ для поиска заданий? При облачной обработке текст получит провайдер.'))return;
+    const question=extract?'Сохранить текст в материалах и передать его настроенному ИИ для поиска заданий? При облачной обработке текст получит провайдер.':'Сохранить текст в материалах без немедленного вызова ИИ? В дальнейшем материал может использоваться при разрешённом поиске.';
+    if(!confirm(question))return;
     const data=new FormData();data.append('init_data',tg.initData);data.append('file',new File([value],'selected-text.txt',{type:'text/plain'}));data.append('index_document','false');status.textContent='Сохраняем текст…';
     let response;try{response=await fetch(location.pathname+'/document/upload',{method:'POST',body:data,cache:'no-store'})}catch{status.textContent='Не удалось подтвердить сохранение. Проверьте материалы перед повторной отправкой.';return}
     if(!response.ok){status.textContent='Не удалось сохранить текст. Проверьте материалы перед повторной отправкой.';return}
-    let uploaded;try{uploaded=await response.json()}catch{status.textContent='Не удалось подтвердить сохранение. Проверьте материалы перед повторной отправкой.';return}if(!uploaded.id){status.textContent='Не удалось подтвердить сохранение. Проверьте материалы перед повторной отправкой.';return}input.value='';rights.checked=false;const request=id();extractRequests.set(uploaded.id,request);status.textContent='Ищем задания…';
+    let uploaded;try{uploaded=await response.json()}catch{status.textContent='Не удалось подтвердить сохранение. Проверьте материалы перед повторной отправкой.';return}if(!uploaded.id){status.textContent='Не удалось подтвердить сохранение. Проверьте материалы перед повторной отправкой.';return}input.value='';rights.checked=false;
+    if(!extract){documentPage=0;await show();status.textContent='Текст сохранён в материалах. ИИ для этого действия не вызывался.';return}
+    const request=id();extractRequests.set(uploaded.id,request);status.textContent='Ищем задания…';
     let extracted;try{extracted=await call('/document/extract',{document_id:uploaded.id,request_id:request})}catch{documentPage=0;await show();status.textContent='Текст сохранён в материалах, но обработка не завершена. Проверьте разрешение на ИИ и попробуйте из раздела «Материалы».';return}
     extractRequests.delete(uploaded.id);if(extracted.proposal_id){view='proposals';navigationEpoch++;await show();status.textContent='Проверьте найденные задания перед подтверждением.';return}
     const messages={scanned:'Доступный текст просмотрен. Это не гарантия, что ИИ нашёл все задания.',completed:'Часть текста просмотрена. Новых заданий нет; можно продолжить.',split:'Текст разделён на меньшие части. Продолжите обработку в материалах.',unresolved:'Не удалось надёжно разобрать часть текста.',busy:'Материал уже обрабатывается.',needs_review:'Сначала проверьте предыдущее предложение.'};documentPage=0;await show();status.textContent='Текст сохранён. '+(messages[extracted.status]||'Проверьте состояние материала.');
-  }),'primary'));paste.append(pasteForm);
+  }
+  const pasteActions=element('div','','actions');pasteActions.append(button('Сохранить без ИИ',()=>action(()=>savePastedText(false))),button('Передать агенту',()=>action(()=>savePastedText(true)),'primary'));pasteForm.append(pasteActions);paste.append(pasteForm);
   for(const item of result.items){
     const c=base(item.name),row=element('div','','actions'),allowed=item.ai_allowed===1;
     c.append(element('div',(item.kind||'Файл')+' · '+(allowed?'ИИ может использовать материал при наличии отдельного разрешения':'Использование ИИ запрещено'),'meta'));
