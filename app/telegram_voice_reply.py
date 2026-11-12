@@ -20,6 +20,18 @@ MAX_CHARS = 700
 MAX_WAIT = 600
 
 
+def _search_current(c, user, payload):
+    if "document_search" in payload and (
+        payload["document_search"] is not True or "search_snapshot" not in payload
+    ):
+        return False
+    if "search_snapshot" in payload:
+        from app.search_snapshot import current
+
+        return current(c, user, payload["search_snapshot"])
+    return True
+
+
 def requested(text):
     text = text.casefold().replace("ё", "е")
     return bool(
@@ -65,7 +77,9 @@ def schedule(user, payload, reply_job, credentials):
         rev = revision(c, user)
         if not _lease(c, user, reply_job) or not access(c, user, source, channel):
             return None
-        if not allowed(c, user, payload.get("context_origins", [])):
+        if not allowed(c, user, payload.get("context_origins", [])) or not _search_current(
+            c, user, payload
+        ):
             return None
         if "web_search_guard" in payload:
             from app.web_search import check as check_web
@@ -100,6 +114,7 @@ def schedule(user, payload, reply_job, credentials):
             return None
         work = {
             "source_id": source,
+            "guard_version": 1,
             "channel_id": channel,
             "parent_id": reply_job["id"],
             "text_cipher": encrypt(text),
@@ -109,6 +124,16 @@ def schedule(user, payload, reply_job, credentials):
             "state_revision": rev,
             "secret_hash": hashlib.sha256(row["ciphertext"].encode()).hexdigest(),
             "requested_at": time.time(),
+            **(
+                {"document_search": payload["document_search"]}
+                if "document_search" in payload
+                else {}
+            ),
+            **(
+                {"search_snapshot": payload["search_snapshot"]}
+                if "search_snapshot" in payload
+                else {}
+            ),
             **(
                 {"web_search_guard": payload["web_search_guard"]}
                 if "web_search_guard" in payload
@@ -124,6 +149,9 @@ def schedule(user, payload, reply_job, credentials):
 
 
 def _current(c, user, payload, job):
+    # Legacy jobs did not preserve the document search guard; never replay them.
+    if type(payload.get("guard_version")) is not int or payload["guard_version"] != 1:
+        return None
     if not 0 <= time.time() - payload["requested_at"] < MAX_WAIT or not _lease(c, user, job):
         return None
     parent = c.execute(
@@ -143,7 +171,11 @@ def _current(c, user, payload, job):
     except (ValueError, AttributeError):
         return None
     state = c.execute("SELECT revision FROM user_state WHERE user_id=?", (user,)).fetchone()
-    if not state or state["revision"] != payload["state_revision"]:
+    if (
+        not state
+        or state["revision"] != payload["state_revision"]
+        or not _search_current(c, user, payload)
+    ):
         return None
     if "web_search_guard" in payload:
         from app.web_search import check as check_web

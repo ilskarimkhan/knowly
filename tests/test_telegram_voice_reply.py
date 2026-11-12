@@ -73,6 +73,114 @@ class VoiceReply(unittest.IsolatedAsyncioTestCase):
         with patch("app.connectors.send_reply", AsyncMock(return_value={"status": "sent"})):
             return await worker.dispatch(reply_job)
 
+    def add_search_snapshot(self, job, snapshot=None):
+        payload = json.loads(job["payload"])
+        payload.update(
+            document_search=True,
+            search_snapshot=snapshot or {"version": 1, "sources": []},
+        )
+        job["payload"] = json.dumps(payload)
+        with db(write=True) as c:
+            c.execute("UPDATE jobs SET payload=? WHERE id=?", (job["payload"], job["id"]))
+
+    async def test_changed_search_source_during_synthesis_discards_voice(self):
+        from uuid import uuid4
+
+        from app.agent import source_coverage
+        from app.knowledge import fragment_fingerprint
+        from app.search_snapshot import make
+
+        source, creds = await self.source("telegram", ["77"])
+        await self.settings(source, creds)
+        parent, _ = await self.prepare_reply(source)
+        document, chunk = str(uuid4()), str(uuid4())
+        text = "Вымышленный учебный материал"
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO documents VALUES(?,?,?,?,?,?)",
+                (document, self.user, "Материал.txt", "txt", "{}", text),
+            )
+            c.execute(
+                "INSERT INTO document_policy VALUES(?,?,?,NULL,NULL)", (self.user, document, 1)
+            )
+            c.execute("INSERT INTO chunks VALUES(?,?,?,?,?)", (chunk, self.user, document, 0, text))
+        snapshot = make(
+            [
+                {
+                    "chunk_id": chunk,
+                    "document_id": document,
+                    "name": "Материал.txt",
+                    "fragment": 1,
+                    "context_characters": len(text),
+                    "coverage": source_coverage("{}"),
+                    "fingerprint": fragment_fingerprint(document, 0, text),
+                }
+            ]
+        )
+        self.add_search_snapshot(parent, snapshot)
+        self.assertTrue(worker.complete(parent, await self.deliver_text(parent)))
+        job = self.claim("voice_reply")
+        saved = json.loads(job["payload"])
+        self.assertTrue(saved["document_search"])
+        self.assertEqual(saved["search_snapshot"], snapshot)
+        self.assertNotIn(text, job["payload"])
+
+        async def change_source(*args):
+            with db(write=True) as c:
+                c.execute("UPDATE chunks SET text=? WHERE id=?", ("Новый текст", chunk))
+            return voice_fixture.VOICE_OGG
+
+        with (
+            patch("app.local_media.speak_ogg", side_effect=change_source),
+            patch("app.connectors.send_telegram_voice", AsyncMock()) as send,
+        ):
+            self.assertEqual(await worker.dispatch(job), {"status": "discarded"})
+            send.assert_not_awaited()
+
+    async def test_changed_search_source_after_text_prevents_voice_queue(self):
+        source, creds = await self.source("telegram", ["77"])
+        await self.settings(source, creds)
+        parent, _ = await self.prepare_reply(source)
+        self.add_search_snapshot(parent)
+        valid = True
+
+        async def send_text(*args, **kwargs):
+            nonlocal valid
+            valid = False
+            return {"status": "sent"}
+
+        with (
+            patch("app.search_snapshot.current", side_effect=lambda *args: valid),
+            patch("app.connectors.send_reply", side_effect=send_text),
+        ):
+            self.assertTrue(worker.complete(parent, await worker.dispatch(parent)))
+        with db(read_only=True) as c:
+            count = c.execute("SELECT count(*) AS n FROM jobs WHERE kind='voice_reply'").fetchone()
+        self.assertEqual(count["n"], 0)
+
+    async def test_legacy_voice_job_without_guard_version_is_discarded(self):
+        source, creds = await self.source("telegram", ["77"])
+        await self.settings(source, creds)
+        parent, _ = await self.prepare_reply(source)
+        self.assertTrue(worker.complete(parent, await self.deliver_text(parent)))
+        job = self.claim("voice_reply")
+        payload = json.loads(job["payload"])
+        del payload["guard_version"]
+        job["payload"] = json.dumps(payload)
+        with patch("app.local_media.speak_ogg", AsyncMock()) as speak:
+            self.assertEqual(await worker.dispatch(job), {"status": "discarded"})
+            speak.assert_not_awaited()
+
+    def test_document_search_guard_rejects_missing_or_malformed_snapshot(self):
+        from app.telegram_voice_reply import _search_current
+
+        with db(read_only=True) as c:
+            self.assertFalse(_search_current(c, self.user, {"document_search": True}))
+            self.assertFalse(
+                _search_current(c, self.user, {"document_search": True, "search_snapshot": None})
+            )
+            self.assertFalse(_search_current(c, self.user, {"document_search": False}))
+
     async def test_settings_are_private_per_bot_and_conflict_safe(self):
         source, creds = await self.source("telegram", ["77"])
         other_source, _ = await self.source("telegram", ["77"])
