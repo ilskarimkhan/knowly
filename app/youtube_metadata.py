@@ -82,18 +82,31 @@ def check_youtube(c, user, expected=None):
     return check(c, user, expected=expected, provider="youtube", purpose="youtube_metadata")
 
 
-def start(user):
+def check_binding(c, user, binding):
+    if binding is None:
+        return
+    from app.miniapp import authenticate
+
+    source, channel, init_data = binding
+    current_user, current_channel = authenticate(c, source, init_data)
+    if (current_user, current_channel) != (user, channel):
+        raise HTTPException(403, "Telegram chat is not linked")
+
+
+def start(user, binding=None):
     from app.limits import paired
 
     with db(write=True) as c:
         revision(c, user)
+        check_binding(c, user, binding)
         stamp, _, _ = check_youtube(c, user)
         paired(c, "youtube_metadata", user, 20, 200)
         return stamp
 
 
-def recheck(user, stamp):
+def recheck(user, stamp, binding=None):
     with db(read_only=True) as c:
+        check_binding(c, user, binding)
         check_youtube(c, user, expected=stamp)
 
 
@@ -156,13 +169,13 @@ def parse(data, ident):
         raise HTTPException(502, {"code": "YOUTUBE_INVALID_RESPONSE"}) from None
 
 
-async def perform(user, body):
+async def perform(user, body, binding=None):
     key = enabled()
     ident = video_id(body.url)
-    stamp = await run(start, user)
+    stamp = await run(start, user, binding)
     try:
         async with http_client() as client:
-            await run(recheck, user, stamp)
+            await run(recheck, user, stamp, binding)
             async with client.stream(
                 "GET",
                 ENDPOINT,
@@ -187,5 +200,5 @@ async def perform(user, body):
         result = parse(json.loads(raw), ident)
     except (httpx.HTTPError, ValueError, ResponseTooLarge, UnexpectedContentEncoding):
         raise HTTPException(502, {"code": "YOUTUBE_API_UNAVAILABLE"}) from None
-    await run(recheck, user, stamp)
+    await run(recheck, user, stamp, binding)
     return result

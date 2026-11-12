@@ -45,6 +45,19 @@ class MiniSourceList(RequestData):
         return " ".join(value.split()) if isinstance(value, str) else value
 
 
+class MiniYoutubeMetadata(RequestData):
+    url: str = Field(min_length=1, max_length=1000)
+    confirms_request: bool = Field(strict=True)
+
+    @field_validator("url")
+    @classmethod
+    def valid_url(cls, value):
+        from app.youtube_metadata import video_id
+
+        video_id(value)
+        return value
+
+
 class MiniMicrosoftStart(RequestData):
     calendar_id: UUID
     start: date
@@ -1762,6 +1775,17 @@ async def document_ask(source_id: UUID, body: DocumentAsk):
     return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
 
 
+@router.post("/mini/{source_id}/youtube-metadata")
+async def mini_youtube_metadata(source_id: UUID, body: MiniYoutubeMetadata):
+    from app.youtube_metadata import VideoRequest, perform
+
+    if not body.confirms_request:
+        raise HTTPException(422, "Explicit request confirmation required")
+    user, binding = await run(calendar_identity, str(source_id), body.init_data, True)
+    result = await perform(user, VideoRequest(url=body.url), (*binding, body.init_data))
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
+
+
 @router.post("/mini/{source_id}/document/excerpts")
 async def document_excerpts(source_id: UUID, body: DocumentAsk):
     from app.document_qa import excerpts
@@ -2091,6 +2115,7 @@ async def settings(source_id: UUID, body: RequestData):
                 "SELECT purpose,expires_at FROM cloud_grants WHERE user_id=? AND "
                 "((provider='groq' AND purpose IN ('chat','extraction','study','voice_stt')) "
                 "OR (provider='brave' AND purpose='web_search') "
+                "OR (provider='youtube' AND purpose='youtube_metadata') "
                 "OR (provider='web' AND purpose='page_read'))",
                 (user,),
             ).fetchall()
@@ -2106,8 +2131,16 @@ async def settings(source_id: UUID, body: RequestData):
                 (user,),
             ).fetchall()
             from app.telegram_voice_settings import get as voice_reply_settings
+            from app.youtube_metadata import enabled as youtube_enabled
+
+            try:
+                youtube_enabled()
+                youtube_available = True
+            except HTTPException:
+                youtube_available = False
 
             return {
+                "youtube_metadata_available": youtube_available,
                 "voice_reply": voice_reply_settings(c, user, str(source_id)),
                 "grants": {
                     row["purpose"]: row["expires_at"]
@@ -2407,6 +2440,34 @@ async def page_read_consent(source_id: UUID, body: ConsentAction):
                 ),
                 provider="web",
                 purpose="page_read",
+            )
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/settings/youtube-metadata-consent")
+async def youtube_metadata_consent(source_id: UUID, body: ConsentAction):
+    def work():
+        from app.db import revision
+        from app.limits import paired
+        from app.telegram_navigation import access
+        from app.web_search import SearchConsent, consent_locked
+
+        with db(write=True) as c:
+            source = str(source_id)
+            user, channel = authenticate(c, source, body.init_data)
+            revision(c, user)
+            if not access(c, user, source, channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            return consent_locked(
+                c,
+                user,
+                SearchConsent(
+                    enabled=body.enabled, confirms_data_processing=body.confirms_data_processing
+                ),
+                provider="youtube",
+                purpose="youtube_metadata",
             )
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
