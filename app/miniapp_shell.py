@@ -512,18 +512,25 @@ const STUDY_TIMER_LIMIT=480*60*1000;
 function studyTimerElapsed(timer,now=Date.now()){
   return Math.min(STUDY_TIMER_LIMIT,timer.elapsed+(timer.running?Math.max(0,now-timer.started):0));
 }
+function pauseHiddenStudyTimer(){
+  if(studyTimer?.running&&studyTimer.pauseWhenHidden){studyTimer.elapsed=studyTimerElapsed(studyTimer);studyTimer.running=false}
+}
 function consumeStudyTimer(captured){
   if(!captured||studyTimer!==captured.timer)return;
-  studyTimer.elapsed=Math.max(0,studyTimer.elapsed-captured.elapsed);
+  const now=Date.now();studyTimer.elapsed=Math.max(0,studyTimerElapsed(studyTimer,now)-captured.elapsed);
+  if(studyTimer.running)studyTimer.started=now;
   if(!studyTimer.running&&studyTimer.elapsed===0)studyTimer=null;
 }
 function studyTimerPanel(parent,item,input,onCapture){
   const box=element('div','','form'),time=element('div','00:00:00','meta'),hint=element('div','','meta'),row=element('div','','actions');
   box.append(element('div','Таймер занятия'),time,hint);parent.append(box);
+  const pauseOnHide=document.createElement('input');pauseOnHide.type='checkbox';pauseOnHide.checked=studyTimer?.task===item.id&&!!studyTimer.pauseWhenHidden;
+  const pauseLabel=element('label','');pauseLabel.append(pauseOnHide,document.createTextNode(' Ставить таймер на паузу при сворачивании'));box.append(pauseLabel);
+  pauseOnHide.addEventListener('change',()=>{if(studyTimer?.task===item.id)studyTimer.pauseWhenHidden=pauseOnHide.checked;update()});
   const toggle=button('Начать',()=>{
     if(studyTimer&&studyTimer.task!==item.id)return;
     const now=Date.now();
-    if(!studyTimer)studyTimer={task:item.id,elapsed:0,started:now,running:true};
+    if(!studyTimer)studyTimer={task:item.id,elapsed:0,started:now,running:true,pauseWhenHidden:pauseOnHide.checked};
     else if(studyTimer.running){studyTimer.elapsed=studyTimerElapsed(studyTimer,now);studyTimer.running=false}
     else if(studyTimer.elapsed<STUDY_TIMER_LIMIT){studyTimer.started=now;studyTimer.running=true}
     update();
@@ -531,7 +538,7 @@ function studyTimerPanel(parent,item,input,onCapture){
   const use=button('Подставить минуты',()=>{
     if(!studyTimer||studyTimer.task!==item.id||studyTimer.running||input.readOnly)return;
     const minutes=Math.floor(studyTimer.elapsed/60000);if(minutes<1)return;
-    input.value=String(minutes);onCapture({timer:studyTimer,elapsed:studyTimer.elapsed});update();
+    input.value=String(minutes);onCapture({timer:studyTimer,elapsed:minutes*60000,minutes});update();
   });
   const reset=button('Сбросить',()=>{
     if(studyTimer&&confirm('Сбросить несохранённое время таймера?')){studyTimer=null;onCapture(null);update()}
@@ -539,11 +546,13 @@ function studyTimerPanel(parent,item,input,onCapture){
   row.append(toggle,use,reset);box.append(row);
   function update(){
     const own=studyTimer?.task===item.id,other=!!studyTimer&&!own;
+    if(own)pauseOnHide.checked=!!studyTimer.pauseWhenHidden;
     if(own&&studyTimer.running&&studyTimerElapsed(studyTimer)>=STUDY_TIMER_LIMIT){studyTimer.elapsed=STUDY_TIMER_LIMIT;studyTimer.running=false}
     const seconds=own?Math.floor(studyTimerElapsed(studyTimer)/1000):0,h=Math.floor(seconds/3600),m=Math.floor(seconds%3600/60),s=seconds%60,pad=n=>String(n).padStart(2,'0');
     time.textContent=pad(h)+':'+pad(m)+':'+pad(s);
-    hint.textContent=other?'Таймер уже запущен для другой задачи. Сначала завершите или сбросьте его.':'Время сохраняется только после подтверждения ниже. При закрытии или перезагрузке Mini App таймер сбрасывается; в фоне он продолжает отсчёт.';
+    hint.textContent=other?'Таймер уже запущен для другой задачи. Сначала завершите или сбросьте его.':'Время сохраняется только после подтверждения ниже. Подставленные из таймера записанные минуты вычитаются, секунды остаются. При закрытии или перезагрузке Mini App таймер сбрасывается. '+(pauseOnHide.checked?'При сворачивании отсчёт ставится на паузу.':'В фоне отсчёт продолжается.');
     toggle.textContent=own?(studyTimer.running?'Пауза':'Продолжить'):'Начать';toggle.disabled=other||(own&&!studyTimer.running&&studyTimer.elapsed>=STUDY_TIMER_LIMIT);
+    pauseOnHide.disabled=other;
     use.disabled=!own||studyTimer.running||studyTimer.elapsed<60000||input.readOnly;reset.disabled=!studyTimer;
   }
   update();const clock=setInterval(()=>{if(!box.isConnected){clearInterval(clock);return}update()},1000);
@@ -562,9 +571,9 @@ async function studyPanel(card,item){
       form.append(button('Записать занятие',()=>action(async()=>{
         const minutes=Number(input.value);if(!Number.isInteger(minutes)||minutes<1||minutes>480){status.textContent='Укажите от 1 до 480 минут.';return}
         if(!confirm('Записать '+minutes+' мин занятий по этой задаче?'))return;
-        let request=studyRequests.get(item.id);if(!request){request={task_id:item.id,minutes,expected_revision:history.revision,request_id:id()};studyRequests.set(item.id,request);if(capturedTimer)studyTimerCaptures.set(request.request_id,capturedTimer)}input.readOnly=true;
+        let request=studyRequests.get(item.id);if(!request){request={task_id:item.id,minutes,expected_revision:history.revision,request_id:id()};studyRequests.set(item.id,request);if(capturedTimer)studyTimerCaptures.set(request.request_id,{...capturedTimer,elapsed:Math.min(minutes,capturedTimer.minutes)*60000})}input.readOnly=true;
         let result;try{result=await call('/study/record',request)}catch(e){if(e.httpStatus===409){studyTimerCaptures.delete(request.request_id);studyRequests.delete(item.id);await refresh();status.textContent='Данные изменились. Проверьте историю и повторите запись.'}throw e}
-        studyRequests.delete(item.id);consumeStudyTimer(studyTimerCaptures.get(request.request_id));studyTimerCaptures.delete(request.request_id);await refresh();status.textContent=result.status==='voided'?'Эта запись уже была отменена.':'Занятие записано: '+result.minutes+' мин; зачтено в оценку '+result.credited_minutes+' мин.';
+        studyRequests.delete(item.id);if(result.status!=='voided')consumeStudyTimer(studyTimerCaptures.get(request.request_id));studyTimerCaptures.delete(request.request_id);await refresh();status.textContent=result.status==='voided'?'Эта запись уже была отменена.':'Занятие записано: '+result.minutes+' мин; зачтено в оценку '+result.credited_minutes+' мин.';
       }),'primary'));panel.append(form);
     }
     if(!history.sessions.length)panel.append(element('div','Записей занятий пока нет.','meta'));
@@ -618,7 +627,7 @@ for(const item of items){let c=base(item.title||item.prompt||'');if(view==='task
   }),'primary'));c.append(form);
 }
 if(view==='tasks'){let row=element('div','','actions');if(page>0)row.append(button('← Назад',()=>action(async()=>{page--;await refresh()})));if(state.has_next)row.append(button('Дальше →',()=>action(async()=>{page++;await refresh()})));content.append(row)}}
-document.addEventListener('visibilitychange',()=>{if(document.hidden){documentQuestionEpoch++;document.querySelectorAll('.document-answer').forEach(node=>node.replaceChildren())}});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){pauseHiddenStudyTimer();documentQuestionEpoch++;document.querySelectorAll('.document-answer').forEach(node=>node.replaceChildren())}});
 function applyTheme(){document.documentElement.dataset.theme=tg?.colorScheme==='dark'?'dark':'light'}applyTheme();tg?.onEvent?.('themeChanged',applyTheme);document.querySelector('#reload').onclick=()=>{if(tg?.initData)action(refresh)};document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{if(!tg?.initData)return;view=b.dataset.view;document.querySelector('#more-nav').open=false;navigationEpoch++;const ticket=++navVersion;show(ticket).catch(e=>{if(ticket===navVersion)status.textContent=e.message})});if(!tg?.initData){status.textContent='Откройте приложение из личного чата с ботом.'}else{tg.ready();tg.expand();action(refresh)}
 </script></body></html>"""
     return template.replace("NONCE", nonce)
