@@ -129,11 +129,14 @@ def prepare(c, user, source, channel, request_id):
     }
 
 
-def enqueue_result(user, source, channel, request_id):
+def enqueue_result(user, source, channel, request_id, job):
     from app.service import enqueue
+    from app.worker import owns_lease
 
     with db(write=True) as c:
         result = prepare(c, user, source, channel, request_id)
+        if not owns_lease(c, job, lock=True):
+            return {"status": "discarded"}
         enqueue(
             c,
             user,

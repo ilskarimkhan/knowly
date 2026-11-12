@@ -317,6 +317,23 @@ class LeaseLost(RuntimeError):
     """The job was cancelled, reclaimed, or could not safely renew its lease."""
 
 
+def owns_lease(c, job, *, lock=False):
+    """Fence stale workers, including before another worker has reclaimed the row."""
+    return bool(
+        c.execute(
+            "SELECT 1 FROM jobs WHERE id=? AND user_id=? AND lease_token=? "
+            "AND status='running' AND lease_until>?"
+            + (" FOR UPDATE" if lock and c.postgres else ""),
+            (job["id"], job["user_id"], job["lease_token"], time.time()),
+        ).fetchone()
+    )
+
+
+def can_send_for_job(job):
+    with db(read_only=True) as c:
+        return owns_lease(c, job)
+
+
 def renew_lease(job):
     now = time.time()
     with db(write=True) as c:
@@ -337,20 +354,21 @@ async def dispatch_with_lease(job):
                 raise LeaseLost("Job lease no longer owned")
             activity("lease")
 
-    work = asyncio.create_task(dispatch(job))
-    guard = asyncio.create_task(heartbeat())
-    try:
-        done, _ = await asyncio.wait((work, guard), return_when=asyncio.FIRST_COMPLETED)
-        if guard in done:
-            try:
-                await guard
-            except Exception as error:
-                raise LeaseLost("Job lease renewal failed") from error
-        return await work
-    finally:
-        work.cancel()
-        guard.cancel()
-        await asyncio.gather(work, guard, return_exceptions=True)
+    with output_guard(lambda: can_send_for_job(job)):
+        work = asyncio.create_task(dispatch(job))
+        guard = asyncio.create_task(heartbeat())
+        try:
+            done, _ = await asyncio.wait((work, guard), return_when=asyncio.FIRST_COMPLETED)
+            if guard in done:
+                try:
+                    await guard
+                except Exception as error:
+                    raise LeaseLost("Job lease renewal failed") from error
+            return await work
+        finally:
+            work.cancel()
+            guard.cancel()
+            await asyncio.gather(work, guard, return_exceptions=True)
 
 
 def rebuild_plan(user, payload):
@@ -560,7 +578,7 @@ async def dispatch(job):
 
             if source_search_intent(m["text"]) is not None:
                 return await asyncio.to_thread(
-                    enqueue_result, user, source["id"], m["channel_id"], m["id"]
+                    enqueue_result, user, source["id"], m["channel_id"], m["id"], job
                 )
             from app.telegram_ui import command_action, process
 
@@ -1274,8 +1292,8 @@ def complete(job, result):
         updated = c.execute(
             "UPDATE jobs SET status='completed',result=?,error=NULL,lease_until=NULL,payload="
             + _REDACT_TERMINAL_PAYLOAD
-            + " WHERE id=? AND lease_token=? AND status='running'",
-            (json.dumps(result), job["id"], job["lease_token"]),
+            + " WHERE id=? AND lease_token=? AND status='running' AND lease_until>?",
+            (json.dumps(result), job["id"], job["lease_token"], time.time()),
         )
 
         return updated.rowcount == 1
@@ -1289,8 +1307,8 @@ def interrupted(job):
         c.execute(
             "UPDATE jobs SET status=?,error='WorkerInterrupted',available_at=?,lease_until=NULL,lease_token=NULL,attempts=CASE WHEN kind<>'reply' AND attempts>0 THEN attempts-1 ELSE attempts END,payload="
             + _REDACT_DRAFT_PAYLOAD
-            + " WHERE id=? AND lease_token=? AND status='running'",
-            (status, time.time() + 30, job["id"], job["lease_token"]),
+            + " WHERE id=? AND lease_token=? AND status='running' AND lease_until>?",
+            (status, time.time() + 30, job["id"], job["lease_token"], time.time()),
         )
 
 
@@ -1302,7 +1320,7 @@ def fail(job, error):
                 "UPDATE jobs SET status=?,error='OutboundDeferred',available_at=?,lease_until=NULL,"
                 "attempts=CASE WHEN ?=0 AND attempts>0 THEN attempts-1 ELSE attempts END,"
                 "payload=CASE WHEN ?=1 AND kind IN ('voice_transcribe','voice_reply') "
-                "THEN '{}' ELSE payload END WHERE id=? AND lease_token=? AND status='running'",
+                "THEN '{}' ELSE payload END WHERE id=? AND lease_token=? AND status='running' AND lease_until>?",
                 (
                     "failed" if terminal else "pending",
                     time.time() + error.retry_after,
@@ -1310,6 +1328,7 @@ def fail(job, error):
                     int(terminal),
                     job["id"],
                     job["lease_token"],
+                    time.time(),
                 ),
             )
         return updated.rowcount == 1
@@ -1357,13 +1376,14 @@ def fail(job, error):
         updated = c.execute(
             "UPDATE jobs SET status=?,error=?,available_at=?,lease_until=NULL,payload="
             + (_REDACT_TERMINAL_PAYLOAD if terminal else _REDACT_DRAFT_PAYLOAD)
-            + " WHERE id=? AND lease_token=? AND status='running'",
+            + " WHERE id=? AND lease_token=? AND status='running' AND lease_until>?",
             (
                 status,
                 type(error).__name__,
                 time.time() + min(300, 2 ** job["attempts"] * 5),
                 job["id"],
                 job["lease_token"],
+                time.time(),
             ),
         )
         if updated.rowcount:
