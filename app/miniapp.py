@@ -112,6 +112,31 @@ class TaskPostpone(TaskAction):
     not_before: str = Field(min_length=1, max_length=100)
 
 
+class MiniTaskRead(RequestData):
+    task_id: UUID
+
+
+class MiniTaskCorrect(MiniTaskRead):
+    expected_revision: int = Field(strict=True, ge=0)
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    subject: str | None = Field(default=None, min_length=1, max_length=100)
+    duration_minutes: int | None = Field(default=None, strict=True, ge=5, le=480)
+    deadline: datetime | None = None
+
+    @model_validator(mode="after")
+    def valid_changes(self):
+        fields = self.model_fields_set & {"title", "subject", "duration_minutes", "deadline"}
+        if not fields or any(getattr(self, field) is None for field in fields):
+            raise ValueError("Provide non-null changes")
+        if any(not getattr(self, field).strip() for field in fields & {"title", "subject"}):
+            raise ValueError("Text cannot be blank")
+        if self.deadline is not None and (
+            self.deadline.tzinfo is None or self.deadline.utcoffset() is None
+        ):
+            raise ValueError("Deadline requires timezone")
+        return self
+
+
 class StudyHistory(RequestData):
     task_id: UUID
 
@@ -775,6 +800,78 @@ async def clear_task_postponement(source_id: UUID, body: TaskAction):
                 body.request_id,
                 binding=(str(source_id), channel),
             )
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/task/details")
+async def mini_task_details(source_id: UUID, body: MiniTaskRead):
+    def work():
+        from app.provenance import origins_for, require
+        from app.tasks import view
+        from app.telegram_navigation import access
+
+        with db(read_only=True) as c:
+            source = str(source_id)
+            user, channel = authenticate(c, source, body.init_data)
+            item = view(c, user, str(body.task_id))
+            require(c, user, origins_for(c, user, "task", item["id"]))
+            if not access(c, user, source, channel):
+                raise HTTPException(403, "Private chat no longer bound")
+            return {
+                key: item[key]
+                for key in (
+                    "id",
+                    "title",
+                    "subject",
+                    "minutes",
+                    "deadline",
+                    "not_before",
+                    "revision",
+                    "status",
+                    "study_materials_may_be_outdated",
+                )
+            }
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/task/correct")
+async def mini_task_correct(source_id: UUID, body: MiniTaskCorrect):
+    def work():
+        from app.db import revision
+        from app.limits import paired
+        from app.provenance import origins_for, require
+        from app.tasks import TaskCorrection, correct
+        from app.telegram_navigation import access
+
+        with db(write=True) as c:
+            source = str(source_id)
+            user, channel = authenticate(c, source, body.init_data)
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            revision(c, user)
+            if not access(c, user, source, channel):
+                raise HTTPException(403, "Private chat no longer bound")
+            require(c, user, origins_for(c, user, "task", str(body.task_id)))
+            fields = body.model_dump(
+                exclude_unset=True,
+                include={"expected_revision", "title", "subject", "duration_minutes", "deadline"},
+            )
+            item = correct(c, user, str(body.task_id), TaskCorrection(**fields))
+            return {
+                key: item[key]
+                for key in (
+                    "id",
+                    "title",
+                    "subject",
+                    "minutes",
+                    "deadline",
+                    "not_before",
+                    "revision",
+                    "status",
+                    "study_materials_may_be_outdated",
+                )
+            }
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 
