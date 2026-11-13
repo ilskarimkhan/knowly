@@ -646,6 +646,49 @@ async def create_mini_task(source_id: UUID, body: TaskCreate):
             user, channel = authenticate(c, str(source_id), body.init_data)
             paired(c, "mini_write", user, 120, 1200, seconds=60)
             current = revision(c, user)
+            receipt_id = "mini-task-create:" + hashlib.sha256(body.request_id.encode()).hexdigest()
+            fingerprint = hashlib.sha256(
+                json.dumps(
+                    [
+                        str(source_id),
+                        channel,
+                        body.title.strip(),
+                        body.subject.strip() or "Общее",
+                        body.duration_minutes,
+                        body.deadline.strip(),
+                        body.exam_weight,
+                        body.expected_revision,
+                    ],
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode()
+            ).hexdigest()
+            receipt = c.execute(
+                "SELECT fingerprint,response FROM sync_receipts WHERE user_id=? AND operation_id=?",
+                (user, receipt_id),
+            ).fetchone()
+            if receipt:
+                if receipt["fingerprint"] != fingerprint:
+                    raise HTTPException(409, "Action request ID already used for different input")
+                try:
+                    saved_id = json.loads(receipt["response"])["task_id"]
+                except (KeyError, TypeError, ValueError):
+                    raise HTTPException(409, "Stored task receipt is invalid") from None
+                prior = c.execute(
+                    "SELECT t.id,t.title,d.status FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.id=? AND t.user_id=?",
+                    (saved_id, user),
+                ).fetchone()
+                if not prior:
+                    raise HTTPException(409, "Task from this request no longer exists")
+                from app.provenance import origins_for, require
+
+                require(c, user, origins_for(c, user, "task", saved_id))
+                return {
+                    "id": prior["id"],
+                    "title": prior["title"],
+                    "status": prior["status"],
+                    "revision": current,
+                }
             if body.expected_revision is not None and body.expected_revision != current:
                 raise HTTPException(409, {"code": "TASK_REVISION_CONFLICT", "revision": current})
 
@@ -675,22 +718,11 @@ async def create_mini_task(source_id: UUID, body: TaskCreate):
             deterministic_id = str(
                 uuid5(NAMESPACE_URL, f"knowly:mini-task:{user}:{body.request_id}")
             )
-            prior = c.execute(
-                "SELECT t.id, t.title, t.minutes, d.status FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.id=? AND t.user_id=?",
-                (deterministic_id, user),
-            ).fetchone()
+            prior = c.execute("SELECT id FROM tasks WHERE id=?", (deterministic_id,)).fetchone()
             if prior:
-                if (
-                    prior["title"] == body.title.strip()
-                    and prior["minutes"] == body.duration_minutes
-                ):
-                    return {
-                        "id": deterministic_id,
-                        "title": prior["title"],
-                        "status": prior["status"],
-                        "revision": revision(c, user),
-                    }
-                raise HTTPException(409, "Action request ID already used for different input")
+                raise HTTPException(
+                    409, "Legacy task request cannot be verified; inspect existing tasks"
+                )
 
             task_model = Task(
                 title=body.title.strip(),
@@ -700,6 +732,10 @@ async def create_mini_task(source_id: UUID, body: TaskCreate):
                 exam_weight=body.exam_weight,
             )
             ident = add_task(c, user, task_model, status="scheduled", task_id=deterministic_id)
+            c.execute(
+                "INSERT INTO sync_receipts VALUES(?,?,?,?)",
+                (user, receipt_id, fingerprint, json.dumps({"task_id": ident})),
+            )
             return {
                 "id": ident,
                 "title": task_model.title,
