@@ -133,6 +133,119 @@ def snapshot(user, message_id, binding):
         return _load(c, user, source, message_id)
 
 
+def message_with_context(user, message_id, binding, query=None, hours=24, chat_id=None):
+    from app.source_triage import low_signal
+
+    safe_hours = hours if (isinstance(hours, int) and 1 <= hours <= 24) else 24
+    source, channel, init_data = binding
+    with db(read_only=True) as c:
+        _authorize(c, user, source, channel, init_data)
+        target, target_origins = _load(c, user, source, message_id)
+        target_token = review_token(user, binding, target, target_origins)
+
+        target_chat = target["channel_id"]
+        target_time = target["occurred_at"]
+        now = datetime.now(timezone.utc)
+
+        before_rows = c.execute(
+            "SELECT m.id FROM messages m "
+            "JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id "
+            "WHERE m.user_id=? AND m.source_id=? AND d.channel_id=? AND d.mode='source' "
+            "AND d.occurred_at < ? "
+            "ORDER BY d.occurred_at DESC, m.id DESC LIMIT 3",
+            (user, source, target_chat, target_time),
+        ).fetchall()
+
+        after_rows = c.execute(
+            "SELECT m.id FROM messages m "
+            "JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id "
+            "WHERE m.user_id=? AND m.source_id=? AND d.channel_id=? AND d.mode='source' "
+            "AND d.occurred_at > ? "
+            "ORDER BY d.occurred_at ASC, m.id ASC LIMIT 2",
+            (user, source, target_chat, target_time),
+        ).fetchall()
+
+        context_items = []
+        for row in reversed(before_rows):
+            try:
+                msg, origins = _load(c, user, source, row["id"])
+                if not recent(msg["occurred_at"], now, safe_hours):
+                    continue
+                context_items.append(
+                    {
+                        "id": msg["id"],
+                        "text": msg["text"],
+                        "occurred_at": msg["occurred_at"],
+                        "channel_id": msg["channel_id"],
+                        "position": "before",
+                        "review_token": review_token(user, binding, msg, origins),
+                    }
+                )
+            except HTTPException:
+                continue
+
+        for row in after_rows:
+            try:
+                msg, origins = _load(c, user, source, row["id"])
+                if not recent(msg["occurred_at"], now, safe_hours):
+                    continue
+                context_items.append(
+                    {
+                        "id": msg["id"],
+                        "text": msg["text"],
+                        "occurred_at": msg["occurred_at"],
+                        "channel_id": msg["channel_id"],
+                        "position": "after",
+                        "review_token": review_token(user, binding, msg, origins),
+                    }
+                )
+            except HTTPException:
+                continue
+
+        matched_terms = []
+        if query and isinstance(query, str):
+            terms = [t for t in query.casefold().split() if len(t) >= 2]
+            target_text_fold = " ".join(target["text"].casefold().split())
+            matched_terms = [t for t in terms if t in target_text_fold]
+
+        if matched_terms:
+            matched_str = ", ".join(f"«{m}»" for m in matched_terms)
+            summary = (
+                f"Найдено по поисковому совпадению: {matched_str}. "
+                f"Чат {target_chat}, период {safe_hours} ч."
+            )
+        elif chat_id and chat_id == target_chat:
+            summary = f"Сообщение отобрано фильтром чата {target_chat} за последние {safe_hours} ч."
+        else:
+            summary = f"Сообщение чата {target_chat} за последние {safe_hours} ч."
+
+        is_low = low_signal(target, set())
+        signal_status = "Низкий сигнал (короткий ответ или повтор)" if is_low else "Обычный сигнал"
+
+        relevance = {
+            "summary": summary,
+            "signal": signal_status,
+            "matched_terms": matched_terms,
+            "channel_id": target_chat,
+            "hours": safe_hours,
+        }
+
+        return {
+            "id": target["id"],
+            "text": target["text"],
+            "occurred_at": target["occurred_at"],
+            "channel_id": target["channel_id"],
+            "review_token": target_token,
+            "context": context_items,
+            "relevance_explanation": relevance,
+            "filters": {
+                "hours": safe_hours,
+                "chat_id": chat_id,
+                "query": query,
+            },
+        }
+
+
 def review_token(user, binding, message, origins):
     key = os.getenv("KNOWLY_ENCRYPTION_KEY", "")
     try:
