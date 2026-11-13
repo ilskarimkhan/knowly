@@ -325,6 +325,9 @@ class DocumentAsk(DocumentRead, DocumentQuestion):
 
 class MiniSourceMessage(RequestData):
     message_id: UUID
+    query: str | None = None
+    hours: int = Field(default=24, ge=1, le=24)
+    chat_id: str | None = None
 
 
 class MiniSourceQuestion(MiniSourceMessage, DocumentQuestion):
@@ -2174,16 +2177,20 @@ async def source_messages(source_id: UUID, body: MiniSourceList):
 
 @router.post("/mini/{source_id}/source-message")
 async def source_message(source_id: UUID, body: MiniSourceMessage):
-    from app.source_message_qa import review_token, snapshot
+    from app.source_message_qa import message_with_context
 
     user, binding = await run(calendar_identity, str(source_id), body.init_data)
     bound = (*binding, body.init_data)
-    result, origins = await run(snapshot, user, str(body.message_id), bound)
-    return JSONResponse(
-        {key: result[key] for key in ("id", "text", "occurred_at", "channel_id")}
-        | {"review_token": review_token(user, bound, result, origins)},
-        headers={"Cache-Control": "private, no-store"},
+    result = await run(
+        message_with_context,
+        user,
+        str(body.message_id),
+        bound,
+        body.query,
+        body.hours,
+        body.chat_id,
     )
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/mini/{source_id}/source-message/ask")
