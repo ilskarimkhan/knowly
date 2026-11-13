@@ -50,6 +50,8 @@ class MiniTaskCorrection(unittest.IsolatedAsyncioTestCase):
             {"title": None},
             {"duration_minutes": True},
             {"deadline": "2030-11-20T18:00:00"},
+            {"deadline_local": None},
+            {"deadline_local": "2030-01-01T18:00", "deadline": "2030-01-01T18:00:00Z"},
         ):
             result = await self.post("correct", expected_revision=details["revision"], **changes)
             self.assertEqual(result.status_code, 422, result.text)
@@ -62,3 +64,22 @@ class MiniTaskCorrection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(denied.status_code, 403, denied.text)
         denied = await self.post("correct", expected_revision=details["revision"], title="Изменить")
         self.assertEqual(denied.status_code, 403, denied.text)
+
+    async def test_edit_local_deadline_uses_schedule_zone_and_rejects_dst_gap(self):
+        before = (await self.post("details")).json()
+        response = await self.post(
+            "correct", expected_revision=before["revision"], deadline_local="2030-01-02T18:00"
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["deadline"], "2030-01-02T13:00:00+00:00")
+        with db(write=True) as c:
+            c.execute(
+                "UPDATE schedules SET timezone=? WHERE user_id=?", ("America/New_York", self.user)
+            )
+        response = await self.post(
+            "correct",
+            expected_revision=response.json()["revision"],
+            deadline_local="2030-03-10T02:30",
+        )
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(response.json()["detail"]["code"], "INVALID_LOCAL_TASK_TIME")

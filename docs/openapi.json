@@ -19265,6 +19265,19 @@
               }
             ],
             "title": "Deadline"
+          },
+          "deadline_local": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline Local"
           }
         },
         "additionalProperties": false,

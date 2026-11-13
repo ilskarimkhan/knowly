@@ -127,14 +127,23 @@ class MiniTaskCorrect(MiniTaskRead):
     subject: str | None = Field(default=None, min_length=1, max_length=100)
     duration_minutes: int | None = Field(default=None, strict=True, ge=5, le=480)
     deadline: datetime | None = None
+    deadline_local: str | None = Field(default=None, min_length=1, max_length=100)
 
     @model_validator(mode="after")
     def valid_changes(self):
-        fields = self.model_fields_set & {"title", "subject", "duration_minutes", "deadline"}
+        fields = self.model_fields_set & {
+            "title",
+            "subject",
+            "duration_minutes",
+            "deadline",
+            "deadline_local",
+        }
         if not fields or any(getattr(self, field) is None for field in fields):
             raise ValueError("Provide non-null changes")
         if any(not getattr(self, field).strip() for field in fields & {"title", "subject"}):
             raise ValueError("Text cannot be blank")
+        if "deadline" in fields and "deadline_local" in fields:
+            raise ValueError("Provide only one deadline")
         if self.deadline is not None and (
             self.deadline.tzinfo is None or self.deadline.utcoffset() is None
         ):
@@ -570,14 +579,11 @@ def snapshot(source_id, data, page=0):
         rows, version_rows, zone_rows, card_rows, event_rows = [
             cursor.fetchall() for cursor in cursors
         ]
-        tasks = [dict(item) for item in rows[:5]]
-        constrained = [task for task in tasks if task["not_before"] is not None]
-        if constrained:
-            from app.provenance import Reader
+        from app.provenance import Reader
 
-            reader = Reader(c, user)
-            for task in constrained:
-                reader.require(reader.for_task(task["id"]))
+        reader = Reader(c, user)
+        tasks = [dict(item) for item in rows[:5] if reader.allowed(reader.for_task(item["id"]))]
+        tasks_hidden = len(tasks) != len(rows[:5])
         version = version_rows[0] if version_rows else None
         zone = zone_rows[0] if zone_rows else None
         card_page = present_due_page(c, user, card_rows)
@@ -589,6 +595,7 @@ def snapshot(source_id, data, page=0):
             raise HTTPException(403, "Telegram chat is not linked")
         return {
             "tasks": tasks,
+            "tasks_hidden": tasks_hidden,
             "cards": card_page["items"],
             "cards_next_cursor": card_page["next_cursor"],
             "events": events,
@@ -632,12 +639,11 @@ async def task_action(source_id: UUID, body: TaskAction, kind: str, not_before=N
         with db(write=True) as c:
             user, channel = authenticate(c, str(source_id), body.init_data)
             paired(c, "mini_write", user, 120, 1200, seconds=60)
-            if kind in ("cancel", "restore"):
-                from app.db import revision
-                from app.provenance import origins_for, require
+            from app.db import revision
+            from app.provenance import origins_for, require
 
-                revision(c, user)
-                require(c, user, origins_for(c, user, "task", str(body.task_id)))
+            revision(c, user)
+            require(c, user, origins_for(c, user, "task", str(body.task_id)))
             return perform(
                 c,
                 user,
@@ -726,11 +732,37 @@ async def undo_mini_task(source_id: UUID, body: MiniTaskUndo):
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 
 
+def task_deadline_utc(raw, user_tz):
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        raise HTTPException(422, "Неверный формат срока сдачи задачи") from None
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc)
+    try:
+        zone = ZoneInfo(user_tz)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise HTTPException(422, "Проверьте часовой пояс учебного расписания") from None
+    candidates = {
+        dt.replace(tzinfo=zone, fold=fold).astimezone(timezone.utc)
+        for fold in (0, 1)
+        if dt.replace(tzinfo=zone, fold=fold)
+        .astimezone(timezone.utc)
+        .astimezone(zone)
+        .replace(tzinfo=None)
+        == dt
+    }
+    if len(candidates) != 1:
+        raise HTTPException(422, {"code": "INVALID_LOCAL_TASK_TIME"})
+    return candidates.pop()
+
+
 @router.post("/mini/{source_id}/task/create", status_code=201)
 async def create_mini_task(source_id: UUID, body: TaskCreate):
     def work():
         from uuid import NAMESPACE_URL, uuid5
-        from zoneinfo import ZoneInfo
 
         from app.db import revision
         from app.limits import paired
@@ -795,18 +827,7 @@ async def create_mini_task(source_id: UUID, body: TaskCreate):
                 if schedule_row and schedule_row["timezone"]
                 else "Asia/Qyzylorda"
             )
-            raw_deadline = body.deadline.strip().replace("Z", "+00:00")
-            try:
-                dt = datetime.fromisoformat(raw_deadline)
-            except (ValueError, TypeError):
-                raise HTTPException(422, "Неверный формат срока сдачи задачи") from None
-            if dt.tzinfo is None:
-                try:
-                    zone = ZoneInfo(user_tz)
-                except Exception:
-                    zone = timezone.utc
-                dt = dt.replace(tzinfo=zone)
-            deadline_utc = dt.astimezone(timezone.utc)
+            deadline_utc = task_deadline_utc(body.deadline, user_tz)
             if deadline_utc <= datetime.now(timezone.utc):
                 raise HTTPException(422, "Срок сдачи задачи должен быть в будущем")
 
@@ -927,6 +948,12 @@ async def mini_task_correct(source_id: UUID, body: MiniTaskCorrect):
                 exclude_unset=True,
                 include={"expected_revision", "title", "subject", "duration_minutes", "deadline"},
             )
+            if "deadline_local" in body.model_fields_set:
+                row = c.execute(
+                    "SELECT timezone FROM schedules WHERE user_id=?", (user,)
+                ).fetchone()
+                zone = row["timezone"] if row and row["timezone"] else "Asia/Qyzylorda"
+                fields["deadline"] = task_deadline_utc(body.deadline_local, zone)
             item = correct(c, user, str(body.task_id), TaskCorrection(**fields))
             return {
                 key: item[key]

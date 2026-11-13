@@ -26,7 +26,11 @@ class MiniClearPostponeUI(unittest.TestCase):
         html = render("synthetic")
         self.assertIn("appendClearPostponement(row,item)", html)
         source = (
-            "function appendClearPostponement("
+            "const pendingTaskActions=new Map();"
+            + html.split("const pendingTaskActions=new Map();", 1)[1].split(
+                "\nfunction taskCorrectionPanel(", 1
+            )[0]
+            + "\nfunction appendClearPostponement("
             + html.split("function appendClearPostponement(", 1)[1].split(
                 "\nfunction planHorizonPanel(", 1
             )[0]

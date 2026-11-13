@@ -62,7 +62,11 @@ class MiniCancelledListUI(unittest.TestCase):
     def test_open_and_restore(self):
         html = render("synthetic")
         source = (
-            "function cancelledTasksPanel("
+            "const pendingTaskActions=new Map();"
+            + html.split("const pendingTaskActions=new Map();", 1)[1].split(
+                "\nfunction taskCorrectionPanel(", 1
+            )[0]
+            + "\nfunction cancelledTasksPanel("
             + html.split("function cancelledTasksPanel(", 1)[1].split(
                 "\nfunction appendTaskCancellation(", 1
             )[0]
