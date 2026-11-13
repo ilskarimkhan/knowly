@@ -98,6 +98,11 @@ class TaskAction(RequestData):
     request_id: str = Field(min_length=1, max_length=200)
 
 
+class MiniTaskUndo(RequestData):
+    action_id: UUID
+    expected_revision: int = Field(strict=True, ge=0)
+
+
 class TaskCreate(RequestData):
     title: str = Field(min_length=1, max_length=300)
     duration_minutes: int = Field(ge=5, le=480)
@@ -627,6 +632,12 @@ async def task_action(source_id: UUID, body: TaskAction, kind: str, not_before=N
         with db(write=True) as c:
             user, channel = authenticate(c, str(source_id), body.init_data)
             paired(c, "mini_write", user, 120, 1200, seconds=60)
+            if kind in ("cancel", "restore"):
+                from app.db import revision
+                from app.provenance import origins_for, require
+
+                revision(c, user)
+                require(c, user, origins_for(c, user, "task", str(body.task_id)))
             return perform(
                 c,
                 user,
@@ -654,6 +665,65 @@ async def restore_task(source_id: UUID, body: TaskAction):
 @router.post("/mini/{source_id}/task/cancel")
 async def cancel_task(source_id: UUID, body: TaskAction):
     return await task_action(source_id, body, "cancel")
+
+
+@router.post("/mini/{source_id}/task/cancelled")
+async def cancelled_mini_tasks(source_id: UUID, body: RequestData):
+    def work():
+        from app.provenance import Reader
+        from app.tasks import view
+        from app.telegram_navigation import access
+
+        with db(read_only=True) as c:
+            source = str(source_id)
+            user, channel = authenticate(c, source, body.init_data)
+            rows = c.execute(
+                "SELECT t.id FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=? AND d.status='cancelled' ORDER BY t.deadline,t.id LIMIT 6 OFFSET ?",
+                (user, body.page * 5),
+            ).fetchall()
+            reader = Reader(c, user)
+            items = []
+            for row in rows[:5]:
+                reader.require(reader.for_task(row["id"]))
+                item = view(c, user, row["id"])
+                if item["status"] != "cancelled":
+                    raise HTTPException(409, "Task status changed; refresh")
+                items.append({key: item[key] for key in ("id", "title", "deadline", "revision")})
+            if not access(c, user, source, channel):
+                raise HTTPException(403, "Private chat no longer bound")
+            return {"items": items, "page": body.page, "has_next": len(rows) > 5}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/task/undo")
+async def undo_mini_task(source_id: UUID, body: MiniTaskUndo):
+    def work():
+        from app.db import revision
+        from app.limits import paired
+        from app.provenance import origins_for, require
+        from app.task_actions import undo
+        from app.telegram_navigation import access
+
+        with db(write=True) as c:
+            source = str(source_id)
+            user, channel = authenticate(c, source, body.init_data)
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            revision(c, user)
+            if not access(c, user, source, channel):
+                raise HTTPException(403, "Private chat no longer bound")
+            receipt = c.execute(
+                "SELECT task_id FROM task_action_receipts WHERE id=? AND user_id=?",
+                (str(body.action_id), user),
+            ).fetchone()
+            if not receipt:
+                raise HTTPException(404, "Task action not found")
+            require(c, user, origins_for(c, user, "task", receipt["task_id"]))
+            return undo(
+                c, user, str(body.action_id), body.expected_revision, binding=(source, channel)
+            )
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/mini/{source_id}/task/create", status_code=201)

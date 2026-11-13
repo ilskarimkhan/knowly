@@ -682,6 +682,36 @@ function taskCorrectionPanel(card,item,ticket){
     }),'primary'),button('Закрыть',()=>panel.replaceChildren()));panel.replaceChildren(form);
   })),panel);
 }
+const pendingTaskCancellations=new Map();
+function cancelledTasksPanel(ticket){
+  const card=base('Отменённые задачи'),output=element('div','','document-answer');
+  async function loadPage(page){
+    const epoch=documentQuestionEpoch;output.replaceChildren();const data=await call('/task/cancelled',{page});
+    if(ticket!==navVersion||epoch!==documentQuestionEpoch||document.hidden)return;
+    if(!data.items.length)output.append(element('div','Здесь пока нет отменённых задач.','meta'));
+    for(const item of data.items){const row=element('div','','actions');row.append(element('span',item.title+' · срок '+new Date(item.deadline).toLocaleString('ru-RU',{timeZone:state.timezone})));
+      row.append(button('Вернуть в план',()=>action(async()=>{if(!confirm('Вернуть задачу в план?'))return;await call('/task/restore',{task_id:item.id,expected_revision:item.revision,request_id:id()});await refresh();status.textContent='Задача возвращена в план.'})));output.append(row)}
+    const pages=element('div','','actions');if(page>0)pages.append(button('← Назад',()=>action(()=>loadPage(page-1))));if(data.has_next)pages.append(button('Дальше →',()=>action(()=>loadPage(page+1))));output.append(pages);
+  }
+  card.append(element('div','Отменённые задачи сохраняются и не занимают время в плане.','meta'),button('Показать отменённые',()=>action(()=>loadPage(0))),output);
+}
+function appendTaskCancellation(row,item){
+  if(item.status!=='scheduled')return;
+  row.append(button('Отменить задачу',()=>action(async()=>{
+    if(!confirm('Убрать задачу из плана? Её данные сохранятся.'))return;
+    let request=pendingTaskCancellations.get(item.id);
+    if(!request){request={task_id:item.id,expected_revision:state.revision,request_id:id()};pendingTaskCancellations.set(item.id,request)}
+    let result;try{result=await call('/task/cancel',request)}catch(e){if(e.httpStatus>=400&&e.httpStatus<500)pendingTaskCancellations.delete(item.id);else e.message='Ответ не получен. Повторите отмену или обновите список задач.';throw e}
+    pendingTaskCancellations.delete(item.id);await refresh();
+    if(result.status==='undone'){status.textContent='Отмена уже была возвращена.';return}
+    status.textContent='Задача убрана из плана. ';
+    if(result.undo_available)status.append(button('Вернуть задачу',()=>action(async()=>{
+      if(!confirm('Вернуть задачу в план?'))return;
+      try{await call('/task/undo',{action_id:result.action_id,expected_revision:result.after_revision})}catch(e){if(e.httpStatus===409){await refresh();status.textContent='Данные изменились: автоматически вернуть задачу уже нельзя.';return}throw e}
+      await refresh();status.textContent='Задача возвращена в план.';
+    })));
+  })));
+}
 function appendClearPostponement(row,item){
   if(item.status!=='scheduled'||!item.not_before)return;
   row.append(button('Снять перенос',()=>action(async()=>{if(!confirm('Снять ограничение начала? Срок сдачи не изменится.'))return;await call('/task/clear-postpone',{task_id:item.id,expected_revision:state.revision,request_id:id()});await refresh();status.textContent='Ограничение начала снято; план можно пересчитать.'})));
@@ -731,7 +761,7 @@ if(view==='tasks'&&!items.length){
   heroActions.append(button('Настроить учебное время',()=>action(async()=>{view='schedule';await show()}),'primary'));
   hero.append(heroActions);
 }
-for(const item of items){let c=base(item.title||item.prompt||'');if(view==='tasks'){c.append(element('div',`${item.minutes} мин · срок ${new Date(item.deadline).toLocaleString('ru-RU',{timeZone:state.timezone})+' ('+state.timezone+')'}`,'meta'));c.append(element('div','Осталось по оценке: '+item.remaining_minutes+' мин','meta'));if(item.not_before)c.append(element('div','Начать не раньше: '+new Date(item.not_before).toLocaleString('ru-RU',{timeZone:state.timezone})+' ('+state.timezone+')','meta'));studyPanel(c,item);studyPackPanel(c,item);taskCorrectionPanel(c,item,ticket);let row=element('div','','actions');appendClearPostponement(row,item);if(item.status==='completed'){row.append(button('Вернуть в план',()=>action(async()=>{if(!confirm('Вернуть задачу в план?'))return;await call('/task/restore',{task_id:item.id,expected_revision:state.revision,request_id:id()});await refresh()})))}else{row.append(button('Завершить',()=>action(async()=>{if(!confirm('Отметить задачу выполненной?'))return;await call('/task/complete',{task_id:item.id,expected_revision:state.revision,request_id:id()});await refresh()}),'primary'));let edit=element('details','','edit');edit.append(element('summary','Перенести начало'));let form=element('div','','form'),label=element('label','Начать не раньше, с часовым поясом, например 2026-11-10T18:00:00+05:00'),input=document.createElement('input');label.append(input);form.append(label,element('div','Оставшееся время должно помещаться до срока задачи.','meta'),button('Перенести',()=>action(async()=>{if(!input.value.trim()){status.textContent='Укажите время с часовым поясом.';return}if(!confirm('Перенести начало этой задачи?'))return;await call('/task/postpone',{task_id:item.id,expected_revision:state.revision,request_id:id(),not_before:input.value.trim()});await refresh()}),'primary'));edit.append(form);c.append(edit)}c.append(row)}else if(view==='events'){c.append(element('div',new Date(item.start_at*1000).toLocaleString('ru-RU',{timeZone:item.timezone}),'meta'))}}if(view==='tasks'){
+for(const item of items){let c=base(item.title||item.prompt||'');if(view==='tasks'){c.append(element('div',`${item.minutes} мин · срок ${new Date(item.deadline).toLocaleString('ru-RU',{timeZone:state.timezone})+' ('+state.timezone+')'}`,'meta'));c.append(element('div','Осталось по оценке: '+item.remaining_minutes+' мин','meta'));if(item.not_before)c.append(element('div','Начать не раньше: '+new Date(item.not_before).toLocaleString('ru-RU',{timeZone:state.timezone})+' ('+state.timezone+')','meta'));studyPanel(c,item);studyPackPanel(c,item);taskCorrectionPanel(c,item,ticket);let row=element('div','','actions');appendClearPostponement(row,item);appendTaskCancellation(row,item);if(item.status==='completed'){row.append(button('Вернуть в план',()=>action(async()=>{if(!confirm('Вернуть задачу в план?'))return;await call('/task/restore',{task_id:item.id,expected_revision:state.revision,request_id:id()});await refresh()})))}else{row.append(button('Завершить',()=>action(async()=>{if(!confirm('Отметить задачу выполненной?'))return;await call('/task/complete',{task_id:item.id,expected_revision:state.revision,request_id:id()});await refresh()}),'primary'));let edit=element('details','','edit');edit.append(element('summary','Перенести начало'));let form=element('div','','form'),label=element('label','Начать не раньше, с часовым поясом, например 2026-11-10T18:00:00+05:00'),input=document.createElement('input');label.append(input);form.append(label,element('div','Оставшееся время должно помещаться до срока задачи.','meta'),button('Перенести',()=>action(async()=>{if(!input.value.trim()){status.textContent='Укажите время с часовым поясом.';return}if(!confirm('Перенести начало этой задачи?'))return;await call('/task/postpone',{task_id:item.id,expected_revision:state.revision,request_id:id(),not_before:input.value.trim()});await refresh()}),'primary'));edit.append(form);c.append(edit)}c.append(row)}else if(view==='events'){c.append(element('div',new Date(item.start_at*1000).toLocaleString('ru-RU',{timeZone:item.timezone}),'meta'))}}if(view==='tasks'){
   let c=base('Новая задача'),form=element('div','','form');c.append(element('div','Добавь задание вручную — оно появится в твоём списке.','meta'));
   function field(label,type='text'){let box=element('label',label),input=document.createElement('input');input.type=type;box.append(input);form.append(box);return input}
   const title=field('Название задачи'),subject=field('Предмет');subject.value='Общее';
@@ -745,7 +775,7 @@ for(const item of items){let c=base(item.title||item.prompt||'');if(view==='task
     title.value='';await refresh();status.textContent='Задача добавлена.';
   }),'primary'));c.append(form);
 }
-if(view==='tasks'){let row=element('div','','actions');if(page>0)row.append(button('← Назад',()=>action(async()=>{page--;await refresh()})));if(state.has_next)row.append(button('Дальше →',()=>action(async()=>{page++;await refresh()})));content.append(row)}}
+if(view==='tasks'){cancelledTasksPanel(ticket);let row=element('div','','actions');if(page>0)row.append(button('← Назад',()=>action(async()=>{page--;await refresh()})));if(state.has_next)row.append(button('Дальше →',()=>action(async()=>{page++;await refresh()})));content.append(row)}}
 document.addEventListener('visibilitychange',()=>{if(document.hidden){pauseHiddenStudyTimer();documentQuestionEpoch++;document.querySelectorAll('.document-answer').forEach(node=>node.replaceChildren());document.querySelectorAll('.source-manual-input').forEach(node=>{node.value=''})}});
 function applyTheme(){document.documentElement.dataset.theme=tg?.colorScheme==='dark'?'dark':'light'}applyTheme();tg?.onEvent?.('themeChanged',applyTheme);document.querySelector('#reload').onclick=()=>{if(tg?.initData)action(refresh)};document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{if(!tg?.initData)return;selectedProposalId=null;view=b.dataset.view;document.querySelector('#more-nav').open=false;navigationEpoch++;const ticket=++navVersion;show(ticket).catch(e=>{if(ticket===navVersion)status.textContent=e.message})});if(!tg?.initData){status.textContent='Откройте приложение из личного чата с ботом.'}else{tg.ready();tg.expand();action(refresh)}
 </script></body></html>"""
