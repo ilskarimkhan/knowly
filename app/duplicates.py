@@ -88,6 +88,10 @@ def suggestions(c, user, actions):
             score = matcher.ratio()
             if score >= 0.8 and policy.allowed(policy.for_task(row["id"])):
                 matches.append((score, row))
+        from app.extraction_uncertainty import has_correction_cues
+
+        evidence = action.get("evidence", "")
+        is_corr = has_correction_cues(evidence)
         for score, row in sorted(matches, key=lambda pair: (-pair[0], pair[1]["id"]))[:3]:
             result.append(
                 {
@@ -97,6 +101,7 @@ def suggestions(c, user, actions):
                     "deadline": row["deadline"],
                     "status": row["status"],
                     "similarity": round(score, 3),
+                    "is_correction": is_corr,
                 }
             )
     return result

@@ -157,7 +157,11 @@ async def extract_next(user, document_id, body, *, binding=None):
                     [],
                     datetime.now(timezone.utc).astimezone(ZoneInfo(zone)).isoformat(),
                     zone,
-                    {"name": document["name"], "text": lease["text"]},
+                    {
+                        "name": document["name"],
+                        "text": lease["text"],
+                        "coverage": coverage,
+                    },
                 ),
                 purpose="extraction",
             )
@@ -169,8 +173,12 @@ async def extract_next(user, document_id, body, *, binding=None):
         offsets = []
         if len(model_reply.actions) < 8:
             for action in model_reply.actions:
-                if action.tool != "create_task" or action.task.message_id:
-                    raise HTTPException(422, "Document extraction can only propose new tasks")
+                if action.tool not in ("create_task", "update_task") or (
+                    action.tool == "create_task" and action.task.message_id
+                ):
+                    raise HTTPException(
+                        422, "Document extraction can only propose create or update tasks"
+                    )
                 if not valid_evidence(action.evidence, lease["text"]):
                     raise HTTPException(502, {"code": "INVALID_DOCUMENT_EVIDENCE"})
                 relative = lease["text"].find(action.evidence)

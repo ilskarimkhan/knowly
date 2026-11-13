@@ -171,12 +171,26 @@ def parse_bytes(ext, data):
                         "Embedded images or objects were not read.",
                     )
             elif isinstance(item, Table):
-                blocks.append(
-                    {
-                        "type": "table",
-                        "rows": [[cell.text for cell in row.cells] for row in item.rows],
-                    }
-                )
+                if len(item.rows) > 500:
+                    issue(
+                        "docx_rows_omitted",
+                        "Document",
+                        "Table rows after 500 were not read (limit: 500).",
+                    )
+                if any(len(row.cells) > 30 for row in item.rows[:500]):
+                    issue(
+                        "docx_columns_omitted",
+                        "Document",
+                        "Table columns after 30 were not read (limit: 30).",
+                    )
+                if item._tbl.xpath(".//w:tcPr/w:gridSpan | .//w:tcPr/w:vMerge"):
+                    issue(
+                        "docx_merged_cells",
+                        "Document",
+                        "Table contains merged cells; layout or repeated headers may be simplified.",
+                    )
+                bounded_rows = [[cell.text for cell in row.cells[:30]] for row in item.rows[:500]]
+                blocks.append({"type": "table", "rows": bounded_rows})
                 if item._tbl.xpath(
                     ".//w:tc/w:tbl | .//w:drawing | .//w:object | .//w:pict | .//w:ins | .//w:sdt"
                 ):

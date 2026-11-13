@@ -38,6 +38,24 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — надёжное извлечение из материалов, связывание правок преподавателя и честная фиксация неполноты таблиц и сканов
+
+- Ветка `feat/material-extraction-reliability`: реализован Блок 2 из `docs/GEMINI_HANDOFF.md`.
+  - Правки преподавателя в учебных документах теперь предлагают обновление существующей задачи (`update_task`) с сохранением `task_id`, точной цитаты, происхождения (`task_lineage`, `task_evidence`) и локатора, вместо создания дубликата (`create_task`).
+  - В `app/extraction_prompts.py` обновлена инструкция модели, разрешающая предложение `update_task` для существующих задач из контекста при явных исправлениях преподавателя.
+  - В `app/extraction_uncertainty.py` добавлено распознавание маркеров правок (`has_correction_cues`), а `protect_action` расширен на защиту действий `update_task` (очистка галлюцинированных дедлайнов и добавление в `uncertain_fields`).
+  - В `app/agent.py` при применении предложения (`apply_proposal`) добавлена поддержка применения `update_task` из документов с корректным расчётом `locator` через `evidence_locator` и регистрацией `task_lineage` и `task_evidence`. В `POST /api/agent/chat` поддержаны параметры `document_id` и `message_id`.
+  - В `app/continuation_agent.py` добавлена поддержка `update_task` в действиях извлечения.
+  - В `app/documents.py` добавлены границы таблиц DOCX (до 500 строк, до 30 колонок, объединённые ячейки), честно фиксирующие неполноту через предупреждения `docx_rows_omitted`, `docx_columns_omitted`, `docx_merged_cells`, выставляющие `partial=True` и `omitted_ranges`.
+  - В `app/document_coverage.py` расширена сводка покрытия (`summary`) с понятными `incompleteness_reasons`.
+  - В `app/duplicates.py` при высокой схожести названий выставляется флаг `is_correction` на основе маркеров правок.
+  - Создан золотой эталонный набор `evals/material_extraction_golden.json` (9 сценариев: множественное извлечение, правки преподавателя, информационный текст без заданий, prompt injection, неполные таблицы XLSX, частичные сканы OCR, защита от выдумывания дедлайнов).
+  - Создан инструмент `tools/evaluate_material_extraction.py` (100% pass rate на golden dataset).
+  - Добавлены интеграционные тесты `tests/test_material_extraction_reliability.py` (8 тестов) и обновлен контракт `docs/openapi.json`.
+- **Что делать дальше / Важный контекст**:
+  - Все тесты проверены локально на SQLite и имитациях; действующую Supabase не менять без проверенного бэкапа, личные QR-чаты к ИИ не подключать.
+  - Следующий приоритет согласно `docs/GEMINI_HANDOFF.md` — **Блок 3: Действия агента и доставка** (детерминированная проверка конфликтов, защита от повторной отправки, пакетное подтверждение, откат ошибочного действия в один шаг).
+
 ### [Gemini] — контекст разрешённых источников сообщений и безопасное предложение задания
 
 - Ветка eat/source-message-context: реализован Блок 1 из docs/GEMINI_HANDOFF.md.
