@@ -118,7 +118,7 @@ def valid_evidence(quote, text):
     return bool(quote and quote.strip() and quote in text)
 
 
-def document_context(c, user, document_id, *, allow_long=False):
+def document_context(c, user, document_id, *, allow_long=False, allow_partial=False):
     row = c.execute(
         "SELECT name,text,preview FROM documents WHERE id=? AND user_id=?",
         (document_id, user),
@@ -126,12 +126,14 @@ def document_context(c, user, document_id, *, allow_long=False):
     if not row:
         raise HTTPException(403, {"code": "DOCUMENT_PERMISSION_REQUIRED"})
     require_origins(c, user, [document_origin(document_id)])
-    from app.document_coverage import require_complete
+    from app.document_coverage import require_complete, summary
 
-    require_complete(json.loads(row["preview"]))
+    preview = json.loads(row["preview"])
+    if not allow_partial:
+        require_complete(preview)
     if len(row["text"]) > (200000 if allow_long else 20000):
         raise HTTPException(413, "Document too long for agent extraction")
-    return {"name": row["name"], "text": row["text"]}
+    return {"name": row["name"], "text": row["text"], "coverage": summary(preview)}
 
 
 def search_context(c, user, query, policies):
@@ -568,8 +570,10 @@ async def chat(user, body, document_id=None, message_id=None):
                     422, "Document search is read-only; request task changes separately"
                 )
             for action in response.actions:
-                if document and action.tool != "create_task":
-                    raise HTTPException(422, "Document extraction may only propose new tasks")
+                if document and action.tool not in ("create_task", "update_task"):
+                    raise HTTPException(
+                        422, "Document extraction may only propose create or update tasks"
+                    )
                 if action.tool != "create_task":
                     owned_task(c, user, action.task_id)
                 elif action.task.message_id:
@@ -826,8 +830,10 @@ def apply_proposal(
         for index in selected:
             raw = actions[index]
             action = Action(**raw)
-            if document and action.tool != "create_task":
-                raise HTTPException(422, "Document extraction may only propose new tasks")
+            if document and action.tool not in ("create_task", "update_task"):
+                raise HTTPException(
+                    422, "Document extraction may only propose create or update tasks"
+                )
             if source and action.tool not in ("create_task", "update_task", "cancel_task"):
                 raise HTTPException(
                     422, "Source extraction may only propose create, update, or cancel tasks"
@@ -986,6 +992,29 @@ def apply_proposal(
                         correction_kwargs["subject"] = action.task.subject
                     correct(c, user, action.task_id, TaskCorrection(**correction_kwargs))
                     changed(c, user, "task.updated", action.task_id)
+                    if document:
+                        locator = (
+                            evidence_locator(c, user, document_id, action.evidence)
+                            if action.evidence
+                            else None
+                        )
+                        c.execute(
+                            "INSERT INTO task_lineage VALUES(?,?,?) ON CONFLICT DO NOTHING",
+                            (action.task_id, user, document_id),
+                        )
+                        if action.evidence:
+                            c.execute(
+                                "INSERT INTO task_evidence VALUES(?,?,?,?,?,?,?)",
+                                (
+                                    action.task_id,
+                                    user,
+                                    document_id,
+                                    proposal_id,
+                                    action.evidence,
+                                    locator,
+                                    json.dumps(envelope.get("corrections", {}).get(str(index), [])),
+                                ),
+                            )
                 decisions[str(index)] = {"status": "applied", "task_id": action.task_id}
         status = (
             "pending"
@@ -1065,7 +1094,13 @@ def proposal_envelope(value):
 
 def proposal_document(c, user, envelope):
     continuation = envelope.get("continuation")
-    document = document_context(c, user, envelope["document_id"], allow_long=bool(continuation))
+    document = document_context(
+        c,
+        user,
+        envelope["document_id"],
+        allow_long=bool(continuation),
+        allow_partial=bool(continuation),
+    )
     text = document["text"]
     if continuation:
         if (

@@ -77,10 +77,55 @@ def review_fields(evidence, values):
     return fields
 
 
+_CORRECTION_CUES = re.compile(
+    r"\b(?:правк\w*|исправлен\w*|перенос\w*|вместо|уточнен\w*|замен\w*|перенес\w*"
+    r"|продлен\w*|отмен\w*|correction\w*|revision\w*|updated?|postpone\w*|reschedule\w*"
+    r"|instead\s+of|түзету\w*|өзгерту\w*|ауыстыру\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def has_correction_cues(text):
+    if not isinstance(text, str):
+        return False
+    return bool(_CORRECTION_CUES.search(text))
+
+
 def protect_action(action):
-    if action.tool != "create_task":
+    if action.tool not in ("create_task", "update_task"):
         return action
-    required = review_fields(action.evidence, action.task)
+    if action.tool == "create_task":
+        required = review_fields(action.evidence, action.task)
+        fields = set(action.uncertain_fields) | required
+        task = action.task.model_copy(update={field: None for field in required})
+        return action.model_copy(update={"task": task, "uncertain_fields": sorted(fields)})
+
+    # Guard update_task against hallucinated deadlines and durations
+    deadline = (
+        action.deadline
+        if action.deadline is not None
+        else (action.task.deadline if action.task else None)
+    )
+    duration = (
+        action.duration_minutes
+        if action.duration_minutes is not None
+        else (action.task.duration_minutes if action.task else None)
+    )
+
+    class _Values:
+        pass
+
+    vals = _Values()
+    vals.deadline = deadline
+    vals.duration_minutes = duration
+    required = review_fields(action.evidence, vals)
     fields = set(action.uncertain_fields) | required
-    task = action.task.model_copy(update={field: None for field in required})
-    return action.model_copy(update={"task": task, "uncertain_fields": sorted(fields)})
+    updates = {"uncertain_fields": sorted(fields)}
+    if "deadline" in required and action.deadline is not None:
+        updates["deadline"] = None
+    if "duration_minutes" in required and action.duration_minutes is not None:
+        updates["duration_minutes"] = None
+    if action.task:
+        task_updates = {f: None for f in required if hasattr(action.task, f)}
+        updates["task"] = action.task.model_copy(update=task_updates)
+    return action.model_copy(update=updates)

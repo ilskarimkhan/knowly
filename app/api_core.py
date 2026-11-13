@@ -392,8 +392,13 @@ async def task_status(task_id: str, body: Status, user=Depends(owner)):
 
 
 @router.post("/api/agent/chat")
-async def agent_chat(body: Chat, user=Depends(owner)):
-    return await chat(user, body)
+async def agent_chat(
+    body: Chat,
+    document_id: str | None = None,
+    message_id: str | None = None,
+    user=Depends(owner),
+):
+    return await chat(user, body, document_id=document_id, message_id=message_id)
 
 
 @router.post("/api/agent/web-search")

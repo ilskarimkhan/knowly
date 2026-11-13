@@ -227,8 +227,9 @@ class SourceMessageQATests(unittest.IsolatedAsyncioTestCase):
                 "UPDATE sources SET channels=? WHERE id=?",
                 (json.dumps(["77", "-456", "-789"]), self.bot),
             )
-        older = self.insert("Задание: решить номер 8")
-        latest = self.insert("Задание: решить номер 8")
+        now = datetime.now(timezone.utc)
+        older = self.insert("Задание: решить номер 8", date=now - timedelta(seconds=10))
+        latest = self.insert("Задание: решить номер 8", date=now)
         different_chat = self.insert("Задание: решить номер 8")
         short = self.insert("нет")
         forbidden = self.insert("ок")

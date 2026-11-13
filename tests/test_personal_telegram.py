@@ -890,6 +890,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertFalse(session.monitoring)
 
+    @unittest.skipUnless(importlib.util.find_spec("telethon"), "Telethon is not installed")
     async def test_index_context_only_links_allowed_live_in_chat_snapshots(self):
         from telethon.tl.types import MessageReplyHeader, PeerChannel
 
@@ -1045,6 +1046,7 @@ class PersonalTelegramTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertFalse(session.monitoring)
 
+    @unittest.skipUnless(importlib.util.find_spec("telethon"), "Telethon is not installed")
     async def test_contextual_review_uses_only_current_allowed_local_snapshots(self):
         from telethon.tl.types import MessageReplyHeader
 
