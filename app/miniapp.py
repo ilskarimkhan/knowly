@@ -541,6 +541,13 @@ def snapshot(source_id, data, page=0):
             cursor.fetchall() for cursor in cursors
         ]
         tasks = [dict(item) for item in rows[:5]]
+        constrained = [task for task in tasks if task["not_before"] is not None]
+        if constrained:
+            from app.provenance import Reader
+
+            reader = Reader(c, user)
+            for task in constrained:
+                reader.require(reader.for_task(task["id"]))
         version = version_rows[0] if version_rows else None
         zone = zone_rows[0] if zone_rows else None
         card_page = present_due_page(c, user, card_rows)
@@ -708,6 +715,32 @@ async def create_mini_task(source_id: UUID, body: TaskCreate):
 @router.post("/mini/{source_id}/task/postpone")
 async def postpone_task(source_id: UUID, body: TaskPostpone):
     return await task_action(source_id, body, "postpone", body.not_before)
+
+
+@router.post("/mini/{source_id}/task/clear-postpone")
+async def clear_task_postponement(source_id: UUID, body: TaskAction):
+    from app.db import revision
+    from app.limits import paired
+    from app.provenance import origins_for, require
+    from app.task_actions import perform
+
+    def work():
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            revision(c, user)
+            require(c, user, origins_for(c, user, "task", str(body.task_id)))
+            return perform(
+                c,
+                user,
+                str(body.task_id),
+                "clear_postpone",
+                body.expected_revision,
+                body.request_id,
+                binding=(str(source_id), channel),
+            )
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/mini/{source_id}/study/history")

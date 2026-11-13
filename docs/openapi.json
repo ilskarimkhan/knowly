@@ -11198,6 +11198,57 @@
         }
       }
     },
+    "/mini/{source_id}/task/clear-postpone": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Clear Task Postponement",
+        "operationId": "clear_task_postponement_mini__source_id__task_clear_postpone_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/mini/{source_id}/study/history": {
       "post": {
         "tags": [

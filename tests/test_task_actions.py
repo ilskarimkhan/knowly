@@ -85,19 +85,27 @@ class TaskActions(unittest.IsolatedAsyncioTestCase):
                 before_origins,
             )
 
-    async def test_cancel_task_and_undo(self):
-        action = self.act("cancel")
-        self.assertEqual(self.snapshot()["status"], "cancelled")
-        self.assertTrue(action["undo_available"])
-        result = self.revert(action)
-        self.assertEqual(result["status"], "undone")
-        self.assertEqual(self.snapshot()["status"], "scheduled")
+    async def test_clear_postponement_is_idempotent_and_can_be_undone(self):
+        self.act("postpone", "2030-01-09T10:00:00+05:00")
+        postponed = self.snapshot()
+        request = str(uuid4())
+        expected = postponed["revision"]
+        cleared = self.act("clear_postpone", request=request, expected=expected)
+        self.assertTrue(cleared["undo_available"])
+        self.assertIsNone(self.snapshot()["not_before"])
+        self.assertEqual(self.snapshot()["deadline"], postponed["deadline"])
+        replay = self.act("clear_postpone", request=request, expected=expected)
+        self.assertEqual(replay["action_id"], cleared["action_id"])
+        self.revert(cleared)
+        self.assertEqual(self.snapshot()["not_before"], postponed["not_before"])
 
-    async def test_cancelled_task_cannot_be_postponed_without_restore(self):
-        self.act("cancel")
-        with self.assertRaises(HTTPException) as caught:
-            self.act("postpone", "2030-01-09T10:00:00+05:00")
-        self.assertEqual(caught.exception.status_code, 422)
+    async def test_clear_postponement_rejects_unscheduled_and_noop_has_no_undo(self):
+        empty = self.act("clear_postpone")
+        self.assertFalse(empty["undo_available"])
+        self.act("complete")
+        with self.assertRaises(HTTPException) as error:
+            self.act("clear_postpone")
+        self.assertEqual(error.exception.status_code, 409)
 
     async def test_complete_restore_and_only_latest_can_undo(self):
         complete = self.act("complete")

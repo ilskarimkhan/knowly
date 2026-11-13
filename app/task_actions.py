@@ -106,7 +106,7 @@ def perform(c, user, task_id, kind, expected_revision, request_id, not_before=No
     _binding(c, user, binding)
     task = view(c, user, task_id)
     if (
-        kind not in ("postpone", "complete", "restore", "cancel")
+        kind not in ("postpone", "clear_postpone", "complete", "restore", "cancel")
         or type(expected_revision) is not int
         or expected_revision < 0
     ):
@@ -164,6 +164,10 @@ def perform(c, user, task_id, kind, expected_revision, request_id, not_before=No
         ):
             raise HTTPException(422, "Remaining task duration must fit before the hard deadline")
         target["not_before"] = start.isoformat()
+    elif kind == "clear_postpone":
+        if task["status"] != "scheduled":
+            raise HTTPException(409, "Only scheduled tasks can have their start constraint cleared")
+        target["not_before"] = None
     elif kind == "cancel":
         target["status"] = "cancelled"
     elif kind == "complete":

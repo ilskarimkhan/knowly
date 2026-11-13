@@ -12,7 +12,7 @@ from app.study_progress import SELECT_FIELDS as PROGRESS_FIELDS
 ACCESS = "SELECT s.channels,o.agent_channels,o.enabled,r.mode,e.user_id AS erasing FROM sources s JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id LEFT JOIN runtime_preferences r ON r.user_id=s.user_id LEFT JOIN account_erasure e ON e.user_id=s.user_id WHERE s.id=? AND s.user_id=? AND s.platform='telegram'"
 ZONE = "SELECT timezone FROM schedules WHERE user_id=?"
 TASKS = (
-    "SELECT t.id,t.title,t.minutes,t.deadline,d.status,"
+    "SELECT t.id,t.title,t.minutes,t.deadline,d.status,d.not_before,"
     + PROGRESS_FIELDS
     + " FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.user_id=? AND d.status NOT IN ('cancelled','needs_review') ORDER BY CASE WHEN d.status='completed' THEN 1 ELSE 0 END,t.deadline,t.id LIMIT 6 OFFSET ?"
 )
