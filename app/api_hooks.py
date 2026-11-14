@@ -32,7 +32,12 @@ async def object_payload(request):
 def _hook_source(source_id, platform):
     with db(read_only=True) as c:
         row = c.execute(
-            "SELECT s.*,r.mode AS user_mode,k.ciphertext FROM sources s LEFT JOIN runtime_preferences r ON r.user_id=s.user_id LEFT JOIN source_secrets k ON k.source_id=s.id AND k.user_id=s.user_id WHERE s.id=? AND s.platform=?",
+            "SELECT s.*,r.mode AS user_mode,k.ciphertext,o.enabled AS source_enabled "
+            "FROM sources s "
+            "LEFT JOIN runtime_preferences r ON r.user_id=s.user_id "
+            "LEFT JOIN source_secrets k ON k.source_id=s.id AND k.user_id=s.user_id "
+            "LEFT JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id "
+            "WHERE s.id=? AND s.platform=?",
             (source_id, platform),
         ).fetchone()
     if not row:
@@ -48,9 +53,11 @@ def _hook_source(source_id, platform):
         raise HTTPException(403, {"code": "OFFLINE_MODE", "detail": "External network is disabled"})
     if not row["ciphertext"]:
         raise HTTPException(503, "Source credentials are not configured")
-    return {key: row[key] for key in ("id", "user_id", "platform", "channels")}, json.loads(
-        decrypt(row["ciphertext"])
+    source_dict = {key: row[key] for key in ("id", "user_id", "platform", "channels")}
+    source_dict["enabled"] = (
+        bool(row["source_enabled"]) if row["source_enabled"] is not None else True
     )
+    return source_dict, json.loads(decrypt(row["ciphertext"]))
 
 
 async def hook_source(source_id, platform):
@@ -103,6 +110,8 @@ async def telegram_hook(source_id: str, request: Request):
         request.headers.get("x-telegram-bot-api-secret-token", ""), creds["webhook_secret"]
     ):
         raise HTTPException(401, "Invalid webhook secret")
+    if not source.get("enabled", True):
+        return {"ok": True, "results": [{"status": "discarded"}]}
     payload = await object_payload(request)
     from app.telegram_business_events import BUSINESS_KEYS
 
@@ -183,6 +192,8 @@ async def whatsapp_hook(source_id: str, request: Request):
     source, creds = await hook_source(source_id, "whatsapp")
     raw = await request.body()
     connectors.verify_whatsapp(raw, request.headers.get("x-hub-signature-256"), creds)
+    if not source.get("enabled", True):
+        return {"ok": True, "results": [{"status": "discarded"}]}
     results = []
     payload = await object_payload(request)
     for message in connectors.whatsapp_messages(payload, creds):
@@ -199,11 +210,15 @@ async def teams_hook(source_id: str, request: Request):
 
 
 def _teams_notifications(source, creds, payload):
-    source_id = source["id"]
-    jobs = []
-    for notification in payload.get("value", []):
+    notifications = payload.get("value", [])
+    for notification in notifications:
         if not hmac.compare_digest(notification.get("clientState", ""), creds["client_state"]):
             raise HTTPException(401, "Invalid client state")
+    if not source.get("enabled", True):
+        return {"status": "discarded", "job_ids": []}
+    source_id = source["id"]
+    jobs = []
+    for notification in notifications:
         team, channel, message = connectors.graph_resource(notification.get("resource", ""))
         if team + "/" + channel not in json.loads(source["channels"]):
             continue
@@ -230,6 +245,8 @@ async def teams_bot_hook(source_id: str, request: Request):
     source, creds = await hook_source(source_id, "ms_teams")
     activity = await object_payload(request)
     await connectors.verify_bot_activity(request.headers.get("authorization", ""), activity, creds)
+    if not source.get("enabled", True):
+        return {"status": "discarded"}
     if (
         activity.get("type") != "message"
         or activity.get("conversation", {}).get("conversationType") != "personal"
