@@ -1,0 +1,244 @@
+"""Natural language task creation and completion inside Telegram chat."""
+
+import re
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from app.db import changed, revision
+from app.models import Task
+from app.service import add_task
+from app.telegram_ui import button, inline
+
+SUBJECT_KEYWORDS = [
+    ("физик", "Физика"),
+    ("матем", "Математика"),
+    ("алгебр", "Математика"),
+    ("геометр", "Математика"),
+    ("биолог", "Биология"),
+    ("хим", "Химия"),
+    ("информ", "Информатика"),
+    ("программ", "Информатика"),
+    ("англ", "Иностранный язык"),
+    ("литератур", "Литература"),
+    ("русск", "Русский язык"),
+    ("истор", "История"),
+    ("географ", "География"),
+]
+
+
+def detect_subject(text):
+    low = text.lower()
+    for kw, subj in SUBJECT_KEYWORDS:
+        if kw in low:
+            return subj
+    return "Общее"
+
+
+def stems(text):
+    words = re.findall(r"[a-zA-Zа-яА-ЯёЁ]{3,}", text.lower())
+    res = set()
+    for w in words:
+        res.add(w)
+        if len(w) >= 4:
+            res.add(re.sub(r"[аяоеуюыиье]+$", "", w))
+        if len(w) >= 5:
+            res.add(w[:4])
+            res.add(w[:5])
+    return res
+
+
+def task_matches(title, subject, query):
+    q_low = query.lower()
+    t_low = title.lower()
+    s_low = subject.lower()
+    if q_low in t_low or q_low in s_low or t_low in q_low:
+        return True
+    q_stems = stems(query)
+    target_stems = stems(title) | stems(subject)
+    return bool(q_stems & target_stems)
+
+
+def parse_task_intent(text, tz=None, now=None):
+    clean = text.strip()
+
+    if tz is None:
+        tz = ZoneInfo("Asia/Qyzylorda")
+    if now is None:
+        now = datetime.now(tz)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=tz)
+    else:
+        now = now.astimezone(tz)
+
+    # 1. Complete task intent:
+    # "я сделал физику", "выполнил домашку по геометрии", "завершил подготовку"
+    complete_pattern = r"^(?:я\s+)?(?:сделал[а-я]?|выполнил[а-я]?|завершил[а-я]?|решил[а-я]?|закончил[а-я]?)\s+(.+)$"
+    m_comp = re.match(complete_pattern, clean, re.IGNORECASE)
+    if m_comp:
+        query = m_comp.group(1).strip()
+        # Ensure it's not a question
+        if not query.endswith("?"):
+            return {"action": "complete", "query": query}
+
+    # 2. Create task intent:
+    # "запланируй...", "напомни...", "добавь задачу..."
+    create_pattern = r"^(?:запланируй|напомни|поставь|добавь(?:\s+задачу)?)\s*(?::\s*)?(.+)$"
+    m_create = re.match(create_pattern, clean, re.IGNORECASE)
+    if m_create:
+        body = m_create.group(1).strip()
+        if body.endswith("?"):
+            return None
+
+        # Extract duration
+        duration = 45
+        m_dur = re.search(r"на\s+(\d+)\s*(?:мин|минут|ч|час)", body, re.IGNORECASE)
+        if m_dur:
+            val = int(m_dur.group(1))
+            if "ч" in m_dur.group(0).lower():
+                duration = val * 60
+            else:
+                duration = val
+            body = body[:m_dur.start()] + body[m_dur.end():]
+
+        # Extract deadline
+        target_date = now.date()
+        target_time = (18, 0)
+
+        if "послезавтра" in body.lower():
+            target_date = now.date() + timedelta(days=2)
+            body = re.sub(r"на\s+послезавтра|послезавтра", "", body, flags=re.IGNORECASE)
+        elif "завтра" in body.lower():
+            target_date = now.date() + timedelta(days=1)
+            body = re.sub(r"на\s+завтра|завтра", "", body, flags=re.IGNORECASE)
+        elif "сегодня" in body.lower():
+            target_date = now.date()
+            body = re.sub(r"на\s+сегодня|сегодня", "", body, flags=re.IGNORECASE)
+
+        m_time = re.search(r"(?:в|к|до)\s+(\d{1,2}):(\d{2})", body, re.IGNORECASE)
+        if m_time:
+            hour = int(m_time.group(1))
+            minute = int(m_time.group(2))
+            if 0 <= hour <= 23 and 0 <= minute <= 59:
+                target_time = (hour, minute)
+            body = body[:m_time.start()] + body[m_time.end():]
+        else:
+            m_hour = re.search(r"(?:в|к|до)\s+(\d{1,2})\s*(?:ч|час|часов|:00)?", body, re.IGNORECASE)
+            if m_hour:
+                hour = int(m_hour.group(1))
+                if 0 <= hour <= 23:
+                    target_time = (hour, 0)
+                body = body[:m_hour.start()] + body[m_hour.end():]
+
+        deadline_dt = datetime(
+            target_date.year, target_date.month, target_date.day,
+            target_time[0], target_time[1], tzinfo=tz
+        )
+        if deadline_dt < now and target_date == now.date():
+            deadline_dt = deadline_dt + timedelta(days=1)
+
+        subject = detect_subject(clean)
+
+        # Clean title
+        title = re.sub(r"\s+", " ", body).strip(" :.,;")
+        if not title:
+            title = f"Занятие по предмету {subject}"
+        else:
+            title = title[0].upper() + title[1:]
+
+        return {
+            "action": "create",
+            "title": title[:100],
+            "subject": subject,
+            "duration_minutes": duration,
+            "deadline": deadline_dt,
+        }
+
+    return None
+
+
+def execute_chat_action(c, user, text, timezone_name="Asia/Qyzylorda", now=None, message_id=None):
+    try:
+        tz = ZoneInfo(timezone_name) if isinstance(timezone_name, str) else timezone_name
+    except ZoneInfoNotFoundError:
+        tz = ZoneInfo("UTC")
+
+    intent = parse_task_intent(text, tz=tz, now=now)
+    if not intent:
+        return None
+
+    stamp = datetime.now(tz) if now is None else now
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=tz)
+
+    if intent["action"] == "create":
+        task_obj = Task(
+            title=intent["title"],
+            duration_minutes=intent["duration_minutes"],
+            deadline=intent["deadline"].isoformat(),
+            subject=intent["subject"],
+            exam_weight=0.0,
+            message_id=message_id,
+        )
+        task_id = add_task(c, user, task_obj)
+
+        dl_dt = intent["deadline"]
+        date_str = "сегодня" if dl_dt.date() == stamp.date() else "завтра" if dl_dt.date() == stamp.date() + timedelta(days=1) else dl_dt.strftime("%d.%m")
+        time_str = dl_dt.strftime("%H:%M")
+
+        reply_text = (
+            f"📅 Задача запланирована: «{intent['title']}»\n"
+            f"📚 Предмет: {intent['subject']}\n"
+            f"⏱ Длительность: {intent['duration_minutes']} мин\n"
+            f"📅 Срок сдачи: {date_str} в {time_str}\n\n"
+            "Вы можете завершить или перенести её прямо здесь:"
+        )
+
+        markup = inline(
+            [
+                button("✅ Завершить", f"tc:{task_id}"),
+                button("⏰ +1 час", f"tp:{task_id}"),
+                button("❌ Отменить", f"tx:{task_id}"),
+            ]
+        )
+
+        return {
+            "task_id": task_id,
+            "text": reply_text,
+            "reply_markup": markup,
+        }
+
+    if intent["action"] == "complete":
+        rows = c.execute(
+            "SELECT t.id, t.title, d.subject FROM tasks t "
+            "JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id "
+            "WHERE t.user_id=? AND d.status='scheduled'",
+            (user,),
+        ).fetchall()
+
+        matched = None
+        for r in rows:
+            if task_matches(r["title"], r["subject"], intent["query"]):
+                matched = r
+                break
+
+        if matched:
+            c.execute(
+                "UPDATE task_details SET status='completed' WHERE user_id=? AND task_id=?",
+                (user, matched["id"]),
+            )
+            revision(c, user)
+            changed(c, user, "task.completed", matched["id"])
+
+            return {
+                "task_id": matched["id"],
+                "text": f"🎉 Отлично! Задача «{matched['title']}» выполнена.",
+                "reply_markup": inline([button("↩️ Отменить (Undo)", f"tu:{matched['id']}")]),
+            }
+        else:
+            return {
+                "task_id": None,
+                "text": f"Не удалось найти активную задачу по запросу «{intent['query']}». Проверьте список через /tasks.",
+                "reply_markup": inline([button("📋 Список задач", "tasks")]),
+            }
+
+    return None

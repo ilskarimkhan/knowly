@@ -1,0 +1,218 @@
+"""Tests for conversational task creation and updates in Telegram chat."""
+
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from app.db import db
+from tests.test_calendar import CalendarFixture
+
+
+class TestChatActions(CalendarFixture):
+    def test_parse_create_intent(self):
+        from app.chat_actions import parse_task_intent
+
+        tz = ZoneInfo("Asia/Qyzylorda")
+        now = datetime(2030, 1, 8, 10, 0, tzinfo=tz)
+
+        # 1. Direct plan command
+        intent = parse_task_intent("Запланируй подготовку к физике на завтра в 16:00 на 45 минут", tz=tz, now=now)
+        self.assertIsNotNone(intent)
+        self.assertEqual(intent["action"], "create")
+        self.assertIn("физик", intent["title"].lower())
+        self.assertEqual(intent["subject"], "Физика")
+        self.assertEqual(intent["duration_minutes"], 45)
+        self.assertEqual(intent["deadline"].hour, 16)
+        self.assertEqual(intent["deadline"].day, 9)
+
+        # 2. Shorter add command
+        intent2 = parse_task_intent("Добавь задачу: выучить формулы по алгебре на 30 мин", tz=tz, now=now)
+        self.assertIsNotNone(intent2)
+        self.assertEqual(intent2["action"], "create")
+        self.assertEqual(intent2["subject"], "Математика")
+        self.assertEqual(intent2["duration_minutes"], 30)
+
+    def test_parse_complete_intent(self):
+        from app.chat_actions import parse_task_intent
+
+        intent = parse_task_intent("Я сделал физику")
+        self.assertIsNotNone(intent)
+        self.assertEqual(intent["action"], "complete")
+        self.assertIn("физик", intent["query"].lower())
+
+        intent2 = parse_task_intent("Выполнил домашку по геометрии")
+        self.assertIsNotNone(intent2)
+        self.assertEqual(intent2["action"], "complete")
+        self.assertIn("геометр", intent2["query"].lower())
+
+    def test_no_intent_for_general_questions(self):
+        from app.chat_actions import parse_task_intent
+
+        # Educational queries must NOT be falsely captured as task actions
+        queries = [
+            "Подскажи, какие формулы кинематики нужно повторить?",
+            "Что такое закон Кулона и как он работает?",
+            "Привет, как дела?",
+            "Помоги решить уравнение x^2 + 5x + 6 = 0",
+        ]
+        for q in queries:
+            self.assertIsNone(parse_task_intent(q), f"Failed for query: {q}")
+
+    def test_execute_chat_action_create_and_complete(self):
+        from app.chat_actions import execute_chat_action
+
+        tz = ZoneInfo("Asia/Qyzylorda")
+        now = datetime(2030, 1, 8, 10, 0, tzinfo=tz)
+
+        with db(write=True) as c:
+            # 1. Create task via natural text
+            result = execute_chat_action(
+                c,
+                self.user,
+                "Запланируй подготовку к физике на завтра в 17:00 на 45 минут",
+                timezone_name="Asia/Qyzylorda",
+                now=now,
+            )
+            self.assertIsNotNone(result)
+            self.assertIn("Задача запланирована", result["text"])
+            self.assertIn("reply_markup", result)
+            task_id = result["task_id"]
+
+            # Verify in DB
+            row = c.execute("SELECT title, minutes FROM tasks WHERE id=?", (task_id,)).fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row["minutes"], 45)
+
+            # 2. Complete task via natural text
+            comp_result = execute_chat_action(
+                c,
+                self.user,
+                "Сделал физику",
+                timezone_name="Asia/Qyzylorda",
+                now=now,
+            )
+            self.assertIsNotNone(comp_result)
+            self.assertIn("выполнена", comp_result["text"].lower())
+
+            # Verify status in DB
+            status = c.execute("SELECT status FROM task_details WHERE task_id=?", (task_id,)).fetchone()["status"]
+            self.assertEqual(status, "completed")
+
+    def test_telegram_task_action_callbacks(self):
+        import json
+        from uuid import uuid4
+
+        from app.models import Task
+        from app.service import add_task
+        from app.telegram_task_actions import handle, recognizes
+
+        source_id = str(uuid4())
+        channel_id = "test-chat-1001"
+        binding = (source_id, channel_id)
+
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO sources VALUES(?,?,?,?)",
+                (source_id, self.user, "telegram", json.dumps([channel_id])),
+            )
+            c.execute(
+                "INSERT INTO source_options VALUES(?,?,?,?)",
+                (source_id, self.user, json.dumps([channel_id]), 1),
+            )
+            task_id = add_task(
+                c,
+                self.user,
+                Task(
+                    title="Подготовка к физике",
+                    duration_minutes=45,
+                    deadline="2030-01-09T18:00:00+05:00",
+                    subject="Физика",
+                ),
+            )
+
+        # 1. Recognizes callbacks
+        self.assertTrue(recognizes(f"tc:{task_id}"))
+        self.assertTrue(recognizes(f"tp:{task_id}"))
+        self.assertTrue(recognizes(f"tx:{task_id}"))
+        self.assertTrue(recognizes(f"tu:{task_id}"))
+
+        # 2. Test complete callback tc:<id>
+        text, markup = handle(self.user, f"tc:{task_id}", binding)
+        self.assertIn("выполнена", text.lower())
+        with db() as c:
+            status = c.execute("SELECT status FROM task_details WHERE task_id=?", (task_id,)).fetchone()["status"]
+            self.assertEqual(status, "completed")
+
+        # 3. Test undo callback tu:<id>
+        text, markup = handle(self.user, f"tu:{task_id}", binding)
+        self.assertIn("возвращена в план", text.lower())
+        with db() as c:
+            status = c.execute("SELECT status FROM task_details WHERE task_id=?", (task_id,)).fetchone()["status"]
+            self.assertEqual(status, "scheduled")
+
+        # 4. Test postpone callback tp:<id>
+        text, markup = handle(self.user, f"tp:{task_id}", binding)
+        self.assertIn("перенесён на 1 час", text.lower())
+        self.assertIn("19:00", text)
+        with db() as c:
+            dl = c.execute("SELECT deadline FROM tasks WHERE id=?", (task_id,)).fetchone()["deadline"]
+            self.assertIn("14:00:00", dl)
+
+        # 5. Test cancel callback tx:<id>
+        text, markup = handle(self.user, f"tx:{task_id}", binding)
+        self.assertIn("отменена", text.lower())
+        with db() as c:
+            status = c.execute("SELECT status FROM task_details WHERE task_id=?", (task_id,)).fetchone()["status"]
+            self.assertEqual(status, "cancelled")
+
+    async def test_worker_processes_conversational_task_intent(self):
+        import json
+        from uuid import uuid4
+
+        from app.worker import dispatch
+
+        source_id = str(uuid4())
+        channel_id = "test-chat-2002"
+        message_id = str(uuid4())
+
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO sources VALUES(?,?,?,?)",
+                (source_id, self.user, "telegram", json.dumps([channel_id])),
+            )
+            c.execute(
+                "INSERT INTO source_options VALUES(?,?,?,?)",
+                (source_id, self.user, json.dumps([channel_id]), 1),
+            )
+            c.execute(
+                "INSERT INTO messages VALUES(?,?,?,?,?)",
+                (message_id, self.user, source_id, "ev-1", "Запланируй физику на завтра в 15:00 на 45 минут"),
+            )
+            c.execute(
+                "INSERT INTO message_details VALUES(?,?,?,?,?,?)",
+                (message_id, self.user, channel_id, "ext-1", "2030-01-08T10:00:00+00:00", "incoming"),
+            )
+
+        job = {
+            "id": str(uuid4()),
+            "user_id": self.user,
+            "kind": "chat",
+            "payload": json.dumps({"message_id": message_id}),
+        }
+
+        res = await dispatch(job)
+        self.assertEqual(res, {"status": "reply_queued"})
+
+        with db() as c:
+            reply_job = c.execute(
+                "SELECT payload FROM jobs WHERE user_id=? AND kind='reply'",
+                (self.user,),
+            ).fetchone()
+            self.assertIsNotNone(reply_job)
+            payload = json.loads(reply_job["payload"])
+            self.assertIn("Задача запланирована", payload["text"])
+            self.assertIn("inline_keyboard", payload["reply_markup"])
+            buttons = payload["reply_markup"]["inline_keyboard"][0]
+            callbacks = [b["callback_data"] for b in buttons]
+            self.assertTrue(any(cb.startswith("k:tc:") for cb in callbacks))
+            self.assertTrue(any(cb.startswith("k:tp:") for cb in callbacks))
+            self.assertTrue(any(cb.startswith("k:tx:") for cb in callbacks))

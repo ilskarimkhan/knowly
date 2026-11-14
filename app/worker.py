@@ -729,6 +729,42 @@ async def dispatch(job):
                     )
                 return {"status": "reply_queued"}
         markup = None
+        if (
+            source["platform"] == "telegram"
+            and not payload.get("document_id")
+            and not m["text"].lstrip().startswith("/")
+        ):
+            from app.chat_actions import execute_chat_action
+            from app.telegram_ui import user_zone
+
+            with db(write=True) as c:
+                zone = user_zone(user, c)
+                action_result = execute_chat_action(
+                    c,
+                    user,
+                    m["text"],
+                    timezone_name=zone,
+                    message_id=m["id"],
+                )
+                if action_result:
+                    enqueue(
+                        c,
+                        user,
+                        "reply",
+                        {
+                            "source_id": source["id"],
+                            "channel_id": m["channel_id"],
+                            "text": action_result["text"],
+                            **(
+                                {"reply_markup": action_result["reply_markup"]}
+                                if action_result.get("reply_markup")
+                                else {}
+                            ),
+                        },
+                        "reply:" + m["id"],
+                    )
+                    return {"status": "reply_queued"}
+
         if payload.get("document_id") and source["platform"] == "telegram":
             with db() as c:
                 previous = c.execute(

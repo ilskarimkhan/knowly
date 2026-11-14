@@ -19,6 +19,8 @@ def recognizes(action):
         return False
     parts = action.split(":")
     try:
+        if len(parts) == 2 and parts[0] in ("tc", "tp", "tx", "tu"):
+            return str(UUID(parts[1])) == parts[1]
         if len(parts) == 2 and parts[0] == "mv":
             return str(UUID(parts[1])) == parts[1]
         if len(parts) == 4 and parts[0] == "ts":
@@ -58,11 +60,86 @@ def handle(user, action, binding, job_id=None):
 
     if not recognizes(action):
         raise HTTPException(400, "Unknown task action")
-    with db(write=action.startswith(("mt:", "ts:", "u:"))) as c:
+    with db(write=action.startswith(("mt:", "ts:", "u:", "tc:", "tp:", "tx:", "tu:"))) as c:
         if not binding or not bound(c, user, *binding):
             raise HTTPException(403, "Private chat no longer bound")
         parts = action.split(":")
-        if action == "last":
+        if parts[0] in ("tc", "tp", "tx", "tu"):
+            from app.db import changed, revision
+
+            task_id = parts[1]
+            task_row = c.execute(
+                "SELECT t.id, t.title, t.deadline, d.status FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.id=? AND t.user_id=?",
+                (task_id, user),
+            ).fetchone()
+            if not task_row:
+                raise HTTPException(404, "Task not found")
+
+            title = task_row["title"]
+            if parts[0] == "tc":
+                c.execute(
+                    "UPDATE task_details SET status='completed' WHERE user_id=? AND task_id=?",
+                    (user, task_id),
+                )
+                revision(c, user)
+                changed(c, user, "task.completed", task_id)
+                text = f"🎉 Отлично! Задача «{title}» выполнена."
+                markup = inline(
+                    [button("↩️ Вернуть в план", f"tu:{task_id}"), button("📋 Задачи", "tasks")]
+                )
+                return text, markup
+            elif parts[0] == "tp":
+                try:
+                    cur_dl = datetime.fromisoformat(task_row["deadline"])
+                except Exception:
+                    cur_dl = datetime.now(timezone.utc)
+                new_dl = cur_dl + timedelta(hours=1)
+                c.execute(
+                    "UPDATE tasks SET deadline=? WHERE user_id=? AND id=?",
+                    (new_dl.isoformat(), user, task_id),
+                )
+                revision(c, user)
+                changed(c, user, "task.updated", task_id)
+                zone = user_zone(user, c)
+                new_time_str = new_dl.astimezone(zone).strftime("%H:%M")
+                text = f"⏰ Срок сдачи задачи «{title}» перенесён на 1 час (до {new_time_str})."
+                markup = inline(
+                    [
+                        button("✅ Завершить", f"tc:{task_id}"),
+                        button("⏰ Ещё +1 час", f"tp:{task_id}"),
+                        button("📋 Задачи", "tasks"),
+                    ]
+                )
+                return text, markup
+            elif parts[0] == "tx":
+                c.execute(
+                    "UPDATE task_details SET status='cancelled' WHERE user_id=? AND task_id=?",
+                    (user, task_id),
+                )
+                revision(c, user)
+                changed(c, user, "task.cancelled", task_id)
+                text = f"❌ Задача «{title}» отменена."
+                markup = inline(
+                    [button("↩️ Восстановить", f"tu:{task_id}"), button("📋 Задачи", "tasks")]
+                )
+                return text, markup
+            elif parts[0] == "tu":
+                c.execute(
+                    "UPDATE task_details SET status='scheduled' WHERE user_id=? AND task_id=?",
+                    (user, task_id),
+                )
+                revision(c, user)
+                changed(c, user, "task.scheduled", task_id)
+                text = f"↩️ Задача «{title}» возвращена в план."
+                markup = inline(
+                    [
+                        button("✅ Завершить", f"tc:{task_id}"),
+                        button("⏰ +1 час", f"tp:{task_id}"),
+                        button("📋 Задачи", "tasks"),
+                    ]
+                )
+                return text, markup
+        elif action == "last":
             receipt = latest(c, user)
             if not receipt or not receipt["undo_available"]:
                 return (
