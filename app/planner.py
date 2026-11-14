@@ -182,6 +182,8 @@ def make_plan(
                             "total_chunks_estimated": task_chunks_est,
                             "is_continuation": is_continuation,
                             "is_final_chunk": is_final,
+                            "task_deadline": deadline.isoformat(),
+                            "task_remaining_minutes": max(0, remaining - minutes),
                         }
                     )
                     # Retain the prefix for other tasks with an earlier not_before.
@@ -195,23 +197,39 @@ def make_plan(
         windows = free
         if remaining:
             day_spent = existing_daily_minutes + sum(s["duration_minutes"] for s in steps)
+            zone = ZoneInfo(schedule.timezone)
+            day_end = wall(day + timedelta(days=1), time.min, zone)
+
             if max_daily_minutes is not None and day_spent >= max_daily_minutes:
                 reason = "daily_pacing_limit"
+                detail_code = "daily_pacing_limit"
                 explanation = f"Достигнут дневной лимит занятий ({max_daily_minutes} мин); оставшаяся часть задачи переносится"
             elif deadline <= now:
                 reason = "deadline_passed"
+                detail_code = "deadline_passed"
                 explanation = "Срок сдачи уже прошёл"
             elif not_before >= deadline:
                 reason = "no_capacity_before_deadline_or_step_limit"
+                detail_code = "start_after_deadline"
                 explanation = "Время начала (перенос) позже срока сдачи"
+            elif not_before >= day_end:
+                reason = "no_capacity_before_deadline_or_step_limit"
+                detail_code = "not_before_in_future"
+                not_before_local = not_before.astimezone(zone).strftime("%Y-%m-%d %H:%M")
+                explanation = (
+                    f"Время начала (перенос) позже этого дня: отложено до {not_before_local}"
+                )
             elif scheduled > 0:
                 reason = "no_capacity_before_deadline_or_step_limit"
+                detail_code = "partial_capacity_exhausted"
                 explanation = f"Частично запланировано ({scheduled} мин), не хватило окон на оставшиеся {remaining} мин"
             elif not any(w[0] < min(w[1], deadline) for w in windows):
                 reason = "no_capacity_before_deadline_or_step_limit"
+                detail_code = "no_windows_before_deadline"
                 explanation = "В этот день нет доступных учебных окон до срока сдачи"
             else:
                 reason = "no_capacity_before_deadline_or_step_limit"
+                detail_code = "windows_occupied"
                 explanation = "Учебные окна до срока сдачи заняты другими задачами"
 
             unscheduled.append(
@@ -220,6 +238,7 @@ def make_plan(
                     "title": task.get("title", ""),
                     "deadline": deadline.isoformat(),
                     "reason": reason,
+                    "detail_code": detail_code,
                     "explanation": explanation,
                     "remaining_minutes": remaining,
                     "scheduled_minutes": scheduled,
@@ -358,13 +377,18 @@ def plan_period(
             reserved[ident] = reserved.get(ident, 0) + minutes
     days = []
     chunk_counts = {}
+    for content in saved.values():
+        for step in content.get("steps", []):
+            t_id = step.get("task_id")
+            c_idx = step.get("chunk_index", 1)
+            if t_id and c_idx > chunk_counts.get(t_id, 0):
+                chunk_counts[t_id] = c_idx
     for offset in range(count):
         target = day + timedelta(days=offset)
         existing = saved.get(target.isoformat())
+        windows = available_intervals(schedule, target, now, calendar_busy)
         if _capacity_windows is not None:
-            _capacity_windows[target.isoformat()] = available_intervals(
-                schedule, target, now, calendar_busy
-            )
+            _capacity_windows[target.isoformat()] = windows
         occupied = calendar_busy + (
             [
                 (datetime.fromisoformat(step["start"]), datetime.fromisoformat(step["end"]))
@@ -387,12 +411,56 @@ def plan_period(
         result["revision"] = current
         for ident, minutes in step_minutes(result["steps"]).items():
             reserved[ident] = reserved.get(ident, 0) + minutes
+
+        avail_capacity = interval_minutes(windows)
+        scheduled_mins = sum(s["duration_minutes"] for s in result["steps"])
+        occupied_steps = [(_parse_utc(s["start"]), _parse_utc(s["end"])) for s in result["steps"]]
+        free_minutes = interval_minutes(subtract(windows, occupied_steps))
+        utilization = (
+            round((avail_capacity - free_minutes) / avail_capacity, 4) if avail_capacity else 0.0
+        )
+        pacing_limited = bool(max_daily_minutes is not None and scheduled_mins >= max_daily_minutes)
+        pacing_over_limit = bool(
+            max_daily_minutes is not None and scheduled_mins > max_daily_minutes
+        )
+        unsched_items = result.get("unscheduled", [])
+        is_overloaded = bool(
+            pacing_over_limit
+            or scheduled_mins > avail_capacity
+            or (avail_capacity > 0 and free_minutes == 0 and len(unsched_items) > 0)
+        )
+        result["daily_metrics"] = {
+            "window_capacity_minutes": avail_capacity,
+            "scheduled_minutes": scheduled_mins,
+            "free_minutes": free_minutes,
+            "utilization_rate": utilization,
+            "steps_count": len(result["steps"]),
+            "unscheduled_count": len(unsched_items),
+            "pacing_limited": pacing_limited,
+            "pacing_over_limit": pacing_over_limit,
+            "is_overloaded": is_overloaded,
+            "unplaced_reasons": sorted(
+                list({u["explanation"] for u in unsched_items if u.get("explanation")})
+            ),
+            "unplaced_detail_codes": sorted(
+                list(
+                    {
+                        u.get("detail_code", u.get("reason"))
+                        for u in unsched_items
+                        if u.get("detail_code") or u.get("reason")
+                    }
+                )
+            ),
+        }
+
         if existing:
             if (
                 not result["steps"]
                 and target.isoformat() not in expired_days
                 and result["unscheduled"] == existing.get("unscheduled", [])
             ):
+                if "daily_metrics" not in existing:
+                    existing["daily_metrics"] = result["daily_metrics"]
                 days.append(existing)
                 continue
             # Keep the user's remaining saved sessions in place, and refill only
@@ -401,6 +469,36 @@ def plan_period(
             for index, step in enumerate(result["steps"], 1):
                 step["step_order"] = index
             result.update(id=existing["id"], version=existing["version"], active_projection=True)
+            scheduled_mins = sum(s["duration_minutes"] for s in result["steps"])
+            occupied_steps = [
+                (_parse_utc(s["start"]), _parse_utc(s["end"])) for s in result["steps"]
+            ]
+            free_minutes = interval_minutes(subtract(windows, occupied_steps))
+            utilization = (
+                round((avail_capacity - free_minutes) / avail_capacity, 4)
+                if avail_capacity
+                else 0.0
+            )
+            pacing_limited = bool(
+                max_daily_minutes is not None and scheduled_mins >= max_daily_minutes
+            )
+            pacing_over_limit = bool(
+                max_daily_minutes is not None and scheduled_mins > max_daily_minutes
+            )
+            is_overloaded = bool(
+                pacing_over_limit
+                or scheduled_mins > avail_capacity
+                or (avail_capacity > 0 and free_minutes == 0 and len(unsched_items) > 0)
+            )
+            result["daily_metrics"].update(
+                scheduled_minutes=scheduled_mins,
+                free_minutes=free_minutes,
+                utilization_rate=utilization,
+                steps_count=len(result["steps"]),
+                pacing_limited=pacing_limited,
+                pacing_over_limit=pacing_over_limit,
+                is_overloaded=is_overloaded,
+            )
         days.append(result)
     return days
 
@@ -472,16 +570,36 @@ def plan_horizon(
         )
 
         pacing_limited = bool(max_daily_minutes is not None and scheduled_mins >= max_daily_minutes)
+        pacing_over_limit = bool(
+            max_daily_minutes is not None and scheduled_mins > max_daily_minutes
+        )
+        unsched_items = d.get("unscheduled", [])
+        is_overloaded = bool(
+            pacing_over_limit
+            or scheduled_mins > avail_capacity
+            or (avail_capacity > 0 and free_minutes == 0 and len(unsched_items) > 0)
+        )
         d["daily_metrics"] = {
             "window_capacity_minutes": avail_capacity,
             "scheduled_minutes": scheduled_mins,
             "free_minutes": free_minutes,
             "utilization_rate": utilization,
             "steps_count": len(d["steps"]),
-            "unscheduled_count": len(d["unscheduled"]),
+            "unscheduled_count": len(unsched_items),
             "pacing_limited": pacing_limited,
-            "pacing_over_limit": bool(
-                max_daily_minutes is not None and scheduled_mins > max_daily_minutes
+            "pacing_over_limit": pacing_over_limit,
+            "is_overloaded": is_overloaded,
+            "unplaced_reasons": sorted(
+                list({u["explanation"] for u in unsched_items if u.get("explanation")})
+            ),
+            "unplaced_detail_codes": sorted(
+                list(
+                    {
+                        u.get("detail_code", u.get("reason"))
+                        for u in unsched_items
+                        if u.get("detail_code") or u.get("reason")
+                    }
+                )
             ),
         }
 

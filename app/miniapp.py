@@ -1500,14 +1500,23 @@ async def plan(source_id: UUID, body: RequestData):
                     ).fetchall()
                 }
             unplanned = [
-                {**item, "title": names.get(item["task_id"], "Задача недоступна")}
+                {
+                    **item,
+                    "title": names.get(item["task_id"], item.get("title") or "Задача недоступна"),
+                    "detail_code": item.get("detail_code", item.get("reason")),
+                    "explanation": item.get("explanation", ""),
+                }
                 for item in pending[:50]
             ]
+            has_overloaded = any(
+                day.get("daily_metrics", {}).get("is_overloaded", False) for day in days
+            )
             return {
                 "timezone": schedule.timezone,
                 "days": days,
                 "unplanned": unplanned,
                 "unplanned_count": len(pending),
+                "has_overloaded_days": has_overloaded,
             }
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})

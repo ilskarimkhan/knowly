@@ -46,9 +46,29 @@ def _receipt(c, user, row, current, task=None, latest_id=None):
             (user, row["task_id"]),
         ).fetchone()
         latest_id = latest["id"] if latest else ""
+
+    task_source_type = "direct"
+    task_source_id = None
+    if task.get("message_id"):
+        task_source_type = "message"
+        task_source_id = task["message_id"]
+    else:
+        doc = c.execute(
+            "SELECT document_id FROM task_lineage WHERE user_id=? AND task_id=? LIMIT 1",
+            (user, row["task_id"]),
+        ).fetchone()
+        if doc:
+            task_source_type = "document"
+            task_source_id = doc["document_id"]
+
     return {
         "session_id": row["id"],
         "task_id": row["task_id"],
+        "task_title": task.get("title", ""),
+        "task_subject": task.get("subject", "General"),
+        "task_deadline": task.get("deadline", ""),
+        "task_source_type": task_source_type,
+        "task_source_id": task_source_id,
         "minutes": row["minutes"],
         "credited_minutes": row["credited_minutes"],
         "created_at": row["created_at"],
@@ -169,8 +189,27 @@ def list_sessions(c, user, task_id, page=0):
         (user, task_id),
     ).fetchone()
     latest_id = latest["id"] if latest else ""
+    task_source_type = "direct"
+    task_source_id = None
+    if task.get("message_id"):
+        task_source_type = "message"
+        task_source_id = task["message_id"]
+    else:
+        doc = c.execute(
+            "SELECT document_id FROM task_lineage WHERE user_id=? AND task_id=? LIMIT 1",
+            (user, task_id),
+        ).fetchone()
+        if doc:
+            task_source_type = "document"
+            task_source_id = doc["document_id"]
+
     return {
         "task_id": task_id,
+        "task_title": task.get("title", ""),
+        "task_subject": task.get("subject", "General"),
+        "task_deadline": task.get("deadline", ""),
+        "task_source_type": task_source_type,
+        "task_source_id": task_source_id,
         "revision": task["revision"],
         "progress": _progress(task),
         "sessions": [
