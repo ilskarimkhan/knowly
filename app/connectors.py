@@ -305,6 +305,58 @@ async def send_telegram_voice(source, credentials, channel, audio, *, caption=No
 
 
 @limited_output
+async def send_telegram_document(
+    source, credentials, channel, file_bytes, filename, *, caption=None, reply_markup=None
+):
+    """Deliver a study sheet or generated document file directly to a Telegram chat."""
+    from app.http_client import ResponseTooLarge, UnexpectedContentEncoding, read_bounded
+
+    if source["platform"] != "telegram":
+        raise HTTPException(422, "send_telegram_document only supports Telegram sources")
+    if not isinstance(file_bytes, (bytes, bytearray)) or len(file_bytes) > 20 * 1024 * 1024:
+        raise HTTPException(422, "Invalid document bytes")
+
+    try:
+        async with http_client() as client:
+            await preflight()
+            data = {"chat_id": channel}
+            if caption:
+                data["caption"] = caption[:1024]
+            if reply_markup is not None:
+                data["reply_markup"] = json.dumps(reply_markup)
+            files = {
+                "document": (
+                    filename or "document.txt",
+                    bytes(file_bytes),
+                    "application/octet-stream",
+                )
+            }
+            async with client.stream(
+                "POST",
+                f"https://api.telegram.org/bot{credentials['bot_token']}/sendDocument",
+                headers={"Accept-Encoding": "identity"},
+                data=data,
+                files=files,
+                timeout=30,
+            ) as response:
+                body = await read_bounded(response, 100_000)
+                result_response = httpx.Response(
+                    response.status_code, headers=response.headers, content=body
+                )
+                await rejected(result_response)
+                if response.status_code >= 400:
+                    raise HTTPException(502, "Telegram document delivery failed")
+        result = json.loads(body)
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            raise HTTPException(502, "Telegram document delivery failed")
+        if context() is not None:
+            context()["sent"] += 1
+        return {"status": "sent", "message_id": result.get("result", {}).get("message_id")}
+    except (httpx.HTTPError, ValueError, ResponseTooLarge, UnexpectedContentEncoding):
+        raise HTTPException(502, "Telegram document delivery unavailable") from None
+
+
+@limited_output
 async def send_reply(
     source, credentials, channel, text, reply_markup=None, reset_keyboard=False, entities=None
 ):

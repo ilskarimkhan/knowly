@@ -61,6 +61,11 @@ def screen(user, source, channel, action):
 
         if study_action(action):
             return study_handle(user, action, (source, channel))
+        from app.telegram_study_notes import handle as flashcard_handle
+        from app.telegram_study_notes import recognizes as flashcard_action
+
+        if flashcard_action(action):
+            return flashcard_handle(user, action, (source, channel))
         if action.startswith("p:"):
             from app.telegram_proposals import handle
 

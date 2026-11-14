@@ -760,6 +760,11 @@ async def dispatch(job):
                                 if action_result.get("reply_markup")
                                 else {}
                             ),
+                            **(
+                                {"study_note_doc_id": action_result["document_id"]}
+                                if action_result.get("document_id")
+                                else {}
+                            ),
                         },
                         "reply:" + m["id"],
                     )
@@ -1140,6 +1145,35 @@ async def dispatch(job):
                 **({"reset_keyboard": True} if payload.get("reset_keyboard") else {}),
                 **({"entities": payload["entities"]} if payload.get("entities") else {}),
             )
+        if (
+            source["platform"] == "telegram"
+            and result.get("status") == "sent"
+            and payload.get("study_note_doc_id")
+        ):
+            from app.connectors import send_telegram_document
+
+            with db(read_only=True) as c:
+                doc_row = c.execute(
+                    "SELECT name, text FROM documents WHERE id=? AND user_id=?",
+                    (payload["study_note_doc_id"], user),
+                ).fetchone()
+            if doc_row:
+                from app.study_notes import translit
+
+                filename = f"Konspekt_{translit(doc_row['name'])}.md"
+                try:
+                    await send_telegram_document(
+                        source,
+                        credentials,
+                        payload["channel_id"],
+                        doc_row["text"].encode("utf-8"),
+                        filename,
+                        caption=f"📄 Файл конспекта: {doc_row['name']}",
+                    )
+                except Exception as error:
+                    _metrics.warning(
+                        "study_note document send failed type=%s", type(error).__name__
+                    )
         if (
             source["platform"] == "telegram"
             and result.get("status") == "sent"

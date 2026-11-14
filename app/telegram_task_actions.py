@@ -19,7 +19,7 @@ def recognizes(action):
         return False
     parts = action.split(":")
     try:
-        if len(parts) == 2 and parts[0] in ("tc", "tp", "tx", "tu"):
+        if len(parts) == 2 and parts[0] in ("tc", "tp", "tx", "tu", "sn"):
             return str(UUID(parts[1])) == parts[1]
         if len(parts) == 2 and parts[0] == "mv":
             return str(UUID(parts[1])) == parts[1]
@@ -60,22 +60,38 @@ def handle(user, action, binding, job_id=None):
 
     if not recognizes(action):
         raise HTTPException(400, "Unknown task action")
-    with db(write=action.startswith(("mt:", "ts:", "u:", "tc:", "tp:", "tx:", "tu:"))) as c:
+    with db(write=action.startswith(("mt:", "ts:", "u:", "tc:", "tp:", "tx:", "tu:", "sn:"))) as c:
         if not binding or not bound(c, user, *binding):
             raise HTTPException(403, "Private chat no longer bound")
         parts = action.split(":")
-        if parts[0] in ("tc", "tp", "tx", "tu"):
+        if parts[0] in ("tc", "tp", "tx", "tu", "sn"):
             from app.db import changed, revision
 
             task_id = parts[1]
             task_row = c.execute(
-                "SELECT t.id, t.title, t.deadline, d.status FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.id=? AND t.user_id=?",
+                "SELECT t.id, t.title, t.deadline, d.status, d.subject FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id WHERE t.id=? AND t.user_id=?",
                 (task_id, user),
             ).fetchone()
             if not task_row:
                 raise HTTPException(404, "Task not found")
 
             title = task_row["title"]
+            if parts[0] == "sn":
+                from app.study_notes import generate_study_notes
+
+                notes = generate_study_notes(
+                    c, user, title, subject=task_row["subject"], task_id=task_id
+                )
+                text = (
+                    f"📚 **{notes['title']}**\n\n"
+                    f"{notes['summary_text']}\n\n"
+                    "📄 Документ конспекта прикреплён к вашим материалам."
+                )
+                markup = inline(
+                    [button("🗂 Карточки для самопроверки", f"fc:q:{notes['document_id']}:0")],
+                    [button("📋 К задаче", f"t:{task_id}")],
+                )
+                return text, markup
             if parts[0] == "tc":
                 c.execute(
                     "UPDATE task_details SET status='completed' WHERE user_id=? AND task_id=?",

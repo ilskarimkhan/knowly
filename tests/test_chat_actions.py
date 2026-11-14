@@ -44,6 +44,20 @@ class TestChatActions(CalendarFixture):
         self.assertEqual(intent2["action"], "complete")
         self.assertIn("геометр", intent2["query"].lower())
 
+    def test_parse_notes_intent(self):
+        from app.chat_actions import parse_task_intent
+
+        intent1 = parse_task_intent("Подготовь конспект по закону Кулона")
+        self.assertIsNotNone(intent1)
+        self.assertEqual(intent1["action"], "notes")
+        self.assertIn("кулон", intent1["topic"].lower())
+        self.assertEqual(intent1["subject"], "Физика")
+
+        intent2 = parse_task_intent("Сделай шпаргалку по алгебре")
+        self.assertIsNotNone(intent2)
+        self.assertEqual(intent2["action"], "notes")
+        self.assertEqual(intent2["subject"], "Математика")
+
     def test_no_intent_for_general_questions(self):
         from app.chat_actions import parse_task_intent
 
@@ -164,6 +178,12 @@ class TestChatActions(CalendarFixture):
             status = c.execute("SELECT status FROM task_details WHERE task_id=?", (task_id,)).fetchone()["status"]
             self.assertEqual(status, "cancelled")
 
+        # 6. Test study note callback sn:<id>
+        text_sn, markup_sn = handle(self.user, f"sn:{task_id}", binding)
+        self.assertIn("Подготовка к физике", text_sn)
+        btns_sn = markup_sn["inline_keyboard"][0]
+        self.assertTrue(any(b["callback_data"].startswith("k:fc:q:") for b in btns_sn))
+
     async def test_worker_processes_conversational_task_intent(self):
         import json
         from uuid import uuid4
@@ -211,8 +231,63 @@ class TestChatActions(CalendarFixture):
             payload = json.loads(reply_job["payload"])
             self.assertIn("Задача запланирована", payload["text"])
             self.assertIn("inline_keyboard", payload["reply_markup"])
-            buttons = payload["reply_markup"]["inline_keyboard"][0]
-            callbacks = [b["callback_data"] for b in buttons]
+            callbacks = [
+                b["callback_data"]
+                for row in payload["reply_markup"]["inline_keyboard"]
+                for b in row
+            ]
             self.assertTrue(any(cb.startswith("k:tc:") for cb in callbacks))
             self.assertTrue(any(cb.startswith("k:tp:") for cb in callbacks))
             self.assertTrue(any(cb.startswith("k:tx:") for cb in callbacks))
+            self.assertTrue(any(cb.startswith("k:sn:") for cb in callbacks))
+
+    async def test_worker_processes_conversational_note_intent(self):
+        import json
+        from uuid import uuid4
+
+        from app.worker import dispatch
+
+        source_id = str(uuid4())
+        channel_id = "test-chat-3003"
+        message_id = str(uuid4())
+
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO sources VALUES(?,?,?,?)",
+                (source_id, self.user, "telegram", json.dumps([channel_id])),
+            )
+            c.execute(
+                "INSERT INTO source_options VALUES(?,?,?,?)",
+                (source_id, self.user, json.dumps([channel_id]), 1),
+            )
+            c.execute(
+                "INSERT INTO messages VALUES(?,?,?,?,?)",
+                (message_id, self.user, source_id, "ev-2", "Подготовь конспект по закону Кулона"),
+            )
+            c.execute(
+                "INSERT INTO message_details VALUES(?,?,?,?,?,?)",
+                (message_id, self.user, channel_id, "ext-2", "2030-01-08T10:00:00+00:00", "incoming"),
+            )
+
+        job = {
+            "id": str(uuid4()),
+            "user_id": self.user,
+            "kind": "chat",
+            "payload": json.dumps({"message_id": message_id}),
+        }
+
+        res = await dispatch(job)
+        self.assertEqual(res, {"status": "reply_queued"})
+
+        with db() as c:
+            reply_job = c.execute(
+                "SELECT payload FROM jobs WHERE user_id=? AND kind='reply' ORDER BY available_at DESC LIMIT 1",
+                (self.user,),
+            ).fetchone()
+            self.assertIsNotNone(reply_job)
+            payload = json.loads(reply_job["payload"])
+            self.assertIn("Закон Кулона", payload["text"])
+            self.assertIn("study_note_doc_id", payload)
+            buttons = payload["reply_markup"]["inline_keyboard"][0]
+            callbacks = [b["callback_data"] for b in buttons]
+            self.assertTrue(any(cb.startswith("k:fc:q:") for cb in callbacks))

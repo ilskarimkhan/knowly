@@ -139,7 +139,7 @@ def navigation_action(action):
 
     if navigation(action):
         return True
-    if action and action.startswith(("p:", "mv:")) or action == "last":
+    if action and action.startswith(("p:", "mv:", "fc:")) or action == "last":
         return True
     if action == "schedule" or (
         action and (action.startswith(("sc:t:", "sc:d:", "sc:s:", "sc:e:", "sc:r:", "h:")))
@@ -280,6 +280,10 @@ def parse_action(data):
     from app.telegram_study import recognizes as study_action
 
     if study_action(action):
+        return action
+    from app.telegram_study_notes import recognizes as flashcard_action
+
+    if flashcard_action(action):
         return action
     from app.telegram_task_actions import recognizes as task_action
 
@@ -941,6 +945,11 @@ def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
 
     if task_action(action):
         return task_handle(user, action, binding, job_id)
+    from app.telegram_study_notes import handle as flashcard_handle
+    from app.telegram_study_notes import recognizes as flashcard_action
+
+    if flashcard_action(action):
+        return flashcard_handle(user, action, binding, job_id)
     from app.telegram_proposals import handle as proposal_handle
     from app.telegram_proposals import recognizes as proposal_action
 

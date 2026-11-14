@@ -11,9 +11,17 @@ from app.telegram_ui import button, inline
 
 SUBJECT_KEYWORDS = [
     ("физик", "Физика"),
+    ("кулон", "Физика"),
+    ("кинематик", "Физика"),
+    ("ньютон", "Физика"),
+    ("динамик", "Физика"),
+    ("термодинамик", "Физика"),
+    ("электрич", "Физика"),
     ("матем", "Математика"),
     ("алгебр", "Математика"),
     ("геометр", "Математика"),
+    ("тригонометр", "Математика"),
+    ("дискриминант", "Математика"),
     ("биолог", "Биология"),
     ("хим", "Химия"),
     ("информ", "Информатика"),
@@ -153,6 +161,23 @@ def parse_task_intent(text, tz=None, now=None):
             "deadline": deadline_dt,
         }
 
+    # 3. Study note / conspect intent:
+    notes_pattern = (
+        r"^(?:подготовь|сделай|составь|создай|напиши)?\s*"
+        r"(?:краткий\s+)?(?:конспект|шпаргалк[уа]|памятк[уа]|материал[ы]?)"
+        r"(?:\s+(?:по|к|для|на\s+тему))?\s*(?::\s*)?(.+)$"
+    )
+    m_notes = re.match(notes_pattern, clean, re.IGNORECASE)
+    if m_notes:
+        topic = m_notes.group(1).strip(" :.,;?")
+        if topic and not clean.endswith("?"):
+            subject = detect_subject(topic)
+            return {
+                "action": "notes",
+                "topic": topic,
+                "subject": subject,
+            }
+
     return None
 
 
@@ -197,14 +222,42 @@ def execute_chat_action(c, user, text, timezone_name="Asia/Qyzylorda", now=None,
             [
                 button("✅ Завершить", f"tc:{task_id}"),
                 button("⏰ +1 час", f"tp:{task_id}"),
+                button("📝 Конспект", f"sn:{task_id}"),
+            ],
+            [
                 button("❌ Отменить", f"tx:{task_id}"),
-            ]
+            ],
         )
 
         return {
             "task_id": task_id,
             "text": reply_text,
             "reply_markup": markup,
+        }
+
+    if intent["action"] == "notes":
+        from app.study_notes import generate_study_notes
+
+        notes = generate_study_notes(
+            c, user, intent["topic"], subject=intent["subject"]
+        )
+        reply_text = (
+            f"📚 **{notes['title']}**\n\n"
+            f"{notes['summary_text']}\n\n"
+            "📄 Полный файл конспекта прикреплён к вашим материалам.\n"
+            "Хотите проверить себя по карточкам?"
+        )
+        markup = inline(
+            [button("🗂 Карточки для самопроверки", f"fc:q:{notes['document_id']}:0")],
+            [button("📋 К списку задач", "tasks")],
+        )
+        return {
+            "action": "notes",
+            "document_id": notes["document_id"],
+            "text": reply_text,
+            "reply_markup": markup,
+            "filename": notes["filename"],
+            "file_bytes": notes["file_bytes"],
         }
 
     if intent["action"] == "complete":
