@@ -592,6 +592,10 @@ def snapshot(source_id, data, page=0):
         zone = zone_rows[0] if zone_rows else None
         card_page = present_due_page(c, user, card_rows)
         events = [dict(item) for item in event_rows]
+        pending_props = c.execute(
+            "SELECT count(*) AS n FROM proposals WHERE user_id=? AND status='pending'",
+            (user,),
+        ).fetchone()
         latest = c.execute(ACCESS, (source_id, user)).fetchone()
         if latest and latest["erasing"]:
             raise HTTPException(403, {"code": "ACCOUNT_ERASURE_REQUESTED"})
@@ -607,6 +611,7 @@ def snapshot(source_id, data, page=0):
             "page": page,
             "has_next": len(rows) > 5,
             "timezone": zone["timezone"] if zone else "Asia/Qyzylorda",
+            "pending_proposals_count": pending_props["n"] if pending_props else 0,
         }
 
 
