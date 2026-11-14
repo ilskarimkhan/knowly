@@ -155,6 +155,82 @@ async def sources(user=Depends(owner)):
     return await run(work)
 
 
+@router.get("/api/sources/{source_id}")
+async def get_source(source_id: str, user=Depends(owner)):
+    def work():
+        with db(read_only=True) as c:
+            source = source_owned(c, user, source_id)
+            options = c.execute(
+                "SELECT agent_channels, enabled FROM source_options WHERE source_id=? AND user_id=?",
+                (source_id, user),
+            ).fetchone()
+            secrets = c.execute(
+                "SELECT 1 FROM source_secrets WHERE source_id=? AND user_id=?",
+                (source_id, user),
+            ).fetchone()
+        return {
+            "id": source["id"],
+            "platform": source["platform"],
+            "channels": json.loads(source["channels"]),
+            "agent_channels": json.loads(options["agent_channels"]) if options else [],
+            "enabled": bool(options["enabled"]) if options else True,
+            "credentials_configured": bool(secrets),
+        }
+
+    return await run(work)
+
+
+@router.get("/api/sources/{source_id}/status")
+async def get_source_status(source_id: str, user=Depends(owner)):
+    def work():
+        with db(read_only=True) as c:
+            source = source_owned(c, user, source_id)
+            options = c.execute(
+                "SELECT agent_channels, enabled FROM source_options WHERE source_id=? AND user_id=?",
+                (source_id, user),
+            ).fetchone()
+            secrets = c.execute(
+                "SELECT 1 FROM source_secrets WHERE source_id=? AND user_id=?",
+                (source_id, user),
+            ).fetchone()
+        enabled = bool(options["enabled"]) if options else True
+        has_credentials = bool(secrets)
+        channels = json.loads(source["channels"])
+        agent_channels = json.loads(options["agent_channels"]) if options else []
+
+        if not enabled:
+            status = "disabled"
+        elif not has_credentials:
+            status = "credentials_missing"
+        else:
+            status = "ready"
+
+        return {
+            "id": source["id"],
+            "platform": source["platform"],
+            "enabled": enabled,
+            "status": status,
+            "credentials_configured": has_credentials,
+            "allowed_channels": channels,
+            "agent_channels": agent_channels,
+            "channels_count": len(channels),
+            "agent_channels_count": len(agent_channels),
+            "webhook_path": f"/hooks/{source['platform']}/{source['id']}",
+            "qr_policy": {
+                "personal_qr_connected_to_ai": False,
+                "notice": "Personal QR sessions are local preview only and strictly never connected to server AI or cloud processors",
+            },
+            "isolation": {
+                "tenant_and_account_bound": True,
+                "unauthorized_channels_policy": "discarded",
+                "replay_protection": "idempotent_event_deduplication",
+                "signature_verification": "enforced_timing_safe",
+            },
+        }
+
+    return await run(work)
+
+
 class SourceUpdate(Model):
     allowed_channels: list[str] = Field(max_length=100)
     enabled: bool = True

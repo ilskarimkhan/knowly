@@ -304,6 +304,7 @@ async function showCalendars(ticket){
 }
 function showSources(cfg){
   const intro=base('Источники и чаты');intro.append(element('div','Разрешения действуют только для подключённых ботов и официальных интеграций. Добавление ID не даёт доступа к личному аккаунту или чату, куда бот не подключён.','meta'));
+  intro.append(element('div','Официальные webhook-адаптеры изолированы по аккаунту и чатам. Личные WhatsApp или Telegram чаты через QR к серверному ИИ не подключаются.','meta'));
   if(cfg.sources_truncated)intro.append(element('div','Показаны первые 100 источников.','meta'));
   const own=location.pathname.split('/').filter(Boolean).pop();
   for(const source of cfg.sources){

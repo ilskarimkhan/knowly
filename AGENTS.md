@@ -38,6 +38,41 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — внешние интеграции без личного QR-ИИ: timing-safe подписи, защита повторов, изоляция tenant/account, отзыв и прозрачный статус
+
+- Ветка `feat/external-integrations`: полностью реализован Блок 5 из `docs/GEMINI_HANDOFF.md`.
+  - В `app/api_hooks.py`:
+    - В `_hook_source` добавлена выборка `source_options.enabled AS source_enabled` и возврат поля `enabled` в словаре источника.
+    - В `telegram_hook`: timing-safe проверка `x-telegram-bot-api-secret-token` через `hmac.compare_digest` с немедленным отклонением 401; при отключённом источнике (`enabled=False`) происходит немедленный возврат `{"ok": True, "results": [{"status": "discarded"}]}` до разбора действий и без создания фоновых задач.
+    - В `whatsapp_hook`: timing-safe проверка HMAC-SHA256 подписи в заголовке `x-hub-signature-256` через `hmac.compare_digest` с отклонением 401; при отключённом источнике возвращается `status: "discarded"` без создания задач.
+    - В `_teams_notifications`: timing-safe проверка `clientState` всех входящих нотификаций Graph через `hmac.compare_digest` с отклонением 401; при отключённом источнике возвращается `{"status": "discarded", "job_ids": []}` без постановки джоб в очередь.
+    - В `teams_bot_hook`: строгая проверка JWT Bot Framework (`channelId == "msteams"`, `serviceUrl`, tenant ID, RS256 JWKS с endorsement `msteams`); при отключённом источнике немедленно возвращается `status: "discarded"`.
+  - В `app/api_core.py`:
+    - Реализован эндпоинт `GET /api/sources/{source_id}`: безопасное получение конфигурации источника (платформа, разрешённые каналы, каналы агента, активность, наличие секретов) с изоляцией по аккаунту владельца.
+    - Реализован эндпоинт прозрачного статуса `GET /api/sources/{source_id}/status`:
+      - Расчёт статуса: `ready` (настроен и включён), `credentials_missing` (нет секретов), `disabled` (отключён).
+      - Детальные метрики каналов: `allowed_channels`, `agent_channels`, `channels_count`, `agent_channels_count`.
+      - Прозрачная политика границ: `qr_policy` с явной фиксацией `personal_qr_connected_to_ai: False` и уведомлением об отсутствии подключения личных QR-сессий к серверному ИИ.
+      - Гарантии изоляции: `isolation` (`tenant_and_account_bound: True`, `unauthorized_channels_policy: "discarded"`, `replay_protection: "idempotent_event_deduplication"`, `signature_verification: "enforced_timing_safe"`).
+  - В `app/miniapp_shell.py`:
+    - В блоке управления источниками (`showSources`) добавлено прозрачное системное уведомление: `Официальные webhook-адаптеры изолированы по аккаунту и чатам. Личные WhatsApp или Telegram чаты через QR к серверному ИИ не подключаются.`
+  - Проверена и подтверждена защита от повторов (Replay Protection):
+    - `messages` таблица гарантирует `UNIQUE(source_id, event_id)`: повторные `update_id` Telegram и message ID WhatsApp возвращают существующий ID со статусом `duplicate` без повторного вызова моделей и без добавления задач.
+    - `jobs` таблица гарантирует `UNIQUE(user_id, dedupe_key)`: повторные нотификации Teams Graph дедуплицируются по ключу `teams:<sha256>` без создания повторных задач.
+  - Проверена изоляция каналов и тенантов:
+    - WhatsApp: сообщения на чужой `phone_number_id` игнорируются, сообщения от неразрешённых контактов отклоняются со статусом `discarded`.
+    - Telegram: сообщения из неавторизованных чатов отклоняются со статусом `discarded`.
+    - Teams Graph: сообщения каналов вне списка разрешённых игнорируются.
+    - Teams Bot: несовпадение `tenant_id` отклоняется с 401; неразрешённый канал отклоняется со статусом `discarded`.
+    - Межаккаунтная изоляция: попытка пользователя B запросить чужой источник или статус возвращает 404.
+  - Обновлён OpenAPI контракт `docs/openapi.json`.
+  - Создан интеграционный тестовый набор `tests/test_external_integrations_hardening.py` (13 тестов, 100% pass rate).
+  - Проверены тестовые наборы: `test_connector_regressions.py`, `test_teams_jwks.py`.
+  - Полный прогон `python -m tools.check_backend` прошёл успешно: 1740 тестов OK, Lint OK, Format OK, Desktop smoke PASS.
+- **Что делать дальше / Важный контекст**:
+  - Все проверки выполнены локально на SQLite и имитациях; действующую Supabase не изменять без проверенного бэкапа, личные QR-чаты к ИИ не подключать.
+  - Следующий приоритет согласно `docs/GEMINI_HANDOFF.md` — **Блок 6: Оценка качества, приватность и готовность пилота** (независимая оценка поиска/цитат на отложенных примерах, обновление описания ограничений, проверка удаления/отзыва на тестовой базе и подготовка к общей приёмке без применения миграций на действующую Supabase).
+
 ### `[Gemini]` — понятность плана, причины неразмещённых задач, перегрузка по дням, многодневное разбиение и связь занятий с заданиями
 
 - Ветка `feat/plan-and-study-cycle`: полностью реализован Блок 4 из `docs/GEMINI_HANDOFF.md`.
