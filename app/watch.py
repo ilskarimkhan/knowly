@@ -187,8 +187,10 @@ def tick():
         from app.calendar_graph_watch import enqueue_due
         from app.calendar_reminders import due, flush_changes
         from app.learning_reminders import schedule_due
+        from app.proactive_agent import tick_proactive
 
         due(c)
         flush_changes(c)
         enqueue_due(c)
         schedule_due(c)
+        tick_proactive(c)
