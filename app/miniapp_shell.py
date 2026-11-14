@@ -10,7 +10,7 @@ def render(nonce):
 button{min-height:42px;border:1px solid transparent;border-radius:10px;padding:8px 14px;background:var(--soft);color:var(--ink);font-weight:600;cursor:pointer;transition:all .15s ease}
 button:hover{background:var(--soft-hover)}button:active{transform:scale(.98)}button:disabled{opacity:.5;cursor:not-allowed}
 button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
-.app-shell{max-width:680px;margin:0 auto;padding:0 clamp(12px,3vw,24px) calc(32px + env(safe-area-inset-bottom));min-height:100dvh}
+.app-shell{max-width:680px;margin:0 auto;padding:0 clamp(12px,3.5vw,24px) calc(76px + env(safe-area-inset-bottom));min-height:100dvh}
 .topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:calc(12px + env(safe-area-inset-top)) 0 12px;border-bottom:1px solid var(--line);margin-bottom:12px}
 .brand{display:flex;align-items:center;gap:10px}
 .brand-mark{display:grid;place-items:center;width:32px;height:32px;border-radius:10px;background:var(--accent);color:#fff;font-size:18px;font-weight:800;letter-spacing:-1px}
@@ -23,18 +23,30 @@ button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-vi
 .eyebrow{display:none}
 .intro h1{margin:0 0 2px;font-size:19px;letter-spacing:-.4px;line-height:1.25;font-weight:750}
 .intro p{margin:0;color:var(--muted);font-size:13px;line-height:1.4}
-nav{display:flex;align-items:stretch;gap:4px;padding:4px;background:var(--surface);border:1px solid var(--line);border-radius:14px;margin-bottom:12px;position:relative}
-nav>button,nav summary{position:relative;flex:1 1 0;min-width:0;min-height:50px;padding:6px 2px;border:0;border-radius:10px;background:transparent;color:var(--muted);font-size:11px;font-weight:600;text-align:center;line-height:1.15;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:none}
-nav>button span[aria-hidden=true],nav summary span[aria-hidden=true]{display:block;margin-bottom:2px;font-size:17px;line-height:18px}
-nav button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent);font-weight:700}
-.badge{position:absolute;top:2px;right:calc(50% - 16px);min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--badge-bg);color:var(--badge-text);font-size:10px;font-weight:750;line-height:16px;text-align:center;pointer-events:none}
-#more-nav{position:relative;flex:1 1 0;min-width:0;display:flex}
-#more-nav summary{width:100%;list-style:none;cursor:pointer}
-#more-nav summary::-webkit-details-marker{display:none}
-#more-nav[open] summary,#more-nav[data-active=true] summary{background:var(--accent-soft);color:var(--accent)}
-#more-nav[open] .more-links{position:absolute;top:calc(100% + 8px);right:0;width:210px;max-width:85vw;background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);z-index:1000;display:flex;flex-direction:column;gap:2px;padding:6px}
-#more-nav .more-links button{width:100%;min-height:38px;padding:8px 12px;border-radius:8px;background:transparent;border:none;font-size:13px;font-weight:550;text-align:left;color:var(--ink);display:flex;align-items:center;gap:8px}
-#more-nav .more-links button:hover,#more-nav .more-links button:focus{background:var(--soft)}
+
+/* Sidebar Drawer */
+.sidebar-backdrop{position:fixed;inset:0;background:rgba(15,23,42,0.45);backdrop-filter:blur(3px);z-index:990;opacity:0;pointer-events:none;transition:opacity .2s ease}
+.sidebar-backdrop.open{opacity:1;pointer-events:auto}
+.sidebar{position:fixed;top:0;bottom:0;left:0;width:290px;max-width:82vw;background:var(--surface);z-index:1000;transform:translateX(-100%);transition:transform .25s cubic-bezier(0.16,1,0.3,1);box-shadow:4px 0 24px rgba(0,0,0,0.12);display:flex;flex-direction:column;padding:calc(14px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom));overflow-y:auto}
+.sidebar.open{transform:translateX(0)}
+.sidebar-header{display:flex;align-items:center;justify-content:space-between;padding-bottom:12px;margin-bottom:8px;border-bottom:1px solid var(--line)}
+.sidebar-close{width:34px;height:34px;min-height:34px;border-radius:8px;border:1px solid var(--line);background:var(--soft);color:var(--muted);font-size:14px;display:grid;place-items:center;cursor:pointer}
+.sidebar-close:hover{background:var(--soft-hover);color:var(--ink)}
+.sidebar-section-title{font-size:10.5px;font-weight:750;text-transform:uppercase;letter-spacing:.6px;color:var(--muted);margin:14px 8px 4px}
+.sidebar-link{width:100%;min-height:42px;border:0;border-radius:10px;background:transparent;color:var(--ink);font-size:13.5px;font-weight:550;display:flex;align-items:center;gap:10px;padding:8px 12px;cursor:pointer;text-align:left;transition:background .12s;position:relative}
+.sidebar-link:hover{background:var(--soft)}
+.sidebar-link[aria-pressed=true]{background:var(--accent-soft);color:var(--accent);font-weight:700}
+.sidebar-icon{font-size:16px;width:22px;text-align:center;flex-shrink:0}
+
+/* Bottom Navigation Bar (Option B) */
+.bottom-nav{position:fixed;bottom:0;left:0;right:0;height:56px;padding:4px clamp(12px,4vw,24px) calc(4px + env(safe-area-inset-bottom));background:var(--surface);border-top:1px solid var(--line);display:flex;justify-content:space-around;align-items:center;z-index:800;box-shadow:0 -2px 10px rgba(0,0,0,0.03)}
+.bottom-nav .nav-tab{position:relative;flex:1 1 0;max-width:140px;height:46px;min-height:46px;padding:4px 2px;border:0;border-radius:10px;background:transparent;color:var(--muted);font-size:11px;font-weight:600;text-align:center;line-height:1.15;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;user-select:none;transition:all .15s ease}
+.bottom-nav .nav-tab .nav-tab-icon{display:block;font-size:17px;line-height:18px;margin-bottom:2px}
+.bottom-nav .nav-tab:hover{background:var(--soft)}
+.bottom-nav .nav-tab[aria-pressed=true]{background:var(--accent-soft);color:var(--accent);font-weight:700}
+.badge{position:absolute;top:2px;right:calc(50% - 18px);min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--badge-bg);color:var(--badge-text);font-size:10px;font-weight:750;line-height:16px;text-align:center;pointer-events:none}
+.sidebar-link .badge{right:12px;top:calc(50% - 8px)}
+
 #status{min-height:20px;padding:6px 2px 4px;color:var(--muted);font-size:12.5px;font-weight:500}
 #status:empty{display:none}
 main{min-width:0}
@@ -42,6 +54,25 @@ main{min-width:0}
 .card .card{background:var(--bg);box-shadow:none;padding:12px 14px;margin:8px 0}
 .card h2{font-size:17px;line-height:1.3;letter-spacing:-.3px;margin:0 0 8px;font-weight:700}
 .card h3,.card h4{font-size:15px;margin:10px 0 6px;letter-spacing:-.2px;font-weight:650}
+
+/* Feed & Instagram-Style Cards */
+.card-tag-row{display:flex;align-items:center;gap:6px;margin-bottom:8px;flex-wrap:wrap}
+.subject-tag{font-size:11.5px;font-weight:650;padding:2px 8px;border-radius:6px;background:var(--soft);color:var(--ink);border:1px solid var(--line);letter-spacing:-.1px}
+.subject-tag.physics{background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe}
+.subject-tag.math{background:#ecfdf5;color:#047857;border-color:#a7f3d0}
+:root[data-theme=dark] .subject-tag.physics{background:#172554;color:#93c5fd;border-color:#1e3a8a}
+:root[data-theme=dark] .subject-tag.math{background:#064e3b;color:#6ee7b7;border-color:#065f46}
+.duration-tag{font-size:11.5px;font-weight:600;padding:2px 7px;border-radius:6px;background:var(--soft);color:var(--muted)}
+.status-tag{font-size:11px;font-weight:600;padding:2px 7px;border-radius:6px;margin-left:auto}
+.status-tag.active{background:var(--accent-soft);color:var(--accent)}
+.status-tag.done{background:#ecfdf5;color:#059669}
+:root[data-theme=dark] .status-tag.done{background:#064e3b;color:#34d399}
+
+.feed-proposal-card{background:var(--surface);border:1.5px solid var(--accent);border-radius:16px;padding:14px 16px;margin:8px 0 14px;box-shadow:var(--shadow-sm)}
+.feed-proposal-card h2{font-size:15px;margin:0 0 4px;color:var(--ink);font-weight:750}
+.feed-proposal-card .meta{font-size:12.5px;margin:4px 0 8px;color:var(--muted)}
+.feed-tag.tag-proposal{background:var(--accent);color:var(--accent-text);font-size:11px;font-weight:700;padding:2px 8px;border-radius:6px}
+
 .proposal-alert-card{background:var(--accent-soft);border:1px solid var(--accent);border-radius:14px;padding:12px 14px;margin:8px 0 14px;display:flex;align-items:center;justify-content:space-between;gap:10px}
 .proposal-alert-card h2{font-size:14.5px;margin:0 0 2px;color:var(--accent);font-weight:750}
 .proposal-alert-card .meta{font-size:12px;margin:0;color:var(--ink);opacity:.85}
@@ -77,7 +108,46 @@ main{min-width:0}
 @media(min-width:600px){
   .form .primary{width:auto;min-width:180px}
 }
-</style></head><body><div class="app-shell"><header class="topbar"><div class="brand"><span class="brand-mark" aria-hidden="true">k</span><span class="brand-name">knowly</span><span class="brand-live"><span class="brand-dot"></span>онлайн</span></div><button id="reload" type="button" aria-label="Обновить данные" title="Обновить данные">↻</button></header><div class="intro"><div class="eyebrow"></div><h1>Задачи</h1><p>Текущие задания и учебный список</p></div><nav aria-label="Разделы Knowly"><button data-view="tasks" aria-pressed="true"><span aria-hidden="true">✓</span>Задачи</button><button data-view="proposals" aria-pressed="false"><span aria-hidden="true">⚡</span>Предложения<span id="prop-badge" class="badge" hidden></span></button><button data-view="plan" aria-pressed="false"><span aria-hidden="true">◷</span>План</button><button data-view="documents" aria-pressed="false"><span aria-hidden="true">▤</span>Материалы</button><details id="more-nav"><summary><span aria-hidden="true">◫</span>Ещё</summary><div class="more-links"><button data-view="messages" aria-pressed="false">💬 Сообщения</button><button data-view="schedule" aria-pressed="false">Учебное время</button><button data-view="cards" aria-pressed="false">Повторение</button><button data-view="events" aria-pressed="false">Календарь</button><button data-view="drafts" aria-pressed="false">Черновики</button><button data-view="settings" aria-pressed="false">Настройки</button></div></details></nav><div id="status" role="status">Загружаем…</div><main id="content"></main></div><script nonce="NONCE">
+</style></head><body>
+<div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
+<aside id="sidebar" class="sidebar" aria-label="Меню навигации" aria-hidden="true">
+  <div class="sidebar-header">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">k</span><span class="brand-name">knowly</span></div>
+    <button id="sidebar-close" type="button" class="sidebar-close" aria-label="Закрыть меню">✕</button>
+  </div>
+  <div class="sidebar-nav">
+    <div class="sidebar-section-title">Главное</div>
+    <button data-view="tasks" class="sidebar-link" aria-pressed="true"><span class="sidebar-icon">🏠</span>Лента на сегодня</button>
+    <button data-view="proposals" class="sidebar-link" aria-pressed="false"><span class="sidebar-icon">⚡</span>Предложения<span id="sidebar-prop-badge" class="badge" hidden></span></button>
+    <button data-view="plan" class="sidebar-link" aria-pressed="false"><span class="sidebar-icon">◷</span>Учебный план</button>
+    <div class="sidebar-section-title">Инструменты</div>
+    <button data-view="documents" class="sidebar-link" aria-pressed="false"><span class="sidebar-icon">▤</span>Материалы</button>
+    <button data-view="messages" class="sidebar-link" aria-pressed="false"><span class="sidebar-icon">💬</span>Сообщения канала</button>
+    <button data-view="schedule" class="sidebar-link" aria-pressed="false"><span class="sidebar-icon">⏰</span>Учебное время</button>
+    <button data-view="cards" class="sidebar-link" aria-pressed="false"><span class="sidebar-icon">🗂</span>Повторение</button>
+    <button data-view="events" class="sidebar-link" aria-pressed="false"><span class="sidebar-icon">📅</span>Календарь</button>
+    <button data-view="drafts" class="sidebar-link" aria-pressed="false"><span class="sidebar-icon">📝</span>Черновики</button>
+    <div class="sidebar-section-title">Система</div>
+    <button data-view="settings" class="sidebar-link" aria-pressed="false"><span class="sidebar-icon">⚙️</span>Настройки</button>
+  </div>
+</aside>
+<div class="app-shell">
+  <header class="topbar">
+    <button id="sidebar-open" type="button" aria-label="Меню" title="Меню">☰</button>
+    <div class="brand"><span class="brand-mark" aria-hidden="true">k</span><span class="brand-name">knowly</span><span class="brand-live"><span class="brand-dot"></span>онлайн</span></div>
+    <button id="reload" type="button" aria-label="Обновить данные" title="Обновить данные">↻</button>
+  </header>
+  <div class="intro"><div class="eyebrow"></div><h1>Задачи</h1><p>Текущие задания и учебный список</p></div>
+  <details id="more-nav" style="display:none"><summary></summary><div class="more-links"></div></details>
+  <div id="status" role="status">Загружаем…</div>
+  <main id="content"></main>
+</div>
+<nav class="bottom-nav" aria-label="Быстрая навигация">
+  <button data-view="tasks" class="nav-tab" aria-pressed="true"><span class="nav-tab-icon" aria-hidden="true">🏠</span><span class="nav-tab-label">Лента</span></button>
+  <button data-view="proposals" class="nav-tab" aria-pressed="false"><span class="nav-tab-icon" aria-hidden="true">⚡</span><span class="nav-tab-label">Предложения</span><span id="prop-badge" class="badge" hidden></span></button>
+  <button data-view="plan" class="nav-tab" aria-pressed="false"><span class="nav-tab-icon" aria-hidden="true">◷</span><span class="nav-tab-label">План</span></button>
+</nav>
+<script nonce="NONCE">
 const tg=window.Telegram?.WebApp, content=document.querySelector('#content'),status=document.querySelector('#status');let state=null,view='tasks',page=0,documentPage=0,busy=false,navVersion=0,navigationEpoch=0,studyTimer=null,documentQuestionEpoch=0,selectedProposalId=null;const extractRequests=new Map(),studyRequests=new Map(),studyTimerCaptures=new Map(),packRequests=new Map(),drillRequests=new Map();
 function id(){const b=new Uint8Array(16);crypto.getRandomValues(b);return Array.from(b,x=>x.toString(16).padStart(2,'0')).join('')}
 let pendingTaskCreate=null;
@@ -94,7 +164,7 @@ function button(text,handler,cls){const b=element('button',text,cls);b.onclick=h
 async function action(work){if(busy)return;busy=true;const previous=status.textContent,epoch=navigationEpoch;status.textContent='Выполняем…';content.setAttribute('aria-busy','true');try{await work()}catch(e){if(epoch===navigationEpoch)status.textContent=e.message}finally{if(epoch===navigationEpoch&&status.textContent==='Выполняем…')status.textContent=previous;content.setAttribute('aria-busy','false');busy=false}}
 function base(title){let c=element('section','','card');c.append(element('h2',title));content.append(c);return c}
 function archiveCard(item,card){card.append(button('Убрать из повторения',()=>action(async()=>{if(!confirm('Убрать эту карточку из повторения?'))return;await call('/card/archive',{card_id:item.id,expected_version:item.version});await refresh();status.textContent='Карточка убрана из повторения.'})))}
-function updateProposalBadge(){const badge=document.querySelector('#prop-badge');if(!badge)return;const count=state?.pending_proposals_count||0;if(count>0){badge.textContent=count>99?'99+':String(count);badge.hidden=false;badge.style.display='block'}else{badge.textContent='';badge.hidden=true;badge.style.display='none'}}
+function updateProposalBadge(){const badges=[document.querySelector('#prop-badge'),document.querySelector('#sidebar-prop-badge')].filter(Boolean);const count=state?.pending_proposals_count||0;for(const badge of badges){if(count>0){badge.textContent=count>99?'99+':String(count);badge.hidden=false;badge.style.display='block'}else{badge.textContent='';badge.hidden=true;badge.style.display='none'}}}
 async function refresh(){state=await call('/data',{page});updateProposalBadge();await show()}
 async function showSchedule(ticket){
   status.textContent='Загружаем учебное время…';
@@ -822,7 +892,7 @@ async function downloadPlan(ticket){
   if(typeof URL.createObjectURL!=='function')throw new Error('Этот клиент не поддерживает скачивание. Откройте приложение в браузере.');
   const url=URL.createObjectURL(blob);try{const link=document.createElement('a');link.href=url;link.download='knowly-plan.ics';document.body.append(link);link.click();link.remove();status.textContent='Файл подготовлен. Если загрузка не началась, откройте приложение в браузере.'}finally{setTimeout(()=>URL.revokeObjectURL(url),30000)}
 }
-async function show(ticket=++navVersion){content.replaceChildren();updateProposalBadge();document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===view)));document.querySelector('#more-nav').dataset.active=String(!['tasks','proposals','plan','documents'].includes(view));const headings={tasks:['Задачи','Текущие задания и учебный список'],proposals:['Предложения','Проверьте задания перед подтверждением'],plan:['Учебный план','Расписание и свободные окна'],documents:['Материалы','Конспекты, документы и файлы'],messages:['Сообщения канала','Недавние сообщения подключённого источника'],schedule:['Учебное время','Настройте доступные часы для занятий'],drafts:['Черновики','Подготовленные ответы для отправки'],cards:['Повторение','Интервальное повторение карточек'],events:['Календарь','Учебные события и расписание'],settings:['Настройки','Подключения и разрешения']};const heading=headings[view]||headings.tasks;document.querySelector('.intro h1').textContent=heading[0];document.querySelector('.intro p').textContent=heading[1];status.textContent='';if(!state){status.textContent='Загружаем…';return}if(view==='plan'){status.textContent='Загружаем план…';try{const plan=await call('/plan');if(ticket!==navVersion)return;status.textContent='Часовой пояс: '+plan.timezone;planHorizonPanel(ticket);const exportCard=base('План в календаре');exportCard.append(element('div','Скачайте снимок недели в .ics. Изменения в Knowly не обновят импортированный календарь автоматически.','meta'),button('Скачать календарь',()=>action(()=>downloadPlan(ticket))));for(const day of plan.days){let c=base(day.plan_date);if(day.daily_metrics){const m=day.daily_metrics;c.append(element('div','Занятия: '+m.scheduled_minutes+' мин · свободные окна: '+m.free_minutes+' мин'+(m.is_overloaded?' · ⚠️ день перегружен':''),'meta'))}if(!day.steps.length)c.append(element('div','Нет запланированных шагов','muted'));for(const step of day.steps){let from=new Date(step.start).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:plan.timezone}),to=new Date(step.end).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:plan.timezone});let chunkLabel='';if(step.total_chunks_estimated&&step.total_chunks_estimated>1){chunkLabel=' (часть '+step.chunk_index+'/'+step.total_chunks_estimated+(step.is_continuation?' · продолжение':'')+')'}c.append(element('div',from+'–'+to+' · '+step.title+chunkLabel))}if(day.unscheduled&&day.unscheduled.length){for(const u of day.unscheduled){c.append(element('div','⚠️ Не размещено: '+(u.title||'Задача')+' ('+(u.explanation||u.reason)+')','meta'))}}}if(plan.unplanned_count){let warning=base('Остаток на последний день недели');warning.append(element('div','Планировщик не разместил это время в последний день. Часть задач может быть запланирована на другие дни или иметь более поздний срок. Проверьте план, учебные окна и дедлайны.','meta'));for(const item of plan.unplanned){warning.append(element('div',item.title+' · осталось '+item.remaining_minutes+' мин'+(item.explanation?' · '+item.explanation:(item.reason==='deadline_passed'?' · срок прошёл':''))))}if(plan.unplanned_count>plan.unplanned.length)warning.append(element('div','Показано '+plan.unplanned.length+' из '+plan.unplanned_count,'meta'))}}catch(e){if(ticket===navVersion)status.textContent=e.message}return}
+async function show(ticket=++navVersion){content.replaceChildren();updateProposalBadge();document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===view)));const moreNav=document.querySelector('#more-nav');if(moreNav)moreNav.dataset.active=String(!['tasks','proposals','plan','documents'].includes(view));const headings={tasks:['Задачи','Текущие задания и учебный список'],proposals:['Предложения','Проверьте задания перед подтверждением'],plan:['Учебный план','Расписание и свободные окна'],documents:['Материалы','Конспекты, документы и файлы'],messages:['Сообщения канала','Недавние сообщения подключённого источника'],schedule:['Учебное время','Настройте доступные часы для занятий'],drafts:['Черновики','Подготовленные ответы для отправки'],cards:['Повторение','Интервальное повторение карточек'],events:['Календарь','Учебные события и расписание'],settings:['Настройки','Подключения и разрешения']};const heading=headings[view]||headings.tasks;document.querySelector('.intro h1').textContent=heading[0];document.querySelector('.intro p').textContent=heading[1];status.textContent='';if(!state){status.textContent='Загружаем…';return}if(view==='plan'){status.textContent='Загружаем план…';try{const plan=await call('/plan');if(ticket!==navVersion)return;status.textContent='Часовой пояс: '+plan.timezone;planHorizonPanel(ticket);const exportCard=base('План в календаре');exportCard.append(element('div','Скачайте снимок недели в .ics. Изменения в Knowly не обновят импортированный календарь автоматически.','meta'),button('Скачать календарь',()=>action(()=>downloadPlan(ticket))));for(const day of plan.days){let c=base(day.plan_date);if(day.daily_metrics){const m=day.daily_metrics;c.append(element('div','Занятия: '+m.scheduled_minutes+' мин · свободные окна: '+m.free_minutes+' мин'+(m.is_overloaded?' · ⚠️ день перегружен':''),'meta'))}if(!day.steps.length)c.append(element('div','Нет запланированных шагов','muted'));for(const step of day.steps){let from=new Date(step.start).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:plan.timezone}),to=new Date(step.end).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:plan.timezone});let chunkLabel='';if(step.total_chunks_estimated&&step.total_chunks_estimated>1){chunkLabel=' (часть '+step.chunk_index+'/'+step.total_chunks_estimated+(step.is_continuation?' · продолжение':'')+')'}c.append(element('div',from+'–'+to+' · '+step.title+chunkLabel))}if(day.unscheduled&&day.unscheduled.length){for(const u of day.unscheduled){c.append(element('div','⚠️ Не размещено: '+(u.title||'Задача')+' ('+(u.explanation||u.reason)+')','meta'))}}}if(plan.unplanned_count){let warning=base('Остаток на последний день недели');warning.append(element('div','Планировщик не разместил это время в последний день. Часть задач может быть запланирована на другие дни или иметь более поздний срок. Проверьте план, учебные окна и дедлайны.','meta'));for(const item of plan.unplanned){warning.append(element('div',item.title+' · осталось '+item.remaining_minutes+' мин'+(item.explanation?' · '+item.explanation:(item.reason==='deadline_passed'?' · срок прошёл':''))))}if(plan.unplanned_count>plan.unplanned.length)warning.append(element('div','Показано '+plan.unplanned.length+' из '+plan.unplanned_count,'meta'))}}catch(e){if(ticket===navVersion)status.textContent=e.message}return}
 if(view==='schedule'){await showSchedule(ticket);return}
 if(view==='documents'){youtubeMetadataCard(ticket);await showDocuments(ticket);return}
 if(view==='events'){await showCalendars(ticket);return}
@@ -835,8 +905,14 @@ const items=state[view]||[];if(!items.length)status.textContent=view==='tasks'?'
 if(view==='tasks'&&state.tasks_hidden)status.textContent='Некоторые задачи скрыты: доступ к их источникам недоступен.';
 if(view==='tasks'&&state.pending_proposals_count>0){
   let banner=base('⚡ Новые предложения ('+state.pending_proposals_count+')');
-  banner.className='card proposal-alert-card';
-  banner.append(element('div','ИИ нашёл задания в ваших сообщениях. Проверьте их перед добавлением в план.','meta'),button('Посмотреть ('+state.pending_proposals_count+')',()=>action(async()=>{view='proposals';navigationEpoch++;await show()}),'primary'));
+  banner.className='card feed-proposal-card';
+  const pHeader=element('div','','card-tag-row');
+  pHeader.append(element('span','⚡ Требует подтверждения','feed-tag tag-proposal'),element('span','Новые задания из сообщений','duration-tag'));
+  banner.prepend(pHeader);
+  banner.append(element('div','ИИ нашёл задания в ваших сообщениях. Проверьте и подтвердите их, чтобы добавить в учебный план.','meta'));
+  let pRow=element('div','','actions');
+  pRow.append(button('Посмотреть предложения ('+state.pending_proposals_count+')',()=>action(async()=>{view='proposals';navigationEpoch++;await show()}),'primary'));
+  banner.append(pRow);
 }
 if(view==='tasks'&&!items.length&&!state.tasks_hidden&&!state.pending_proposals_count){
   let hero=base('С чего начать');hero.classList.add('welcome');hero.append(element('div','Три простых шага для старта:','meta'));
@@ -848,7 +924,17 @@ if(view==='tasks'&&!items.length&&!state.tasks_hidden&&!state.pending_proposals_
   heroActions.append(button('Настроить учебное время',()=>action(async()=>{view='schedule';await show()}),'primary'));
   hero.append(heroActions);
 }
-for(const item of items){let c=base(item.title||item.prompt||'');if(view==='tasks'){c.append(element('div',item.status==='completed'?'Выполнена':'В плане','meta'));c.append(element('div',`${item.minutes} мин · срок ${new Date(item.deadline).toLocaleString('ru-RU',{timeZone:state.timezone})+' ('+state.timezone+')'}`,'meta'));c.append(element('div','Осталось по оценке: '+item.remaining_minutes+' мин','meta'));if(item.not_before)c.append(element('div','Начать не раньше: '+new Date(item.not_before).toLocaleString('ru-RU',{timeZone:state.timezone})+' ('+state.timezone+')','meta'));studyPanel(c,item);studyPackPanel(c,item);taskCorrectionPanel(c,item,ticket);let row=element('div','','actions');appendClearPostponement(row,item);appendTaskCancellation(row,item);if(item.status==='completed'){row.append(button('Вернуть в план',()=>action(async()=>{if(!confirm('Вернуть задачу в план?'))return;await taskActionWithRetry('restore',item);await refresh()})))}else{row.append(button('Завершить',()=>action(async()=>{if(!confirm('Отметить задачу выполненной?'))return;await taskActionWithRetry('complete',item);await refresh()}),'primary'));let edit=element('details','','edit');edit.append(element('summary','Перенести начало'));let form=element('div','','form'),label=element('label','Начать не раньше, с часовым поясом, например 2026-11-10T18:00:00+05:00'),input=document.createElement('input');label.append(input);form.append(label,element('div','Оставшееся время должно помещаться до срока задачи.','meta'),button('Перенести',()=>action(async()=>{if(!input.value.trim()){status.textContent='Укажите время с часовым поясом.';return}if(!confirm('Перенести начало этой задачи?'))return;await taskActionWithRetry('postpone',item,{not_before:input.value.trim()});await refresh()}),'primary'));edit.append(form);c.append(edit)}c.append(row)}else if(view==='events'){c.append(element('div',new Date(item.start_at*1000).toLocaleString('ru-RU',{timeZone:item.timezone}),'meta'))}}if(view==='tasks'){
+for(const item of items){let c=base(item.title||item.prompt||'');if(view==='tasks'){
+  const tagRow=element('div','','card-tag-row');
+  const sub=item.subject||'Общее';
+  let subClass='general';
+  if(/физик/i.test(sub))subClass='physics';
+  else if(/матем|алгебр|геом/i.test(sub))subClass='math';
+  tagRow.append(element('span',sub,'subject-tag '+subClass));
+  tagRow.append(element('span',`${item.minutes} мин`,'duration-tag'));
+  tagRow.append(element('span',item.status==='completed'?'✓ Выполнена':'В плане',item.status==='completed'?'status-tag done':'status-tag active'));
+  c.prepend(tagRow);
+  c.append(element('div',item.status==='completed'?'Выполнена':'В плане','meta'));c.append(element('div',`${item.minutes} мин · срок ${new Date(item.deadline).toLocaleString('ru-RU',{timeZone:state.timezone})+' ('+state.timezone+')'}`,'meta'));c.append(element('div','Осталось по оценке: '+item.remaining_minutes+' мин','meta'));if(item.not_before)c.append(element('div','Начать не раньше: '+new Date(item.not_before).toLocaleString('ru-RU',{timeZone:state.timezone})+' ('+state.timezone+')','meta'));studyPanel(c,item);studyPackPanel(c,item);taskCorrectionPanel(c,item,ticket);let row=element('div','','actions');appendClearPostponement(row,item);appendTaskCancellation(row,item);if(item.status==='completed'){row.append(button('Вернуть в план',()=>action(async()=>{if(!confirm('Вернуть задачу в план?'))return;await taskActionWithRetry('restore',item);await refresh()})))}else{row.append(button('Завершить',()=>action(async()=>{if(!confirm('Отметить задачу выполненной?'))return;await taskActionWithRetry('complete',item);await refresh()}),'primary'));let edit=element('details','','edit');edit.append(element('summary','Перенести начало'));let form=element('div','','form'),label=element('label','Начать не раньше, с часовым поясом, например 2026-11-10T18:00:00+05:00'),input=document.createElement('input');label.append(input);form.append(label,element('div','Оставшееся время должно помещаться до срока задачи.','meta'),button('Перенести',()=>action(async()=>{if(!input.value.trim()){status.textContent='Укажите время с часовым поясом.';return}if(!confirm('Перенести начало этой задачи?'))return;await taskActionWithRetry('postpone',item,{not_before:input.value.trim()});await refresh()}),'primary'));edit.append(form);c.append(edit)}c.append(row)}else if(view==='events'){c.append(element('div',new Date(item.start_at*1000).toLocaleString('ru-RU',{timeZone:item.timezone}),'meta'))}}if(view==='tasks'){
   let c=base('Новая задача'),form=element('div','','form');c.append(element('div','Добавь задание вручную — оно появится в твоём списке.','meta'));
   function field(label,type='text'){let box=element('label',label),input=document.createElement('input');input.type=type;box.append(input);form.append(box);return input}
   const title=field('Название задачи'),subject=field('Предмет');subject.value='Общее';
@@ -884,6 +970,12 @@ async function checkUpdates(){
 }
 window.addEventListener('focus',()=>{if(!busy&&tg?.initData)action(refresh)});
 if(!pollTimer){pollTimer=setInterval(checkUpdates,7000)}
-document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{if(!tg?.initData)return;selectedProposalId=null;view=b.dataset.view;document.querySelector('#more-nav').open=false;navigationEpoch++;const ticket=++navVersion;show(ticket).catch(e=>{if(ticket===navVersion)status.textContent=e.message})});if(!tg?.initData){status.textContent='Откройте приложение из личного чата с ботом.'}else{tg.ready();tg.expand();action(refresh)}
+function closeSidebar(){const sb=document.querySelector('#sidebar'),bd=document.querySelector('#sidebar-backdrop');if(sb){sb.classList.remove('open');sb.setAttribute('aria-hidden','true')}if(bd){bd.classList.remove('open');bd.setAttribute('aria-hidden','true')}}
+function openSidebar(){const sb=document.querySelector('#sidebar'),bd=document.querySelector('#sidebar-backdrop');if(sb){sb.classList.add('open');sb.setAttribute('aria-hidden','false')}if(bd){bd.classList.add('open');bd.setAttribute('aria-hidden','false')}}
+document.querySelector('#sidebar-open')?.addEventListener('click',openSidebar);
+document.querySelector('#sidebar-close')?.addEventListener('click',closeSidebar);
+document.querySelector('#sidebar-backdrop')?.addEventListener('click',closeSidebar);
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeSidebar()});
+document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{if(!tg?.initData)return;closeSidebar();selectedProposalId=null;view=b.dataset.view;const moreNav=document.querySelector('#more-nav');if(moreNav)moreNav.open=false;navigationEpoch++;const ticket=++navVersion;show(ticket).catch(e=>{if(ticket===navVersion)status.textContent=e.message})});if(!tg?.initData){status.textContent='Откройте приложение из личного чата с ботом.'}else{tg.ready();tg.expand();action(refresh)}
 </script></body></html>"""
     return template.replace("NONCE", nonce)
