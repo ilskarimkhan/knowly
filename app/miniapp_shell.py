@@ -1221,9 +1221,30 @@ function voiceReplySettings(cfg){
   })));
 }
 function studyConsent(cfg){
-  const c=base('Разрешение на учебные материалы'),enabled=!!cfg.grants.study,row=element('div','','actions');
-  c.append(element('div','При создании и обновлении набора Groq получает задачу, проверенный фрагмент задания и найденные разрешённые материалы. Разрешение действует один час; генерация расходует квоту.','meta'));
-  row.append(button(enabled?'Отозвать разрешение':'Разрешить на час',()=>action(async()=>{if(!confirm(enabled?'Отозвать разрешение на обработку учебных материалов?':'Разрешить Groq обработку учебных материалов на один час?'))return;await call('/settings/study-consent',{enabled:!enabled,confirms_data_processing:!enabled});await show();status.textContent=enabled?'Разрешение отозвано.':'Разрешение сохранено на один час.'}),'primary'));c.append(row);
+  const c=base('Разрешение на учебные материалы'),enabled=!!(cfg.grants&&cfg.grants.study),row=element('div','','actions');
+  const nowSec=Math.floor(Date.now()/1000);
+  const studyMin=enabled?Math.max(0,Math.round((cfg.grants.study-nowSec)/60)):0;
+  c.append(element('div',enabled?'Groq получает задачу, проверенный фрагмент и найденные материалы для наборов повторения. Разрешение активно ещё ~'+studyMin+' мин.':'При создании и обновлении набора Groq получает задачу, проверенный фрагмент задания и найденные разрешённые материалы. Разрешение действует один час; генерация расходует квоту.','meta'));
+  if(enabled){
+    row.append(button('⚡ Продлить на 1 час',()=>action(async()=>{
+      await call('/settings/study-consent',{enabled:true,confirms_data_processing:true});
+      await show();
+      status.textContent='Разрешение на материалы продлено на 1 час.';
+    }),'primary'));
+    row.append(button('Отозвать',()=>action(async()=>{
+      if(!confirm('Отозвать разрешение на обработку учебных материалов?'))return;
+      await call('/settings/study-consent',{enabled:false,confirms_data_processing:false});
+      await show();
+      status.textContent='Разрешение отозвано.';
+    })));
+  }else{
+    row.append(button('Разрешить на 1 час',()=>action(async()=>{
+      await call('/settings/study-consent',{enabled:true,confirms_data_processing:true});
+      await show();
+      status.textContent='Разрешение сохранено на один час.';
+    }),'primary'));
+  }
+  c.append(row);
 }
 function studyPackPanel(card,item){
   const details=element('details','','edit');details.append(element('summary','Учебные материалы и версии'));const panel=element('div');details.append(panel);card.append(details);let loaded=false,pollEpoch=0;
@@ -1413,7 +1434,92 @@ async function show(ticket=++navVersion){content.replaceChildren();updateProposa
 if(view==='schedule'){await showSchedule(ticket);return}
 if(view==='documents'){youtubeMetadataCard(ticket);await showDocuments(ticket);return}
 if(view==='events'){await showCalendars(ticket);return}
-if(view==='settings'){status.textContent='Загружаем настройки…';try{const cfg=await call('/settings');if(ticket!==navVersion)return;status.textContent='Настройки аккаунта';let c=base('Облачный ИИ');c.append(element('div','Groq может получать ваш запрос, связанные задачи и историю. Для файлов используется отдельная обработка. Разрешение для чата и извлечения действует один час.','meta'));const enabled=!!cfg.grants.chat;let row=element('div','','actions');row.append(button(enabled?'Отозвать все разрешения Groq':'Разрешить чат на час',()=>action(async()=>{if(!confirm(enabled?'Отозвать все разрешения Groq, включая учебные материалы?':'Разрешить Groq обработку чата и извлечение заданий на один час?'))return;await call('/settings/consent',{enabled:!enabled,confirms_data_processing:!enabled});await show()}),'primary'));c.append(row);studyConsent(cfg);voiceConsent(cfg);voiceReplySettings(cfg);webSearchConsent(cfg);youtubeMetadataConsent(cfg);pageReadConsent(cfg);c=base('Напоминания о повторении');const remind=!!cfg.reminder.enabled;c.append(element('div',remind?'Включены · после '+cfg.reminder.reminder_time+' ('+cfg.reminder.timezone+')':'Выключены · после включения: 09:00, тихие часы 22:00–08:00 ('+cfg.timezone+')','meta'));row=element('div','','actions');row.append(button(remind?'Выключить':'Включить',()=>action(async()=>{if(!confirm(remind?'Выключить напоминания?':'Включить ежедневные напоминания в этом чате?'))return;await call('/settings/reminder',{enabled:!remind,expected_version:cfg.reminder.version});await show()}),'primary'));c.append(row);showSources(cfg);await showBusinessSettings()}catch(e){if(ticket===navVersion)status.textContent=e.message}return}
+if(view==='settings'){
+  status.textContent='Загружаем настройки…';
+  try{
+    const cfg=await call('/settings');
+    if(ticket!==navVersion)return;
+    status.textContent='Настройки аккаунта';
+    const nowSec=Math.floor(Date.now()/1000);
+    const chatActive=!!(cfg.grants&&cfg.grants.chat);
+    const studyActive=!!(cfg.grants&&cfg.grants.study);
+    const allActive=chatActive&&studyActive;
+    const chatLeft=chatActive?Math.max(0,Math.round((cfg.grants.chat-nowSec)/60)):0;
+    const studyLeft=studyActive?Math.max(0,Math.round((cfg.grants.study-nowSec)/60)):0;
+    let quick=base('⚡ Продление разрешений ИИ');
+    let quickDesc='';
+    if(allActive){
+      quickDesc='Все разрешения активны (чат: ~'+chatLeft+' мин, материалы: ~'+studyLeft+' мин). Нажмите кнопку ниже, чтобы продлить все таймеры ещё на полный час (60 мин).';
+    }else if(chatActive||studyActive){
+      quickDesc='Частичные разрешения. Нажмите кнопку ниже, чтобы включить и продлить все разрешения (чат, файлы и учебные материалы) на 1 час.';
+    }else{
+      quickDesc='Разрешения на облачный ИИ не активны или истекли. Нажмите кнопку ниже, чтобы активировать все разрешения на 1 час для работы бота.';
+    }
+    quick.append(element('div',quickDesc,'meta'));
+    let quickRow=element('div','','actions');
+    quickRow.append(button(allActive?'⚡ Продлить всё ещё на 1 час':'⚡ Включить и продлить всё на 1 час',()=>action(async()=>{
+      await call('/settings/consent',{enabled:true,confirms_data_processing:true});
+      await call('/settings/study-consent',{enabled:true,confirms_data_processing:true});
+      try{await call('/settings/voice-consent',{enabled:true,confirms_data_processing:true});}catch(e){}
+      await show();
+      status.textContent='Все разрешения ИИ успешно продлены на 1 час!';
+    }),'primary'));
+    if(chatActive||studyActive){
+      quickRow.append(button('Отозвать всё',()=>action(async()=>{
+        if(!confirm('Отозвать все разрешения на облачный ИИ?'))return;
+        await call('/settings/consent',{enabled:false,confirms_data_processing:false});
+        await call('/settings/study-consent',{enabled:false,confirms_data_processing:false});
+        await show();
+        status.textContent='Все разрешения отозваны.';
+      })));
+    }
+    quick.append(quickRow);
+    let c=base('Облачный ИИ (чат и задания)');
+    c.append(element('div',chatActive?'Groq получает ваши запросы и извлекает задания из чата. Разрешение активно ещё ~'+chatLeft+' мин.':'Groq может получать ваш запрос, связанные задачи и историю. Для файлов используется отдельная обработка. Разрешение для чата и извлечения действует один час.','meta'));
+    let row=element('div','','actions');
+    if(chatActive){
+      row.append(button('⚡ Продлить на 1 час',()=>action(async()=>{
+        await call('/settings/consent',{enabled:true,confirms_data_processing:true});
+        await show();
+        status.textContent='Разрешение для чата продлено на 1 час.';
+      }),'primary'));
+      row.append(button('Отозвать',()=>action(async()=>{
+        if(!confirm('Отозвать все разрешения Groq, включая учебные материалы?'))return;
+        await call('/settings/consent',{enabled:false,confirms_data_processing:false});
+        await show();
+        status.textContent='Разрешение отозвано.';
+      })));
+    }else{
+      row.append(button('Разрешить чат на 1 час',()=>action(async()=>{
+        await call('/settings/consent',{enabled:true,confirms_data_processing:true});
+        await show();
+        status.textContent='Разрешение сохранено на один час.';
+      }),'primary'));
+    }
+    c.append(row);
+    studyConsent(cfg);
+    voiceConsent(cfg);
+    voiceReplySettings(cfg);
+    webSearchConsent(cfg);
+    youtubeMetadataConsent(cfg);
+    pageReadConsent(cfg);
+    c=base('Напоминания о повторении');
+    const remind=!!cfg.reminder.enabled;
+    c.append(element('div',remind?'Включены · после '+cfg.reminder.reminder_time+' ('+cfg.reminder.timezone+')':'Выключены · после включения: 09:00, тихие часы 22:00–08:00 ('+cfg.timezone+')','meta'));
+    row=element('div','','actions');
+    row.append(button(remind?'Выключить':'Включить',()=>action(async()=>{
+      if(!confirm(remind?'Выключить напоминания?':'Включить ежедневные напоминания в этом чате?'))return;
+      await call('/settings/reminder',{enabled:!remind,expected_version:cfg.reminder.version});
+      await show();
+    }),'primary'));
+    c.append(row);
+    showSources(cfg);
+    await showBusinessSettings();
+  }catch(e){
+    if(ticket===navVersion)status.textContent=e.message;
+  }
+  return;
+}
 if(view==='proposals'){await showProposals(ticket,selectedProposalId);return}
 if(view==='messages'){await showSourceMessages();return}
 if(view==='drafts'){await showMessages(ticket);return}
