@@ -25,7 +25,14 @@ def _binding(c, user, binding):
 
 
 def _state(task):
-    return {"status": task["status"], "not_before": task["not_before"]}
+    return {
+        "status": task.get("status"),
+        "not_before": task.get("not_before"),
+        "deadline": task.get("deadline"),
+        "minutes": task.get("minutes"),
+        "title": task.get("title"),
+        "subject": task.get("subject"),
+    }
 
 
 def _guard(task):
@@ -79,9 +86,28 @@ def _restorable(c, user, task):
 
 
 def _write(c, user, task, target):
-    if target["status"] == "scheduled" and task["status"] != "scheduled":
+    # Restore any corrected task fields if present in target
+    corrections = {}
+    if "deadline" in target and target["deadline"] != task.get("deadline"):
+        corrections["deadline"] = target["deadline"]
+    target_minutes = target.get("duration_minutes") or target.get("minutes")
+    if target_minutes is not None and target_minutes != task.get("minutes"):
+        corrections["duration_minutes"] = target_minutes
+    if "title" in target and target["title"] != task.get("title"):
+        corrections["title"] = target["title"]
+    if "subject" in target and target["subject"] != task.get("subject"):
+        corrections["subject"] = target["subject"]
+
+    if corrections:
+        from app.tasks import TaskCorrection, correct
+
+        correct(
+            c, user, task["id"], TaskCorrection(expected_revision=revision(c, user), **corrections)
+        )
+
+    if target.get("status") == "scheduled" and task["status"] != "scheduled":
         _restorable(c, user, task)
-    if target["not_before"] != task["not_before"]:
+    if "not_before" in target and target["not_before"] != task.get("not_before"):
         c.execute(
             "INSERT INTO task_details VALUES(?,?,?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET not_before=excluded.not_before",
             (
@@ -94,10 +120,46 @@ def _write(c, user, task, target):
                 target["not_before"],
             ),
         )
-    if target["status"] != task["status"]:
-        set_status(c, user, task["id"], target["status"])
-    elif target["not_before"] != task["not_before"]:
+    target_status = "cancelled" if target.get("status") == "deleted" else target.get("status")
+    if target_status and target_status != task["status"]:
+        set_status(c, user, task["id"], target_status)
+    elif target.get("not_before") != task.get("not_before") or corrections:
         changed(c, user, "task.updated", task["id"])
+
+
+def record_proposal_action_receipt(c, user, task_id, kind, before_task, after_task, request_id):
+    """Record an idempotent, undoable receipt for applied proposal actions."""
+    existing = c.execute(
+        "SELECT id FROM task_action_receipts WHERE user_id=? AND request_id=?",
+        (user, request_id),
+    ).fetchone()
+    if existing:
+        return existing["id"]
+    before_state = _state(before_task) if before_task else {"status": "deleted", "not_before": None}
+    after_state = _state(after_task)
+    after_guard = _guard(after_task)
+    ident = str(uuid4())
+    fingerprint = hashlib.sha256(
+        json.dumps({"task": task_id, "kind": kind, "request": request_id}, sort_keys=True).encode()
+    ).hexdigest()
+    c.execute(
+        "INSERT INTO task_action_receipts VALUES(?,?,?,?,?,?,?,?,?,?,NULL,1,?) "
+        "ON CONFLICT(user_id,request_id) DO UPDATE SET after_revision=excluded.after_revision",
+        (
+            ident,
+            user,
+            task_id,
+            request_id,
+            fingerprint,
+            kind,
+            json.dumps(before_state),
+            json.dumps(after_state),
+            after_guard,
+            after_task["revision"],
+            datetime.now(timezone.utc).isoformat(),
+        ),
+    )
+    return ident
 
 
 def perform(c, user, task_id, kind, expected_revision, request_id, not_before=None, binding=None):

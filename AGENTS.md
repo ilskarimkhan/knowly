@@ -38,6 +38,35 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — детерминированная проверка конфликтов, атомарные пакетные действия, идемпотентная доставка и откат в один шаг
+
+- Ветка `feat/agent-actions-delivery`: полностью реализован Блок 3 из `docs/GEMINI_HANDOFF.md`.
+  - Создан модуль `app/conflict_detector.py`: детерминированное выявление конфликтов действий агента:
+    - `detect_intra_batch_conflicts`: противоречивые действия над одной задачей в пакете (`CONTRADICTORY_ACTIONS_SAME_TASK`) и дублирующие создания задач.
+    - `detect_task_state_conflicts`: проверка существования и статуса (`TASK_NOT_FOUND`, `TASK_ALREADY_CANCELLED`, `TASK_ALREADY_COMPLETED`).
+    - `detect_deadline_conflicts`: физически невозможные дедлайны (`START_AFTER_DEADLINE`, `WORK_EXCEEDS_DEADLINE`, `MOVE_EXCEEDS_DEADLINE`, `START_IN_PAST`, а также неблокирующие предупреждения `DEADLINE_IN_PAST` и `DURATION_EXCEEDS_DEADLINE`).
+    - `detect_schedule_and_calendar_conflicts`: пересечения с заблокированными окнами расписания и занятыми слотами календаря (`SCHEDULE_BLOCKED_WINDOW`, `CALENDAR_EVENT_COLLISION`).
+    - `detect_plan_conflicts`: нарушения утверждённого дневного плана (`DISRUPTS_TODAYS_PLAN`) и попытки уменьшить длительность ниже уже изученных минут (`DURATION_LESS_THAN_STUDIED`).
+  - Создан CLI-инструмент `tools/conflict_detection.py` для превентивного анализа действий по ID предложения, JSON или файлу.
+  - В `app/agent.py`:
+    - `proposal_view`: возвращает сводку `conflicts` для pending-действий.
+    - `apply_proposal`: проверяет конфликты перед выполнением действий; при ошибках состояния/пакета отклоняет запрос с 409 `ACTION_CONFLICT`.
+    - Для всех применённых действий предложений (`create_task`, `update_task`, `resize_task`, `move_task`, `cancel_task`, `complete_task`) регистрируется квитанция в `task_action_receipts`, а в `action_decisions` и ответе возвращается `action_id`.
+  - В `app/task_actions.py`:
+    - Добавлена функция `record_proposal_action_receipt` для сохранения идемпотентной квитанции действий предложений.
+    - В `_write` поддержано восстановление скорректированных полей задач (`deadline`, `duration_minutes`, `title`, `subject`, `not_before`) и мягкая отмена (`cancelled`) созданных задач при откате.
+    - Существующий эндпоинт отката (`/api/task-actions/{action_id}/undo` и `/mini/{source_id}/task/undo`) теперь откатывает действия предложений в один шаг.
+  - В `app/api_core.py` и `app/miniapp.py`:
+    - В `ProposalSelection` и `ProposalApply` поддержаны пакетные подтверждения (до 8 действий) и словарь `review_tokens`.
+  - Проверена идемпотентность доставки:
+    - Повторный `confirm` черновика сообщения не создаёт дублирующих задач/джоб (`dedupe_key = agent-message:{draft_id}`).
+    - При ошибках доставки воркер выставляет `delivery_unknown`, и задачи с этим статусом никогда автоматически повторно не забираются (`claim()` исключает `delivery_unknown`).
+  - Создан интеграционный тестовый набор `tests/test_agent_actions_delivery.py` (12 тестов, 100% pass rate).
+  - Обновлен контракт OpenAPI `docs/openapi.json`.
+- **Что делать дальше / Важный контекст**:
+  - Все тесты проверены локально на SQLite и имитациях; действующую Supabase не изменять без проверенного бэкапа, личные QR-чаты к ИИ не подключать.
+  - Следующий приоритет согласно `docs/GEMINI_HANDOFF.md` — **Блок 4: План и учебный цикл** (понятность причин неразмещённых задач, перегрузка по дням, длительные задачи на несколько дней, связь занятия с исходным заданием, сохранение границ часового пояса без автосдвигов без подтверждения).
+
 ### `[Gemini]` — надёжное извлечение из материалов, связывание правок преподавателя и честная фиксация неполноты таблиц и сканов
 
 - Ветка `feat/material-extraction-reliability`: реализован Блок 2 из `docs/GEMINI_HANDOFF.md`.

@@ -270,9 +270,10 @@ class ProposalApply(RequestData):
     proposal_id: UUID
     expected_version: int = Field(strict=True, ge=0)
     indices: list[Annotated[int, Field(strict=True, ge=0, le=7)]] = Field(
-        min_length=1, max_length=1
+        min_length=1, max_length=8
     )
-    review_token: str = Field(pattern=r"^[0-9a-f]{64}$")
+    review_token: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    review_tokens: dict[int, str] | None = None
     acknowledge_duplicates: bool = Field(default=False, strict=True)
 
 
@@ -2450,6 +2451,7 @@ async def apply_proposal(source_id: UUID, body: ProposalApply):
             indices=body.indices,
             expected_version=body.expected_version,
             review_token=body.review_token,
+            review_tokens=body.review_tokens,
             acknowledge_duplicates=body.acknowledge_duplicates,
         )
 

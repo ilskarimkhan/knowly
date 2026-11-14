@@ -20115,14 +20115,35 @@
               "minimum": 0.0
             },
             "type": "array",
-            "maxItems": 1,
+            "maxItems": 8,
             "minItems": 1,
             "title": "Indices"
           },
           "review_token": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Review Token"
+          },
+          "review_tokens": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Tokens"
           },
           "acknowledge_duplicates": {
             "type": "boolean",
@@ -20136,8 +20157,7 @@
           "init_data",
           "proposal_id",
           "expected_version",
-          "indices",
-          "review_token"
+          "indices"
         ],
         "title": "ProposalApply"
       },
@@ -20370,6 +20390,20 @@
               }
             ],
             "title": "Review Token"
+          },
+          "review_tokens": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Tokens"
           },
           "acknowledge_duplicates": {
             "type": "boolean",

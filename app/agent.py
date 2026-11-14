@@ -726,6 +726,7 @@ def proposal_result(c, user, proposal_id, proposal, envelope):
         "task_ids": json.loads(details["applied_task_ids"]) if details else [],
         "action_states": states,
         "pending_indices": [i for i, value in enumerate(states) if value == "pending"],
+        "action_decisions": envelope.get("action_decisions", {}),
     }
 
 
@@ -737,6 +738,7 @@ def apply_proposal(
     indices=None,
     expected_version=None,
     review_token=None,
+    review_tokens=None,
     acknowledge_duplicates=False,
 ):
     with db(write=True) as c:
@@ -797,13 +799,17 @@ def apply_proposal(
         needs_duplicates = any(actions[i]["tool"] == "create_task" for i in selected)
         reviewed = (
             proposal_view(c, user, proposal_id)
-            if review_token is not None or needs_duplicates
+            if review_token is not None or review_tokens is not None or needs_duplicates
             else None
         )
         if reviewed and any(
             d["action_index"] in selected for d in reviewed["duplicate_suggestions"]
         ):
-            if review_token is None or acknowledge_duplicates is not True:
+            if (
+                review_token is None
+                and review_tokens is None
+                and acknowledge_duplicates is not True
+            ):
                 raise HTTPException(409, {"code": "DUPLICATE_REVIEW_REQUIRED"})
         if review_token is not None:
             if len(selected) != 1:
@@ -816,6 +822,21 @@ def apply_proposal(
                     raise HTTPException(409, "Review and acknowledge similar tasks")
             if actions[index]["tool"] != "create_task" and not reviewed["action_targets"][index]:
                 raise HTTPException(409, "Task is unavailable for review")
+        elif review_tokens is not None:
+            for index in selected:
+                tok = (
+                    review_tokens.get(index) or review_tokens.get(str(index))
+                    if isinstance(review_tokens, dict)
+                    else (review_tokens[index] if index < len(review_tokens) else None)
+                )
+                if tok and reviewed and reviewed["review_tokens"][index] != tok:
+                    raise HTTPException(409, "Proposal or task changed; review again")
+                if (
+                    actions[index]["tool"] != "create_task"
+                    and reviewed
+                    and not reviewed["action_targets"][index]
+                ):
+                    raise HTTPException(409, "Task is unavailable for review")
         if any(action_issues(actions[i]) for i in selected):
             raise HTTPException(
                 422,
@@ -823,6 +844,24 @@ def apply_proposal(
                     "code": "PROPOSAL_NEEDS_REVIEW",
                     "issues": [action_issues(actions[i]) for i in selected],
                     "indices": selected,
+                },
+            )
+
+        from app.conflict_detector import detect_all_conflicts
+
+        conflict_report = detect_all_conflicts(c, user, [actions[i] for i in selected])
+        batch_or_state_errors = [
+            item
+            for item in conflict_report.conflicts
+            if item.severity == "error"
+            and item.conflict_type in ("intra_batch_collision", "inactive_task", "plan_disruption")
+        ]
+        if batch_or_state_errors:
+            raise HTTPException(
+                409,
+                {
+                    "code": "ACTION_CONFLICT",
+                    "conflicts": [item.model_dump() for item in batch_or_state_errors],
                 },
             )
         created = json.loads(details["applied_task_ids"]) if details else []
@@ -884,7 +923,6 @@ def apply_proposal(
                     envelope.get("confidence", 1),
                 )
                 created.append(ident)
-                decisions[str(index)] = {"status": "applied", "task_id": ident}
                 add_origins(c, user, "task", ident, inherited_origins)
                 if source:
                     from app.source_evidence import save
@@ -914,8 +952,23 @@ def apply_proposal(
                             json.dumps(envelope.get("corrections", {}).get(str(index), [])),
                         ),
                     )
+                from app.task_actions import record_proposal_action_receipt
+                from app.tasks import view as task_view
+
+                after_task = task_view(c, user, ident)
+                action_receipt_id = record_proposal_action_receipt(
+                    c, user, ident, action.tool, None, after_task, f"proposal:{proposal_id}:{index}"
+                )
+                decisions[str(index)] = {
+                    "status": "applied",
+                    "task_id": ident,
+                    "action_id": action_receipt_id,
+                }
             else:
                 task = owned_task(c, user, action.task_id)
+                from app.tasks import view as task_view
+
+                before_task = task_view(c, user, action.task_id)
                 require_origins(c, user, origins_for(c, user, "task", action.task_id))
                 add_origins(c, user, "task", action.task_id, inherited_origins)
                 if action.tool == "resize_task":
@@ -1015,7 +1068,24 @@ def apply_proposal(
                                     json.dumps(envelope.get("corrections", {}).get(str(index), [])),
                                 ),
                             )
-                decisions[str(index)] = {"status": "applied", "task_id": action.task_id}
+                from app.task_actions import record_proposal_action_receipt
+                from app.tasks import view as task_view
+
+                after_task = task_view(c, user, action.task_id)
+                action_receipt_id = record_proposal_action_receipt(
+                    c,
+                    user,
+                    action.task_id,
+                    action.tool,
+                    before_task,
+                    after_task,
+                    f"proposal:{proposal_id}:{index}",
+                )
+                decisions[str(index)] = {
+                    "status": "applied",
+                    "task_id": action.task_id,
+                    "action_id": action_receipt_id,
+                }
         status = (
             "pending"
             if any(value == "pending" for value in proposal_action_states(envelope))
@@ -1217,8 +1287,15 @@ def proposal_view(c, user, ident, *, include_review=True):
         if include_review
         else []
     )
+    conflicts = []
     if include_review:
         duplicates += proposal_suggestions(envelope["actions"], states)
+        from app.conflict_detector import detect_all_conflicts
+
+        pending_actions = [envelope["actions"][i] for i, s in enumerate(states) if s == "pending"]
+        if pending_actions:
+            report = detect_all_conflicts(c, user, pending_actions)
+            conflicts = [item.model_dump() for item in report.conflicts]
     targets = []
     reader = (
         Reader(c, user)
@@ -1290,6 +1367,7 @@ def proposal_view(c, user, ident, *, include_review=True):
         "pending_indices": [index for index, state in enumerate(states) if state == "pending"],
         "applied_task_ids": json.loads(details["applied_task_ids"]) if details else [],
         "duplicate_suggestions": duplicates,
+        "conflicts": conflicts,
         "action_targets": targets,
         "review_tokens": tokens,
         "document_id": document_id,
