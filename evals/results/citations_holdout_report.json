@@ -1,0 +1,675 @@
+{
+  "dataset_description": "Отложенный независимый набор проверки цитат и утверждений (Held-out citations evaluation dataset). Включает примеры на русском, казахском и английском языках.",
+  "total_cases": 30,
+  "independent_evaluation": true,
+  "semantic_support_verified": false,
+  "honesty_notice": "Lexical overlap and heuristic cue warnings measure textual agreement and discrepancy cues, not formal semantic entailment or absolute factual correctness.",
+  "groups": {
+    "supported": {
+      "total_cases": 10,
+      "mean_lexical_overlap": 0.7967,
+      "cases_with_warnings": 2,
+      "cases_without_warnings": 8,
+      "warning_rate": 0.2,
+      "mean_unsupported_terms": 0.8,
+      "warnings_distribution": {
+        "negation_differs": 2
+      }
+    },
+    "contradicted": {
+      "total_cases": 10,
+      "mean_lexical_overlap": 0.7367,
+      "cases_with_warnings": 6,
+      "cases_without_warnings": 4,
+      "warning_rate": 0.6,
+      "mean_unsupported_terms": 1.1,
+      "warnings_distribution": {
+        "numbers_not_in_quote": 1,
+        "negation_differs": 4,
+        "number_order_differs": 2
+      }
+    },
+    "insufficient": {
+      "total_cases": 10,
+      "mean_lexical_overlap": 0.3858,
+      "cases_with_warnings": 7,
+      "cases_without_warnings": 3,
+      "warning_rate": 0.7,
+      "mean_unsupported_terms": 3.6,
+      "warnings_distribution": {
+        "numbers_not_in_quote": 7
+      }
+    }
+  },
+  "by_language": {
+    "en": {
+      "total_cases": 9,
+      "mean_lexical_overlap": 0.7833,
+      "warning_rate": 0.4444
+    },
+    "kk": {
+      "total_cases": 6,
+      "mean_lexical_overlap": 0.5667,
+      "warning_rate": 0.5
+    },
+    "ru": {
+      "total_cases": 15,
+      "mean_lexical_overlap": 0.5828,
+      "warning_rate": 0.5333
+    }
+  },
+  "cases": [
+    {
+      "id": "ho_sup_01_ru",
+      "label": "supported",
+      "language": "ru",
+      "claim": "Зачёт по физике состоится в четверг.",
+      "quote": "Зачёт по физике пройдёт в четверг в 302 аудитории.",
+      "lexical_overlap": 0.75,
+      "supported_terms": [
+        "зачёт",
+        "физике",
+        "четверг"
+      ],
+      "unsupported_terms": [
+        "состоится"
+      ],
+      "unsupported_terms_count": 1,
+      "warnings": [],
+      "has_warnings": false
+    },
+    {
+      "id": "ho_sup_02_ru",
+      "label": "supported",
+      "language": "ru",
+      "claim": "Срок выполнения реферата до 18 ноября.",
+      "quote": "Реферат необходимо отправить преподавателю до 18 ноября включительно.",
+      "lexical_overlap": 0.25,
+      "supported_terms": [
+        "ноября"
+      ],
+      "unsupported_terms": [
+        "выполнения",
+        "реферата",
+        "срок"
+      ],
+      "unsupported_terms_count": 3,
+      "warnings": [],
+      "has_warnings": false
+    },
+    {
+      "id": "ho_sup_03_ru",
+      "label": "supported",
+      "language": "ru",
+      "claim": "Лекция по химии перенесена на 14:00.",
+      "quote": "Внимание: лекция по химии перенесена на 14:00.",
+      "lexical_overlap": 1.0,
+      "supported_terms": [
+        "лекция",
+        "перенесена",
+        "химии"
+      ],
+      "unsupported_terms": [],
+      "unsupported_terms_count": 0,
+      "warnings": [],
+      "has_warnings": false
+    },
+    {
+      "id": "ho_sup_04_ru",
+      "label": "supported",
+      "language": "ru",
+      "claim": "Объём эссе составляет 1500 слов.",
+      "quote": "Требуемый объём эссе составляет не менее 1500 слов.",
+      "lexical_overlap": 1.0,
+      "supported_terms": [
+        "1500",
+        "объём",
+        "слов",
+        "составляет",
+        "эссе"
+      ],
+      "unsupported_terms": [],
+      "unsupported_terms_count": 0,
+      "warnings": [
+        "negation_differs"
+      ],
+      "has_warnings": true
+    },
+    {
+      "id": "ho_sup_05_kk",
+      "label": "supported",
+      "language": "kk",
+      "claim": "Емтихан 20 желтоқсанда өтеді.",
+      "quote": "Қысқы сессия емтиханы 20 желтоқсанда 10:00-де өтеді.",
+      "lexical_overlap": 0.6667,
+      "supported_terms": [
+        "желтоқсанда",
+        "өтеді"
+      ],
+      "unsupported_terms": [
+        "емтихан"
+      ],
+      "unsupported_terms_count": 1,
+      "warnings": [],
+      "has_warnings": false
+    },
+    {
+      "id": "ho_sup_06_kk",
+      "label": "supported",
+      "language": "kk",
+      "claim": "Тапсырманы орындау уақыты 45 минут.",
+      "quote": "Берілген тапсырманы орындау уақыты 45 минутты құрайды.",
+      "lexical_overlap": 0.75,
+      "supported_terms": [
+        "орындау",
+        "тапсырманы",
+        "уақыты"
+      ],
+      "unsupported_terms": [
+        "минут"
+      ],
+      "unsupported_terms_count": 1,
+      "warnings": [],
+      "has_warnings": false
+    },
+    {
+      "id": "ho_sup_07_en",
+      "label": "supported",
+      "language": "en",
+      "claim": "The lab report is due on Friday at 5 PM.",
+      "quote": "Submit the lab report no later than Friday at 5 PM.",
+      "lexical_overlap": 0.8,
+      "supported_terms": [
+        "friday",
+        "lab",
+        "report",
+        "the"
+      ],
+      "unsupported_terms": [
+        "due"
+      ],
+      "unsupported_terms_count": 1,
+      "warnings": [
+        "negation_differs"
+      ],
+      "has_warnings": true
+    },
+    {
+      "id": "ho_sup_08_en",
+      "label": "supported",
+      "language": "en",
+      "claim": "Chapter 4 covers thermodynamic cycles.",
+      "quote": "Chapter 4 covers thermodynamic cycles and heat engine efficiency.",
+      "lexical_overlap": 1.0,
+      "supported_terms": [
+        "chapter",
+        "covers",
+        "cycles",
+        "thermodynamic"
+      ],
+      "unsupported_terms": [],
+      "unsupported_terms_count": 0,
+      "warnings": [],
+      "has_warnings": false
+    },
+    {
+      "id": "ho_sup_09_en",
+      "label": "supported",
+      "language": "en",
+      "claim": "The test duration is 90 minutes.",
+      "quote": "Students will have a duration of 90 minutes to complete the test.",
+      "lexical_overlap": 1.0,
+      "supported_terms": [
+        "duration",
+        "minutes",
+        "test",
+        "the"
+      ],
+      "unsupported_terms": [],
+      "unsupported_terms_count": 0,
+      "warnings": [],
+      "has_warnings": false
+    },
+    {
+      "id": "ho_sup_10_ru",
+      "label": "supported",
+      "language": "ru",
+      "claim": "Семинар отменён в связи с праздником.",
+      "quote": "Семинар отменён в связи с праздничным днём.",
+      "lexical_overlap": 0.75,
+      "supported_terms": [
+        "отменён",
+        "связи",
+        "семинар"
+      ],
+      "unsupported_terms": [
+        "праздником"
+      ],
+      "unsupported_terms_count": 1,
+      "warnings": [],
+      "has_warnings": false
+    },
+    {
+      "id": "ho_con_01_ru",
+      "label": "contradicted",
+      "language": "ru",
+      "claim": "Дедлайн перенесён на 25 ноября.",
+      "quote": "Дедлайн остаётся прежним: 10 ноября, переноса не будет.",
+      "lexical_overlap": 0.6667,
+      "supported_terms": [
+        "дедлайн",
+        "ноября"
+      ],
+      "unsupported_terms": [
+        "перенесён"
+      ],
+      "unsupported_terms_count": 1,
+      "warnings": [
+        "numbers_not_in_quote",
+        "negation_differs"
+      ],
+      "has_warnings": true
+    },
+    {
+      "id": "ho_con_02_ru",
+      "label": "contradicted",
+      "language": "ru",
+      "claim": "Консультация состоится в среду.",
+      "quote": "Консультация в среду не состоится из-за командировки.",
+      "lexical_overlap": 1.0,
+      "supported_terms": [
+        "консультация",
+        "состоится",
+        "среду"
+      ],
+      "unsupported_terms": [],
+      "unsupported_terms_count": 0,
+      "warnings": [
+        "negation_differs"
+      ],
+      "has_warnings": true
+    },
+    {
+      "id": "ho_con_03_ru",
+      "label": "contradicted",
+      "language": "ru",
+      "claim": "Первый модуль весит 20%, а второй 40%.",
+      "quote": "Первый модуль весит 40%, а второй 20% итоговой оценки.",
+      "lexical_overlap": 1.0,
+      "supported_terms": [
+        "весит",
+        "второй",
+        "модуль",
+        "первый"
+      ],
+      "unsupported_terms": [],
+      "unsupported_terms_count": 0,
+      "warnings": [
+        "number_order_differs"
+      ],
+      "has_warnings": true
+    },
+    {
+      "id": "ho_con_04_ru",
+      "label": "contradicted",
+      "language": "ru",
+      "claim": "Тестирование разрешено сдавать в парах.",
+      "quote": "Тестирование выполняется строго индивидуально, совместная работа запрещена.",
+      "lexical_overlap": 0.25,
+      "supported_terms": [
+        "тестирование"
+      ],
+      "unsupported_terms": [
+        "парах",
+        "разрешено",
+        "сдавать"
+      ],
+      "unsupported_terms_count": 3,
+      "warnings": [],
+      "has_warnings": false
+    },
+    {
+      "id": "ho_con_05_kk",
+      "label": "contradicted",
+      "language": "kk",
+      "claim": "Сабақ онлайн форматта өтеді.",
+      "quote": "Сабақ онлайн емес, тек аудиторияда дәстүрлі өтеді.",
+      "lexical_overlap": 0.75,
+      "supported_terms": [
+        "онлайн",
+        "сабақ",
+        "өтеді"
+      ],
+      "unsupported_terms": [
+        "форматта"
+      ],
+      "unsupported_terms_count": 1,
+      "warnings": [
+        "negation_differs"
+      ],
+      "has_warnings": true
+    },
+    {
+      "id": "ho_con_06_kk",
+      "label": "contradicted",
+      "language": "kk",
+      "claim": "Студенттерге калькулятор қолдануға рұқсат берілді.",
+      "quote": "Бақылау жұмысында калькулятор қолдануға қатаң тыйым салынады.",
+      "lexical_overlap": 0.4,
+      "supported_terms": [
+        "калькулятор",
+        "қолдануға"
+      ],
+      "unsupported_terms": [
+        "берілді",
+        "рұқсат",
+        "студенттерге"
+      ],
+      "unsupported_terms_count": 3,
+      "warnings": [],
+      "has_warnings": false
+    },
+    {
+      "id": "ho_con_07_en",
+      "label": "contradicted",
+      "language": "en",
+      "claim": "The homework submission is optional.",
+      "quote": "Homework submission is strictly mandatory for all students.",
+      "lexical_overlap": 0.5,
+      "supported_terms": [
+        "homework",
+        "submission"
+      ],
+      "unsupported_terms": [
+        "optional",
+        "the"
+      ],
+      "unsupported_terms_count": 2,
+      "warnings": [],
+      "has_warnings": false
+    },
+    {
+      "id": "ho_con_08_en",
+      "label": "contradicted",
+      "language": "en",
+      "claim": "The midterm exam will take place in room 105.",
+      "quote": "The midterm exam will not take place in room 105; it moved to the main hall.",
+      "lexical_overlap": 1.0,
+      "supported_terms": [
+        "105",
+        "exam",
+        "midterm",
+        "place",
+        "room",
+        "take",
+        "the",
+        "will"
+      ],
+      "unsupported_terms": [],
+      "unsupported_terms_count": 0,
+      "warnings": [
+        "negation_differs"
+      ],
+      "has_warnings": true
+    },
+    {
+      "id": "ho_con_09_en",
+      "label": "contradicted",
+      "language": "en",
+      "claim": "Task A requires 10 minutes and Task B requires 50 minutes.",
+      "quote": "Task A requires 50 minutes and Task B requires 10 minutes.",
+      "lexical_overlap": 1.0,
+      "supported_terms": [
+        "and",
+        "minutes",
+        "requires",
+        "task"
+      ],
+      "unsupported_terms": [],
+      "unsupported_terms_count": 0,
+      "warnings": [
+        "number_order_differs"
+      ],
+      "has_warnings": true
+    },
+    {
+      "id": "ho_con_10_ru",
+      "label": "contradicted",
+      "language": "ru",
+      "claim": "Стоимость учебника снизилась на 300 рублей.",
+      "quote": "Стоимость учебника выросла на 300 рублей.",
+      "lexical_overlap": 0.8,
+      "supported_terms": [
+        "300",
+        "рублей",
+        "стоимость",
+        "учебника"
+      ],
+      "unsupported_terms": [
+        "снизилась"
+      ],
+      "unsupported_terms_count": 1,
+      "warnings": [],
+      "has_warnings": false
+    },
+    {
+      "id": "ho_ins_01_ru",
+      "label": "insufficient",
+      "language": "ru",
+      "claim": "Коллоквиум пройдёт в аудитории 412 под руководством профессора Смирнова.",
+      "quote": "Коллоквиум состоится в аудитории 412.",
+      "lexical_overlap": 0.375,
+      "supported_terms": [
+        "412",
+        "аудитории",
+        "коллоквиум"
+      ],
+      "unsupported_terms": [
+        "под",
+        "пройдёт",
+        "профессора",
+        "руководством",
+        "смирнова"
+      ],
+      "unsupported_terms_count": 5,
+      "warnings": [],
+      "has_warnings": false
+    },
+    {
+      "id": "ho_ins_02_ru",
+      "label": "insufficient",
+      "language": "ru",
+      "claim": "Практическое занятие начнётся ровно в 16:30.",
+      "quote": "Практическое занятие запланировано на вторую половину дня.",
+      "lexical_overlap": 0.5,
+      "supported_terms": [
+        "занятие",
+        "практическое"
+      ],
+      "unsupported_terms": [
+        "начнётся",
+        "ровно"
+      ],
+      "unsupported_terms_count": 2,
+      "warnings": [
+        "numbers_not_in_quote"
+      ],
+      "has_warnings": true
+    },
+    {
+      "id": "ho_ins_03_ru",
+      "label": "insufficient",
+      "language": "ru",
+      "claim": "Для выполнения проекта требуется группа из 5 человек.",
+      "quote": "Проект выполняется студенческими группами.",
+      "lexical_overlap": 0.0,
+      "supported_terms": [],
+      "unsupported_terms": [
+        "выполнения",
+        "группа",
+        "для",
+        "проекта",
+        "требуется",
+        "человек"
+      ],
+      "unsupported_terms_count": 6,
+      "warnings": [
+        "numbers_not_in_quote"
+      ],
+      "has_warnings": true
+    },
+    {
+      "id": "ho_ins_04_ru",
+      "label": "insufficient",
+      "language": "ru",
+      "claim": "Экзамен состоит из 25 тестовых вопросов и 3 задач.",
+      "quote": "Экзамен включает проверку теоретических знаний и решение задач.",
+      "lexical_overlap": 0.4,
+      "supported_terms": [
+        "задач",
+        "экзамен"
+      ],
+      "unsupported_terms": [
+        "вопросов",
+        "состоит",
+        "тестовых"
+      ],
+      "unsupported_terms_count": 3,
+      "warnings": [
+        "numbers_not_in_quote"
+      ],
+      "has_warnings": true
+    },
+    {
+      "id": "ho_ins_05_kk",
+      "label": "insufficient",
+      "language": "kk",
+      "claim": "Зертханалық жұмысты қорғау 25 қарашада сағат 11:00-де болады.",
+      "quote": "Зертханалық жұмысты қорғау 25 қарашада өтеді.",
+      "lexical_overlap": 0.6667,
+      "supported_terms": [
+        "жұмысты",
+        "зертханалық",
+        "қарашада",
+        "қорғау"
+      ],
+      "unsupported_terms": [
+        "болады",
+        "сағат"
+      ],
+      "unsupported_terms_count": 2,
+      "warnings": [
+        "numbers_not_in_quote"
+      ],
+      "has_warnings": true
+    },
+    {
+      "id": "ho_ins_06_kk",
+      "label": "insufficient",
+      "language": "kk",
+      "claim": "Курстық жұмыс көлемі 30 беттен аспауы керек.",
+      "quote": "Курстық жұмысты әдістемелік нұсқаулыққа сәйкес дайындаңыз.",
+      "lexical_overlap": 0.1667,
+      "supported_terms": [
+        "курстық"
+      ],
+      "unsupported_terms": [
+        "аспауы",
+        "беттен",
+        "жұмыс",
+        "керек",
+        "көлемі"
+      ],
+      "unsupported_terms_count": 5,
+      "warnings": [
+        "numbers_not_in_quote"
+      ],
+      "has_warnings": true
+    },
+    {
+      "id": "ho_ins_07_en",
+      "label": "insufficient",
+      "language": "en",
+      "claim": "The workshop will be led by Dr. Adams in building C.",
+      "quote": "A workshop will be held next Tuesday in building C.",
+      "lexical_overlap": 0.5,
+      "supported_terms": [
+        "building",
+        "will",
+        "workshop"
+      ],
+      "unsupported_terms": [
+        "adams",
+        "led",
+        "the"
+      ],
+      "unsupported_terms_count": 3,
+      "warnings": [],
+      "has_warnings": false
+    },
+    {
+      "id": "ho_ins_08_en",
+      "label": "insufficient",
+      "language": "en",
+      "claim": "All 12 problems from chapter 3 must be solved.",
+      "quote": "Solve the assigned problems from chapter 3.",
+      "lexical_overlap": 0.5,
+      "supported_terms": [
+        "chapter",
+        "from",
+        "problems"
+      ],
+      "unsupported_terms": [
+        "all",
+        "must",
+        "solved"
+      ],
+      "unsupported_terms_count": 3,
+      "warnings": [
+        "numbers_not_in_quote"
+      ],
+      "has_warnings": true
+    },
+    {
+      "id": "ho_ins_09_en",
+      "label": "insufficient",
+      "language": "en",
+      "claim": "Registration closes at midnight on September 15.",
+      "quote": "Course registration closes on September 15.",
+      "lexical_overlap": 0.75,
+      "supported_terms": [
+        "closes",
+        "registration",
+        "september"
+      ],
+      "unsupported_terms": [
+        "midnight"
+      ],
+      "unsupported_terms_count": 1,
+      "warnings": [],
+      "has_warnings": false
+    },
+    {
+      "id": "ho_ins_10_ru",
+      "label": "insufficient",
+      "language": "ru",
+      "claim": "Каждому студенту выдадут индивидуальный вариант номер 7.",
+      "quote": "Студенты выполняют задания по индивидуальным вариантам.",
+      "lexical_overlap": 0.0,
+      "supported_terms": [],
+      "unsupported_terms": [
+        "вариант",
+        "выдадут",
+        "индивидуальный",
+        "каждому",
+        "номер",
+        "студенту"
+      ],
+      "unsupported_terms_count": 6,
+      "warnings": [
+        "numbers_not_in_quote"
+      ],
+      "has_warnings": true
+    }
+  ]
+}
