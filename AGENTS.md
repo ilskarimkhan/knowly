@@ -38,6 +38,17 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — запуск локального пилотного контура и туннеля, добавление voice_settings_schema в windows_pilot
+
+- Ветка `main`:
+  - В `tools/windows_pilot.py` функция `ensure_business_schema` дополнена применением схемы `app.voice_settings_schema.SCHEMA` (`telegram_voice_reply_settings`), что обеспечивает корректное прохождение `check_server_schema` при изолированном запуске воркера.
+  - Успешно запущен локальный сервер FastAPI (Uvicorn на 127.0.0.1:8000), фоновый воркер (`app.worker`) и HTTPS-туннель `cloudflared`.
+  - Публичный туннель доступен и проверен: `https://write-custom-anna-clusters.trycloudflare.com/health` (статус 200, `status: ok`).
+  - Все проверки (`python -m tools.check_backend`, ruff lint, ruff format) пройдены.
+- **Что делать дальше / Важный контекст**:
+  - Контур готов к привязке Telegram-бота через команду `python -m tools.windows_pilot connect` или регистрацию webhook через API.
+  - Пользователю необходимо указать токен бота от @BotFather для завершения настройки вебхука и перехода к сквозному тестированию 6 сценариев на мобильном устройстве/десктопе.
+
 ### `[Gemini]` — оценка качества, приватность, отложенные наборы и готовность пилота
 
 - Ветка `feat/pilot-readiness-and-evals`: полностью реализован Блок 6 из `docs/GEMINI_HANDOFF.md` (завершающий блок плана дорожной карты).

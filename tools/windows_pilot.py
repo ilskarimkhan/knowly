@@ -89,11 +89,13 @@ def ensure_business_schema(path):
     # additive table before the read-only schema guard; do not recreate other
     # missing tables or open/create an unexpected database.
     from app.telegram_business_schema import SCHEMA as business_schema
+    from app.voice_settings_schema import SCHEMA as voice_schema
 
     target = Path(path).resolve()
     with closing(sqlite3.connect(target.as_uri() + "?mode=rw", uri=True)) as connection:
         connection.execute("PRAGMA foreign_keys=ON")
         connection.executescript(business_schema)
+        connection.executescript(voice_schema)
 
 
 def run():
