@@ -4,78 +4,80 @@
 def render(nonce):
     template = """<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-NONCE' https://telegram.org; style-src 'nonce-NONCE'; connect-src 'self'; base-uri 'none'; form-action 'none'"><script src="https://telegram.org/js/telegram-web-app.js"></script><title>Knowly</title><style nonce="NONCE">
 
-:root{color-scheme:light;--bg:#f6f8fb;--surface:#ffffff;--soft:#eef1f6;--soft-hover:#e4e8f0;--ink:#1a1d29;--muted:#677084;--line:#dce1ec;--accent:#5b50e0;--accent-hover:#4f44cf;--accent-text:#ffffff;--accent-soft:#eeebfc;--hero:#1f2238;--shadow:0 4px 20px rgba(27,31,36,0.06);--shadow-sm:0 1px 3px rgba(27,31,36,0.05);--badge-bg:#e5484d;--badge-text:#ffffff;--success:#10b981}
-:root[data-theme=dark]{color-scheme:dark;--bg:#0f1118;--surface:#171923;--soft:#212433;--soft-hover:#2b2f42;--ink:#f4f5f8;--muted:#9198ab;--line:#2e3346;--accent:#7c72ff;--accent-hover:#8d84ff;--accent-text:#0f1118;--accent-soft:#2b274e;--hero:#222538;--shadow:0 4px 24px rgba(0,0,0,0.35);--shadow-sm:0 1px 3px rgba(0,0,0,0.2);--badge-bg:#f85149;--badge-text:#ffffff;--success:#3fb950}
-*{box-sizing:border-box}html{min-width:0}body{margin:0;color:var(--ink);background:var(--bg);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}button,input,select,textarea{font:inherit}
-button{min-height:44px;border:1px solid transparent;border-radius:12px;padding:10px 15px;background:var(--soft);color:var(--ink);font-weight:600;cursor:pointer;transition:background .15s,transform .15s,border-color .15s}
+:root{color-scheme:light;--bg:#f8fafc;--surface:#ffffff;--soft:#f1f5f9;--soft-hover:#e2e8f0;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--accent:#4f46e5;--accent-hover:#4338ca;--accent-text:#ffffff;--accent-soft:#eef2ff;--hero:#1e1b4b;--shadow:0 4px 16px rgba(15,23,42,0.06);--shadow-sm:0 1px 3px rgba(15,23,42,0.04);--badge-bg:#ef4444;--badge-text:#ffffff;--success:#10b981;--warning-bg:#fffbeb;--warning-border:#fcd34d;--warning-text:#92400e}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0b0f19;--surface:#131b2e;--soft:#1e293b;--soft-hover:#334155;--ink:#f8fafc;--muted:#94a3b8;--line:#1e293b;--accent:#6366f1;--accent-hover:#818cf8;--accent-text:#ffffff;--accent-soft:#1e1b4b;--hero:#1e1b4b;--shadow:0 4px 20px rgba(0,0,0,0.3);--shadow-sm:0 1px 3px rgba(0,0,0,0.2);--badge-bg:#ef4444;--badge-text:#ffffff;--success:#34d399;--warning-bg:#2d2415;--warning-border:#78350f;--warning-text:#fde68a}
+*{box-sizing:border-box}html{min-width:0}body{margin:0;color:var(--ink);background:var(--bg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}button,input,select,textarea{font:inherit}
+button{min-height:42px;border:1px solid transparent;border-radius:10px;padding:8px 14px;background:var(--soft);color:var(--ink);font-weight:600;cursor:pointer;transition:all .15s ease}
 button:hover{background:var(--soft-hover)}button:active{transform:scale(.98)}button:disabled{opacity:.5;cursor:not-allowed}
 button:focus-visible,summary:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
-.app-shell{max-width:880px;margin:0 auto;padding:0 clamp(16px,3.5vw,36px) calc(40px + env(safe-area-inset-bottom));min-height:100dvh}
-.topbar{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:calc(16px + env(safe-area-inset-top)) 0 18px}
-.brand{display:flex;align-items:center;gap:12px}
-.brand-mark{display:grid;place-items:center;width:40px;height:40px;border-radius:14px;background:linear-gradient(135deg,var(--hero),var(--accent));color:#fff;font-size:24px;font-weight:800;letter-spacing:-1.5px;box-shadow:0 2px 8px rgba(91,80,224,0.3)}
-.brand-name{font-size:21px;letter-spacing:-.8px;font-weight:800}
-.brand-live{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:var(--muted);background:var(--soft);padding:3px 9px;border-radius:20px;letter-spacing:.3px}
-.brand-dot{width:7px;height:7px;border-radius:50%;background:var(--success);box-shadow:0 0 6px var(--success)}
-.topbar button{min-width:42px;width:42px;height:42px;padding:0;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--ink);font-size:18px;line-height:1;display:grid;place-items:center;box-shadow:var(--shadow-sm)}
+.app-shell{max-width:680px;margin:0 auto;padding:0 clamp(12px,3vw,24px) calc(32px + env(safe-area-inset-bottom));min-height:100dvh}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:calc(12px + env(safe-area-inset-top)) 0 12px;border-bottom:1px solid var(--line);margin-bottom:12px}
+.brand{display:flex;align-items:center;gap:10px}
+.brand-mark{display:grid;place-items:center;width:32px;height:32px;border-radius:10px;background:var(--accent);color:#fff;font-size:18px;font-weight:800;letter-spacing:-1px}
+.brand-name{font-size:18px;letter-spacing:-.5px;font-weight:800;color:var(--ink)}
+.brand-live{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;color:var(--muted);background:var(--soft);padding:2px 8px;border-radius:12px}
+.brand-dot{width:6px;height:6px;border-radius:50%;background:var(--success)}
+.topbar button{min-width:36px;width:36px;height:36px;min-height:36px;padding:0;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink);font-size:16px;line-height:1;display:grid;place-items:center}
 .topbar button:hover{background:var(--soft)}
-.intro{padding:4px 0 20px}
-.eyebrow{font-size:11px;font-weight:800;letter-spacing:1.8px;color:var(--accent);text-transform:uppercase}
-.intro h1{margin:6px 0 4px;font-size:clamp(24px,5vw,34px);letter-spacing:-1px;line-height:1.2;text-wrap:balance}
-.intro p{margin:0;color:var(--muted);font-size:15px;text-wrap:pretty}
-nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;padding:6px;background:var(--surface);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow-sm);margin-bottom:8px}
-nav>button,nav summary{position:relative;width:100%;min-width:0;min-height:56px;padding:8px 3px;border:0;border-radius:13px;background:transparent;color:var(--muted);font-size:12px;font-weight:700;text-align:center;line-height:1.2}
-nav>button span[aria-hidden=true],nav summary span[aria-hidden=true]{display:block;margin-bottom:3px;font-size:19px;line-height:20px;font-weight:500}
-nav button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent)}
-nav details{display:contents}
-nav summary{list-style:none;cursor:pointer}
-nav summary::-webkit-details-marker{display:none}
-nav details[open] summary,nav details[data-active=true] summary{background:var(--accent-soft);color:var(--accent)}
-.badge{position:absolute;top:5px;right:6px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--badge-bg);color:var(--badge-text);font-size:10px;font-weight:800;line-height:18px;text-align:center;box-shadow:0 1px 4px rgba(229,72,77,0.4)}
-.more-links{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:8px;border-top:1px solid var(--line)}
-.more-links button{min-height:44px;background:var(--bg);border:1px solid var(--line);border-radius:12px;font-size:13px;text-align:left;padding:10px 14px}
-#status{min-height:24px;padding:16px 2px 4px;color:var(--muted);font-size:13px;font-weight:500}
+.intro{padding:2px 0 10px}
+.eyebrow{display:none}
+.intro h1{margin:0 0 2px;font-size:19px;letter-spacing:-.4px;line-height:1.25;font-weight:750}
+.intro p{margin:0;color:var(--muted);font-size:13px;line-height:1.4}
+nav{display:flex;align-items:stretch;gap:4px;padding:4px;background:var(--surface);border:1px solid var(--line);border-radius:14px;margin-bottom:12px;position:relative}
+nav>button,nav summary{position:relative;flex:1 1 0;min-width:0;min-height:50px;padding:6px 2px;border:0;border-radius:10px;background:transparent;color:var(--muted);font-size:11px;font-weight:600;text-align:center;line-height:1.15;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:none}
+nav>button span[aria-hidden=true],nav summary span[aria-hidden=true]{display:block;margin-bottom:2px;font-size:17px;line-height:18px}
+nav button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent);font-weight:700}
+.badge{position:absolute;top:2px;right:calc(50% - 16px);min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--badge-bg);color:var(--badge-text);font-size:10px;font-weight:750;line-height:16px;text-align:center;pointer-events:none}
+#more-nav{position:relative;flex:1 1 0;min-width:0;display:flex}
+#more-nav summary{width:100%;list-style:none;cursor:pointer}
+#more-nav summary::-webkit-details-marker{display:none}
+#more-nav[open] summary,#more-nav[data-active=true] summary{background:var(--accent-soft);color:var(--accent)}
+#more-nav[open] .more-links{position:absolute;top:calc(100% + 8px);right:0;width:210px;max-width:85vw;background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);z-index:1000;display:flex;flex-direction:column;gap:2px;padding:6px}
+#more-nav .more-links button{width:100%;min-height:38px;padding:8px 12px;border-radius:8px;background:transparent;border:none;font-size:13px;font-weight:550;text-align:left;color:var(--ink);display:flex;align-items:center;gap:8px}
+#more-nav .more-links button:hover,#more-nav .more-links button:focus{background:var(--soft)}
+#status{min-height:20px;padding:6px 2px 4px;color:var(--muted);font-size:12.5px;font-weight:500}
 #status:empty{display:none}
 main{min-width:0}
-.card{padding:clamp(16px,2.5vw,24px);margin:14px 0;border:1px solid var(--line);border-radius:20px;background:var(--surface);box-shadow:var(--shadow);overflow-wrap:anywhere}
-.card .card{background:var(--bg);box-shadow:none}
-.card h2{font-size:19px;line-height:1.3;letter-spacing:-.4px;margin:0 0 10px;text-wrap:balance}
-.card h3,.card h4{letter-spacing:-.3px}
-.proposal-alert-card{background:linear-gradient(135deg,var(--accent-soft),var(--surface));border:2px solid var(--accent);box-shadow:0 8px 28px rgba(91,80,224,0.15)}
-.proposal-alert-card h2{color:var(--accent);font-weight:800}
-.meta{color:var(--muted);font-size:13px;line-height:1.55;margin:7px 0}
+.card{padding:16px 18px;margin:10px 0;border:1px solid var(--line);border-radius:16px;background:var(--surface);box-shadow:var(--shadow-sm);overflow-wrap:anywhere}
+.card .card{background:var(--bg);box-shadow:none;padding:12px 14px;margin:8px 0}
+.card h2{font-size:17px;line-height:1.3;letter-spacing:-.3px;margin:0 0 8px;font-weight:700}
+.card h3,.card h4{font-size:15px;margin:10px 0 6px;letter-spacing:-.2px;font-weight:650}
+.proposal-alert-card{background:var(--accent-soft);border:1px solid var(--accent);border-radius:14px;padding:12px 14px;margin:8px 0 14px;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.proposal-alert-card h2{font-size:14.5px;margin:0 0 2px;color:var(--accent);font-weight:750}
+.proposal-alert-card .meta{font-size:12px;margin:0;color:var(--ink);opacity:.85}
+.proposal-alert-card button{flex-shrink:0;min-height:34px;padding:6px 12px;font-size:12.5px;background:var(--accent);color:var(--accent-text);border-radius:8px;font-weight:650}
+.issues-alert{color:var(--warning-text);background:var(--warning-bg);border:1px solid var(--warning-border);border-radius:8px;padding:6px 10px;font-size:12px;font-weight:600;margin:8px 0}
+.meta{color:var(--muted);font-size:13px;line-height:1.5;margin:6px 0}
 .muted,small{color:var(--muted)}
-.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 .primary{background:var(--accent);color:var(--accent-text)}
 .primary:hover{background:var(--accent-hover)}
-.edit{margin:12px 0}
-.edit summary{color:var(--accent);font-weight:700;cursor:pointer}
-.form label{display:block;color:var(--ink);font-size:13px;font-weight:650;margin:16px 0 0}
-.form input,.form textarea,.form select{display:block;width:100%;min-width:0;min-height:48px;margin-top:7px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);font-size:16px;font-weight:400;transition:border-color .15s,box-shadow .15s}
+.edit{margin:10px 0;border:1px dashed var(--line);border-radius:12px;background:var(--soft);padding:10px 14px}
+.edit summary{color:var(--accent);font-weight:700;font-size:13px;cursor:pointer}
+.form label{display:block;color:var(--ink);font-size:13px;font-weight:650;margin:14px 0 0}
+.form input,.form textarea,.form select{display:block;width:100%;min-width:0;min-height:44px;margin-top:6px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font-size:15px;font-weight:400;transition:border-color .15s,box-shadow .15s}
 .form input:focus,.form textarea:focus,.form select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft);outline:none}
-.form input[type=checkbox]{display:inline-block;vertical-align:middle;width:19px;min-height:19px;margin:0 8px 0 0;accent-color:var(--accent)}
+.form input[type=checkbox]{display:inline-block;vertical-align:middle;width:18px;min-height:18px;margin:0 8px 0 0;accent-color:var(--accent)}
 .form input[type=file]{padding:10px;font-size:13px}
 .form input[type=file]::file-selector-button{border:0;border-radius:8px;margin-right:10px;padding:7px 10px;background:var(--accent-soft);color:var(--accent);font-weight:700}
-.form>button{margin-top:16px}
+.form>button{margin-top:14px}
 .message-text,.message-context,.document-page{white-space:pre-wrap}
-.message-context{opacity:.85;font-size:14px;border-left:2px solid var(--line);padding-left:8px;margin:6px 0}
+.message-context{opacity:.85;font-size:13px;border-left:2px solid var(--line);padding-left:8px;margin:6px 0}
 .document-page table{border-collapse:collapse;display:block;overflow:auto}
 .document-page td{border:1px solid var(--line);padding:6px}
-.welcome{position:relative;overflow:hidden;padding:24px;border:0;background:var(--hero);color:#fff}
-.welcome:after{content:"✳";position:absolute;right:-8px;top:-40px;color:rgba(255,255,255,.07);font-size:145px;line-height:1;pointer-events:none}
-.welcome h2,.welcome .meta{position:relative;z-index:1;color:#fff}
-.welcome h2{font-size:22px;letter-spacing:-.7px}
-.welcome .meta{color:#c8c9df}
-.welcome-steps{position:relative;z-index:1;margin:17px 0 0;padding:0;list-style:none;counter-reset:step}
-.welcome-steps li{display:flex;gap:11px;margin:10px 0;color:#e1e1ee;font-size:13px}
-.welcome-steps li:before{counter-increment:step;content:counter(step);display:grid;place-items:center;flex:0 0 23px;height:23px;border-radius:8px;background:#4b4c6c;color:#fff;font-size:11px;font-weight:700}
-.welcome .primary{background:#d7fd99;color:#27351d}
+.welcome{padding:16px;border-radius:16px;background:var(--surface);border:1px solid var(--line);color:var(--ink)}
+.welcome h2,.welcome .meta{color:var(--ink)}
+.welcome h2{font-size:16px;margin:0 0 4px;font-weight:700}
+.welcome .meta{color:var(--muted);font-size:13px}
+.welcome-steps{margin:10px 0 0;padding:0;list-style:none;counter-reset:step}
+.welcome-steps li{display:flex;gap:10px;margin:8px 0;color:var(--ink);font-size:13px;align-items:center}
+.welcome-steps li:before{counter-increment:step;content:counter(step);display:grid;place-items:center;flex:0 0 22px;height:22px;border-radius:6px;background:var(--soft);color:var(--accent);font-size:11px;font-weight:700}
+.welcome .primary{background:var(--accent);color:#fff}
 .form .primary{width:100%}
 @media(min-width:600px){
-  .form .primary{width:auto;min-width:190px}
-  .more-links{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .form .primary{width:auto;min-width:180px}
 }
-</style></head><body><div class="app-shell"><header class="topbar"><div class="brand"><span class="brand-mark" aria-hidden="true">k</span><span class="brand-name">knowly</span><span class="brand-live"><span class="brand-dot"></span>онлайн</span></div><button id="reload" type="button" aria-label="Обновить данные" title="Обновить данные">↻</button></header><div class="intro"><div class="eyebrow">Твоё пространство для учёбы</div><h1>Всё по полочкам.</h1><p>Планируй, учись и двигайся в своём темпе</p></div><nav aria-label="Разделы Knowly"><button data-view="tasks" aria-pressed="true"><span aria-hidden="true">✓</span>Задачи</button><button data-view="proposals" aria-pressed="false"><span aria-hidden="true">⚡</span>Предложения<span id="prop-badge" class="badge" hidden></span></button><button data-view="plan" aria-pressed="false"><span aria-hidden="true">◷</span>План</button><button data-view="documents" aria-pressed="false"><span aria-hidden="true">▤</span>Материалы</button><details id="more-nav"><summary><span aria-hidden="true">◫</span>Ещё</summary><div class="more-links"><button data-view="messages" aria-pressed="false">💬 Сообщения</button><button data-view="schedule" aria-pressed="false">Учебное время</button><button data-view="cards" aria-pressed="false">Повторение</button><button data-view="events" aria-pressed="false">Календарь</button><button data-view="drafts" aria-pressed="false">Черновики</button><button data-view="settings" aria-pressed="false">Настройки</button></div></details></nav><div id="status" role="status">Загружаем…</div><main id="content"></main></div><script nonce="NONCE">
+</style></head><body><div class="app-shell"><header class="topbar"><div class="brand"><span class="brand-mark" aria-hidden="true">k</span><span class="brand-name">knowly</span><span class="brand-live"><span class="brand-dot"></span>онлайн</span></div><button id="reload" type="button" aria-label="Обновить данные" title="Обновить данные">↻</button></header><div class="intro"><div class="eyebrow"></div><h1>Задачи</h1><p>Текущие задания и учебный список</p></div><nav aria-label="Разделы Knowly"><button data-view="tasks" aria-pressed="true"><span aria-hidden="true">✓</span>Задачи</button><button data-view="proposals" aria-pressed="false"><span aria-hidden="true">⚡</span>Предложения<span id="prop-badge" class="badge" hidden></span></button><button data-view="plan" aria-pressed="false"><span aria-hidden="true">◷</span>План</button><button data-view="documents" aria-pressed="false"><span aria-hidden="true">▤</span>Материалы</button><details id="more-nav"><summary><span aria-hidden="true">◫</span>Ещё</summary><div class="more-links"><button data-view="messages" aria-pressed="false">💬 Сообщения</button><button data-view="schedule" aria-pressed="false">Учебное время</button><button data-view="cards" aria-pressed="false">Повторение</button><button data-view="events" aria-pressed="false">Календарь</button><button data-view="drafts" aria-pressed="false">Черновики</button><button data-view="settings" aria-pressed="false">Настройки</button></div></details></nav><div id="status" role="status">Загружаем…</div><main id="content"></main></div><script nonce="NONCE">
 const tg=window.Telegram?.WebApp, content=document.querySelector('#content'),status=document.querySelector('#status');let state=null,view='tasks',page=0,documentPage=0,busy=false,navVersion=0,navigationEpoch=0,studyTimer=null,documentQuestionEpoch=0,selectedProposalId=null;const extractRequests=new Map(),studyRequests=new Map(),studyTimerCaptures=new Map(),packRequests=new Map(),drillRequests=new Map();
 function id(){const b=new Uint8Array(16);crypto.getRandomValues(b);return Array.from(b,x=>x.toString(16).padStart(2,'0')).join('')}
 let pendingTaskCreate=null;
@@ -540,7 +542,7 @@ async function showProposals(ticket){
         if(a.tool==='cancel_task'&&issues.length)c.append(element('div','Отмена требует уточнения. Отклоните предложение и запросите уточнение.','meta'));
       }else c.append(element('div','Задача недоступна или её больше нельзя безопасно проверить.','meta'));
       if(a.evidence)c.append(element('div','Источник: «'+a.evidence+'»','meta'));
-      if(issues.length)c.append(element('div','Нужно уточнить: '+issues.map(i=>issueLabels[i]||i).join(', '),'meta'));
+      if(issues.length)c.append(element('div','Нужно уточнить: '+issues.map(i=>issueLabels[i]||i).join(', '),'meta issues-alert'));
       if(matches.length){c.append(element('div','Возможно, есть похожие задачи или предложения:'));for(const m of matches)c.append(element('div',(m.proposal_action_index!=null?'Предложение '+(m.proposal_action_index+1)+': ':'Задача: ')+m.title+' · срок '+dateText(m.deadline)+(m.proposal_action_index!=null?'':' · '+(states[m.status||'scheduled']||m.status)),'meta'));c.append(element('div','Проверьте их: автоматического объединения не будет.','meta'))}
       const row=element('div','','actions');
       if(!issues.length&&(a.tool==='create_task'||(target&&(target.status==='scheduled'||(['update_task','cancel_task'].includes(a.tool)&&target.status==='needs_review'))))){
@@ -820,7 +822,7 @@ async function downloadPlan(ticket){
   if(typeof URL.createObjectURL!=='function')throw new Error('Этот клиент не поддерживает скачивание. Откройте приложение в браузере.');
   const url=URL.createObjectURL(blob);try{const link=document.createElement('a');link.href=url;link.download='knowly-plan.ics';document.body.append(link);link.click();link.remove();status.textContent='Файл подготовлен. Если загрузка не началась, откройте приложение в браузере.'}finally{setTimeout(()=>URL.revokeObjectURL(url),30000)}
 }
-async function show(ticket=++navVersion){content.replaceChildren();updateProposalBadge();document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===view)));document.querySelector('#more-nav').dataset.active=String(!['tasks','proposals','plan','documents'].includes(view));const headings={tasks:['Всё по полочкам.','Планируй, учись и двигайся в своём темпе'],proposals:['Предложения.','Проверь изменения перед подтверждением'],plan:['Твой план.','Время для важного — без лишней спешки'],documents:['Твои материалы.','Всё, что помогает тебе учиться'],messages:['Сообщения источников.','Недавние сообщения подключённого канала'],schedule:['Учебное время.','Выбери удобные часы для занятий'],drafts:['Черновики.','Подготовь и проверь текст перед отправкой'],cards:['Повторение.','Возвращайся к изученному в своём темпе'],events:['Календарь.','Учебные события и планы в одном месте'],settings:['Настройки.','Управляй подключениями и разрешениями']};const heading=headings[view]||headings.tasks;document.querySelector('.intro h1').textContent=heading[0];document.querySelector('.intro p').textContent=heading[1];status.textContent='';if(!state){status.textContent='Загружаем…';return}if(view==='plan'){status.textContent='Загружаем план…';try{const plan=await call('/plan');if(ticket!==navVersion)return;status.textContent='Часовой пояс: '+plan.timezone;planHorizonPanel(ticket);const exportCard=base('План в календаре');exportCard.append(element('div','Скачайте снимок недели в .ics. Изменения в Knowly не обновят импортированный календарь автоматически.','meta'),button('Скачать календарь',()=>action(()=>downloadPlan(ticket))));for(const day of plan.days){let c=base(day.plan_date);if(day.daily_metrics){const m=day.daily_metrics;c.append(element('div','Занятия: '+m.scheduled_minutes+' мин · свободные окна: '+m.free_minutes+' мин'+(m.is_overloaded?' · ⚠️ день перегружен':''),'meta'))}if(!day.steps.length)c.append(element('div','Нет запланированных шагов','muted'));for(const step of day.steps){let from=new Date(step.start).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:plan.timezone}),to=new Date(step.end).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:plan.timezone});let chunkLabel='';if(step.total_chunks_estimated&&step.total_chunks_estimated>1){chunkLabel=' (часть '+step.chunk_index+'/'+step.total_chunks_estimated+(step.is_continuation?' · продолжение':'')+')'}c.append(element('div',from+'–'+to+' · '+step.title+chunkLabel))}if(day.unscheduled&&day.unscheduled.length){for(const u of day.unscheduled){c.append(element('div','⚠️ Не размещено: '+(u.title||'Задача')+' ('+(u.explanation||u.reason)+')','meta'))}}}if(plan.unplanned_count){let warning=base('Остаток на последний день недели');warning.append(element('div','Планировщик не разместил это время в последний день. Часть задач может быть запланирована на другие дни или иметь более поздний срок. Проверьте план, учебные окна и дедлайны.','meta'));for(const item of plan.unplanned){warning.append(element('div',item.title+' · осталось '+item.remaining_minutes+' мин'+(item.explanation?' · '+item.explanation:(item.reason==='deadline_passed'?' · срок прошёл':''))))}if(plan.unplanned_count>plan.unplanned.length)warning.append(element('div','Показано '+plan.unplanned.length+' из '+plan.unplanned_count,'meta'))}}catch(e){if(ticket===navVersion)status.textContent=e.message}return}
+async function show(ticket=++navVersion){content.replaceChildren();updateProposalBadge();document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===view)));document.querySelector('#more-nav').dataset.active=String(!['tasks','proposals','plan','documents'].includes(view));const headings={tasks:['Задачи','Текущие задания и учебный список'],proposals:['Предложения','Проверьте задания перед подтверждением'],plan:['Учебный план','Расписание и свободные окна'],documents:['Материалы','Конспекты, документы и файлы'],messages:['Сообщения канала','Недавние сообщения подключённого источника'],schedule:['Учебное время','Настройте доступные часы для занятий'],drafts:['Черновики','Подготовленные ответы для отправки'],cards:['Повторение','Интервальное повторение карточек'],events:['Календарь','Учебные события и расписание'],settings:['Настройки','Подключения и разрешения']};const heading=headings[view]||headings.tasks;document.querySelector('.intro h1').textContent=heading[0];document.querySelector('.intro p').textContent=heading[1];status.textContent='';if(!state){status.textContent='Загружаем…';return}if(view==='plan'){status.textContent='Загружаем план…';try{const plan=await call('/plan');if(ticket!==navVersion)return;status.textContent='Часовой пояс: '+plan.timezone;planHorizonPanel(ticket);const exportCard=base('План в календаре');exportCard.append(element('div','Скачайте снимок недели в .ics. Изменения в Knowly не обновят импортированный календарь автоматически.','meta'),button('Скачать календарь',()=>action(()=>downloadPlan(ticket))));for(const day of plan.days){let c=base(day.plan_date);if(day.daily_metrics){const m=day.daily_metrics;c.append(element('div','Занятия: '+m.scheduled_minutes+' мин · свободные окна: '+m.free_minutes+' мин'+(m.is_overloaded?' · ⚠️ день перегружен':''),'meta'))}if(!day.steps.length)c.append(element('div','Нет запланированных шагов','muted'));for(const step of day.steps){let from=new Date(step.start).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:plan.timezone}),to=new Date(step.end).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:plan.timezone});let chunkLabel='';if(step.total_chunks_estimated&&step.total_chunks_estimated>1){chunkLabel=' (часть '+step.chunk_index+'/'+step.total_chunks_estimated+(step.is_continuation?' · продолжение':'')+')'}c.append(element('div',from+'–'+to+' · '+step.title+chunkLabel))}if(day.unscheduled&&day.unscheduled.length){for(const u of day.unscheduled){c.append(element('div','⚠️ Не размещено: '+(u.title||'Задача')+' ('+(u.explanation||u.reason)+')','meta'))}}}if(plan.unplanned_count){let warning=base('Остаток на последний день недели');warning.append(element('div','Планировщик не разместил это время в последний день. Часть задач может быть запланирована на другие дни или иметь более поздний срок. Проверьте план, учебные окна и дедлайны.','meta'));for(const item of plan.unplanned){warning.append(element('div',item.title+' · осталось '+item.remaining_minutes+' мин'+(item.explanation?' · '+item.explanation:(item.reason==='deadline_passed'?' · срок прошёл':''))))}if(plan.unplanned_count>plan.unplanned.length)warning.append(element('div','Показано '+plan.unplanned.length+' из '+plan.unplanned_count,'meta'))}}catch(e){if(ticket===navVersion)status.textContent=e.message}return}
 if(view==='schedule'){await showSchedule(ticket);return}
 if(view==='documents'){youtubeMetadataCard(ticket);await showDocuments(ticket);return}
 if(view==='events'){await showCalendars(ticket);return}
@@ -829,15 +831,15 @@ if(view==='proposals'){await showProposals(ticket,selectedProposalId);return}
 if(view==='messages'){await showSourceMessages();return}
 if(view==='drafts'){await showMessages(ticket);return}
 if(view==='cards'){await showCards(ticket);return}
-const items=state[view]||[];if(!items.length)status.textContent=view==='tasks'?'Твоё начало':'Здесь пока пусто.';
+const items=state[view]||[];if(!items.length)status.textContent=view==='tasks'?'Задач пока нет':'Здесь пока пусто.';
 if(view==='tasks'&&state.tasks_hidden)status.textContent='Некоторые задачи скрыты: доступ к их источникам недоступен.';
 if(view==='tasks'&&state.pending_proposals_count>0){
-  let banner=base('⚡ Есть новые предложения ('+state.pending_proposals_count+')');
+  let banner=base('⚡ Новые предложения ('+state.pending_proposals_count+')');
   banner.className='card proposal-alert-card';
-  banner.append(element('div','ИИ нашёл задания в ваших сообщениях или материалах. Проверьте и подтвердите их, чтобы добавить в план.','meta'),button('Посмотреть предложения ('+state.pending_proposals_count+')',()=>action(async()=>{view='proposals';navigationEpoch++;await show()}),'primary'));
+  banner.append(element('div','ИИ нашёл задания в ваших сообщениях. Проверьте их перед добавлением в план.','meta'),button('Посмотреть ('+state.pending_proposals_count+')',()=>action(async()=>{view='proposals';navigationEpoch++;await show()}),'primary'));
 }
-if(view==='tasks'&&!items.length&&!state.tasks_hidden){
-  let hero=base('С чего начать');hero.classList.add('welcome');hero.append(element('div','Три небольших шага — и первый учебный план готов.','meta'));
+if(view==='tasks'&&!items.length&&!state.tasks_hidden&&!state.pending_proposals_count){
+  let hero=base('С чего начать');hero.classList.add('welcome');hero.append(element('div','Три простых шага для старта:','meta'));
   let steps=element('ol','','welcome-steps');
   steps.append(element('li','Выбери удобное время для учёбы.'));
   steps.append(element('li','Добавь задачу ниже или отправь её боту.'));
