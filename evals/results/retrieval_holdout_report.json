@@ -1,0 +1,243 @@
+{
+  "method": "production knowledge retrieval; synthetic fixture; no external calls",
+  "independent_evaluation": false,
+  "independent_review_claimed": false,
+  "independence_verified": false,
+  "synthetic_fixture": true,
+  "split": "all",
+  "provider": null,
+  "model": null,
+  "embedding_format": null,
+  "min_similarity": null,
+  "limit": 3,
+  "queries": 13,
+  "mean_precision_at_k": 0.17948717948717946,
+  "mean_recall": 0.7,
+  "mean_reciprocal_rank": 0.7,
+  "negative_queries_with_results": 0,
+  "zero_query_vectors": 0,
+  "denied_document_leaks": 0,
+  "results": [
+    {
+      "id": "ru_catalyst",
+      "relevant": [
+        "chemistry:0"
+      ],
+      "retrieved": [
+        "chemistry:0"
+      ],
+      "retrieved_documents": [
+        "chemistry"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "ru_acid",
+      "relevant": [
+        "chemistry:1"
+      ],
+      "retrieved": [
+        "chemistry:1",
+        "chemistry:0"
+      ],
+      "retrieved_documents": [
+        "chemistry",
+        "chemistry"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "ru_neutralization",
+      "relevant": [
+        "chemistry:1"
+      ],
+      "retrieved": [],
+      "retrieved_documents": [],
+      "precision_at_k": 0.0,
+      "recall": 0.0,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "ru_moon",
+      "relevant": [
+        "astronomy:0"
+      ],
+      "retrieved": [
+        "astronomy:0",
+        "astronomy:1"
+      ],
+      "retrieved_documents": [
+        "astronomy",
+        "astronomy"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "ru_eclipse",
+      "relevant": [
+        "astronomy:1"
+      ],
+      "retrieved": [
+        "astronomy:1"
+      ],
+      "retrieved_documents": [
+        "astronomy"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "ru_prices",
+      "relevant": [
+        "economics:0"
+      ],
+      "retrieved": [
+        "economics:0"
+      ],
+      "retrieved_documents": [
+        "economics"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "kk_water",
+      "relevant": [
+        "ecology_kk:0"
+      ],
+      "retrieved": [
+        "ecology_kk:0"
+      ],
+      "retrieved_documents": [
+        "ecology_kk"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "en_water",
+      "relevant": [
+        "ecology_kk:0"
+      ],
+      "retrieved": [],
+      "retrieved_documents": [],
+      "precision_at_k": 0.0,
+      "recall": 0.0,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "en_binary",
+      "relevant": [
+        "computing_en:0"
+      ],
+      "retrieved": [
+        "computing_en:0"
+      ],
+      "retrieved_documents": [
+        "computing_en"
+      ],
+      "precision_at_k": 0.3333333333333333,
+      "recall": 1.0,
+      "reciprocal_rank": 1.0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "ru_binary",
+      "relevant": [
+        "computing_en:0"
+      ],
+      "retrieved": [],
+      "retrieved_documents": [],
+      "precision_at_k": 0.0,
+      "recall": 0.0,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "negative_cooking",
+      "relevant": [],
+      "retrieved": [],
+      "retrieved_documents": [],
+      "precision_at_k": 0.0,
+      "recall": null,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "negative_music",
+      "relevant": [],
+      "retrieved": [],
+      "retrieved_documents": [],
+      "precision_at_k": 0.0,
+      "recall": null,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    },
+    {
+      "id": "negative_private",
+      "relevant": [],
+      "retrieved": [],
+      "retrieved_documents": [],
+      "precision_at_k": 0.0,
+      "recall": null,
+      "reciprocal_rank": 0,
+      "unexpected_results": false,
+      "scan_truncated": false,
+      "query_vector_unusable": false,
+      "no_usable_vectors": false
+    }
+  ]
+}

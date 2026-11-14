@@ -209,6 +209,7 @@ def main():
     parser.add_argument(
         "--split", choices=("all", "tuning", "held_out"), default="all", help="Dataset partition"
     )
+    parser.add_argument("--output", help="Optional path to save JSON report")
     args = parser.parse_args()
     report = asyncio.run(
         evaluate(
@@ -223,7 +224,12 @@ def main():
             split=args.split,
         )
     )
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    formatted = json.dumps(report, ensure_ascii=False, indent=2)
+    if args.output:
+        Path(args.output).write_text(formatted + "\n", encoding="utf-8")
+        print(f"Report saved to {args.output}")
+    else:
+        print(formatted)
 
 
 if __name__ == "__main__":

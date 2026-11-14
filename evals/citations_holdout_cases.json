@@ -1,0 +1,215 @@
+{
+  "description": "Отложенный независимый набор проверки цитат и утверждений (Held-out citations evaluation dataset). Включает примеры на русском, казахском и английском языках.",
+  "cases": [
+    {
+      "id": "ho_sup_01_ru",
+      "label": "supported",
+      "language": "ru",
+      "claim": "Зачёт по физике состоится в четверг.",
+      "quote": "Зачёт по физике пройдёт в четверг в 302 аудитории."
+    },
+    {
+      "id": "ho_sup_02_ru",
+      "label": "supported",
+      "language": "ru",
+      "claim": "Срок выполнения реферата до 18 ноября.",
+      "quote": "Реферат необходимо отправить преподавателю до 18 ноября включительно."
+    },
+    {
+      "id": "ho_sup_03_ru",
+      "label": "supported",
+      "language": "ru",
+      "claim": "Лекция по химии перенесена на 14:00.",
+      "quote": "Внимание: лекция по химии перенесена на 14:00."
+    },
+    {
+      "id": "ho_sup_04_ru",
+      "label": "supported",
+      "language": "ru",
+      "claim": "Объём эссе составляет 1500 слов.",
+      "quote": "Требуемый объём эссе составляет не менее 1500 слов."
+    },
+    {
+      "id": "ho_sup_05_kk",
+      "label": "supported",
+      "language": "kk",
+      "claim": "Емтихан 20 желтоқсанда өтеді.",
+      "quote": "Қысқы сессия емтиханы 20 желтоқсанда 10:00-де өтеді."
+    },
+    {
+      "id": "ho_sup_06_kk",
+      "label": "supported",
+      "language": "kk",
+      "claim": "Тапсырманы орындау уақыты 45 минут.",
+      "quote": "Берілген тапсырманы орындау уақыты 45 минутты құрайды."
+    },
+    {
+      "id": "ho_sup_07_en",
+      "label": "supported",
+      "language": "en",
+      "claim": "The lab report is due on Friday at 5 PM.",
+      "quote": "Submit the lab report no later than Friday at 5 PM."
+    },
+    {
+      "id": "ho_sup_08_en",
+      "label": "supported",
+      "language": "en",
+      "claim": "Chapter 4 covers thermodynamic cycles.",
+      "quote": "Chapter 4 covers thermodynamic cycles and heat engine efficiency."
+    },
+    {
+      "id": "ho_sup_09_en",
+      "label": "supported",
+      "language": "en",
+      "claim": "The test duration is 90 minutes.",
+      "quote": "Students will have a duration of 90 minutes to complete the test."
+    },
+    {
+      "id": "ho_sup_10_ru",
+      "label": "supported",
+      "language": "ru",
+      "claim": "Семинар отменён в связи с праздником.",
+      "quote": "Семинар отменён в связи с праздничным днём."
+    },
+    {
+      "id": "ho_con_01_ru",
+      "label": "contradicted",
+      "language": "ru",
+      "claim": "Дедлайн перенесён на 25 ноября.",
+      "quote": "Дедлайн остаётся прежним: 10 ноября, переноса не будет."
+    },
+    {
+      "id": "ho_con_02_ru",
+      "label": "contradicted",
+      "language": "ru",
+      "claim": "Консультация состоится в среду.",
+      "quote": "Консультация в среду не состоится из-за командировки."
+    },
+    {
+      "id": "ho_con_03_ru",
+      "label": "contradicted",
+      "language": "ru",
+      "claim": "Первый модуль весит 20%, а второй 40%.",
+      "quote": "Первый модуль весит 40%, а второй 20% итоговой оценки."
+    },
+    {
+      "id": "ho_con_04_ru",
+      "label": "contradicted",
+      "language": "ru",
+      "claim": "Тестирование разрешено сдавать в парах.",
+      "quote": "Тестирование выполняется строго индивидуально, совместная работа запрещена."
+    },
+    {
+      "id": "ho_con_05_kk",
+      "label": "contradicted",
+      "language": "kk",
+      "claim": "Сабақ онлайн форматта өтеді.",
+      "quote": "Сабақ онлайн емес, тек аудиторияда дәстүрлі өтеді."
+    },
+    {
+      "id": "ho_con_06_kk",
+      "label": "contradicted",
+      "language": "kk",
+      "claim": "Студенттерге калькулятор қолдануға рұқсат берілді.",
+      "quote": "Бақылау жұмысында калькулятор қолдануға қатаң тыйым салынады."
+    },
+    {
+      "id": "ho_con_07_en",
+      "label": "contradicted",
+      "language": "en",
+      "claim": "The homework submission is optional.",
+      "quote": "Homework submission is strictly mandatory for all students."
+    },
+    {
+      "id": "ho_con_08_en",
+      "label": "contradicted",
+      "language": "en",
+      "claim": "The midterm exam will take place in room 105.",
+      "quote": "The midterm exam will not take place in room 105; it moved to the main hall."
+    },
+    {
+      "id": "ho_con_09_en",
+      "label": "contradicted",
+      "language": "en",
+      "claim": "Task A requires 10 minutes and Task B requires 50 minutes.",
+      "quote": "Task A requires 50 minutes and Task B requires 10 minutes."
+    },
+    {
+      "id": "ho_con_10_ru",
+      "label": "contradicted",
+      "language": "ru",
+      "claim": "Стоимость учебника снизилась на 300 рублей.",
+      "quote": "Стоимость учебника выросла на 300 рублей."
+    },
+    {
+      "id": "ho_ins_01_ru",
+      "label": "insufficient",
+      "language": "ru",
+      "claim": "Коллоквиум пройдёт в аудитории 412 под руководством профессора Смирнова.",
+      "quote": "Коллоквиум состоится в аудитории 412."
+    },
+    {
+      "id": "ho_ins_02_ru",
+      "label": "insufficient",
+      "language": "ru",
+      "claim": "Практическое занятие начнётся ровно в 16:30.",
+      "quote": "Практическое занятие запланировано на вторую половину дня."
+    },
+    {
+      "id": "ho_ins_03_ru",
+      "label": "insufficient",
+      "language": "ru",
+      "claim": "Для выполнения проекта требуется группа из 5 человек.",
+      "quote": "Проект выполняется студенческими группами."
+    },
+    {
+      "id": "ho_ins_04_ru",
+      "label": "insufficient",
+      "language": "ru",
+      "claim": "Экзамен состоит из 25 тестовых вопросов и 3 задач.",
+      "quote": "Экзамен включает проверку теоретических знаний и решение задач."
+    },
+    {
+      "id": "ho_ins_05_kk",
+      "label": "insufficient",
+      "language": "kk",
+      "claim": "Зертханалық жұмысты қорғау 25 қарашада сағат 11:00-де болады.",
+      "quote": "Зертханалық жұмысты қорғау 25 қарашада өтеді."
+    },
+    {
+      "id": "ho_ins_06_kk",
+      "label": "insufficient",
+      "language": "kk",
+      "claim": "Курстық жұмыс көлемі 30 беттен аспауы керек.",
+      "quote": "Курстық жұмысты әдістемелік нұсқаулыққа сәйкес дайындаңыз."
+    },
+    {
+      "id": "ho_ins_07_en",
+      "label": "insufficient",
+      "language": "en",
+      "claim": "The workshop will be led by Dr. Adams in building C.",
+      "quote": "A workshop will be held next Tuesday in building C."
+    },
+    {
+      "id": "ho_ins_08_en",
+      "label": "insufficient",
+      "language": "en",
+      "claim": "All 12 problems from chapter 3 must be solved.",
+      "quote": "Solve the assigned problems from chapter 3."
+    },
+    {
+      "id": "ho_ins_09_en",
+      "label": "insufficient",
+      "language": "en",
+      "claim": "Registration closes at midnight on September 15.",
+      "quote": "Course registration closes on September 15."
+    },
+    {
+      "id": "ho_ins_10_ru",
+      "label": "insufficient",
+      "language": "ru",
+      "claim": "Каждому студенту выдадут индивидуальный вариант номер 7.",
+      "quote": "Студенты выполняют задания по индивидуальным вариантам."
+    }
+  ]
+}
