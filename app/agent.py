@@ -498,13 +498,19 @@ async def chat(user, body, document_id=None, message_id=None):
                     raise HTTPException(409, "Conversation context changed; retry request")
 
     with pre_wire_guard(check_pre_wire):
+        from app.session_context import get_session_summary_for_llm
+
+        session_summary = get_session_summary_for_llm(user)
+        agent_instruction = (
+            f"{AGENT_INSTRUCTION}\n\n{session_summary}" if session_summary else AGENT_INSTRUCTION
+        )
         response = await timed_stage(
             "provider_and_guard",
             ai.generate(
                 user,
                 body.provider,
                 AgentReply,
-                AGENT_INSTRUCTION,
+                agent_instruction,
                 agent_payload(
                     scrub(body.text),
                     tasks,

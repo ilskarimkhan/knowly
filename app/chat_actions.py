@@ -66,7 +66,7 @@ def task_matches(title, subject, query):
     return bool(q_stems & target_stems)
 
 
-def parse_task_intent(text, tz=None, now=None):
+def parse_task_intent(text, tz=None, now=None, user_id=""):
     clean = text.strip()
 
     if tz is None:
@@ -234,9 +234,18 @@ def parse_task_intent(text, tz=None, now=None):
     if m_mod:
         raw_topic = m_mod.group(1).strip(" :.,;?")
         subject = detect_subject(clean)
+        topic = raw_topic or clean
+
+        if user_id:
+            from app.session_context import resolve_contextual_query
+
+            ctx = resolve_contextual_query(clean, user_id)
+            if ctx.get("active_visual"):
+                topic = ctx["resolved_topic"]
+
         return {
             "action": "notes",
-            "topic": raw_topic or clean,
+            "topic": topic,
             "subject": subject,
             "format": "img",
             "user_query": clean,
@@ -374,7 +383,7 @@ def execute_chat_action(
     except ZoneInfoNotFoundError:
         tz = ZoneInfo("UTC")
 
-    intent = parse_task_intent(text, tz=tz, now=now)
+    intent = parse_task_intent(text, tz=tz, now=now, user_id=user)
     if not intent:
         return None
 
@@ -429,6 +438,11 @@ def execute_chat_action(
         }
 
     if intent["action"] == "notes":
+        from app.session_context import (
+            record_audio_artifact,
+            record_document_artifact,
+            record_visual_artifact,
+        )
         from app.study_notes import generate_study_notes
 
         notes = generate_study_notes(
@@ -440,6 +454,7 @@ def execute_chat_action(
         )
         fmt = intent.get("format", "pdf")
         if fmt == "audio":
+            record_audio_artifact(user, notes["document_id"], notes["title"], intent["topic"])
             reply_text = f"🎧 **Аудио-урок: {notes['title']}**\n\nСлушай прямо в плеере Telegram 🎙"
             markup = None
             res = {
@@ -454,6 +469,13 @@ def execute_chat_action(
             }
             return res
         elif fmt == "img":
+            record_visual_artifact(
+                user_id=user,
+                visual_type="code",
+                title=notes["title"],
+                topic=intent["topic"],
+                subject=intent["subject"],
+            )
             is_mod = intent.get("is_modification", False)
             is_photo = any(
                 w in text.lower()
@@ -493,6 +515,15 @@ def execute_chat_action(
             }
             return res
         elif fmt == "docx":
+            record_document_artifact(
+                user_id=user,
+                doc_id=notes["document_id"],
+                title=notes["title"],
+                topic=intent["topic"],
+                subject=intent["subject"],
+                summary=notes.get("summary_text", ""),
+                format="docx",
+            )
             reply_text = (
                 f"📝 **Конспект Word: {notes['title']}**\n\n"
                 f"{notes['summary_text']}\n\n"
@@ -504,6 +535,15 @@ def execute_chat_action(
                 else None
             )
         elif fmt == "html":
+            record_document_artifact(
+                user_id=user,
+                doc_id=notes["document_id"],
+                title=notes["title"],
+                topic=intent["topic"],
+                subject=intent["subject"],
+                summary=notes.get("summary_text", ""),
+                format="html",
+            )
             reply_text = (
                 f"🌐 **Интерактивный конспект: {notes['title']}**\n\n"
                 f"{notes['summary_text']}\n\n"
@@ -515,6 +555,15 @@ def execute_chat_action(
                 else None
             )
         else:
+            record_document_artifact(
+                user_id=user,
+                doc_id=notes["document_id"],
+                title=notes["title"],
+                topic=intent["topic"],
+                subject=intent["subject"],
+                summary=notes.get("summary_text", ""),
+                format="pdf",
+            )
             reply_text = (
                 f"📚 **{notes['title']}**\n\n"
                 f"{notes['summary_text']}\n\n"

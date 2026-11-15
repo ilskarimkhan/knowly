@@ -126,6 +126,67 @@ class TestAdaptiveEngine(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res["action"], "notes")
             self.assertEqual(res["format"], expected_fmt)
 
+    def test_contextual_query_and_modification(self):
+        from app.chat_actions import parse_task_intent
+        from app.session_context import (
+            get_session_summary_for_llm,
+            record_document_artifact,
+            record_visual_artifact,
+            resolve_contextual_query,
+        )
+
+        user = "test_user_mod_99"
+        record_visual_artifact(
+            user_id=user,
+            visual_type="code",
+            title="Основы кинематики: прямолинейное движение",
+            topic="Основы кинематики: прямолинейное движение",
+            subject="Физика",
+            description="Вагон синего поезда на рельсах с векторами v и a",
+            code="# train matplotlib code",
+        )
+        record_document_artifact(
+            user_id=user,
+            doc_id="doc_123",
+            title="Конспект по кинематике",
+            topic="Кинематика",
+            summary="Краткий конспект",
+            format="pdf",
+        )
+
+        # Context summary for LLM prompt
+        summary = get_session_summary_for_llm(user)
+        self.assertIn("Основы кинематики", summary)
+        self.assertIn("Конспект по кинематике", summary)
+
+        # Test relative pronoun / demonstrative resolution
+        query = "а можешь сделать поезд красным на этом фото и включив больше элементов кинематики"
+        ctx = resolve_contextual_query(query, user)
+        self.assertTrue(ctx["is_modification"])
+        self.assertEqual(ctx["base_entity"], "поезд")
+        self.assertIn("Основы кинематики", ctx["resolved_topic"])
+
+        # Test intent parsing with user_id
+        intent = parse_task_intent(query, user_id=user)
+        self.assertIsNotNone(intent)
+        self.assertEqual(intent["action"], "notes")
+        self.assertEqual(intent["format"], "img")
+        self.assertTrue(intent.get("is_modification"))
+        self.assertIn("поезд", intent["topic"].lower())
+
+    def test_render_parametric_scene(self):
+        from app.infographics import render_parametric_scene
+
+        png_train = render_parametric_scene(
+            "Кинематика",
+            entity="поезд",
+            color="red",
+            user_query="сделай поезд красным и добавь силу трения",
+        )
+        self.assertIsNotNone(png_train)
+        self.assertTrue(png_train.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertGreater(len(png_train), 5000)
+
 
 if __name__ == "__main__":
     unittest.main()

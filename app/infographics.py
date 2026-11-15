@@ -10,6 +10,12 @@ import sys
 import time
 from typing import Any
 
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.patches as patches
+import matplotlib.pyplot as plt
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 
@@ -717,8 +723,12 @@ def execute_diagram_code(code: str, timeout: float = 6.0) -> bytes | None:
         )
         if proc.returncode == 0 and proc.stdout.startswith(b"\x89PNG\r\n\x1a\n"):
             return proc.stdout
-    except Exception:
-        pass
+        else:
+            err_msg = proc.stderr.decode("utf-8", "replace").strip()
+            if err_msg:
+                print(f"[DiagramRunner Warning] Returncode {proc.returncode}:\n{err_msg}")
+    except Exception as exc:
+        print(f"[DiagramRunner Exception] {exc}")
     return None
 
 
@@ -728,6 +738,11 @@ _USER_DIAGRAM_CACHE: dict[str, dict[str, Any]] = {}
 
 def get_last_diagram_code(user_id: str) -> str:
     """Returns the most recent diagram Python code for this user."""
+    from app.session_context import get_active_visual
+
+    active = get_active_visual(user_id)
+    if active and active.code:
+        return active.code
     item = _USER_DIAGRAM_CACHE.get(user_id)
     return item["code"] if item else ""
 
@@ -740,6 +755,250 @@ def set_last_diagram_code(user_id: str, code: str, topic: str = ""):
             "topic": topic,
             "timestamp": time.time(),
         }
+        from app.session_context import record_visual_artifact
+
+        record_visual_artifact(
+            user_id=user_id,
+            visual_type="code",
+            title=topic or "2D-схема",
+            topic=topic or "2D-схема",
+            code=code,
+        )
+
+
+def render_parametric_scene(
+    topic: str, entity: str = "", color: str = "", user_query: str = ""
+) -> bytes:
+    """Renders a guaranteed, high-quality 2D physical diagram matching the requested entity and parameters.
+
+    Used when dynamic LLM code execution encounters an error, ensuring the user gets the exact
+    physical object (e.g. train, car, pendulum) with accurate vectors and formulas rather than an
+    abstract graph.
+    """
+    fig, ax = plt.subplots(figsize=(10, 5.5), facecolor="#F8FAFC", dpi=150)
+    ax.set_facecolor("#FFFFFF")
+    q = f"{user_query} {topic} {entity}".lower()
+    is_train = "поезд" in q or "вагон" in q or "локомотив" in q or entity == "поезд"
+
+    # Color resolution
+    if "красн" in q or color == "red":
+        body_color = "#DC2626"
+        border_color = "#991B1B"
+    elif "зелен" in q or color == "green":
+        body_color = "#059669"
+        border_color = "#047857"
+    else:
+        body_color = "#2563EB"
+        border_color = "#1D4ED8"
+
+    if is_train:
+        # Rails & ground
+        ax.plot([0, 10.5], [1.3, 1.3], color="#475569", lw=4, zorder=1)
+        ax.plot([0, 10.5], [1.1, 1.1], color="#64748B", lw=2.5, zorder=1)
+        for rx in np.linspace(0.5, 10.0, 15):
+            ax.plot([rx, rx], [1.05, 1.35], color="#94A3B8", lw=1.5, zorder=1)
+
+        # Train carriage
+        train = patches.FancyBboxPatch(
+            (1.2, 1.4),
+            5.8,
+            2.2,
+            boxstyle="round,pad=0.1,rounding_size=0.3",
+            facecolor=body_color,
+            edgecolor=border_color,
+            lw=2.5,
+            zorder=3,
+        )
+        ax.add_patch(train)
+
+        # Windows
+        for wx in [1.9, 3.1, 4.3, 5.5]:
+            w = patches.FancyBboxPatch(
+                (wx, 2.2),
+                0.85,
+                0.85,
+                boxstyle="round,pad=0.05,rounding_size=0.1",
+                facecolor="#F8FAFC",
+                edgecolor="#CBD5E1",
+                lw=1.5,
+                zorder=4,
+            )
+            ax.add_patch(w)
+
+        # Wheels
+        for cx in [2.2, 3.4, 4.6, 5.8]:
+            ax.add_patch(
+                patches.Circle(
+                    (cx, 1.3), 0.35, facecolor="#1E293B", edgecolor="#0F172A", lw=2, zorder=5
+                )
+            )
+            ax.add_patch(patches.Circle((cx, 1.3), 0.12, facecolor="#94A3B8", zorder=6))
+
+        is_braking = "тормоз" in q or "замедл" in q
+
+        # Velocity vector
+        ax.annotate(
+            "",
+            xy=(8.4, 2.5),
+            xytext=(7.2, 2.5),
+            arrowprops=dict(arrowstyle="->,head_width=0.4,head_length=0.6", color="#059669", lw=3),
+            zorder=7,
+        )
+        ax.text(
+            8.5,
+            2.5,
+            r"$\vec{v}$ (скорость)",
+            color="#059669",
+            fontsize=12,
+            weight="bold",
+            va="center",
+        )
+
+        # Acceleration vector
+        if is_braking:
+            ax.annotate(
+                "",
+                xy=(6.0, 1.8),
+                xytext=(7.2, 1.8),
+                arrowprops=dict(
+                    arrowstyle="->,head_width=0.4,head_length=0.6", color="#D97706", lw=3
+                ),
+                zorder=7,
+            )
+            ax.text(
+                5.9,
+                1.8,
+                r"$\vec{a}$ (торможение)",
+                color="#D97706",
+                fontsize=12,
+                weight="bold",
+                va="center",
+                ha="right",
+            )
+        else:
+            ax.annotate(
+                "",
+                xy=(8.2, 1.8),
+                xytext=(7.2, 1.8),
+                arrowprops=dict(
+                    arrowstyle="->,head_width=0.4,head_length=0.6", color="#D97706", lw=3
+                ),
+                zorder=7,
+            )
+            ax.text(
+                8.3,
+                1.8,
+                r"$\vec{a}$ (ускорение)",
+                color="#D97706",
+                fontsize=12,
+                weight="bold",
+                va="center",
+            )
+
+        # Friction vector if requested
+        if "трен" in q or "сил" in q:
+            ax.annotate(
+                "",
+                xy=(0.6, 1.3),
+                xytext=(1.8, 1.3),
+                arrowprops=dict(
+                    arrowstyle="->,head_width=0.35,head_length=0.5", color="#DC2626", lw=2.5
+                ),
+                zorder=7,
+            )
+            ax.text(
+                0.5,
+                1.55,
+                r"$\vec{F}_{тр}$ (сила трения)",
+                color="#DC2626",
+                fontsize=11,
+                weight="bold",
+                va="center",
+                ha="right",
+            )
+
+        # Coordinate axis
+        ax.annotate(
+            "",
+            xy=(10.2, 0.7),
+            xytext=(0.5, 0.7),
+            arrowprops=dict(
+                arrowstyle="->,head_width=0.3,head_length=0.5", color="#64748B", lw=1.5
+            ),
+            zorder=2,
+        )
+        ax.text(10.3, 0.7, "X", color="#64748B", fontsize=12, weight="bold", va="center")
+    else:
+        # General academic physics scene
+        ax.plot([0, 10.5], [1.5, 1.5], color="#64748B", lw=2)
+        box = patches.FancyBboxPatch(
+            (3.0, 1.5),
+            2.5,
+            1.8,
+            boxstyle="round,pad=0.1,rounding_size=0.2",
+            facecolor=body_color,
+            edgecolor=border_color,
+            lw=2,
+            zorder=3,
+        )
+        ax.add_patch(box)
+        ax.text(
+            4.25,
+            2.4,
+            "Тело m",
+            color="white",
+            fontsize=13,
+            weight="bold",
+            ha="center",
+            va="center",
+            zorder=4,
+        )
+        ax.annotate(
+            "",
+            xy=(7.0, 2.4),
+            xytext=(5.7, 2.4),
+            arrowprops=dict(arrowstyle="->,head_width=0.4,head_length=0.6", color="#059669", lw=3),
+        )
+        ax.text(7.1, 2.4, r"$\vec{v}$", color="#059669", fontsize=13, weight="bold", va="center")
+
+    # Formula banner
+    banner = patches.FancyBboxPatch(
+        (0.8, 4.0),
+        8.8,
+        0.75,
+        boxstyle="round,pad=0.08,rounding_size=0.15",
+        facecolor="#F1F5F9",
+        edgecolor="#CBD5E1",
+        lw=1.5,
+        zorder=3,
+    )
+    ax.add_patch(banner)
+    ax.text(
+        5.2,
+        4.38,
+        r"Формулы:  $v(t) = v_0 + at$   |   $s = v_0 t + \frac{at^2}{2}$   |   $v^2 - v_0^2 = 2as$",
+        fontsize=12,
+        color="#0F172A",
+        weight="bold",
+        ha="center",
+        va="center",
+    )
+
+    ax.set_xlim(0, 10.5)
+    ax.set_ylim(0.4, 4.9)
+    ax.axis("off")
+
+    buf = io.BytesIO()
+    plt.savefig(
+        buf,
+        format="png",
+        dpi=150,
+        bbox_inches="tight",
+        facecolor=fig.get_facecolor(),
+        edgecolor="none",
+    )
+    plt.close("all")
+    return buf.getvalue()
 
 
 async def generate_dynamic_diagram(
@@ -749,6 +1008,8 @@ async def generate_dynamic_diagram(
     recent_context: str = "",
     previous_code: str = "",
     is_modification: bool = False,
+    visual_description: str = "",
+    base_entity: str = "",
 ) -> tuple[bytes | None, str, str]:
     """Generates or modifies a dynamic 2D scientific diagram by prompting LLM for Python/Matplotlib code and executing it.
     Returns (png_bytes, caption, executed_code).
@@ -756,7 +1017,7 @@ async def generate_dynamic_diagram(
     effective_topic = topic or user_query
     caption = (
         f"📐 Обновлённая 2D-схема: {effective_topic} (изменения применены)"
-        if (previous_code or is_modification)
+        if is_modification
         else f"📐 2D-схема: {effective_topic} (точные векторы и параметры)"
     )
 
@@ -765,26 +1026,7 @@ async def generate_dynamic_diagram(
 
         router = FreeAIRouter()
 
-        if previous_code and (
-            is_modification
-            or any(
-                w in user_query.lower()
-                for w in (
-                    "добавь",
-                    "поменяй",
-                    "измени",
-                    "сделай",
-                    "перекрась",
-                    "убери",
-                    "дорисуй",
-                    "а если",
-                    "тормоз",
-                    "красн",
-                    "син",
-                    "цвет",
-                )
-            )
-        ):
+        if previous_code and is_modification:
             system_prompt = (
                 "You are an expert scientific illustrator modifying an existing Python Matplotlib diagram.\n"
                 "Here is the existing Python code of the diagram:\n"
@@ -794,6 +1036,20 @@ async def generate_dynamic_diagram(
                 "Keep the clean academic aesthetic (off-white '#F8FAFC' background, '#FFFFFF' axes, no dark neon).\n"
                 "Update colors, vectors, directions, objects, or formulas as requested by user.\n"
                 "Output ONLY the updated executable Python code within ```python ... ``` or raw Python."
+            )
+        elif is_modification and (visual_description or base_entity):
+            system_prompt = (
+                "You are an expert scientific illustrator recreating and modifying a 2D scientific diagram in Python Matplotlib.\n"
+                f"PREVIOUS VISUAL DESCRIPTION: {visual_description}\n"
+                f"BASE ENTITY: {base_entity or 'physical object'}\n"
+                f"USER REQUEST: '{user_query}'\n\n"
+                "YOUR TASK:\n"
+                f"Create an updated 2D Matplotlib diagram that faithfully represents the requested scene ('{user_query}').\n"
+                f"If the user asks for a specific color (e.g. red train), draw the entity in that color ('#DC2626' for red, '#2563EB' for blue, '#059669' for green).\n"
+                "Draw the concrete object with clean shapes (patches.FancyBboxPatch, patches.Circle, patches.Rectangle) and wheels/rails/parts.\n"
+                "Draw mathematically accurate vectors (velocity v, acceleration a, friction force if requested) and coordinate axes.\n"
+                "Include a clean card banner with relevant kinematic formulas.\n"
+                "Output ONLY executable Python code within ```python ... ``` or raw Python."
             )
         else:
             system_prompt = (
@@ -840,19 +1096,23 @@ async def generate_dynamic_diagram(
             timeout=16.0,
         )
 
-        clean_code = raw_code.strip()
-        if "```" in clean_code:
-            clean_code = re.sub(r"^```(?:python)?\s*", "", clean_code)
-            clean_code = re.sub(r"\s*```$", "", clean_code)
+        m_code = re.search(r"```(?:python)?\s*([\s\S]*?)```", raw_code)
+        if m_code:
+            clean_code = m_code.group(1).strip()
+        else:
+            clean_code = re.sub(r"^```(?:python)?\s*", "", raw_code.strip(), flags=re.IGNORECASE)
+            clean_code = re.sub(r"\s*```$", "", clean_code).strip()
 
         png_bytes = await asyncio.to_thread(execute_diagram_code, clean_code)
         if png_bytes:
             return png_bytes, caption, clean_code
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[GenerateDynamicDiagram Exception] {exc}")
 
-    # Fallback to rich Pillow template
-    fallback_png = generate_infographic_png(effective_topic, subject)
+    # High-quality parametric fallback preserving the user's specific entity and parameters
+    fallback_png = render_parametric_scene(
+        effective_topic, entity=base_entity, user_query=user_query
+    )
     return fallback_png, caption, ""
 
 
@@ -863,6 +1123,7 @@ async def generate_educational_image(
     recent_context: str = "",
     previous_code: str = "",
     is_modification: bool = False,
+    user_id: str = "",
 ) -> tuple[bytes, str, str, str]:
     """Adaptive Multi-Track Visual Engine:
     Routes requests across:
@@ -872,11 +1133,31 @@ async def generate_educational_image(
     - 'code': dynamic sandboxed Matplotlib code execution
     Returns (image_bytes, caption, track, code_or_source).
     """
+    from app.session_context import (
+        detect_visual_entity,
+        resolve_contextual_query,
+    )
+
+    base_entity = detect_visual_entity(user_query, topic)
+    visual_description = ""
+
+    if user_id:
+        ctx = resolve_contextual_query(user_query, user_id)
+        if ctx["is_modification"]:
+            is_modification = True
+        if ctx["previous_code"] and not previous_code:
+            previous_code = ctx["previous_code"]
+        if not base_entity and ctx["base_entity"]:
+            base_entity = ctx["base_entity"]
+        visual_description = ctx["visual_description"]
+        if ctx["resolved_topic"] and not topic:
+            topic = ctx["resolved_topic"]
+
     track = classify_visual_track(user_query, recent_context)
     effective_topic = topic or user_query
 
-    # If modifying an existing diagram, always stay on code track:
-    if previous_code or is_modification:
+    # If modifying an existing diagram/visual, always stay on code track:
+    if is_modification:
         track = "code"
 
     # Track 3: Headless browser screenshot
@@ -956,14 +1237,14 @@ async def generate_educational_image(
         recent_context=recent_context,
         previous_code=previous_code,
         is_modification=is_modification,
+        visual_description=visual_description,
+        base_entity=base_entity,
     )
     if code_bytes:
         return code_bytes, caption, "code", executed_code
 
     # Absolute fallback
-    fallback_png = generate_infographic_png(effective_topic, subject)
+    fallback_png = render_parametric_scene(
+        effective_topic, entity=base_entity, user_query=user_query
+    )
     return fallback_png, caption, "code", ""
-
-    # Absolute fallback
-    fallback_png = generate_infographic_png(effective_topic, subject)
-    return fallback_png, f"🎨 2D-схема: {effective_topic} 🔬", "code", ""

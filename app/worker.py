@@ -871,7 +871,7 @@ async def dispatch(job):
                 from app.telegram_ui import user_zone
 
                 structured_data = None
-                intent = parse_task_intent(m["text"])
+                intent = parse_task_intent(m["text"], user_id=user)
                 if intent and intent.get("action") == "notes":
                     from app.study_notes import CURATED_NOTES, generate_deep_study_notes
 
@@ -1404,10 +1404,23 @@ async def dispatch(job):
                 recent_context=recent_context,
                 previous_code=previous_code,
                 is_modification=is_modification,
+                user_id=user,
             )
 
             if executed_code:
                 set_last_diagram_code(user, executed_code, doc_name)
+
+            from app.session_context import record_visual_artifact
+
+            record_visual_artifact(
+                user_id=user,
+                visual_type=track,
+                title=doc_name,
+                topic=doc_name,
+                subject=subject,
+                code=executed_code or previous_code,
+                caption=caption,
+            )
 
             try:
                 await send_telegram_photo(
