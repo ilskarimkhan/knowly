@@ -586,11 +586,26 @@ async def dispatch(job):
                 if any(
                     w in txt
                     for w in (
+                        "2д",
+                        "2d",
+                        "схем",
+                        "вектор",
+                        "чертеж",
+                        "чертёж",
+                        "график",
+                        "диаграмм",
+                        "координат",
+                    )
+                ):
+                    emoji = "📐"
+                    act = "upload_photo"
+                    pre_text = "Секунду, строю научную 2D-схему и рассчитываю векторы... 📐"
+                elif any(
+                    w in txt
+                    for w in (
                         "фото",
                         "картинк",
-                        "схем",
                         "инфографик",
-                        "диаграмм",
                         "нарисуй",
                         "рисунок",
                         "изображени",
@@ -1286,11 +1301,7 @@ async def dispatch(job):
             and payload.get("photo_export")
         ):
             from app.connectors import send_telegram_photo
-            from app.infographics import (
-                generate_contextual_image_prompt,
-                generate_infographic_png,
-                get_realistic_photo_prompt,
-            )
+            from app.infographics import generate_educational_image
 
             photo_cfg = payload["photo_export"]
             doc_id = photo_cfg.get("doc_id")
@@ -1339,28 +1350,12 @@ async def dispatch(job):
             meta = json.loads(doc_row["preview"]) if (doc_row and doc_row["preview"]) else {}
             subject = meta.get("subject", "Общее")
 
-            try:
-                flux_prompt, caption = await generate_contextual_image_prompt(
-                    user_query=user_query,
-                    recent_context=recent_context,
-                    topic=doc_name,
-                    subject=subject,
-                )
-            except Exception:
-                flux_prompt, caption = get_realistic_photo_prompt(user_query or doc_name, subject)
-
-            photo_bytes = None
-            if os.getenv("CF_ACCOUNT_ID") and os.getenv("CF_API_TOKEN"):
-                try:
-                    from app.ai_router import FreeAIRouter
-
-                    router = FreeAIRouter()
-                    photo_bytes = await router.generate_image(flux_prompt)
-                except Exception as err:
-                    _metrics.warning("flux image generation fallback: %s", err)
-
-            if not photo_bytes:
-                photo_bytes = generate_infographic_png(doc_name, subject)
+            photo_bytes, caption, track = await generate_educational_image(
+                user_query=user_query,
+                topic=doc_name,
+                subject=subject,
+                recent_context=recent_context,
+            )
 
             try:
                 await send_telegram_photo(

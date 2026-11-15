@@ -3,7 +3,10 @@
 import asyncio
 import io
 import json
+import os
 import re
+import subprocess
+import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -606,3 +609,183 @@ async def generate_contextual_image_prompt(
         pass
 
     return get_realistic_photo_prompt(user_query or effective_topic, subject)
+
+
+def classify_visual_track(user_query: str, recent_context: str = "") -> str:
+    """Classifies user image request into:
+    - 'code': 2D diagrams, schematics, vector physics, coordinate axes, formulas, math graphs
+    - 'flux': photorealistic photography, real-world examples, 3D artistic models
+    """
+    clean_query = user_query.lower()
+    combined = f"{user_query} {recent_context}".lower()
+
+    # Explicit signals for technical code/diagram generation (Track 2 / Variant B):
+    code_signals = (
+        "2д",
+        "2d",
+        "схем",
+        "вектор",
+        "чертеж",
+        "чертёж",
+        "график",
+        "диаграмм",
+        "координат",
+        "нарисуй",
+        "изобрази",
+        "инфографик",
+        "элементы кинематики",
+        "парабол",
+        "силы",
+        "траектори",
+        "проекци",
+        "формул",
+        "геометр",
+    )
+    if any(sig in clean_query for sig in code_signals) or any(
+        sig in combined for sig in ("2д", "2d", "вектор", "чертеж", "чертёж")
+    ):
+        return "code"
+
+    # Explicit signals for real-world photorealism (Track 1 / Flux):
+    flux_signals = (
+        "реалистичн",
+        "в жизни",
+        "в реальности",
+        "как выглядит",
+        "настоящ",
+        "3d фото",
+        "снимок",
+        "фотографи",
+        "фото",
+    )
+    if any(sig in clean_query for sig in flux_signals):
+        return "flux"
+
+    # Default to code for educational precision
+    return "code"
+
+
+def execute_diagram_code(code: str, timeout: float = 6.0) -> bytes | None:
+    """Executes Matplotlib diagram code in an isolated sandbox subprocess, returning PNG bytes."""
+    if not code or not code.strip():
+        return None
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "app.diagram_runner"],
+            input=code.encode("utf-8"),
+            capture_output=True,
+            timeout=timeout,
+        )
+        if proc.returncode == 0 and proc.stdout.startswith(b"\x89PNG\r\n\x1a\n"):
+            return proc.stdout
+    except Exception:
+        pass
+    return None
+
+
+async def generate_dynamic_diagram(
+    user_query: str,
+    topic: str,
+    subject: str = "Общее",
+    recent_context: str = "",
+) -> tuple[bytes | None, str]:
+    """Generates a dynamic 2D scientific diagram by prompting LLM for Python/Matplotlib code and executing it."""
+    effective_topic = topic or user_query
+    caption = f"📐 2D-схема: {effective_topic} (точные векторы и параметры)"
+
+    try:
+        from app.ai_router import FreeAIRouter
+
+        router = FreeAIRouter()
+
+        system_prompt = (
+            "You are an expert Python scientific diagram generator using matplotlib.\n"
+            "Create high-quality, scientifically accurate 2D educational diagrams for students.\n"
+            "Output ONLY executable Python code within ```python ... ``` or raw Python.\n"
+            "CRITICAL RULES:\n"
+            "1. Use `fig, ax = plt.subplots(figsize=(10, 6), facecolor='#090D16')`\n"
+            "2. Set `ax.set_facecolor('#0F172A')` for a modern dark-mode educational palette.\n"
+            "3. Palette: #38BDF8 (primary blue/cyan), #10B981 (emerald/velocity), #F59E0B (amber/acceleration), #EF4444 (red/forces), #FFFFFF (text/axes), #94A3B8 (subtitles/units).\n"
+            "4. Accurate physics & math: draw precise geometric shapes (using patches or plot), coordinate axes, vector arrows (using ax.annotate with arrowprops or patches.FancyArrowPatch), trajectory parabolas, formula annotations.\n"
+            "5. Crisp Cyrillic labels and math symbols (e.g. v⃗, a⃗, F⃗, s = v₀t + at²/2, t (с), x (м)). Matplotlib natively renders Cyrillic text in Russian!\n"
+            "6. Include clear title via `ax.set_title(...)` and informative legend if multiple elements are present.\n"
+            "7. Set proper limits (`ax.set_xlim(...)`, `ax.set_ylim(...)`) so all elements and labels fit comfortably without clipping.\n"
+            "8. If drawing a stylized physical object (like a train, car, pendulum, charge), draw clean 2D vector shapes using patches (Rectangle, Circle, Polygon).\n"
+            "9. Do NOT call `plt.show()` or `plt.savefig()` — the sandbox runner handles rendering.\n"
+            "10. Output ONLY valid Python code, no markdown conversation around it."
+        )
+
+        context_str = f"Контекст недавнего диалога:\n{recent_context}\n" if recent_context else ""
+        user_input = (
+            f"{context_str}"
+            f"Текущий запрос пользователя: {user_query}\n"
+            f"Тема: {effective_topic}\n"
+            f"Предмет: {subject}\n\n"
+            "Напиши Python-код на matplotlib для создания точной, красивой и наглядной 2D-схемы."
+        )
+
+        raw_code = await asyncio.wait_for(
+            router.chat_or_code(user_input, system_prompt=system_prompt, temperature=0.2),
+            timeout=7.0,
+        )
+
+        clean_code = raw_code.strip()
+        if "```" in clean_code:
+            clean_code = re.sub(r"^```(?:python)?\s*", "", clean_code)
+            clean_code = re.sub(r"\s*```$", "", clean_code)
+
+        png_bytes = await asyncio.to_thread(execute_diagram_code, clean_code)
+        if png_bytes:
+            return png_bytes, caption
+    except Exception:
+        pass
+
+    # Fallback to rich Pillow template
+    fallback_png = generate_infographic_png(effective_topic, subject)
+    return fallback_png, caption
+
+
+async def generate_educational_image(
+    user_query: str,
+    topic: str,
+    subject: str = "Общее",
+    recent_context: str = "",
+) -> tuple[bytes, str, str]:
+    """Hybrid Visual Router:
+    Routes request to either Track 1 (Photorealism via Cloudflare Flux) or Track 2 (Dynamic Matplotlib code execution).
+    Returns (image_bytes, caption, track).
+    """
+    track = classify_visual_track(user_query, recent_context)
+    effective_topic = topic or user_query
+
+    if track == "flux" and os.getenv("CF_ACCOUNT_ID") and os.getenv("CF_API_TOKEN"):
+        try:
+            flux_prompt, caption = await generate_contextual_image_prompt(
+                user_query=user_query,
+                recent_context=recent_context,
+                topic=effective_topic,
+                subject=subject,
+            )
+            from app.ai_router import FreeAIRouter
+
+            router = FreeAIRouter()
+            photo_bytes = await router.generate_image(flux_prompt)
+            if photo_bytes:
+                return photo_bytes, caption, "flux"
+        except Exception:
+            pass
+
+    # Track == 'code' or Flux fallback
+    code_bytes, caption = await generate_dynamic_diagram(
+        user_query=user_query,
+        topic=effective_topic,
+        subject=subject,
+        recent_context=recent_context,
+    )
+    if code_bytes:
+        return code_bytes, caption, "code"
+
+    # Absolute fallback
+    fallback_png = generate_infographic_png(effective_topic, subject)
+    return fallback_png, f"🎨 2D-схема: {effective_topic} 🔬", "code"
