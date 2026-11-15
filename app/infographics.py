@@ -615,11 +615,48 @@ async def generate_contextual_image_prompt(
 
 def classify_visual_track(user_query: str, recent_context: str = "") -> str:
     """Classifies user image request into:
+    - 'browser_screenshot': interactive web pages, simulations, or site captures
+    - 'web_inspect': reading articles or inspecting web pages
+    - 'web_image': explicit web image search
     - 'code': 2D diagrams, schematics, vector physics, coordinate axes, formulas, math graphs
     - 'flux': photorealistic photography, real-world examples, 3D artistic models
     """
     clean_query = user_query.lower()
     combined = f"{user_query} {recent_context}".lower()
+
+    # Browser screenshot signals:
+    if any(
+        sig in clean_query
+        for sig in (
+            "скриншот сайта",
+            "скриншот страницы",
+            "зайди на сайт",
+            "открой сайт",
+            "сделай скриншот",
+        )
+    ):
+        return "browser_screenshot"
+
+    # Article reader signals:
+    if any(
+        sig in clean_query for sig in ("прочитай статью", "прочитай страницу", "разбери статью")
+    ):
+        return "web_inspect"
+
+    # Explicit web search signals:
+    if any(
+        sig in clean_query
+        for sig in (
+            "найди фото",
+            "поищи фото",
+            "скачай фото",
+            "найди картинку",
+            "найди схему в интернете",
+            "фото из интернета",
+            "найди изображение",
+        )
+    ):
+        return "web_image"
 
     # Explicit signals for technical code/diagram generation (Track 2 / Variant B):
     code_signals = (
@@ -828,9 +865,13 @@ async def generate_educational_image(
     previous_code: str = "",
     is_modification: bool = False,
 ) -> tuple[bytes, str, str, str]:
-    """Hybrid Visual Router:
-    Routes request to either Track 1 (Photorealism via Cloudflare Flux) or Track 2 (Dynamic Matplotlib code execution).
-    Returns (image_bytes, caption, track, code).
+    """Adaptive Multi-Track Visual Engine:
+    Routes requests across:
+    - 'browser_screenshot': headless browser page/element capture
+    - 'web_image': direct web/Wikimedia image search & verified download
+    - 'flux': photorealism via Cloudflare AI (or web image search fallback)
+    - 'code': dynamic sandboxed Matplotlib code execution
+    Returns (image_bytes, caption, track, code_or_source).
     """
     track = classify_visual_track(user_query, recent_context)
     effective_topic = topic or user_query
@@ -839,6 +880,53 @@ async def generate_educational_image(
     if previous_code or is_modification:
         track = "code"
 
+    # Track 3: Headless browser screenshot
+    if track == "browser_screenshot":
+        try:
+            from app.playwright_capture import capture_page_or_element
+
+            m_url = re.search(r"https?://[^\s]+", f"{user_query} {recent_context}")
+            if m_url:
+                target_url = m_url.group(0).rstrip(".,;)")
+                shot = await capture_page_or_element(target_url, timeout_seconds=8.0)
+                if shot:
+                    caption = f"🌐 Скриншот страницы: {target_url}"
+                    return shot, caption, "browser_screenshot", target_url
+        except Exception:
+            pass
+
+    # Track 1: Direct Web Image Search & Download
+    if track in ("web_image", "flux"):
+        try:
+            from app.web_image_search import download_verified_image, search_web_image
+
+            clean_q = re.sub(
+                r"^(?:скинь|найди|покажи|отправь|скачай)?\s*(?:пожалуйста)?\s*(?:реальное)?\s*(?:фото|картинку|изображение)?\s*(?:с|на тему|про|о)?\s*",
+                "",
+                user_query,
+                flags=re.IGNORECASE,
+            ).strip(" :.,;?")
+            if not clean_q or len(clean_q) < 3:
+                clean_q = effective_topic
+
+            results = await search_web_image(clean_q, count=3)
+            for res in results:
+                img_bytes, mime, verified_url = await download_verified_image(
+                    res["url"], timeout_seconds=6.0
+                )
+                if img_bytes:
+                    source_title = res.get("title") or effective_topic
+                    source_domain = res.get("source_domain") or "Wikimedia Commons"
+                    caption = (
+                        f"📸 {source_title}\n\n"
+                        f"📌 Источник: {source_domain}\n"
+                        f"🔗 {res.get('source_page', verified_url)}"
+                    )
+                    return img_bytes, caption, "web_image", verified_url
+        except Exception:
+            pass
+
+    # Track 1 fallback: Cloudflare Flux
     if track == "flux" and os.getenv("CF_ACCOUNT_ID") and os.getenv("CF_API_TOKEN"):
         try:
             flux_prompt, caption = await generate_contextual_image_prompt(
@@ -856,7 +944,7 @@ async def generate_educational_image(
         except Exception:
             pass
 
-    # Track == 'code' or Flux fallback
+    # Track 4: Code generation (Matplotlib dynamic diagram in sandbox)
     code_bytes, caption, executed_code = await generate_dynamic_diagram(
         user_query=user_query,
         topic=effective_topic,
@@ -867,6 +955,10 @@ async def generate_educational_image(
     )
     if code_bytes:
         return code_bytes, caption, "code", executed_code
+
+    # Absolute fallback
+    fallback_png = generate_infographic_png(effective_topic, subject)
+    return fallback_png, caption, "code", ""
 
     # Absolute fallback
     fallback_png = generate_infographic_png(effective_topic, subject)
