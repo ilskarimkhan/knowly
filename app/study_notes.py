@@ -1,8 +1,11 @@
 """Curated and generative high-yield study notes, downloadable files, and flashcards."""
 
+import asyncio
 import json
 import re
 from uuid import uuid4
+
+from pydantic import BaseModel, Field
 
 from app.db import changed, revision
 
@@ -154,45 +157,109 @@ def translit(text):
     return re.sub(r"[^a-zA-Z0-9_]+", "", res)[:30].strip("_") or "konspekt"
 
 
-def generate_study_notes(c, user, topic, subject="Общее", task_id=None):
+class FlashcardSchema(BaseModel):
+    q: str = Field(description="Вопрос для самопроверки")
+    a: str = Field(description="Точный ответ на вопрос")
+
+
+class StudyNoteSchema(BaseModel):
+    title: str = Field(description="Название темы")
+    subject: str = Field(description="Предмет")
+    formulas: list[str] = Field(default_factory=list, description="Ключевые формулы или законы")
+    summary: str = Field(description="Структурированный конспект в markdown")
+    cards: list[FlashcardSchema] = Field(default_factory=list, description="Карточки самопроверки")
+
+
+async def generate_deep_study_notes(
+    topic: str, subject: str = "Общее", timeout: float = 12.0
+) -> dict | None:
+    """Uses FreeAIRouter with multi-provider fallback to generate rich academic study notes."""
+    try:
+        from app.ai_router import FreeAIRouter
+
+        router = FreeAIRouter()
+        if not router.get_providers():
+            return None
+        prompt = (
+            f"Создай глубокий и понятный учебный конспект по теме: «{topic}» (предмет: {subject}).\n"
+            "В summary обязательно включи:\n"
+            "📌 Суть темы простыми словами\n"
+            "📐 Главные законы и формулы (с расшифровкой величин)\n"
+            "💡 Подводные камни и частые ошибки на экзаменах\n"
+            "✍️ Пример типовой задачи или практического применения с подробным решением\n"
+            "🎯 Чек-лист для самопроверки\n"
+            "В cards добавь 3-5 полезных карточек для самопроверки (вопрос и ответ)."
+        )
+        res = await asyncio.wait_for(
+            router.chat_structured(
+                schema=StudyNoteSchema,
+                prompt=prompt,
+                system_prompt="Ты первоклассный преподаватель и методист. Объясняй доступно, структурно и интересно.",
+            ),
+            timeout=timeout,
+        )
+        return {
+            "title": res.title,
+            "subject": res.subject or subject,
+            "formulas": res.formulas,
+            "summary": res.summary,
+            "cards": [{"q": c.q, "a": c.a} for c in res.cards],
+        }
+    except Exception:
+        return None
+
+
+def generate_study_notes(
+    c, user, topic, subject="Общее", task_id=None, structured_data: dict | None = None
+):
     low = topic.lower()
 
-    # Find curated match or build structured summary
+    # 1. Use structured data from deep LLM if provided
     matched = None
-    for kw, item in CURATED_NOTES.items():
-        if kw in low:
-            matched = item
-            break
-
-    if matched:
-        title = matched["title"]
-        subj = matched["subject"]
-        summary_text = matched["summary"]
-        cards = matched["cards"]
+    if structured_data:
+        title = structured_data["title"]
+        subj = structured_data["subject"]
+        summary_text = structured_data["summary"]
+        cards = structured_data["cards"]
+        formulas = structured_data.get("formulas", [])
     else:
-        title = f"Конспект: {topic[0].upper() + topic[1:]}"
-        subj = subject
-        summary_text = (
-            f"📌 **{title}**\n"
-            f"Предмет: {subj}\n\n"
-            f"💡 **Основные понятия темы:**\n"
-            f"• Систематизация ключевых определений и законов по теме «{topic}».\n"
-            f"• Взаимосвязь величин и физический/математический смысл изучаемых явлений.\n\n"
-            f"🎯 **Чек-лист для самопроверки:**\n"
-            f"1. Можете ли вы сформулировать главное определение темы своими словами?\n"
-            f"2. Знаете ли вы базовые формулы и единицы измерения ключевых величин?\n"
-            f"3. Умеете ли решать типовую задачу базового уровня сложности?"
-        )
-        cards = [
-            {
-                "q": f"В чем основная суть темы «{topic}»?",
-                "a": f"Изучение базовых законов, формул и практического применения в рамках предмета {subj}.",
-            },
-            {
-                "q": f"Какой первый шаг при решении задач по теме «{topic}»?",
-                "a": "Внимательно записать «Дано», перевести все величины в систему СИ и выбрать расчетную формулу.",
-            },
-        ]
+        # 2. Find curated match or build default structured summary
+        for kw, item in CURATED_NOTES.items():
+            if kw in low:
+                matched = item
+                break
+
+        if matched:
+            title = matched["title"]
+            subj = matched["subject"]
+            summary_text = matched["summary"]
+            cards = matched["cards"]
+            formulas = matched.get("formulas", [])
+        else:
+            title = f"Конспект: {topic[0].upper() + topic[1:]}"
+            subj = subject
+            summary_text = (
+                f"📌 **{title}**\n"
+                f"Предмет: {subj}\n\n"
+                f"💡 **Основные понятия темы:**\n"
+                f"• Систематизация ключевых определений и законов по теме «{topic}».\n"
+                f"• Взаимосвязь величин и физический/математический смысл изучаемых явлений.\n\n"
+                f"🎯 **Чек-лист для самопроверки:**\n"
+                f"1. Можете ли вы сформулировать главное определение темы своими словами?\n"
+                f"2. Знаете ли вы базовые формулы и единицы измерения ключевых величин?\n"
+                f"3. Умеете ли решать типовую задачу базового уровня сложности?"
+            )
+            cards = [
+                {
+                    "q": f"В чем основная суть темы «{topic}»?",
+                    "a": f"Изучение базовых законов, формул и практического применения в рамках предмета {subj}.",
+                },
+                {
+                    "q": f"Какой первый шаг при решении задач по теме «{topic}»?",
+                    "a": "Внимательно записать «Дано», перевести все величины в систему СИ и выбрать расчетную формулу.",
+                },
+            ]
+            formulas = []
 
     # Build markdown document file
     md_content = (
@@ -214,7 +281,7 @@ def generate_study_notes(c, user, topic, subject="Общее", task_id=None):
         "topic": topic,
         "subject": subj,
         "task_id": task_id,
-        "formulas": matched.get("formulas", []) if matched else [],
+        "formulas": formulas,
         "summary": summary_text,
         "cards": cards,
     }

@@ -548,7 +548,7 @@ async def dispatch(job):
     if job["kind"] in ("chat", "telegram_card"):
         with db() as c:
             m = c.execute(
-                "SELECT m.*,d.channel_id,s.platform,s.channels,o.enabled,o.agent_channels FROM messages m JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id JOIN sources s ON s.id=m.source_id AND s.user_id=m.user_id JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id WHERE m.user_id=? AND m.id=?",
+                "SELECT m.*,d.channel_id,d.external_id,s.platform,s.channels,o.enabled,o.agent_channels FROM messages m JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id JOIN sources s ON s.id=m.source_id AND s.user_id=m.user_id JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id WHERE m.user_id=? AND m.id=?",
                 (user, payload["message_id"]),
             ).fetchone()
             if not m:
@@ -567,6 +567,60 @@ async def dispatch(job):
                 or m["channel_id"] not in json.loads(source["channels"])
             ):
                 return {"status": "discarded"}
+
+        if source["platform"] == "telegram" and "external_id" in m.keys() and m["external_id"]:
+            from app.connectors import (
+                send_telegram_chat_action,
+                send_telegram_reaction,
+                source_credentials,
+            )
+
+            async def _react_and_act():
+                try:
+                    creds = source_credentials(user, source["id"])
+                    txt = m["text"].lower()
+                    emoji = "💡"
+                    act = "typing"
+                    if any(
+                        w in txt for w in ("конспект", "шпаргалк", "памятк", "выжимк", "pdf", "пдф")
+                    ):
+                        emoji = "✍️"
+                        act = "upload_document"
+                    elif any(w in txt for w in ("аудио", "озвуч", "голос", "мп3", "mp3")):
+                        emoji = "🎧"
+                        act = "record_voice"
+                    elif any(
+                        w in txt
+                        for w in (
+                            "фото",
+                            "картинк",
+                            "схем",
+                            "инфографик",
+                            "диаграмм",
+                            "нарисуй",
+                            "рисунок",
+                        )
+                    ):
+                        emoji = "🎨"
+                        act = "upload_photo"
+                    elif any(w in txt for w in ("сделал", "выполнил", "закончил", "решил")):
+                        emoji = "🔥"
+                        act = "typing"
+                    elif any(w in txt for w in ("запланируй", "напомни", "поставь", "добавь")):
+                        emoji = "⚡"
+                        act = "typing"
+                    await asyncio.gather(
+                        send_telegram_reaction(
+                            source, creds, m["channel_id"], m["external_id"], emoji=emoji
+                        ),
+                        send_telegram_chat_action(source, creds, m["channel_id"], action=act),
+                        return_exceptions=True,
+                    )
+                except Exception:
+                    pass
+
+            asyncio.create_task(_react_and_act())
+
         # Explicit confirmation command, processed only in a bound private agent chat.
         if (
             source["platform"] == "telegram"
@@ -734,8 +788,20 @@ async def dispatch(job):
             and not payload.get("document_id")
             and not m["text"].lstrip().startswith("/")
         ):
-            from app.chat_actions import execute_chat_action
+            from app.chat_actions import execute_chat_action, parse_task_intent
             from app.telegram_ui import user_zone
+
+            structured_data = None
+            intent = parse_task_intent(m["text"])
+            if intent and intent.get("action") == "notes":
+                from app.study_notes import CURATED_NOTES, generate_deep_study_notes
+
+                topic_low = intent["topic"].lower()
+                is_curated = any(kw in topic_low for kw in CURATED_NOTES)
+                if not is_curated:
+                    structured_data = await generate_deep_study_notes(
+                        intent["topic"], subject=intent.get("subject", "Общее")
+                    )
 
             with db(write=True) as c:
                 zone = user_zone(user, c)
@@ -745,6 +811,7 @@ async def dispatch(job):
                     m["text"],
                     timezone_name=zone,
                     message_id=m["id"],
+                    structured_data=structured_data,
                 )
                 if action_result:
                     enqueue(
@@ -1179,21 +1246,37 @@ async def dispatch(job):
             if doc_row:
                 meta = json.loads(doc_row["preview"]) if doc_row["preview"] else {}
                 subject = meta.get("subject", "Общее")
-                photo_bytes = generate_infographic_png(doc_row["name"], subject)
+                photo_bytes = None
+                if os.getenv("CF_ACCOUNT_ID") and os.getenv("CF_API_TOKEN"):
+                    try:
+                        from app.ai_router import FreeAIRouter
+
+                        router = FreeAIRouter()
+                        flux_prompt = (
+                            f"Educational scientific diagram or illustration showing practical application of "
+                            f"{doc_row['name']}, {subject}, clear detailed academic textbook style"
+                        )
+                        photo_bytes = await router.generate_image(flux_prompt)
+                    except Exception as err:
+                        _metrics.warning("flux image generation fallback: %s", err)
+
+                if not photo_bytes:
+                    photo_bytes = generate_infographic_png(doc_row["name"], subject)
+
                 try:
                     await send_telegram_photo(
                         source,
                         credentials,
                         payload["channel_id"],
                         photo_bytes,
-                        caption=f"📊 Инфографика: {doc_row['name']}",
+                        caption=f"🎨 Иллюстрация: {doc_row['name']}",
                     )
                 except Exception as error:
                     _metrics.warning("photo_export send failed type=%s", type(error).__name__)
 
         doc_export = payload.get("document_export")
         if not doc_export and payload.get("study_note_doc_id"):
-            doc_export = {"doc_id": payload["study_note_doc_id"], "format": "md"}
+            doc_export = {"doc_id": payload["study_note_doc_id"], "format": "pdf"}
 
         if source["platform"] == "telegram" and result.get("status") == "sent" and doc_export:
             from app.connectors import send_telegram_document

@@ -11,9 +11,7 @@ from app.telegram_ui import bound, button, inline
 class FormatScreen(tuple):
     """Screen carrying document, photo or audio export payloads across UI boundaries."""
 
-    def __new__(
-        cls, text, markup, *, document_export=None, photo_export=None, audio_export=None
-    ):
+    def __new__(cls, text, markup, *, document_export=None, photo_export=None, audio_export=None):
         inst = super().__new__(cls, (text, markup))
         inst.document_export = document_export
         inst.photo_export = photo_export

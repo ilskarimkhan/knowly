@@ -379,3 +379,49 @@ class TestChatActions(CalendarFixture):
             res_img = execute_chat_action(c, self.user, "Инфографика по закону Кулона")
             self.assertIsNotNone(res_img)
             self.assertIn("photo_export", res_img)
+
+    def test_natural_photo_and_explanation_intents(self):
+        from app.chat_actions import parse_task_intent
+
+        # 1. Photo with application example
+        intent_photo = parse_task_intent("можешь скинуть фото с примером применении кинематики")
+        self.assertIsNotNone(intent_photo)
+        self.assertEqual(intent_photo["action"], "notes")
+        self.assertEqual(intent_photo["format"], "img")
+        self.assertEqual(intent_photo["subject"], "Физика")
+
+        # 2. General topic explanation
+        intent_explain = parse_task_intent("объясни закон Ома")
+        self.assertIsNotNone(intent_explain)
+        self.assertEqual(intent_explain["action"], "notes")
+        self.assertEqual(intent_explain["format"], "pdf")  # Zero-friction default!
+        self.assertIn("ома", intent_explain["topic"].lower())
+
+        # 3. Voice explanation
+        intent_voice = parse_task_intent("расскажи голосом про закон Кулона")
+        self.assertIsNotNone(intent_voice)
+        self.assertEqual(intent_voice["action"], "notes")
+        self.assertEqual(intent_voice["format"], "audio")
+
+    async def test_deep_study_notes_with_structured_data(self):
+        from app.chat_actions import execute_chat_action
+
+        structured = {
+            "title": "Закон Ома для участка цепи",
+            "subject": "Физика",
+            "formulas": ["I = U / R", "U = I * R"],
+            "summary": "📌 Суть: Сила тока прямо пропорциональна напряжению...",
+            "cards": [{"q": "Формула закона Ома?", "a": "I = U / R"}],
+        }
+
+        with db(write=True) as c:
+            res = execute_chat_action(
+                c,
+                self.user,
+                "объясни закон Ома",
+                structured_data=structured,
+            )
+            self.assertIsNotNone(res)
+            self.assertEqual(res["document_export"]["format"], "pdf")
+            self.assertIn("Закон Ома", res["text"])
+            self.assertIn("PDF-конспект", res["text"])

@@ -474,6 +474,67 @@ async def send_telegram_audio(
 
 
 @limited_output
+async def send_telegram_reaction(
+    source, credentials, channel, message_id, emoji="✍️", *, is_big=False
+):
+    """Set an emoji reaction on a Telegram message."""
+    from app.http_client import ResponseTooLarge, UnexpectedContentEncoding
+
+    if source["platform"] != "telegram":
+        return {"status": "unsupported"}
+    try:
+        async with http_client() as client:
+            await preflight()
+            data = {
+                "chat_id": channel,
+                "message_id": int(message_id),
+                "reaction": [{"type": "emoji", "emoji": emoji}],
+                "is_big": is_big,
+            }
+            r = await client.post(
+                f"https://api.telegram.org/bot{credentials['bot_token']}/setMessageReaction",
+                json=data,
+                timeout=5.0,
+            )
+            await rejected(r)
+            if r.status_code >= 400:
+                return {"status": "reaction_failed", "code": r.status_code}
+            result = r.json()
+            if not isinstance(result, dict) or result.get("ok") is not True:
+                return {"status": "reaction_failed"}
+            return {"status": "reacted", "emoji": emoji}
+    except (httpx.HTTPError, ValueError, ResponseTooLarge, UnexpectedContentEncoding):
+        return {"status": "reaction_failed"}
+
+
+@limited_output
+async def send_telegram_chat_action(source, credentials, channel, action="typing"):
+    """Send typing, upload_document, record_voice, or upload_photo chat action."""
+    from app.http_client import ResponseTooLarge, UnexpectedContentEncoding
+
+    if source["platform"] != "telegram":
+        return {"status": "unsupported"}
+    try:
+        async with http_client() as client:
+            await preflight()
+            data = {"chat_id": channel, "action": action}
+            r = await client.post(
+                f"https://api.telegram.org/bot{credentials['bot_token']}/sendChatAction",
+                json=data,
+                timeout=3.0,
+            )
+            await rejected(r)
+            if r.status_code >= 400:
+                return {"status": "action_failed", "code": r.status_code}
+            result = r.json()
+            if not isinstance(result, dict) or result.get("ok") is not True:
+                return {"status": "action_failed"}
+            return {"status": "action_sent", "action": action}
+    except (httpx.HTTPError, ValueError, ResponseTooLarge, UnexpectedContentEncoding):
+        return {"status": "action_failed"}
+
+
+@limited_output
 async def send_reply(
     source, credentials, channel, text, reply_markup=None, reset_keyboard=False, entities=None
 ):

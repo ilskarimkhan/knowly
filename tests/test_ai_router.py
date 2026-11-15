@@ -29,9 +29,7 @@ class TestAIRouter(unittest.TestCase):
             router = FreeAIRouter()
             providers = router.get_providers()
             names = [p["name"] for p in providers]
-            self.assertEqual(
-                names, ["Google AI Studio", "Groq", "Cerebras", "OpenRouter"]
-            )
+            self.assertEqual(names, ["Google AI Studio", "Groq", "Cerebras", "OpenRouter"])
 
     def test_fallback_on_429(self):
         async def run_test():
@@ -40,9 +38,7 @@ class TestAIRouter(unittest.TestCase):
                 if "generativelanguage.googleapis.com" in url_str:
                     return httpx.Response(429, text="Rate limit exceeded")
                 if "api.groq.com" in url_str:
-                    data = {
-                        "choices": [{"message": {"content": "Ответ от Groq после 429"}}]
-                    }
+                    data = {"choices": [{"message": {"content": "Ответ от Groq после 429"}}]}
                     return httpx.Response(200, json=data)
                 return httpx.Response(500, text="Unexpected")
 

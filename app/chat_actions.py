@@ -182,19 +182,36 @@ def parse_task_intent(text, tz=None, now=None):
             "deadline": deadline_dt,
         }
 
-    # 3. Study note / conspect / infographic / audio lesson intent:
-    notes_pattern = (
-        r"^(?:подготовь|сделай|составь|создай|напиши|нарисуй|покажи|озвучь)?\s*"
-        r"(?:краткий\s+)?(?:конспект|шпаргалк[уа]|памятк[уа]|материал[ы]?|инфографик[уа]|схем[уа]|диаграмм[уа]|аудио|аудио-конспект|аудиоурок)"
-        r"(?:\s+(?:по|к|для|на\s+тему))?\s*(?::\s*)?(.+)$"
+    # 3. Media & Study note intent (conspectus, audio, infographic, illustration, explanation):
+    media_pattern = (
+        r"^(?:(?:можешь\s+(?:ли\s+)?(?:скинуть|отправить|показать|сделать|нарисовать)|скинь(?:те)?|отправь(?:те)?|покажи(?:те)?|нарисуй(?:те)?|подготовь(?:те)?|сделай(?:те)?|составь(?:те)?|создай(?:те)?|напиши(?:те)?|озвучь(?:те)?)\s*)?"
+        r"(?:краткий\s+)?(?:конспект|шпаргалк[уа]|памятк[уа]|материал[ы]?|инфографик[уа]|схем[уа]|диаграмм[уа]|аудио(?:-конспект|урок)?|голосовое|фото(?:графи[юя])?|картинк[уа]|иллюстраци[юя]|рисунок|изображени[ея]|выжимк[уа])"
+        r"(?:\s+(?:по|к|для|на\s+тему|с|про|о))?\s*(?::\s*)?(.+)$"
     )
-    m_notes = re.match(notes_pattern, clean, re.IGNORECASE)
+    explain_pattern = r"^(?:объясни(?:те)?|расскажи(?:те)?|озвучь(?:те)?|поясни(?:те)?)\s*(?:голосом\s+|кратко\s+)?(?:\s+(?:про|о|по|к))?\s*(?::\s*)?(.+)$"
+
+    m_notes = re.match(media_pattern, clean, re.IGNORECASE) or re.match(
+        explain_pattern, clean, re.IGNORECASE
+    )
     if m_notes:
         raw_topic = m_notes.group(1).strip(" :.,;?")
         if raw_topic and not clean.endswith("?"):
-            fmt = "md"
+            fmt = "pdf"
             low_full = clean.lower()
-            if "инфографик" in low_full or "схем" in low_full or "диаграмм" in low_full:
+            if any(
+                w in low_full
+                for w in (
+                    "инфографик",
+                    "схем",
+                    "диаграмм",
+                    "фото",
+                    "картинк",
+                    "иллюстраци",
+                    "рисунок",
+                    "изображени",
+                    "нарисуй",
+                )
+            ):
                 fmt = "img"
             elif (
                 "аудио" in low_full
@@ -202,17 +219,18 @@ def parse_task_intent(text, tz=None, now=None):
                 or "голос" in low_full
                 or "мп3" in low_full
                 or "mp3" in low_full
+                or "подкаст" in low_full
             ):
                 fmt = "audio"
-            elif "pdf" in low_full or "пдф" in low_full:
-                fmt = "pdf"
             elif "docx" in low_full or "ворд" in low_full or "word" in low_full:
                 fmt = "docx"
             elif "html" in low_full or "веб" in low_full:
                 fmt = "html"
+            elif "pdf" in low_full or "пдф" in low_full:
+                fmt = "pdf"
 
             topic = re.sub(
-                r"\b(?:в|в\s+формате|голосом)?\s*(?:pdf|пдф|docx|word|ворд|html|хтмл|аудио|голос[ом]*|мп3|mp3)\b",
+                r"\b(?:в|в\s+формате|голосом|кратко)?\s*(?:pdf|пдф|docx|word|ворд|html|хтмл|аудио|голос[ом]*|мп3|mp3|фото(?:графи[юя])?|картинк[уа]|схем[уа]|инфографик[уа])\b",
                 "",
                 raw_topic,
                 flags=re.IGNORECASE,
@@ -220,7 +238,7 @@ def parse_task_intent(text, tz=None, now=None):
             if not topic:
                 topic = raw_topic
 
-            subject = detect_subject(topic)
+            subject = detect_subject(clean)
             return {
                 "action": "notes",
                 "topic": topic,
@@ -231,7 +249,15 @@ def parse_task_intent(text, tz=None, now=None):
     return None
 
 
-def execute_chat_action(c, user, text, timezone_name="Asia/Qyzylorda", now=None, message_id=None):
+def execute_chat_action(
+    c,
+    user,
+    text,
+    timezone_name="Asia/Qyzylorda",
+    now=None,
+    message_id=None,
+    structured_data: dict | None = None,
+):
     try:
         tz = ZoneInfo(timezone_name) if isinstance(timezone_name, str) else timezone_name
     except ZoneInfoNotFoundError:
@@ -267,11 +293,11 @@ def execute_chat_action(c, user, text, timezone_name="Asia/Qyzylorda", now=None,
         time_str = dl_dt.strftime("%H:%M")
 
         reply_text = (
-            f"📅 Задача запланирована: «{intent['title']}»\n"
+            f"⚡ **Задача запланирована:** «{intent['title']}»\n"
             f"📚 Предмет: {intent['subject']}\n"
             f"⏱ Длительность: {intent['duration_minutes']} мин\n"
             f"📅 Срок сдачи: {date_str} в {time_str}\n\n"
-            "Вы можете завершить или перенести её прямо здесь:"
+            "Я напомню тебе заранее, чтобы спокойно всё успеть 🚀 Если закончишь раньше — жми кнопку или напиши «Сделал»!"
         )
 
         markup = inline(
@@ -295,13 +321,44 @@ def execute_chat_action(c, user, text, timezone_name="Asia/Qyzylorda", now=None,
         from app.study_notes import generate_study_notes
         from app.telegram_format_actions import format_buttons
 
-        notes = generate_study_notes(c, user, intent["topic"], subject=intent["subject"])
-        fmt = intent.get("format", "md")
-        reply_text = (
-            f"📚 **{notes['title']}**\n\n"
-            f"{notes['summary_text']}\n\n"
-            "📄 Вы можете скачать конспект в любом удобном формате, посмотреть инфографику или проверить себя по карточкам:"
+        notes = generate_study_notes(
+            c,
+            user,
+            intent["topic"],
+            subject=intent["subject"],
+            structured_data=structured_data,
         )
+        fmt = intent.get("format", "pdf")
+        if fmt == "audio":
+            reply_text = (
+                f"🎧 **Записал для тебя аудио-урок: {notes['title']}**\n\n"
+                f"{notes['summary_text']}\n\n"
+                "Аудиофайл готов и отправляется прямо в чат! 🎙"
+            )
+        elif fmt == "img":
+            reply_text = (
+                f"🎨 **Подготовил иллюстрацию: {notes['title']}**\n\n"
+                f"{notes['summary_text']}\n\n"
+                "Схема отправляется ниже 👇"
+            )
+        elif fmt == "docx":
+            reply_text = (
+                f"📝 **Конспект в формате Word: {notes['title']}**\n\n"
+                f"{notes['summary_text']}\n\n"
+                "Файл .docx прикреплен ниже 👇"
+            )
+        elif fmt == "html":
+            reply_text = (
+                f"🌐 **Интерактивный конспект: {notes['title']}**\n\n"
+                f"{notes['summary_text']}\n\n"
+                "Интерактивный HTML-файл прикреплен ниже 👇"
+            )
+        else:
+            reply_text = (
+                f"📚 **{notes['title']}**\n\n"
+                f"{notes['summary_text']}\n\n"
+                "📄 Готовый PDF-конспект уже прикреплен к этому сообщению! Ниже можно также проверить себя по карточкам 👇"
+            )
         markup = format_buttons(notes["document_id"])
 
         res = {
@@ -345,7 +402,7 @@ def execute_chat_action(c, user, text, timezone_name="Asia/Qyzylorda", now=None,
 
             return {
                 "task_id": matched["id"],
-                "text": f"🎉 Отлично! Задача «{matched['title']}» выполнена.",
+                "text": f"🔥 **Красавчик, отличная работа!**\n\nЗадача «{matched['title']}» успешно выполнена 🎉 Вычеркнул из твоего расписания. Так держать!",
                 "reply_markup": inline([button("↩️ Отменить (Undo)", f"tu:{matched['id']}")]),
             }
         else:
