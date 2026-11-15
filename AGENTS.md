@@ -38,6 +38,31 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — внедрение FreeAIRouter (автопереключение при 429), голосовой синтез Edge-TTS и аудио-уроки в Telegram
+
+- Ветка `main`:
+  - **Ядро единого мульти-провайдерного AI-роутера (`app/ai_router.py`)**:
+    - Модуль `FreeAIRouter` с каскадным перебором провайдеров в порядке приоритета: `Google AI Studio` (`gemini-2.5-flash`), `Groq` (`llama-3.3-70b-versatile`), `Cerebras` (`llama-3.3-70b`), `OpenRouter` (`openrouter/free`) и локальная `Ollama`.
+    - Автоматический fallback на следующего провайдера при ошибках `429 Too Many Requests`, `502/503/504` и сетевых сбоях.
+    - Методы `chat_or_code` для диалогов и `chat_structured` для Pydantic-валидации структурированных данных.
+    - Быстрый STT через Groq Whisper Large V3 Turbo и генерация картинок через Cloudflare Workers AI Flux.
+  - **Голосовой синтез естественной речи (`app/voice_tts.py`)**:
+    - Использование Microsoft Edge Neural TTS (`edge-tts`) с русскими голосами `ru-RU-DmitryNeural` и `ru-RU-SvetlanaNeural` (бесплатно, 0 API-ключей).
+    - Очистка и нормализация Markdown и формул в естественную русскую речь (`clean_markdown_for_speech`).
+    - Генератор аудио-уроков по учебным темам (`generate_study_note_audio`).
+  - **Доставка аудио в Telegram (`app/connectors.py`)**:
+    - Реализована функция `send_telegram_audio` (`POST /sendAudio` multipart) для отправки MP3-аудио уроков и голосовых ответов со встроенным плеером Telegram.
+  - **Интерактивные кнопки и естественные команды (`app/telegram_format_actions.py`, `app/chat_actions.py`, `app/worker.py`)**:
+    - В клавиатуру под каждым конспектом добавлена кнопка `[ 🎧 Аудио ]` (`k:dl:audio:<doc_id>`).
+    - Распознавание команд: «Озвучь конспект по физике», «Аудио по закону Кулона», «Голосовой конспект по алгебре».
+    - Воркер генерирует MP3-урок и присылает аудиофайл прямо в диалог.
+  - **Тесты и качество**:
+    - Созданы тесты `test_ai_router.py`, `test_voice_tts.py`, `test_telegram_send_audio.py`, обновлены `test_telegram_format_actions.py` и `test_chat_actions.py`.
+    - 32 теста пройдены на 100% OK. Ruff check пройден без замечаний.
+- **Что делать дальше / Важный контекст**:
+  - Предложить пользователю протестировать в Telegram боте `@knowlytesting_bot`: нажать `[ 🎧 Аудио ]` под конспектом или написать «Озвучь конспект по физике».
+  - По желанию пользователя добавить в `.env` ключи `GEMINI_API_KEY`, `CEREBRAS_API_KEY`, `OPENROUTER_API_KEY`, `CF_API_TOKEN` для расширения каскада.
+
 ### `[Gemini]` — исправление silent drop ответа в Telegram чат при создании конспекта и задач
 
 - Ветка `main`:

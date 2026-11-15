@@ -409,6 +409,71 @@ async def send_telegram_photo(
 
 
 @limited_output
+async def send_telegram_audio(
+    source,
+    credentials,
+    channel,
+    audio_bytes,
+    *,
+    filename="audio_lesson.mp3",
+    caption=None,
+    title=None,
+    performer="Knowly AI",
+    reply_markup=None,
+):
+    """Deliver an MP3 audio explanation, voice lesson or briefing to Telegram."""
+    from app.http_client import ResponseTooLarge, UnexpectedContentEncoding, read_bounded
+
+    if source["platform"] != "telegram":
+        raise HTTPException(422, "send_telegram_audio only supports Telegram sources")
+    if not isinstance(audio_bytes, (bytes, bytearray)) or len(audio_bytes) > 50 * 1024 * 1024:
+        raise HTTPException(422, "Invalid audio bytes")
+
+    try:
+        async with http_client() as client:
+            await preflight()
+            data = {"chat_id": channel}
+            if caption:
+                data["caption"] = caption[:1024]
+            if title:
+                data["title"] = title[:128]
+            if performer:
+                data["performer"] = performer[:128]
+            if reply_markup is not None:
+                data["reply_markup"] = json.dumps(reply_markup)
+            files = {
+                "audio": (
+                    filename,
+                    bytes(audio_bytes),
+                    "audio/mpeg",
+                )
+            }
+            async with client.stream(
+                "POST",
+                f"https://api.telegram.org/bot{credentials['bot_token']}/sendAudio",
+                headers={"Accept-Encoding": "identity"},
+                data=data,
+                files=files,
+                timeout=45,
+            ) as response:
+                body = await read_bounded(response, 100_000)
+                result_response = httpx.Response(
+                    response.status_code, headers=response.headers, content=body
+                )
+                await rejected(result_response)
+                if response.status_code >= 400:
+                    raise HTTPException(502, "Telegram audio delivery failed")
+        result = json.loads(body)
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            raise HTTPException(502, "Telegram audio delivery failed")
+        if context() is not None:
+            context()["sent"] += 1
+        return {"status": "sent", "message_id": result.get("result", {}).get("message_id")}
+    except (httpx.HTTPError, ValueError, ResponseTooLarge, UnexpectedContentEncoding):
+        raise HTTPException(502, "Telegram audio delivery unavailable") from None
+
+
+@limited_output
 async def send_reply(
     source, credentials, channel, text, reply_markup=None, reset_keyboard=False, entities=None
 ):

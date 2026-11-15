@@ -9,12 +9,15 @@ from app.telegram_ui import bound, button, inline
 
 
 class FormatScreen(tuple):
-    """Screen carrying document or photo export payloads across UI boundaries."""
+    """Screen carrying document, photo or audio export payloads across UI boundaries."""
 
-    def __new__(cls, text, markup, *, document_export=None, photo_export=None):
+    def __new__(
+        cls, text, markup, *, document_export=None, photo_export=None, audio_export=None
+    ):
         inst = super().__new__(cls, (text, markup))
         inst.document_export = document_export
         inst.photo_export = photo_export
+        inst.audio_export = audio_export
         return inst
 
 
@@ -26,7 +29,7 @@ def recognizes(action):
     if len(parts) != 3:
         return False
     fmt, doc_id = parts[1], parts[2]
-    if fmt not in ("pdf", "docx", "html", "img"):
+    if fmt not in ("pdf", "docx", "html", "img", "audio"):
         return False
     try:
         return str(UUID(doc_id)) == doc_id
@@ -39,6 +42,7 @@ def format_buttons(doc_id: str) -> dict:
         [
             button("🗂 Карточки (тест)", f"fc:q:{doc_id}:0"),
             button("📊 Инфографика", f"dl:img:{doc_id}"),
+            button("🎧 Аудио", f"dl:audio:{doc_id}"),
         ],
         [
             button("📄 PDF", f"dl:pdf:{doc_id}"),
@@ -79,6 +83,13 @@ def handle(user, action, binding, job_id=None):
                 f"📊 **Инфографика по теме «{doc_name}»**\nОтправляю схему и визуальные формулы..."
             )
             return FormatScreen(text, markup, photo_export={"doc_id": doc_id})
+
+        if fmt == "audio":
+            text = (
+                f"🎧 **Аудио-конспект по теме «{doc_name}»**\n"
+                "Генерирую голосовой урок с естественным нейронным голосом..."
+            )
+            return FormatScreen(text, markup, audio_export={"doc_id": doc_id})
 
         format_names = {
             "pdf": ("PDF", "📄"),

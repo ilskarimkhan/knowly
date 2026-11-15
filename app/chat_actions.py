@@ -182,10 +182,10 @@ def parse_task_intent(text, tz=None, now=None):
             "deadline": deadline_dt,
         }
 
-    # 3. Study note / conspect / infographic intent:
+    # 3. Study note / conspect / infographic / audio lesson intent:
     notes_pattern = (
-        r"^(?:подготовь|сделай|составь|создай|напиши|нарисуй|покажи)?\s*"
-        r"(?:краткий\s+)?(?:конспект|шпаргалк[уа]|памятк[уа]|материал[ы]?|инфографик[уа]|схем[уа]|диаграмм[уа])"
+        r"^(?:подготовь|сделай|составь|создай|напиши|нарисуй|покажи|озвучь)?\s*"
+        r"(?:краткий\s+)?(?:конспект|шпаргалк[уа]|памятк[уа]|материал[ы]?|инфографик[уа]|схем[уа]|диаграмм[уа]|аудио|аудио-конспект|аудиоурок)"
         r"(?:\s+(?:по|к|для|на\s+тему))?\s*(?::\s*)?(.+)$"
     )
     m_notes = re.match(notes_pattern, clean, re.IGNORECASE)
@@ -196,6 +196,14 @@ def parse_task_intent(text, tz=None, now=None):
             low_full = clean.lower()
             if "инфографик" in low_full or "схем" in low_full or "диаграмм" in low_full:
                 fmt = "img"
+            elif (
+                "аудио" in low_full
+                or "озвуч" in low_full
+                or "голос" in low_full
+                or "мп3" in low_full
+                or "mp3" in low_full
+            ):
+                fmt = "audio"
             elif "pdf" in low_full or "пдф" in low_full:
                 fmt = "pdf"
             elif "docx" in low_full or "ворд" in low_full or "word" in low_full:
@@ -204,7 +212,7 @@ def parse_task_intent(text, tz=None, now=None):
                 fmt = "html"
 
             topic = re.sub(
-                r"\b(?:в|в\s+формате)?\s*(?:pdf|пдф|docx|word|ворд|html|хтмл)\b",
+                r"\b(?:в|в\s+формате|голосом)?\s*(?:pdf|пдф|docx|word|ворд|html|хтмл|аудио|голос[ом]*|мп3|mp3)\b",
                 "",
                 raw_topic,
                 flags=re.IGNORECASE,
@@ -307,6 +315,8 @@ def execute_chat_action(c, user, text, timezone_name="Asia/Qyzylorda", now=None,
         }
         if fmt == "img":
             res["photo_export"] = {"doc_id": notes["document_id"]}
+        elif fmt == "audio":
+            res["audio_export"] = {"doc_id": notes["document_id"]}
         else:
             res["document_export"] = {"doc_id": notes["document_id"], "format": fmt}
         return res

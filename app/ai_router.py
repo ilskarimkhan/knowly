@@ -1,0 +1,355 @@
+"""Free & Resilient Multi-Provider AI Router with Automatic 429 Fallback.
+
+Supports:
+- LLM Cascading: Google AI Studio -> Groq -> Cerebras -> OpenRouter -> Ollama
+- Text-to-Speech (TTS): Microsoft Edge Neural Voices (free, zero API key) via edge-tts
+- Speech-to-Text (STT): Groq Whisper Large V3 Turbo
+- Image Generation: Cloudflare Workers AI (Flux 1 Schnell)
+"""
+
+import base64
+import json
+import logging
+import os
+from typing import Any, TypeVar
+
+import httpx
+from pydantic import BaseModel
+
+_log = logging.getLogger("knowly.ai_router")
+
+T = TypeVar("T", bound=BaseModel)
+
+
+class FreeAIRouter:
+    def __init__(self, transport: httpx.AsyncBaseTransport | None = None):
+        self.transport = transport
+
+    def get_providers(self) -> list[dict[str, Any]]:
+        """Returns configured providers in fallback order."""
+        providers: list[dict[str, Any]] = []
+
+        # 1. Google AI Studio (OpenAI-compatible endpoint)
+        gemini_key = os.getenv("GEMINI_API_KEY")
+        if gemini_key:
+            providers.append(
+                {
+                    "name": "Google AI Studio",
+                    "api_key": gemini_key,
+                    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                    "model": os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+                    "supports_json_schema": True,
+                }
+            )
+
+        # 2. Groq (Fast Llama 3.3 / Scout)
+        groq_key = os.getenv("GROQ_API_KEY")
+        if groq_key:
+            providers.append(
+                {
+                    "name": "Groq",
+                    "api_key": groq_key,
+                    "base_url": "https://api.groq.com/openai/v1",
+                    "model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+                    "supports_json_schema": True,
+                }
+            )
+
+        # 3. Cerebras (Ultra-fast Llama 3.3 70B)
+        cerebras_key = os.getenv("CEREBRAS_API_KEY")
+        if cerebras_key:
+            providers.append(
+                {
+                    "name": "Cerebras",
+                    "api_key": cerebras_key,
+                    "base_url": "https://api.cerebras.ai/v1",
+                    "model": os.getenv("CEREBRAS_MODEL", "llama-3.3-70b"),
+                    "supports_json_schema": False,
+                }
+            )
+
+        # 4. OpenRouter Free
+        openrouter_key = os.getenv("OPENROUTER_API_KEY")
+        if openrouter_key:
+            providers.append(
+                {
+                    "name": "OpenRouter",
+                    "api_key": openrouter_key,
+                    "base_url": "https://openrouter.ai/api/v1",
+                    "model": os.getenv(
+                        "OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free"
+                    ),
+                    "supports_json_schema": False,
+                }
+            )
+
+        # 5. Local Ollama (always fallback if configured or available)
+        ollama_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
+        if os.getenv("KNOWLY_OLLAMA_FALLBACK") == "1":
+            providers.append(
+                {
+                    "name": "Ollama (Local)",
+                    "api_key": "ollama",
+                    "base_url": ollama_url.rstrip("/"),
+                    "model": os.getenv("OLLAMA_MODEL", "llama3.2:latest"),
+                    "supports_json_schema": False,
+                }
+            )
+
+        return providers
+
+    async def chat_or_code(
+        self,
+        prompt: str,
+        system_prompt: str = "Ты полезный учебный ИИ-помощник Knowly.",
+        temperature: float = 0.4,
+        max_tokens: int = 4096,
+    ) -> str:
+        """Sends chat completion with automatic fallback across free providers on 429/5xx."""
+        providers = self.get_providers()
+        if not providers:
+            raise RuntimeError(
+                "Нет доступных AI-провайдеров. Укажите GROQ_API_KEY или GEMINI_API_KEY в .env."
+            )
+
+        last_error: Exception | None = None
+
+        for p in providers:
+            url = f"{p['base_url'].rstrip('/')}/chat/completions"
+            headers = {
+                "Authorization": f"Bearer {p['api_key']}",
+                "Content-Type": "application/json",
+            }
+            body = {
+                "model": p["model"],
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+
+            try:
+                async with httpx.AsyncClient(
+                    transport=self.transport, timeout=httpx.Timeout(60.0, connect=10.0)
+                ) as client:
+                    resp = await client.post(url, headers=headers, json=body)
+
+                    if resp.status_code == 429:
+                        _log.warning(
+                            "[AI Router 429 RateLimit] Провайдер %s исчерпал лимит. Переключение...",
+                            p["name"],
+                        )
+                        last_error = RuntimeError(f"{p['name']} 429 rate limit")
+                        continue
+
+                    if resp.status_code >= 500:
+                        _log.warning(
+                            "[AI Router %d Error] Провайдер %s сбой сервера. Переключение...",
+                            resp.status_code,
+                            p["name"],
+                        )
+                        last_error = RuntimeError(f"{p['name']} HTTP {resp.status_code}")
+                        continue
+
+                    resp.raise_for_status()
+                    data = resp.json()
+                    content = data["choices"][0]["message"]["content"]
+                    return content or ""
+
+            except (httpx.TimeoutException, httpx.NetworkError) as err:
+                _log.warning(
+                    "[AI Router Network] Сбой сети для %s: %s. Переключение...", p["name"], err
+                )
+                last_error = err
+                continue
+            except Exception as err:
+                _log.warning(
+                    "[AI Router Error] Ошибка провайдера %s: %s. Переключение...", p["name"], err
+                )
+                last_error = err
+                continue
+
+        raise RuntimeError(
+            f"Все AI-провайдеры ({[p['name'] for p in providers]}) недоступны. Последняя ошибка: {last_error}"
+        )
+
+    async def chat_structured(
+        self,
+        schema: type[T],
+        prompt: str,
+        system_prompt: str = "Return only valid JSON adhering to the specified schema.",
+        temperature: float = 0.1,
+        max_tokens: int = 4096,
+    ) -> T:
+        """Generates structured Pydantic model with automatic fallback across providers."""
+        providers = self.get_providers()
+        if not providers:
+            raise RuntimeError(
+                "Нет доступных AI-провайдеров. Укажите GROQ_API_KEY или GEMINI_API_KEY в .env."
+            )
+
+        json_schema = schema.model_json_schema()
+        system_with_schema = (
+            f"{system_prompt}\n\nStrict JSON Schema:\n{json.dumps(json_schema, ensure_ascii=False)}"
+        )
+
+        last_error: Exception | None = None
+
+        for p in providers:
+            url = f"{p['base_url'].rstrip('/')}/chat/completions"
+            headers = {
+                "Authorization": f"Bearer {p['api_key']}",
+                "Content-Type": "application/json",
+            }
+
+            body: dict[str, Any] = {
+                "model": p["model"],
+                "messages": [
+                    {"role": "system", "content": system_with_schema},
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+
+            if p.get("supports_json_schema"):
+                body["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {"name": schema.__name__, "schema": json_schema},
+                }
+            else:
+                body["response_format"] = {"type": "json_object"}
+
+            try:
+                async with httpx.AsyncClient(
+                    transport=self.transport, timeout=httpx.Timeout(60.0, connect=10.0)
+                ) as client:
+                    resp = await client.post(url, headers=headers, json=body)
+
+                    if resp.status_code == 429:
+                        _log.warning(
+                            "[AI Router Structured 429] %s исчерпал лимит. Переключение...",
+                            p["name"],
+                        )
+                        last_error = RuntimeError(f"{p['name']} 429 rate limit")
+                        continue
+
+                    if resp.status_code >= 500:
+                        _log.warning(
+                            "[AI Router Structured %d] %s сбой сервера. Переключение...",
+                            resp.status_code,
+                            p["name"],
+                        )
+                        last_error = RuntimeError(f"{p['name']} HTTP {resp.status_code}")
+                        continue
+
+                    resp.raise_for_status()
+                    data = resp.json()
+                    content = data["choices"][0]["message"]["content"]
+                    result = schema.model_validate_json(content)
+                    return result
+
+            except Exception as err:
+                _log.warning(
+                    "[AI Router Structured Error] Ошибка %s: %s. Переключение...", p["name"], err
+                )
+                last_error = err
+                continue
+
+        raise RuntimeError(
+            f"Не удалось получить валидный структурированный ответ ни от одного провайдера. Ошибка: {last_error}"
+        )
+
+    async def speech_to_text(self, audio_data: bytes, language: str = "ru") -> str:
+        """Fast speech transcription using Groq Whisper Large V3 Turbo."""
+        groq_key = os.getenv("GROQ_API_KEY")
+        if not groq_key:
+            raise ValueError("Не задан GROQ_API_KEY для транскрипции речи.")
+
+        url = "https://api.groq.com/openai/v1/audio/transcriptions"
+        headers = {"Authorization": f"Bearer {groq_key}"}
+
+        async with httpx.AsyncClient(
+            transport=self.transport, timeout=httpx.Timeout(90.0, connect=10.0)
+        ) as client:
+            resp = await client.post(
+                url,
+                headers=headers,
+                data={
+                    "model": os.getenv("GROQ_STT_MODEL", "whisper-large-v3-turbo"),
+                    "response_format": "json",
+                    "temperature": "0",
+                    "language": language,
+                },
+                files={"file": ("audio.ogg", audio_data, "audio/ogg")},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            return str(data.get("text", "")).strip()
+
+    async def text_to_speech(
+        self,
+        text: str,
+        voice: str = "ru-RU-DmitryNeural",
+    ) -> bytes:
+        """High-quality neural speech synthesis using Microsoft Edge-TTS (Free, no API key).
+
+        Voices:
+        - ru-RU-DmitryNeural (мужской, естественный, доверительный)
+        - ru-RU-SvetlanaNeural (женский, ясный, академический)
+        """
+        import tempfile
+        import edge_tts
+
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+            tmp_path = tmp.name
+
+        try:
+            last_err = None
+            for attempt in range(3):
+                try:
+                    communicate = edge_tts.Communicate(text, voice)
+                    await communicate.save(tmp_path)
+                    with open(tmp_path, "rb") as f:
+                        return f.read()
+                except Exception as err:
+                    last_err = err
+                    if attempt < 2:
+                        import asyncio
+                        await asyncio.sleep(1.0)
+                        continue
+            raise last_err or RuntimeError("edge-tts synthesis failed")
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+    async def generate_image(self, prompt: str) -> bytes:
+        """Image generation via Cloudflare Workers AI (Flux 1 Schnell)."""
+        account_id = os.getenv("CF_ACCOUNT_ID")
+        api_token = os.getenv("CF_API_TOKEN")
+
+        if not account_id or not api_token:
+            raise ValueError(
+                "Не заданы CF_ACCOUNT_ID или CF_API_TOKEN для генерации изображений Flux."
+            )
+
+        url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-1-schnell"
+        headers = {"Authorization": f"Bearer {api_token}"}
+
+        async with httpx.AsyncClient(
+            transport=self.transport, timeout=httpx.Timeout(60.0)
+        ) as client:
+            resp = await client.post(url, headers=headers, json={"prompt": prompt})
+            resp.raise_for_status()
+            data = resp.json()
+
+        image_base64 = data["result"]["image"]
+        return base64.b64decode(image_base64)
+
+
+ai_router = FreeAIRouter()

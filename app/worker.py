@@ -777,6 +777,11 @@ async def dispatch(job):
                                 if action_result.get("photo_export")
                                 else {}
                             ),
+                            **(
+                                {"audio_export": action_result["audio_export"]}
+                                if action_result.get("audio_export")
+                                else {}
+                            ),
                         },
                         "reply:" + m["id"],
                     )
@@ -1244,6 +1249,47 @@ async def dispatch(job):
                     )
                 except Exception as error:
                     _metrics.warning("document_export send failed type=%s", type(error).__name__)
+
+        if (
+            source["platform"] == "telegram"
+            and result.get("status") == "sent"
+            and payload.get("audio_export")
+        ):
+            from app.connectors import send_telegram_audio
+            from app.study_notes import translit
+            from app.voice_tts import generate_study_note_audio
+
+            doc_id = payload["audio_export"].get("doc_id")
+            with db(read_only=True) as c:
+                doc_row = c.execute(
+                    "SELECT name, text, preview FROM documents WHERE id=? AND user_id=?",
+                    (doc_id, user),
+                ).fetchone()
+            if doc_row:
+                meta = json.loads(doc_row["preview"]) if doc_row["preview"] else {}
+                summary = meta.get("summary") or doc_row["text"]
+                formulas = meta.get("formulas")
+                key_takeaways = meta.get("key_takeaways")
+                try:
+                    audio_bytes = await generate_study_note_audio(
+                        doc_row["name"],
+                        summary,
+                        formulas=formulas,
+                        key_takeaways=key_takeaways,
+                    )
+                    clean_name = translit(doc_row["name"])
+                    filename = f"Audio_Konspekt_{clean_name}.mp3"
+                    await send_telegram_audio(
+                        source,
+                        credentials,
+                        payload["channel_id"],
+                        audio_bytes,
+                        filename=filename,
+                        title=f"Конспект: {doc_row['name']}",
+                        caption=f"🎧 Аудио-конспект: {doc_row['name']}",
+                    )
+                except Exception as error:
+                    _metrics.warning("audio_export send failed type=%s", type(error).__name__)
         if (
             source["platform"] == "telegram"
             and result.get("status") == "sent"

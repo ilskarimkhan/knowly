@@ -54,6 +54,7 @@ class TestTelegramFormatActions(CalendarFixture):
         self.assertTrue(recognizes(f"dl:docx:{valid_id}"))
         self.assertTrue(recognizes(f"dl:html:{valid_id}"))
         self.assertTrue(recognizes(f"dl:img:{valid_id}"))
+        self.assertTrue(recognizes(f"dl:audio:{valid_id}"))
 
         self.assertFalse(recognizes("dl:pdf:invalid-uuid"))
         self.assertFalse(recognizes(f"dl:xyz:{valid_id}"))
@@ -94,6 +95,14 @@ class TestTelegramFormatActions(CalendarFixture):
         text, markup = screen
         self.assertIn("инфографик", text.lower())
         self.assertEqual(screen.photo_export, {"doc_id": self.doc_id})
+
+    def test_handle_audio_callback(self):
+        from app.telegram_format_actions import handle
+
+        screen = handle(self.user, f"dl:audio:{self.doc_id}", self.binding)
+        text, markup = screen
+        self.assertIn("аудио", text.lower())
+        self.assertEqual(screen.audio_export, {"doc_id": self.doc_id})
 
     def test_handle_not_found(self):
         from app.telegram_format_actions import handle

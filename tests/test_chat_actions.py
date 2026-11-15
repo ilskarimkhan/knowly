@@ -62,6 +62,16 @@ class TestChatActions(CalendarFixture):
         self.assertEqual(intent2["action"], "notes")
         self.assertEqual(intent2["subject"], "Математика")
 
+        intent_audio = parse_task_intent("Озвучь конспект по физике")
+        self.assertIsNotNone(intent_audio)
+        self.assertEqual(intent_audio["action"], "notes")
+        self.assertEqual(intent_audio["format"], "audio")
+
+        intent_audio2 = parse_task_intent("Аудио по закону Кулона")
+        self.assertIsNotNone(intent_audio2)
+        self.assertEqual(intent_audio2["action"], "notes")
+        self.assertEqual(intent_audio2["format"], "audio")
+
     def test_no_intent_for_general_questions(self):
         from app.chat_actions import parse_task_intent
 

@@ -1301,6 +1301,11 @@ def process(user, payload, key):
                     if hasattr(screen, "photo_export") and screen.photo_export
                     else {}
                 ),
+                **(
+                    {"audio_export": screen.audio_export}
+                    if hasattr(screen, "audio_export") and screen.audio_export
+                    else {}
+                ),
                 **({"message_id": payload["message_id"]} if payload.get("message_id") else {}),
                 **(
                     {"reset_keyboard": True}
