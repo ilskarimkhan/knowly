@@ -300,6 +300,7 @@ class FreeAIRouter:
         - ru-RU-DmitryNeural (мужской, естественный, доверительный)
         - ru-RU-SvetlanaNeural (женский, ясный, академический)
         """
+        import asyncio
         import tempfile
         import edge_tts
 
@@ -308,17 +309,16 @@ class FreeAIRouter:
 
         try:
             last_err = None
-            for attempt in range(3):
+            for attempt in range(2):
                 try:
                     communicate = edge_tts.Communicate(text, voice)
-                    await communicate.save(tmp_path)
+                    await asyncio.wait_for(communicate.save(tmp_path), timeout=5.0)
                     with open(tmp_path, "rb") as f:
                         return f.read()
                 except Exception as err:
                     last_err = err
-                    if attempt < 2:
-                        import asyncio
-                        await asyncio.sleep(1.0)
+                    if attempt < 1:
+                        await asyncio.sleep(0.5)
                         continue
             raise last_err or RuntimeError("edge-tts synthesis failed")
         finally:
