@@ -7,6 +7,8 @@ import os
 import re
 import subprocess
 import sys
+import time
+from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -31,21 +33,21 @@ def _get_font(size=20, bold=False):
 
 def _draw_header(draw, width, title, subject):
     # Top banner with subject badge
-    draw.rectangle([0, 0, width, 110], fill="#0F172A")
-    draw.line([0, 110, width, 110], fill="#334155", width=2)
+    draw.rectangle([0, 0, width, 110], fill="#FFFFFF")
+    draw.line([0, 110, width, 110], fill="#E2E8F0", width=2)
 
     # Subject badge
-    draw.rounded_rectangle([40, 35, 170, 75], radius=8, fill="#1E293B", outline="#3B82F6", width=2)
+    draw.rounded_rectangle([40, 35, 170, 75], radius=8, fill="#EFF6FF", outline="#93C5FD", width=2)
     font_badge = _get_font(16, bold=True)
-    draw.text((55, 45), subject.upper(), font=font_badge, fill="#60A5FA")
+    draw.text((55, 45), subject.upper(), font=font_badge, fill="#1D4ED8")
 
     # Title
     font_title = _get_font(26, bold=True)
-    draw.text((190, 42), title, font=font_title, fill="#F8FAFC")
+    draw.text((190, 42), title, font=font_title, fill="#0F172A")
 
 
 def _draw_footer(draw, width, height, text="Knowly AI · Учебный конспект"):
-    draw.line([0, height - 40, width, height - 40], fill="#1E293B", width=1)
+    draw.line([0, height - 40, width, height - 40], fill="#E2E8F0", width=1)
     font = _get_font(14)
     draw.text((40, height - 28), text, font=font, fill="#64748B")
 
@@ -141,28 +143,28 @@ def _render_coulomb_png(width=1200, height=800):
 
 
 def _render_kinematics_png(width=1200, height=800):
-    img = Image.new("RGB", (width, height), color="#090D16")
+    img = Image.new("RGB", (width, height), color="#F8FAFC")
     draw = ImageDraw.Draw(img)
 
     _draw_header(draw, width, "Кинематика: Прямолинейное и ускоренное движение", "Физика")
 
     # Axes
     ox0, oy0 = 150, 460
-    draw.line([ox0, oy0, 1050, oy0], fill="#475569", width=3)  # OX
-    draw.line([ox0, oy0, ox0, 160], fill="#475569", width=3)  # OY
-    draw.text((1060, oy0 - 15), "t (с)", font=_get_font(18, bold=True), fill="#94A3B8")
-    draw.text((ox0 - 45, 150), "v (м/с)", font=_get_font(18, bold=True), fill="#94A3B8")
+    draw.line([ox0, oy0, 1050, oy0], fill="#64748B", width=3)  # OX
+    draw.line([ox0, oy0, ox0, 160], fill="#64748B", width=3)  # OY
+    draw.text((1060, oy0 - 15), "t (с)", font=_get_font(18, bold=True), fill="#475569")
+    draw.text((ox0 - 55, 150), "v (м/с)", font=_get_font(18, bold=True), fill="#475569")
 
     # Velocity line (v = v0 + at)
     v0_y = 380
     v_end_x, v_end_y = 850, 200
-    draw.line([ox0, v0_y, v_end_x, v_end_y], fill="#38BDF8", width=5)
-    draw.text((ox0 - 40, v0_y - 10), "v₀", font=_get_font(20, bold=True), fill="#38BDF8")
+    draw.line([ox0, v0_y, v_end_x, v_end_y], fill="#1D4ED8", width=5)
+    draw.text((ox0 - 40, v0_y - 10), "v0", font=_get_font(20, bold=True), fill="#1D4ED8")
     draw.text(
         (v_end_x + 15, v_end_y - 10),
-        "v(t) = v₀ + at",
+        "v(t) = v0 + at",
         font=_get_font(20, bold=True),
-        fill="#38BDF8",
+        fill="#1D4ED8",
     )
 
     # Shaded area under graph (displacement s)
@@ -170,40 +172,40 @@ def _render_kinematics_png(width=1200, height=800):
         (450, 390),
         "Площадь под графиком = перемещение (s)",
         font=_get_font(18, bold=True),
-        fill="#A7F3D0",
+        fill="#059669",
     )
 
     # Acceleration callout
     draw.rounded_rectangle(
-        [860, 260, 1120, 350], radius=10, fill="#1E293B", outline="#F59E0B", width=2
+        [860, 260, 1120, 350], radius=10, fill="#FEF3C7", outline="#D97706", width=2
     )
-    draw.text((880, 275), "Ускорение a = const", font=_get_font(16, bold=True), fill="#FCD34D")
-    draw.text((880, 305), "a = (v - v₀) / t", font=_get_font(20, bold=True), fill="#FFFFFF")
+    draw.text((880, 275), "Ускорение a = const", font=_get_font(16, bold=True), fill="#92400E")
+    draw.text((880, 305), "a = (v - v0) / t", font=_get_font(20, bold=True), fill="#78350F")
 
     # Formula Box
     draw.rounded_rectangle(
-        [60, 520, 1140, 720], radius=16, fill="#0F172A", outline="#0284C7", width=2
+        [60, 520, 1140, 720], radius=16, fill="#FFFFFF", outline="#CBD5E1", width=2
     )
     draw.text(
-        (90, 540), "КЛЮЧЕВЫЕ ФОРМУЛЫ КИНЕМАТИКИ:", font=_get_font(14, bold=True), fill="#38BDF8"
+        (90, 540), "КЛЮЧЕВЫЕ ФОРМУЛЫ КИНЕМАТИКИ:", font=_get_font(14, bold=True), fill="#1D4ED8"
     )
     draw.text(
         (90, 570),
-        "s = v₀·t + (a·t²) / 2    |    v² - v₀² = 2·a·s",
+        "s = v0·t + a·t²/2    |    v² - v0² = 2·a·s",
         font=_get_font(28, bold=True),
-        fill="#FFFFFF",
+        fill="#0F172A",
     )
     draw.text(
         (90, 630),
         "• Свободное падение: a = g ≈ 9.8 м/с² (направлено вниз)",
         font=_get_font(17),
-        fill="#E2E8F0",
+        fill="#334155",
     )
     draw.text(
         (90, 665),
         "• При торможении проекция ускорения отрицательна (a < 0)",
         font=_get_font(17),
-        fill="#CBD5E1",
+        fill="#475569",
     )
 
     _draw_footer(draw, width, height)
@@ -684,37 +686,109 @@ def execute_diagram_code(code: str, timeout: float = 6.0) -> bytes | None:
     return None
 
 
+# User diagram memory: user_id -> {"code": str, "topic": str, "timestamp": float}
+_USER_DIAGRAM_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def get_last_diagram_code(user_id: str) -> str:
+    """Returns the most recent diagram Python code for this user."""
+    item = _USER_DIAGRAM_CACHE.get(user_id)
+    return item["code"] if item else ""
+
+
+def set_last_diagram_code(user_id: str, code: str, topic: str = ""):
+    """Saves diagram code in session memory for future modifications."""
+    if user_id and code:
+        _USER_DIAGRAM_CACHE[user_id] = {
+            "code": code,
+            "topic": topic,
+            "timestamp": time.time(),
+        }
+
+
 async def generate_dynamic_diagram(
     user_query: str,
     topic: str,
     subject: str = "Общее",
     recent_context: str = "",
-) -> tuple[bytes | None, str]:
-    """Generates a dynamic 2D scientific diagram by prompting LLM for Python/Matplotlib code and executing it."""
+    previous_code: str = "",
+    is_modification: bool = False,
+) -> tuple[bytes | None, str, str]:
+    """Generates or modifies a dynamic 2D scientific diagram by prompting LLM for Python/Matplotlib code and executing it.
+    Returns (png_bytes, caption, executed_code).
+    """
     effective_topic = topic or user_query
-    caption = f"📐 2D-схема: {effective_topic} (точные векторы и параметры)"
+    caption = (
+        f"📐 Обновлённая 2D-схема: {effective_topic} (изменения применены)"
+        if (previous_code or is_modification)
+        else f"📐 2D-схема: {effective_topic} (точные векторы и параметры)"
+    )
 
     try:
         from app.ai_router import FreeAIRouter
 
         router = FreeAIRouter()
 
-        system_prompt = (
-            "You are an expert Python scientific diagram generator using matplotlib.\n"
-            "Create high-quality, scientifically accurate 2D educational diagrams for students.\n"
-            "Output ONLY executable Python code within ```python ... ``` or raw Python.\n"
-            "CRITICAL RULES:\n"
-            "1. Use `fig, ax = plt.subplots(figsize=(10, 6), facecolor='#090D16')`\n"
-            "2. Set `ax.set_facecolor('#0F172A')` for a modern dark-mode educational palette.\n"
-            "3. Palette: #38BDF8 (primary blue/cyan), #10B981 (emerald/velocity), #F59E0B (amber/acceleration), #EF4444 (red/forces), #FFFFFF (text/axes), #94A3B8 (subtitles/units).\n"
-            "4. Accurate physics & math: draw precise geometric shapes (using patches or plot), coordinate axes, vector arrows (using ax.annotate with arrowprops or patches.FancyArrowPatch), trajectory parabolas, formula annotations.\n"
-            "5. Crisp Cyrillic labels and math symbols (e.g. v⃗, a⃗, F⃗, s = v₀t + at²/2, t (с), x (м)). Matplotlib natively renders Cyrillic text in Russian!\n"
-            "6. Include clear title via `ax.set_title(...)` and informative legend if multiple elements are present.\n"
-            "7. Set proper limits (`ax.set_xlim(...)`, `ax.set_ylim(...)`) so all elements and labels fit comfortably without clipping.\n"
-            "8. If drawing a stylized physical object (like a train, car, pendulum, charge), draw clean 2D vector shapes using patches (Rectangle, Circle, Polygon).\n"
-            "9. Do NOT call `plt.show()` or `plt.savefig()` — the sandbox runner handles rendering.\n"
-            "10. Output ONLY valid Python code, no markdown conversation around it."
-        )
+        if previous_code and (
+            is_modification
+            or any(
+                w in user_query.lower()
+                for w in (
+                    "добавь",
+                    "поменяй",
+                    "измени",
+                    "сделай",
+                    "перекрась",
+                    "убери",
+                    "дорисуй",
+                    "а если",
+                    "тормоз",
+                    "красн",
+                    "син",
+                    "цвет",
+                )
+            )
+        ):
+            system_prompt = (
+                "You are an expert scientific illustrator modifying an existing Python Matplotlib diagram.\n"
+                "Here is the existing Python code of the diagram:\n"
+                f"```python\n{previous_code}\n```\n\n"
+                "YOUR TASK:\n"
+                f"Modify the existing diagram to fulfill the user's request: '{user_query}'.\n"
+                "Keep the clean academic aesthetic (off-white '#F8FAFC' background, '#FFFFFF' axes, no dark neon).\n"
+                "Update colors, vectors, directions, objects, or formulas as requested by user.\n"
+                "Output ONLY the updated executable Python code within ```python ... ``` or raw Python."
+            )
+        else:
+            system_prompt = (
+                "You are an expert scientific illustrator and Python developer using matplotlib.\n"
+                "Create clean, beautiful, textbook-quality 2D educational diagrams (like Brilliant.org or university physics textbooks).\n"
+                "Output ONLY executable Python code within ```python ... ``` or raw Python.\n\n"
+                "CRITICAL STYLE & DESIGN RULES:\n"
+                "1. ELEGANT ACADEMIC AESTHETIC (NO dark sci-fi neon, NO wireframe AI slop):\n"
+                "   - Use clean, crisp light academic canvas: `fig, ax = plt.subplots(figsize=(10, 5.5), facecolor='#F8FAFC', dpi=150)`\n"
+                "   - Axes background: `ax.set_facecolor('#FFFFFF')`\n"
+                "   - Typography: deep, crisp slate `#0F172A` for titles and bold labels, `#334155` for regular labels, `#64748B` for units/subtitles.\n"
+                "   - Grid: subtle `ax.grid(True, color='#E2E8F0', linestyle=':', alpha=0.7)` or `ax.axis('off')` if drawing a pure physical scene.\n"
+                "2. PROFESSIONAL RESTRAINED PALETTE (NO screaming neon!):\n"
+                "   - Primary objects / paths: `#2563EB` (Royal Blue) or `#1D4ED8`\n"
+                "   - Velocity vector: `#059669` (Forest Emerald)\n"
+                "   - Acceleration vector: `#D97706` (Warm Amber/Rust)\n"
+                "   - Force / Friction / Tension: `#DC2626` (Deep Crimson) or `#7C3AED` (Purple)\n"
+                "   - Ground / Tracks / Coordinates: `#475569` or `#64748B`\n"
+                "3. DRAW CONCRETE PHYSICAL OBJECTS:\n"
+                "   - If the user or topic specifies an object (e.g. train, car, pendulum, falling apple, inclined plane, circuit, atom):\n"
+                "     You MUST draw that specific object in 2D using clean shapes (patches.FancyBboxPatch, patches.Rectangle, patches.Circle, patches.Polygon)!\n"
+                "   - For a train: draw locomotive body, windows, wheels, track rails, with physical vectors attached showing motion.\n"
+                "4. MATHEMATICALLY ACCURATE VECTORS & ARROWS:\n"
+                "   - Draw clean vectors with `ax.annotate('', xy=..., xytext=..., arrowprops=dict(arrowstyle='->,head_width=0.35,head_length=0.5', color=..., lw=2.5))`\n"
+                "   - Clearly label vectors with direction and magnitude.\n"
+                "   - Use MathText formatting for formulas and variables: `$v_0$`, `$v(t) = v_0 + at$`, `$a$`, `$t^2$`, `$\\vec{v}$`, `$\\vec{a}$`.\n"
+                "5. CLEAN CARD-STYLE FORMULA BANNER:\n"
+                "   - At top or bottom, add a clean rounded banner for key formulas with soft fill `#F1F5F9`, border `#CBD5E1`, and text `#0F172A`.\n"
+                "6. Do NOT call `plt.show()` or `plt.savefig()` — the sandbox runner handles rendering automatically.\n"
+                "7. Output ONLY pure executable Python code."
+            )
 
         context_str = f"Контекст недавнего диалога:\n{recent_context}\n" if recent_context else ""
         user_input = (
@@ -727,7 +801,7 @@ async def generate_dynamic_diagram(
 
         raw_code = await asyncio.wait_for(
             router.chat_or_code(user_input, system_prompt=system_prompt, temperature=0.2),
-            timeout=7.0,
+            timeout=16.0,
         )
 
         clean_code = raw_code.strip()
@@ -737,13 +811,13 @@ async def generate_dynamic_diagram(
 
         png_bytes = await asyncio.to_thread(execute_diagram_code, clean_code)
         if png_bytes:
-            return png_bytes, caption
+            return png_bytes, caption, clean_code
     except Exception:
         pass
 
     # Fallback to rich Pillow template
     fallback_png = generate_infographic_png(effective_topic, subject)
-    return fallback_png, caption
+    return fallback_png, caption, ""
 
 
 async def generate_educational_image(
@@ -751,13 +825,19 @@ async def generate_educational_image(
     topic: str,
     subject: str = "Общее",
     recent_context: str = "",
-) -> tuple[bytes, str, str]:
+    previous_code: str = "",
+    is_modification: bool = False,
+) -> tuple[bytes, str, str, str]:
     """Hybrid Visual Router:
     Routes request to either Track 1 (Photorealism via Cloudflare Flux) or Track 2 (Dynamic Matplotlib code execution).
-    Returns (image_bytes, caption, track).
+    Returns (image_bytes, caption, track, code).
     """
     track = classify_visual_track(user_query, recent_context)
     effective_topic = topic or user_query
+
+    # If modifying an existing diagram, always stay on code track:
+    if previous_code or is_modification:
+        track = "code"
 
     if track == "flux" and os.getenv("CF_ACCOUNT_ID") and os.getenv("CF_API_TOKEN"):
         try:
@@ -772,20 +852,22 @@ async def generate_educational_image(
             router = FreeAIRouter()
             photo_bytes = await router.generate_image(flux_prompt)
             if photo_bytes:
-                return photo_bytes, caption, "flux"
+                return photo_bytes, caption, "flux", ""
         except Exception:
             pass
 
     # Track == 'code' or Flux fallback
-    code_bytes, caption = await generate_dynamic_diagram(
+    code_bytes, caption, executed_code = await generate_dynamic_diagram(
         user_query=user_query,
         topic=effective_topic,
         subject=subject,
         recent_context=recent_context,
+        previous_code=previous_code,
+        is_modification=is_modification,
     )
     if code_bytes:
-        return code_bytes, caption, "code"
+        return code_bytes, caption, "code", executed_code
 
     # Absolute fallback
     fallback_png = generate_infographic_png(effective_topic, subject)
-    return fallback_png, f"🎨 2D-схема: {effective_topic} 🔬", "code"
+    return fallback_png, f"🎨 2D-схема: {effective_topic} 🔬", "code", ""

@@ -199,6 +199,27 @@ def parse_task_intent(text, tz=None, now=None):
         r"^(?:(?:а|и|теперь|еще|ещё|также|пожалуйста)\s+)*(?:можешь\s+(?:ли\s+)?)?"
         r"(?:озвучь(?:те)?)\s*(?:голосом\s+|кратко\s+)?(?:\s+\b(?:про|о|по|к)\b)?\s*(?::\s*)?(.+)$"
     )
+    modify_pattern = (
+        r"^(?:(?:а|и|теперь|еще|ещё|также|пожалуйста)\s+)*(?:можешь\s+(?:ли\s+)?)?"
+        r"(?:добавь(?:те)?|добавить|дорисуй(?:те)?|дорисовать|поменяй(?:те)?|поменять|измени(?:те)?|изменить|"
+        r"перекрась(?:те)?|перекрасить|убери(?:те)?|убрать|"
+        r"(?:сделай(?:те)?|сделать)\s+(?:поезд|график|схему|рисунок|картинку|фото|стрелку|вектор|цвет|фон)|"
+        r"покажи(?:те)?\s+(?:как|где)|"
+        r"а\s+если\s+(?:поезд|тело|он|скорость|ускорение))\s*(?::\s*)?(.+)$"
+    )
+
+    m_mod = re.match(modify_pattern, clean, re.IGNORECASE)
+    if m_mod:
+        raw_topic = m_mod.group(1).strip(" :.,;?")
+        subject = detect_subject(clean)
+        return {
+            "action": "notes",
+            "topic": raw_topic or clean,
+            "subject": subject,
+            "format": "img",
+            "user_query": clean,
+            "is_modification": True,
+        }
 
     m_notes = (
         re.match(draw_pattern, clean, re.IGNORECASE)
@@ -359,8 +380,11 @@ def execute_chat_action(
             }
             return res
         elif fmt == "img":
+            is_mod = intent.get("is_modification", False)
             reply_text = (
-                f"🎨 **Наглядный пример: {notes['title']}**\n\nИллюстрация отправляется ниже 👇"
+                f"🎨 **Обновляю схему: {notes['title']}**\n\nИзменения вносятся ниже 👇"
+                if is_mod
+                else f"🎨 **Наглядный пример: {notes['title']}**\n\nИллюстрация отправляется ниже 👇"
             )
             markup = None
             res = {
@@ -374,6 +398,7 @@ def execute_chat_action(
                 "photo_export": {
                     "doc_id": notes["document_id"],
                     "user_query": intent.get("user_query") or text,
+                    "is_modification": is_mod,
                 },
             }
             return res

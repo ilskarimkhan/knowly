@@ -45,7 +45,7 @@ class FreeAIRouter:
                 }
             )
 
-        # 2. Groq (Fast Llama 3.3 / Scout)
+        # 2. Groq (Fast GPT-OSS / Qwen)
         groq_key = os.getenv("GROQ_API_KEY")
         if groq_key:
             providers.append(
@@ -53,12 +53,12 @@ class FreeAIRouter:
                     "name": "Groq",
                     "api_key": groq_key,
                     "base_url": "https://api.groq.com/openai/v1",
-                    "model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+                    "model": os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
                     "supports_json_schema": True,
                 }
             )
 
-        # 3. Cerebras (Ultra-fast Llama 3.3 70B)
+        # 3. Cerebras (Ultra-fast Cerebras Inference)
         cerebras_key = os.getenv("CEREBRAS_API_KEY")
         if cerebras_key:
             providers.append(
@@ -66,7 +66,7 @@ class FreeAIRouter:
                     "name": "Cerebras",
                     "api_key": cerebras_key,
                     "base_url": "https://api.cerebras.ai/v1",
-                    "model": os.getenv("CEREBRAS_MODEL", "llama-3.3-70b"),
+                    "model": os.getenv("CEREBRAS_MODEL", "gpt-oss-120b"),
                     "supports_json_schema": False,
                 }
             )
@@ -79,9 +79,7 @@ class FreeAIRouter:
                     "name": "OpenRouter",
                     "api_key": openrouter_key,
                     "base_url": "https://openrouter.ai/api/v1",
-                    "model": os.getenv(
-                        "OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free"
-                    ),
+                    "model": os.getenv("OPENROUTER_MODEL", "inclusionai/ling-3.2-flash:free"),
                     "supports_json_schema": False,
                 }
             )

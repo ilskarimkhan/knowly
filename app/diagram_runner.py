@@ -14,6 +14,25 @@ import matplotlib.patches as patches
 import matplotlib.pyplot as plt
 import numpy as np
 
+# Configure elegant academic defaults: clean typography, no neon, flawless LaTeX/subscripts
+plt.rcParams["font.family"] = "sans-serif"
+plt.rcParams["font.sans-serif"] = [
+    "DejaVu Sans",
+    "Segoe UI",
+    "Arial",
+    "Calibri",
+    "Helvetica",
+]
+plt.rcParams["mathtext.fontset"] = "dejavusans"
+plt.rcParams["figure.facecolor"] = "#F8FAFC"
+plt.rcParams["axes.facecolor"] = "#FFFFFF"
+plt.rcParams["axes.edgecolor"] = "#CBD5E1"
+plt.rcParams["text.color"] = "#0F172A"
+plt.rcParams["axes.labelcolor"] = "#334155"
+plt.rcParams["xtick.color"] = "#64748B"
+plt.rcParams["ytick.color"] = "#64748B"
+plt.rcParams["grid.color"] = "#E2E8F0"
+
 
 def safe_import(name, globals=None, locals=None, fromlist=(), level=0):
     allowed_roots = ("matplotlib", "numpy", "math", "io", "scipy")

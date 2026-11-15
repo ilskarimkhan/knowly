@@ -586,6 +586,20 @@ async def dispatch(job):
                 if any(
                     w in txt
                     for w in (
+                        "добавь",
+                        "дорисуй",
+                        "поменяй",
+                        "измени",
+                        "перекрась",
+                        "убери",
+                    )
+                ):
+                    emoji = "📐"
+                    act = "upload_photo"
+                    pre_text = "Секунду, вношу изменения в схему и пересчитываю параметры... 📐"
+                elif any(
+                    w in txt
+                    for w in (
                         "2д",
                         "2d",
                         "схем",
@@ -1301,11 +1315,16 @@ async def dispatch(job):
             and payload.get("photo_export")
         ):
             from app.connectors import send_telegram_photo
-            from app.infographics import generate_educational_image
+            from app.infographics import (
+                generate_educational_image,
+                get_last_diagram_code,
+                set_last_diagram_code,
+            )
 
             photo_cfg = payload["photo_export"]
             doc_id = photo_cfg.get("doc_id")
             user_query = photo_cfg.get("user_query", "")
+            is_modification = photo_cfg.get("is_modification", False)
 
             with db(read_only=True) as c:
                 doc_row = (
@@ -1350,12 +1369,19 @@ async def dispatch(job):
             meta = json.loads(doc_row["preview"]) if (doc_row and doc_row["preview"]) else {}
             subject = meta.get("subject", "Общее")
 
-            photo_bytes, caption, track = await generate_educational_image(
+            previous_code = get_last_diagram_code(user)
+
+            photo_bytes, caption, track, executed_code = await generate_educational_image(
                 user_query=user_query,
                 topic=doc_name,
                 subject=subject,
                 recent_context=recent_context,
+                previous_code=previous_code,
+                is_modification=is_modification,
             )
+
+            if executed_code:
+                set_last_diagram_code(user, executed_code, doc_name)
 
             try:
                 await send_telegram_photo(

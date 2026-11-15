@@ -131,7 +131,7 @@ ax.set_title('Тестовый график')
         from app.infographics import generate_educational_image
 
         # Test code track
-        png, caption, track = await generate_educational_image(
+        png, caption, track, code = await generate_educational_image(
             user_query="схема движения поезда в 2д",
             topic="Основы кинематики",
             subject="Физика",
@@ -140,3 +140,24 @@ ax.set_title('Тестовый график')
         self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(track, "code")
         self.assertTrue(len(caption) > 5)
+
+    async def test_diagram_modification(self):
+        from app.infographics import generate_educational_image
+
+        initial_code = """
+import matplotlib.pyplot as plt
+fig, ax = plt.subplots(figsize=(6, 4))
+ax.plot([0, 1, 2], [0, 1, 4], color='blue')
+ax.set_title('Поезд разгоняется')
+"""
+        png, caption, track, new_code = await generate_educational_image(
+            user_query="а теперь сделай поезд красным",
+            topic="Основы кинематики",
+            subject="Физика",
+            previous_code=initial_code,
+            is_modification=True,
+        )
+        self.assertIsInstance(png, bytes)
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertEqual(track, "code")
+        self.assertIn("Обновлённая", caption)
