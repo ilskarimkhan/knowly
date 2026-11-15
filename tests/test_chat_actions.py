@@ -322,6 +322,8 @@ class TestChatActions(CalendarFixture):
             payload = json.loads(reply_job["payload"])
             self.assertIn("Закон Кулона", payload["text"])
             self.assertIn("study_note_doc_id", payload)
+            self.assertIn("context_origins", payload)
+            self.assertTrue(payload.get("ai_response"))
             buttons = payload["reply_markup"]["inline_keyboard"][0]
             callbacks = [b["callback_data"] for b in buttons]
             self.assertTrue(any(cb.startswith("k:fc:q:") for cb in callbacks))

@@ -755,6 +755,8 @@ async def dispatch(job):
                             "source_id": source["id"],
                             "channel_id": m["channel_id"],
                             "text": action_result["text"],
+                            "ai_response": True,
+                            "context_origins": [],
                             **(
                                 {"reply_markup": action_result["reply_markup"]}
                                 if action_result.get("reply_markup")
