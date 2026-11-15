@@ -390,15 +390,38 @@ class TestChatActions(CalendarFixture):
         self.assertEqual(intent_photo["format"], "img")
         self.assertEqual(intent_photo["subject"], "Физика")
 
-        # 2. General topic explanation
-        intent_explain = parse_task_intent("объясни закон Ома")
+        # 2. Conversational variation with leading particle 'а' and 'сделать'
+        intent_custom_photo = parse_task_intent(
+            "а можешь сделать фото этого поезда в 2д и включить элементы кинематики"
+        )
+        self.assertIsNotNone(intent_custom_photo)
+        self.assertEqual(intent_custom_photo["action"], "notes")
+        self.assertEqual(intent_custom_photo["format"], "img")
+        self.assertIn("поезда", intent_custom_photo["topic"].lower())
+
+        # 3. Question mark at the end
+        intent_q = parse_task_intent(
+            "а можешь сделать фото этого поезда в 2д и включить элементы кинематики?"
+        )
+        self.assertIsNotNone(intent_q)
+        self.assertEqual(intent_q["action"], "notes")
+        self.assertEqual(intent_q["format"], "img")
+
+        # 4. Direct drawing verb 'нарисуй'
+        intent_draw = parse_task_intent("нарисуй этот поезд в 2д")
+        self.assertIsNotNone(intent_draw)
+        self.assertEqual(intent_draw["action"], "notes")
+        self.assertEqual(intent_draw["format"], "img")
+
+        # 5. Direct notes request
+        intent_explain = parse_task_intent("сделай конспект по закону Ома")
         self.assertIsNotNone(intent_explain)
         self.assertEqual(intent_explain["action"], "notes")
         self.assertEqual(intent_explain["format"], "pdf")  # Zero-friction default!
         self.assertIn("ома", intent_explain["topic"].lower())
 
-        # 3. Voice explanation
-        intent_voice = parse_task_intent("расскажи голосом про закон Кулона")
+        # 6. Direct audio request
+        intent_voice = parse_task_intent("озвучь закон Кулона")
         self.assertIsNotNone(intent_voice)
         self.assertEqual(intent_voice["action"], "notes")
         self.assertEqual(intent_voice["format"], "audio")
@@ -418,7 +441,7 @@ class TestChatActions(CalendarFixture):
             res = execute_chat_action(
                 c,
                 self.user,
-                "объясни закон Ома",
+                "сделай конспект по закону Ома",
                 structured_data=structured,
             )
             self.assertIsNotNone(res)

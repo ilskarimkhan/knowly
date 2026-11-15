@@ -1286,42 +1286,92 @@ async def dispatch(job):
             and payload.get("photo_export")
         ):
             from app.connectors import send_telegram_photo
-            from app.infographics import generate_infographic_png, get_realistic_photo_prompt
+            from app.infographics import (
+                generate_contextual_image_prompt,
+                generate_infographic_png,
+                get_realistic_photo_prompt,
+            )
 
-            doc_id = payload["photo_export"].get("doc_id")
+            photo_cfg = payload["photo_export"]
+            doc_id = photo_cfg.get("doc_id")
+            user_query = photo_cfg.get("user_query", "")
+
             with db(read_only=True) as c:
-                doc_row = c.execute(
-                    "SELECT name, preview FROM documents WHERE id=? AND user_id=?",
-                    (doc_id, user),
-                ).fetchone()
-            if doc_row:
-                meta = json.loads(doc_row["preview"]) if doc_row["preview"] else {}
-                subject = meta.get("subject", "Общее")
-                flux_prompt, caption = get_realistic_photo_prompt(doc_row["name"], subject)
+                doc_row = (
+                    c.execute(
+                        "SELECT name, preview FROM documents WHERE id=? AND user_id=?",
+                        (doc_id, user),
+                    ).fetchone()
+                    if doc_id
+                    else None
+                )
+                recent_msgs_rows = c.execute(
+                    "SELECT text FROM messages WHERE user_id=? ORDER BY rowid DESC LIMIT 5",
+                    (user,),
+                ).fetchall()
+                recent_docs_rows = c.execute(
+                    "SELECT name, preview FROM documents WHERE user_id=? ORDER BY rowid DESC LIMIT 3",
+                    (user,),
+                ).fetchall()
 
-                photo_bytes = None
-                if os.getenv("CF_ACCOUNT_ID") and os.getenv("CF_API_TOKEN"):
-                    try:
-                        from app.ai_router import FreeAIRouter
+            if not user_query and recent_msgs_rows:
+                user_query = recent_msgs_rows[0]["text"]
 
-                        router = FreeAIRouter()
-                        photo_bytes = await router.generate_image(flux_prompt)
-                    except Exception as err:
-                        _metrics.warning("flux image generation fallback: %s", err)
-
-                if not photo_bytes:
-                    photo_bytes = generate_infographic_png(doc_row["name"], subject)
-
-                try:
-                    await send_telegram_photo(
-                        source,
-                        credentials,
-                        payload["channel_id"],
-                        photo_bytes,
-                        caption=caption,
+            context_items = []
+            if recent_msgs_rows:
+                prior_msgs = [r["text"] for r in recent_msgs_rows if r["text"] != user_query][:3]
+                if prior_msgs:
+                    context_items.append(
+                        "Предыдущие сообщения: " + " | ".join(reversed(prior_msgs))
                     )
-                except Exception as error:
-                    _metrics.warning("photo_export send failed type=%s", type(error).__name__)
+            if recent_docs_rows:
+                docs_summary = []
+                for dr in recent_docs_rows:
+                    if doc_id and dr["name"] == (doc_row["name"] if doc_row else None):
+                        continue
+                    meta_d = json.loads(dr["preview"]) if dr["preview"] else {}
+                    docs_summary.append(f"{dr['name']} ({meta_d.get('topic', '')})")
+                if docs_summary:
+                    context_items.append("Ранее созданные темы: " + " | ".join(docs_summary))
+
+            recent_context = "\n".join(context_items)
+            doc_name = doc_row["name"] if doc_row else user_query
+            meta = json.loads(doc_row["preview"]) if (doc_row and doc_row["preview"]) else {}
+            subject = meta.get("subject", "Общее")
+
+            try:
+                flux_prompt, caption = await generate_contextual_image_prompt(
+                    user_query=user_query,
+                    recent_context=recent_context,
+                    topic=doc_name,
+                    subject=subject,
+                )
+            except Exception:
+                flux_prompt, caption = get_realistic_photo_prompt(user_query or doc_name, subject)
+
+            photo_bytes = None
+            if os.getenv("CF_ACCOUNT_ID") and os.getenv("CF_API_TOKEN"):
+                try:
+                    from app.ai_router import FreeAIRouter
+
+                    router = FreeAIRouter()
+                    photo_bytes = await router.generate_image(flux_prompt)
+                except Exception as err:
+                    _metrics.warning("flux image generation fallback: %s", err)
+
+            if not photo_bytes:
+                photo_bytes = generate_infographic_png(doc_name, subject)
+
+            try:
+                await send_telegram_photo(
+                    source,
+                    credentials,
+                    payload["channel_id"],
+                    photo_bytes,
+                    caption=caption,
+                )
+            except Exception as error:
+                _metrics.warning("photo_export send failed type=%s", type(error).__name__)
 
         doc_export = payload.get("document_export")
         if (

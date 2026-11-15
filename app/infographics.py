@@ -1,6 +1,9 @@
 """High-resolution visual diagrams and infographics generator."""
 
+import asyncio
 import io
+import json
+import re
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -415,65 +418,191 @@ def generate_infographic_svg(topic: str, subject: str = "Общее") -> str:
 
 
 def get_realistic_photo_prompt(topic: str, subject: str = "Общее") -> tuple[str, str]:
-    """Returns (flux_prompt, russian_caption) ensuring pure realistic photography without fake text/labels."""
+    """Returns (flux_prompt, russian_caption) ensuring pure realistic photography or 2D vector art without fake text."""
     low = topic.lower()
-    if "кинематик" in low or "движен" in low or "скорост" in low:
-        prompt = (
-            "A sleek aerodynamic high-speed modern bullet train rapidly accelerating on railway tracks, "
-            "natural daylight, professional photography, dynamic motion blur, cinematic lighting, 8k resolution, crisp focus, "
-            "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
-        )
-        caption = "🎨 Пример применения кинематики: разгон скоростного поезда. Формулы прямолинейного движения рассчитывают ускорение, скорость и длину тормозного пути 🚄"
+    is_2d = any(
+        k in low for k in ("2д", "2d", "вектор", "рисунок", "схем", "диаграмм", "чертеж", "чертёж")
+    )
+
+    if "кинематик" in low or "движен" in low or "скорост" in low or "поезд" in low:
+        if is_2d:
+            prompt = (
+                "A clean crisp 2D vector graphic illustration of a modern sleek bullet train accelerating on tracks, "
+                "graphic cyan velocity vectors and orange acceleration arrows indicating motion, dashed trajectory lines, "
+                "minimalist flat design, dark background, bold geometric shapes, "
+                "absolutely NO text, NO words, NO letters, NO labels, NO typography, pure visual vector art"
+            )
+            caption = "🎨 Кинематика в 2D: разгон скоростного поезда с графическими векторами скорости и траекторией движения 🚄📈"
+        else:
+            prompt = (
+                "A sleek aerodynamic high-speed modern bullet train rapidly accelerating on railway tracks, "
+                "natural daylight, professional photography, dynamic motion blur, cinematic lighting, 8k resolution, crisp focus, "
+                "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
+            )
+            caption = "🎨 Пример применения кинематики: разгон скоростного поезда. Формулы прямолинейного движения рассчитывают ускорение, скорость и длину тормозного пути 🚄"
         return prompt, caption
     elif "кулон" in low or "электростат" in low or "заряд" in low:
-        prompt = (
-            "High voltage electrical spark discharge between two smooth brass spherical electrodes in a scientific laboratory, "
-            "macro photography, atmospheric dark room with vibrant electric blue sparks, sharp focus, "
-            "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
-        )
-        caption = (
-            "🎨 Взаимодействие электрических зарядов: разряд между проводниками по закону Кулона ⚡"
-        )
+        if is_2d:
+            prompt = (
+                "A clean crisp 2D scientific vector graphic diagram of two spherical electric charges interacting, "
+                "dynamic electric field vector arrows, positive and negative charges with distinct bright colors, "
+                "flat minimalist vector art, absolutely NO text, NO words, NO letters, NO labels, NO typography, pure visual vector diagram"
+            )
+            caption = (
+                "🎨 Закон Кулона в 2D: взаимодействие точечных зарядов и силовые линии поля ⚡"
+            )
+        else:
+            prompt = (
+                "High voltage electrical spark discharge between two smooth brass spherical electrodes in a scientific laboratory, "
+                "macro photography, atmospheric dark room with vibrant electric blue sparks, sharp focus, "
+                "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
+            )
+            caption = "🎨 Взаимодействие электрических зарядов: разряд между проводниками по закону Кулона ⚡"
         return prompt, caption
     elif "ома" in low or "цеп" in low or "ток" in low or "электрич" in low or "сопротивлен" in low:
-        prompt = (
-            "A modern high-tech electronic circuit board with glowing copper traces and miniature components, "
-            "macro photography, shallow depth of field, clean laboratory lighting, "
-            "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
-        )
-        caption = "🎨 Пример применения закона Ома: расчёт сопротивления и силы тока в современных электронных схемах 💡"
+        if is_2d:
+            prompt = (
+                "A clean 2D vector graphic schematic of an electric circuit with battery and glowing resistor, "
+                "current flow direction arrows, minimalist flat graphic design, "
+                "absolutely NO text, NO words, NO letters, NO labels, NO typography, pure visual circuit art"
+            )
+            caption = (
+                "🎨 Закон Ома в 2D: графическая схема электрической цепи и направление тока 💡"
+            )
+        else:
+            prompt = (
+                "A modern high-tech electronic circuit board with glowing copper traces and miniature components, "
+                "macro photography, shallow depth of field, clean laboratory lighting, "
+                "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
+            )
+            caption = "🎨 Пример применения закона Ома: расчёт сопротивления и силы тока в современных электронных схемах 💡"
         return prompt, caption
     elif "квадратн" in low or "парабол" in low:
-        prompt = (
-            "A grand water fountain shooting water jets upwards forming a perfect smooth parabolic curve in bright sunny city park, "
-            "high speed photography freezing water droplets in mid-air, realistic photography, "
-            "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
-        )
-        caption = "🎨 Квадратные уравнения в реальной жизни: траектория струи воды под действием гравитации образует параболу 🌊"
+        if is_2d:
+            prompt = (
+                "A clean 2D vector graphic coordinate system showing a vibrant curved parabolic trajectory, "
+                "smooth mathematical curve, geometric vector art, flat design, "
+                "absolutely NO text, NO words, NO letters, NO labels, NO typography, pure visual math art"
+            )
+            caption = "🎨 Квадратные уравнения в 2D: графическая парабола и вершины функций 🌊"
+        else:
+            prompt = (
+                "A grand water fountain shooting water jets upwards forming a perfect smooth parabolic curve in bright sunny city park, "
+                "high speed photography freezing water droplets in mid-air, realistic photography, "
+                "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
+            )
+            caption = "🎨 Квадратные уравнения в реальной жизни: траектория струи воды под действием гравитации образует параболу 🌊"
         return prompt, caption
     elif "паден" in low or "гравитац" in low or "тяжест" in low:
-        prompt = (
-            "A skydiver in free fall floating horizontally high above ocean clouds, realistic aerial sports photography, "
-            "dynamic motion blur, bright sunlight, crisp 8k, "
-            "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
-        )
-        caption = (
-            "🎨 Свободное падение: равномерное ускорение тела под действием силы тяжести Земли 🪂"
-        )
+        if is_2d:
+            prompt = (
+                "A clean 2D vector graphic illustration of free fall motion under gravity, "
+                "downward acceleration vector arrows, dynamic minimalist flat design, "
+                "absolutely NO text, NO words, NO letters, NO labels, NO typography, pure visual vector art"
+            )
+            caption = (
+                "🎨 Свободное падение в 2D: графические векторы ускорения свободного падения 🪂"
+            )
+        else:
+            prompt = (
+                "A skydiver in free fall floating horizontally high above ocean clouds, realistic aerial sports photography, "
+                "dynamic motion blur, bright sunlight, crisp 8k, "
+                "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
+            )
+            caption = "🎨 Свободное падение: равномерное ускорение тела под действием силы тяжести Земли 🪂"
         return prompt, caption
     elif "биолог" in low or "клетк" in low or "фотосинтез" in low:
-        prompt = (
-            "Macro photography of a vibrant green plant leaf backlit by golden morning sunlight, "
-            "visible detailed cellular veins and fresh morning water dewdrops, shallow depth of field, "
-            "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
-        )
-        caption = "🎨 Биология в природе: фотосинтез и клеточная структура растений 🌿"
+        if is_2d:
+            prompt = (
+                "A clean 2D vector graphic cross-section illustration of a plant leaf and cellular chloroplast structure, "
+                "flat minimalist scientific infographic, vibrant greens, "
+                "absolutely NO text, NO words, NO letters, NO labels, NO typography, pure visual vector art"
+            )
+            caption = "🎨 Биология в 2D: векторная схема структуры клетки и фотосинтеза 🌿"
+        else:
+            prompt = (
+                "Macro photography of a vibrant green plant leaf backlit by golden morning sunlight, "
+                "visible detailed cellular veins and fresh morning water dewdrops, shallow depth of field, "
+                "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
+            )
+            caption = "🎨 Биология в природе: фотосинтез и клеточная структура растений 🌿"
         return prompt, caption
     else:
-        prompt = (
-            f"Realistic high quality educational photograph demonstrating the practical real-world application of {topic}, "
-            "real world objects in action, natural lighting, professional photography, cinematic, 8k resolution, "
-            "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual scene"
-        )
-        caption = f"🎨 Пример применения темы «{topic}» в реальной жизни 🔬"
+        if is_2d:
+            prompt = (
+                f"A clean crisp 2D flat vector graphic educational illustration demonstrating {topic}, "
+                "modern minimalist design, educational vector diagram, bold shapes, "
+                "absolutely NO text, NO words, NO letters, NO labels, NO typography, pure visual vector scene"
+            )
+            caption = f"🎨 Схема в 2D по теме «{topic}» 🔬"
+        else:
+            prompt = (
+                f"Realistic high quality educational photograph demonstrating the practical real-world application of {topic}, "
+                "real world objects in action, natural lighting, professional photography, cinematic, 8k resolution, "
+                "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual scene"
+            )
+            caption = f"🎨 Пример применения темы «{topic}» в реальной жизни 🔬"
         return prompt, caption
+
+
+async def generate_contextual_image_prompt(
+    user_query: str,
+    recent_context: str = "",
+    topic: str = "",
+    subject: str = "Общее",
+) -> tuple[str, str]:
+    """Generates a dynamic visual prompt for Flux AI honoring user instructions, style, and conversation context."""
+    effective_topic = topic or user_query
+    try:
+        from app.ai_router import FreeAIRouter
+
+        router = FreeAIRouter()
+
+        system_prompt = (
+            "You are an expert educational visual prompt engineer for Flux AI image generation. "
+            "Convert the user's educational request and conversational context into:\n"
+            "1. An exact, vivid, highly detailed image prompt in English (60-120 words).\n"
+            "2. A friendly, helpful Russian caption explaining the visual and its practical educational connection (1-2 sentences with relevant emojis).\n\n"
+            "CRITICAL STYLE & CONTENT RULES:\n"
+            "- Strictly obey user style: if user requests '2D', 'vector', 'flat illustration', 'схему', 'чертёж', 'blueprint', generate clean 2D vector graphic art with flat shapes and bold outlines!\n"
+            "- If user requests photorealism, realistic photo, or real-life example without 2D, generate professional photography with cinematic lighting.\n"
+            "- If user requests 'элементы кинематики / физики / стрелки': include graphic visual velocity arrows, acceleration vectors, motion paths, trajectory lines, coordinate grids.\n"
+            "- Context resolution: accurately resolve conversational references like 'этот поезд', 'его', 'ту же тему' using the provided chat history.\n"
+            "- ABSOLUTE RESTRICTION: absolutely NO text, NO words, NO letters, NO pseudo-words, NO typography, NO labels! Any vectors must be described visually as graphical colored arrows and lines without alphanumeric text.\n\n"
+            "Respond ONLY in valid JSON format:\n"
+            "{\n"
+            '  "prompt": "<English Flux prompt>",\n'
+            '  "caption": "<Russian caption with emoji>"\n'
+            "}"
+        )
+
+        context_str = f"Контекст недавнего диалога:\n{recent_context}\n" if recent_context else ""
+        user_input = (
+            f"{context_str}"
+            f"Текущий запрос пользователя: {user_query}\n"
+            f"Тема: {effective_topic}\n"
+            f"Предмет: {subject}"
+        )
+
+        raw = await asyncio.wait_for(
+            router.chat_or_code(user_input, system_prompt=system_prompt, temperature=0.3),
+            timeout=6.0,
+        )
+        clean_json = raw.strip()
+        if "```" in clean_json:
+            clean_json = re.sub(r"^```(?:json)?\s*", "", clean_json)
+            clean_json = re.sub(r"\s*```$", "", clean_json)
+        data = json.loads(clean_json)
+        flux_prompt = data.get("prompt", "").strip()
+        caption = data.get("caption", "").strip()
+        if flux_prompt and caption:
+            if "no text" not in flux_prompt.lower():
+                flux_prompt += (
+                    ", absolutely NO text, NO words, NO letters, NO labels, NO typography, "
+                    "pure visual composition"
+                )
+            return flux_prompt, caption
+    except Exception:
+        pass
+
+    return get_realistic_photo_prompt(user_query or effective_topic, subject)
