@@ -182,7 +182,7 @@ def parse_task_intent(text, tz=None, now=None):
             "deadline": deadline_dt,
         }
 
-    # 3. Media & Study note intent (conspectus, audio, infographic, illustration, explanation):
+    # 3. Media & Study note intent (conspectus, audio, infographic, illustration, or specific topic explanation):
     media_pattern = (
         r"^(?:(?:можешь\s+(?:ли\s+)?(?:скинуть|отправить|показать|сделать|нарисовать)|скинь(?:те)?|отправь(?:те)?|покажи(?:те)?|нарисуй(?:те)?|подготовь(?:те)?|сделай(?:те)?|составь(?:те)?|создай(?:те)?|напиши(?:те)?|озвучь(?:те)?)\s*)?"
         r"(?:краткий\s+)?(?:конспект|шпаргалк[уа]|памятк[уа]|материал[ы]?|инфографик[уа]|схем[уа]|диаграмм[уа]|аудио(?:-конспект|урок)?|голосовое|фото(?:графи[юя])?|картинк[уа]|иллюстраци[юя]|рисунок|изображени[ея]|выжимк[уа])"
@@ -190,9 +190,49 @@ def parse_task_intent(text, tz=None, now=None):
     )
     explain_pattern = r"^(?:объясни(?:те)?|расскажи(?:те)?|озвучь(?:те)?|поясни(?:те)?)\s*(?:голосом\s+|кратко\s+)?(?:\s+(?:про|о|по|к))?\s*(?::\s*)?(.+)$"
 
-    m_notes = re.match(media_pattern, clean, re.IGNORECASE) or re.match(
-        explain_pattern, clean, re.IGNORECASE
-    )
+    m_notes = re.match(media_pattern, clean, re.IGNORECASE)
+    if not m_notes:
+        m_exp = re.match(explain_pattern, clean, re.IGNORECASE)
+        if m_exp:
+            cand = m_exp.group(1).strip(" :.,;?").lower()
+            broad_subjects = {
+                "физика",
+                "физику",
+                "физике",
+                "математика",
+                "математику",
+                "математике",
+                "алгебра",
+                "алгебру",
+                "алгебре",
+                "геометрия",
+                "геометрию",
+                "геометрии",
+                "биология",
+                "биологию",
+                "биологии",
+                "химия",
+                "химию",
+                "химии",
+                "информатика",
+                "информатику",
+                "информатике",
+                "история",
+                "историю",
+                "истории",
+                "география",
+                "географию",
+                "географии",
+                "литература",
+                "литературу",
+                "литературе",
+                "русский",
+                "русский язык",
+                "английский",
+                "английский язык",
+            }
+            if cand not in broad_subjects and len(cand) > 3:
+                m_notes = m_exp
     if m_notes:
         raw_topic = m_notes.group(1).strip(" :.,;?")
         if raw_topic and not clean.endswith("?"):
@@ -319,7 +359,6 @@ def execute_chat_action(
 
     if intent["action"] == "notes":
         from app.study_notes import generate_study_notes
-        from app.telegram_format_actions import format_buttons
 
         notes = generate_study_notes(
             c,
@@ -330,22 +369,45 @@ def execute_chat_action(
         )
         fmt = intent.get("format", "pdf")
         if fmt == "audio":
-            reply_text = (
-                f"🎧 **Записал для тебя аудио-урок: {notes['title']}**\n\n"
-                f"{notes['summary_text']}\n\n"
-                "Аудиофайл готов и отправляется прямо в чат! 🎙"
-            )
+            reply_text = f"🎧 **Аудио-урок: {notes['title']}**\n\nСлушай прямо в плеере Telegram 🎙"
+            markup = None
+            res = {
+                "action": "notes",
+                "document_id": notes["document_id"],
+                "text": reply_text,
+                "reply_markup": None,
+                "filename": notes["filename"],
+                "file_bytes": notes["file_bytes"],
+                "format": fmt,
+                "audio_export": {"doc_id": notes["document_id"]},
+            }
+            return res
         elif fmt == "img":
             reply_text = (
-                f"🎨 **Подготовил иллюстрацию: {notes['title']}**\n\n"
-                f"{notes['summary_text']}\n\n"
-                "Схема отправляется ниже 👇"
+                f"🎨 **Наглядный пример: {notes['title']}**\n\nИллюстрация отправляется ниже 👇"
             )
+            markup = None
+            res = {
+                "action": "notes",
+                "document_id": notes["document_id"],
+                "text": reply_text,
+                "reply_markup": None,
+                "filename": notes["filename"],
+                "file_bytes": notes["file_bytes"],
+                "format": fmt,
+                "photo_export": {"doc_id": notes["document_id"]},
+            }
+            return res
         elif fmt == "docx":
             reply_text = (
-                f"📝 **Конспект в формате Word: {notes['title']}**\n\n"
+                f"📝 **Конспект Word: {notes['title']}**\n\n"
                 f"{notes['summary_text']}\n\n"
                 "Файл .docx прикреплен ниже 👇"
+            )
+            markup = (
+                inline([button("🗂 Карточки (тест)", f"fc:q:{notes['document_id']}:0")])
+                if notes.get("flashcards")
+                else None
             )
         elif fmt == "html":
             reply_text = (
@@ -353,13 +415,22 @@ def execute_chat_action(
                 f"{notes['summary_text']}\n\n"
                 "Интерактивный HTML-файл прикреплен ниже 👇"
             )
+            markup = (
+                inline([button("🗂 Карточки (тест)", f"fc:q:{notes['document_id']}:0")])
+                if notes.get("flashcards")
+                else None
+            )
         else:
             reply_text = (
                 f"📚 **{notes['title']}**\n\n"
                 f"{notes['summary_text']}\n\n"
                 "📄 Готовый PDF-конспект уже прикреплен к этому сообщению! Ниже можно также проверить себя по карточкам 👇"
             )
-        markup = format_buttons(notes["document_id"])
+            markup = (
+                inline([button("🗂 Карточки (тест)", f"fc:q:{notes['document_id']}:0")])
+                if notes.get("flashcards")
+                else None
+            )
 
         res = {
             "action": "notes",
@@ -369,13 +440,8 @@ def execute_chat_action(
             "filename": notes["filename"],
             "file_bytes": notes["file_bytes"],
             "format": fmt,
+            "document_export": {"doc_id": notes["document_id"], "format": fmt},
         }
-        if fmt == "img":
-            res["photo_export"] = {"doc_id": notes["document_id"]}
-        elif fmt == "audio":
-            res["audio_export"] = {"doc_id": notes["document_id"]}
-        else:
-            res["document_export"] = {"doc_id": notes["document_id"], "format": fmt}
         return res
 
     if intent["action"] == "complete":

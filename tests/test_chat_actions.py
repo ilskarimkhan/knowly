@@ -372,13 +372,13 @@ class TestChatActions(CalendarFixture):
                 for row in res_pdf["reply_markup"]["inline_keyboard"]
                 for b in row
             ]
-            self.assertTrue(any(cb.startswith("k:dl:pdf:") for cb in all_buttons))
-            self.assertTrue(any(cb.startswith("k:dl:img:") for cb in all_buttons))
+            self.assertTrue(any(cb.startswith("k:fc:q:") for cb in all_buttons))
 
-            # 2. Test Infographic format
+            # 2. Test Infographic format (no clutter buttons, photo export set)
             res_img = execute_chat_action(c, self.user, "Инфографика по закону Кулона")
             self.assertIsNotNone(res_img)
             self.assertIn("photo_export", res_img)
+            self.assertIsNone(res_img.get("reply_markup"))
 
     def test_natural_photo_and_explanation_intents(self):
         from app.chat_actions import parse_task_intent

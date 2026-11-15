@@ -535,6 +535,32 @@ async def send_telegram_chat_action(source, credentials, channel, action="typing
 
 
 @limited_output
+async def send_telegram_premessage(source, credentials, channel, text):
+    """Deliver an immediate acknowledgement premessage."""
+    from app.http_client import ResponseTooLarge, UnexpectedContentEncoding
+
+    if source["platform"] != "telegram":
+        return None
+    try:
+        async with http_client() as client:
+            await preflight()
+            r = await client.post(
+                f"https://api.telegram.org/bot{credentials['bot_token']}/sendMessage",
+                json={"chat_id": channel, "text": text},
+                timeout=3.0,
+            )
+            await rejected(r)
+            if r.status_code >= 400:
+                return None
+            res = r.json()
+            if not isinstance(res, dict) or res.get("ok") is not True:
+                return None
+            return res.get("result", {}).get("message_id")
+    except (httpx.HTTPError, ValueError, ResponseTooLarge, UnexpectedContentEncoding):
+        return None
+
+
+@limited_output
 async def send_reply(
     source, credentials, channel, text, reply_markup=None, reset_keyboard=False, entities=None
 ):

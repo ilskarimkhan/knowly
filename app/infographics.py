@@ -412,3 +412,68 @@ def generate_infographic_svg(topic: str, subject: str = "Общее") -> str:
   <text x="690" y="170" fill="#e2e8f0" font-size="14" font-family="sans-serif">Единицы и размерности</text>
 </svg>
 """.strip()
+
+
+def get_realistic_photo_prompt(topic: str, subject: str = "Общее") -> tuple[str, str]:
+    """Returns (flux_prompt, russian_caption) ensuring pure realistic photography without fake text/labels."""
+    low = topic.lower()
+    if "кинематик" in low or "движен" in low or "скорост" in low:
+        prompt = (
+            "A sleek aerodynamic high-speed modern bullet train rapidly accelerating on railway tracks, "
+            "natural daylight, professional photography, dynamic motion blur, cinematic lighting, 8k resolution, crisp focus, "
+            "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
+        )
+        caption = "🎨 Пример применения кинематики: разгон скоростного поезда. Формулы прямолинейного движения рассчитывают ускорение, скорость и длину тормозного пути 🚄"
+        return prompt, caption
+    elif "кулон" in low or "электростат" in low or "заряд" in low:
+        prompt = (
+            "High voltage electrical spark discharge between two smooth brass spherical electrodes in a scientific laboratory, "
+            "macro photography, atmospheric dark room with vibrant electric blue sparks, sharp focus, "
+            "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
+        )
+        caption = (
+            "🎨 Взаимодействие электрических зарядов: разряд между проводниками по закону Кулона ⚡"
+        )
+        return prompt, caption
+    elif "ома" in low or "цеп" in low or "ток" in low or "электрич" in low or "сопротивлен" in low:
+        prompt = (
+            "A modern high-tech electronic circuit board with glowing copper traces and miniature components, "
+            "macro photography, shallow depth of field, clean laboratory lighting, "
+            "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
+        )
+        caption = "🎨 Пример применения закона Ома: расчёт сопротивления и силы тока в современных электронных схемах 💡"
+        return prompt, caption
+    elif "квадратн" in low or "парабол" in low:
+        prompt = (
+            "A grand water fountain shooting water jets upwards forming a perfect smooth parabolic curve in bright sunny city park, "
+            "high speed photography freezing water droplets in mid-air, realistic photography, "
+            "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
+        )
+        caption = "🎨 Квадратные уравнения в реальной жизни: траектория струи воды под действием гравитации образует параболу 🌊"
+        return prompt, caption
+    elif "паден" in low or "гравитац" in low or "тяжест" in low:
+        prompt = (
+            "A skydiver in free fall floating horizontally high above ocean clouds, realistic aerial sports photography, "
+            "dynamic motion blur, bright sunlight, crisp 8k, "
+            "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
+        )
+        caption = (
+            "🎨 Свободное падение: равномерное ускорение тела под действием силы тяжести Земли 🪂"
+        )
+        return prompt, caption
+    elif "биолог" in low or "клетк" in low or "фотосинтез" in low:
+        prompt = (
+            "Macro photography of a vibrant green plant leaf backlit by golden morning sunlight, "
+            "visible detailed cellular veins and fresh morning water dewdrops, shallow depth of field, "
+            "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
+        )
+        caption = "🎨 Биология в природе: фотосинтез и клеточная структура растений 🌿"
+        return prompt, caption
+    else:
+        prompt = (
+            f"Realistic high quality educational photograph demonstrating the practical real-world application of {topic}, "
+            "real world objects in action, natural lighting, professional photography, cinematic, 8k resolution, "
+            "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual scene"
+        )
+        caption = f"🎨 Пример применения темы «{topic}» в реальной жизни 🔬"
+        return prompt, caption

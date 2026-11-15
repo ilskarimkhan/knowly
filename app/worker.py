@@ -568,58 +568,70 @@ async def dispatch(job):
             ):
                 return {"status": "discarded"}
 
+        premsg_id = None
         if source["platform"] == "telegram" and "external_id" in m.keys() and m["external_id"]:
             from app.connectors import (
                 send_telegram_chat_action,
+                send_telegram_premessage,
                 send_telegram_reaction,
                 source_credentials,
             )
 
-            async def _react_and_act():
-                try:
-                    creds = source_credentials(user, source["id"])
-                    txt = m["text"].lower()
-                    emoji = "💡"
-                    act = "typing"
-                    if any(
-                        w in txt for w in ("конспект", "шпаргалк", "памятк", "выжимк", "pdf", "пдф")
-                    ):
-                        emoji = "✍️"
-                        act = "upload_document"
-                    elif any(w in txt for w in ("аудио", "озвуч", "голос", "мп3", "mp3")):
-                        emoji = "🎧"
-                        act = "record_voice"
-                    elif any(
-                        w in txt
-                        for w in (
-                            "фото",
-                            "картинк",
-                            "схем",
-                            "инфографик",
-                            "диаграмм",
-                            "нарисуй",
-                            "рисунок",
-                        )
-                    ):
-                        emoji = "🎨"
-                        act = "upload_photo"
-                    elif any(w in txt for w in ("сделал", "выполнил", "закончил", "решил")):
-                        emoji = "🔥"
-                        act = "typing"
-                    elif any(w in txt for w in ("запланируй", "напомни", "поставь", "добавь")):
-                        emoji = "⚡"
-                        act = "typing"
-                    await asyncio.gather(
-                        send_telegram_reaction(
-                            source, creds, m["channel_id"], m["external_id"], emoji=emoji
-                        ),
-                        send_telegram_chat_action(source, creds, m["channel_id"], action=act),
-                        return_exceptions=True,
+            try:
+                creds = source_credentials(user, source["id"])
+                txt = m["text"].lower()
+                emoji = "💡"
+                act = "typing"
+                pre_text = "Секунду, думаю над ответом... 💡"
+                if any(
+                    w in txt
+                    for w in (
+                        "фото",
+                        "картинк",
+                        "схем",
+                        "инфографик",
+                        "диаграмм",
+                        "нарисуй",
+                        "рисунок",
+                        "изображени",
                     )
-                except Exception:
-                    pass
+                ):
+                    emoji = "🎨"
+                    act = "upload_photo"
+                    pre_text = "Секунду, подбираю наглядный пример и генерирую фото... 🎨"
+                elif any(
+                    w in txt for w in ("конспект", "шпаргалк", "памятк", "выжимк", "pdf", "пдф")
+                ):
+                    emoji = "✍️"
+                    act = "upload_document"
+                    pre_text = "Принял! Составляю подробный конспект и верстаю PDF, секунду... ✍️"
+                elif any(w in txt for w in ("аудио", "озвуч", "голос", "мп3", "mp3")):
+                    emoji = "🎧"
+                    act = "record_voice"
+                    pre_text = "Записываю аудио-урок, секунду... 🎧"
+                elif any(w in txt for w in ("сделал", "выполнил", "закончил", "решил")):
+                    emoji = "🔥"
+                    act = "typing"
+                    pre_text = "Секунду, отмечаю выполнение... 🔥"
+                elif any(w in txt for w in ("запланируй", "напомни", "поставь", "добавь")):
+                    emoji = "⚡"
+                    act = "typing"
+                    pre_text = "Секунду, фиксирую задачу в расписании... ⚡"
 
-            asyncio.create_task(_react_and_act())
+                asyncio.create_task(
+                    send_telegram_reaction(
+                        source, creds, m["channel_id"], m["external_id"], emoji=emoji
+                    )
+                )
+                asyncio.create_task(
+                    send_telegram_chat_action(source, creds, m["channel_id"], action=act)
+                )
+                if not m["text"].lstrip().startswith("/"):
+                    premsg_id = await send_telegram_premessage(
+                        source, creds, m["channel_id"], pre_text
+                    )
+            except Exception:
+                pass
 
         # Explicit confirmation command, processed only in a bound private agent chat.
         if (
@@ -788,71 +800,88 @@ async def dispatch(job):
             and not payload.get("document_id")
             and not m["text"].lstrip().startswith("/")
         ):
-            from app.chat_actions import execute_chat_action, parse_task_intent
-            from app.telegram_ui import user_zone
+            from app.telegram_voice_reply import requested, wants
 
-            structured_data = None
-            intent = parse_task_intent(m["text"])
-            if intent and intent.get("action") == "notes":
-                from app.study_notes import CURATED_NOTES, generate_deep_study_notes
+            with db(read_only=True) as c_vr:
+                vr_row = c_vr.execute(
+                    "SELECT mode FROM telegram_voice_reply_settings WHERE user_id=? AND source_id=?",
+                    (user, source["id"]),
+                ).fetchone()
+            is_voice_chat_request = vr_row and wants(
+                vr_row["mode"], payload.get("voice_input") is True, requested(m["text"])
+            )
 
-                topic_low = intent["topic"].lower()
-                is_curated = any(kw in topic_low for kw in CURATED_NOTES)
-                if not is_curated:
-                    structured_data = await generate_deep_study_notes(
-                        intent["topic"], subject=intent.get("subject", "Общее")
-                    )
+            if not is_voice_chat_request:
+                from app.chat_actions import execute_chat_action, parse_task_intent
+                from app.telegram_ui import user_zone
 
-            with db(write=True) as c:
-                zone = user_zone(user, c)
-                action_result = execute_chat_action(
-                    c,
-                    user,
-                    m["text"],
-                    timezone_name=zone,
-                    message_id=m["id"],
-                    structured_data=structured_data,
-                )
-                if action_result:
-                    enqueue(
+                structured_data = None
+                intent = parse_task_intent(m["text"])
+                if intent and intent.get("action") == "notes":
+                    from app.study_notes import CURATED_NOTES, generate_deep_study_notes
+
+                    topic_low = intent["topic"].lower()
+                    is_curated = any(kw in topic_low for kw in CURATED_NOTES)
+                    if not is_curated:
+                        structured_data = await generate_deep_study_notes(
+                            intent["topic"], subject=intent.get("subject", "Общее")
+                        )
+
+                with db(write=True) as c:
+                    zone = user_zone(user, c)
+                    action_result = execute_chat_action(
                         c,
                         user,
-                        "reply",
-                        {
-                            "source_id": source["id"],
-                            "channel_id": m["channel_id"],
-                            "text": action_result["text"],
-                            "ai_response": True,
-                            "context_origins": [],
-                            **(
-                                {"reply_markup": action_result["reply_markup"]}
-                                if action_result.get("reply_markup")
-                                else {}
-                            ),
-                            **(
-                                {"study_note_doc_id": action_result["document_id"]}
-                                if action_result.get("document_id")
-                                else {}
-                            ),
-                            **(
-                                {"document_export": action_result["document_export"]}
-                                if action_result.get("document_export")
-                                else {}
-                            ),
-                            **(
-                                {"photo_export": action_result["photo_export"]}
-                                if action_result.get("photo_export")
-                                else {}
-                            ),
-                            **(
-                                {"audio_export": action_result["audio_export"]}
-                                if action_result.get("audio_export")
-                                else {}
-                            ),
-                        },
-                        "reply:" + m["id"],
+                        m["text"],
+                        timezone_name=zone,
+                        message_id=m["id"],
+                        structured_data=structured_data,
                     )
-                    return {"status": "reply_queued"}
+                    if action_result:
+                        from app.telegram_format import format_reply
+
+                        formatted_text, entities = format_reply(action_result["text"])
+                        enqueue(
+                            c,
+                            user,
+                            "reply",
+                            {
+                                "source_id": source["id"],
+                                "channel_id": m["channel_id"],
+                                "text": formatted_text,
+                                "entities": entities,
+                                "ai_response": True,
+                                "context_origins": [],
+                                **({"premsg_id": premsg_id} if premsg_id else {}),
+                                **(
+                                    {"reply_markup": action_result["reply_markup"]}
+                                    if action_result.get("reply_markup")
+                                    else {}
+                                ),
+                                **(
+                                    {"study_note_doc_id": action_result["document_id"]}
+                                    if action_result.get("document_id")
+                                    else {}
+                                ),
+                                **(
+                                    {"document_export": action_result["document_export"]}
+                                    if action_result.get("document_export")
+                                    else {}
+                                ),
+                                **(
+                                    {"photo_export": action_result["photo_export"]}
+                                    if action_result.get("photo_export")
+                                    else {}
+                                ),
+                                **(
+                                    {"audio_export": action_result["audio_export"]}
+                                    if action_result.get("audio_export")
+                                    else {}
+                                ),
+                            },
+                            "reply:" + m["id"],
+                        )
+                        return {"status": "reply_queued"}
 
         if payload.get("document_id") and source["platform"] == "telegram":
             with db() as c:
@@ -1209,33 +1238,55 @@ async def dispatch(job):
                 )
         source, credentials = context
         with output_guard(lambda: check() == context):
-            if source["platform"] == "telegram" and payload.get("message_id"):
+            target_msg_id = payload.get("message_id") or payload.get("premsg_id")
+            if source["platform"] == "telegram" and target_msg_id:
                 from app.connectors import edit_telegram_message
 
-                return await edit_telegram_message(
+                edit_res = await edit_telegram_message(
                     source,
                     credentials,
                     payload["channel_id"],
-                    payload["message_id"],
+                    target_msg_id,
                     payload["text"],
                     payload.get("reply_markup", {"inline_keyboard": []}),
                 )
-            result = await send_reply(
-                source,
-                credentials,
-                payload["channel_id"],
-                payload["text"],
-                **({"reply_markup": payload["reply_markup"]} if "reply_markup" in payload else {}),
-                **({"reset_keyboard": True} if payload.get("reset_keyboard") else {}),
-                **({"entities": payload["entities"]} if payload.get("entities") else {}),
-            )
+                if edit_res.get("status") in ("updated", "unchanged"):
+                    result = {"status": "sent", "message_id": target_msg_id}
+                else:
+                    result = await send_reply(
+                        source,
+                        credentials,
+                        payload["channel_id"],
+                        payload["text"],
+                        **(
+                            {"reply_markup": payload["reply_markup"]}
+                            if "reply_markup" in payload
+                            else {}
+                        ),
+                        **({"reset_keyboard": True} if payload.get("reset_keyboard") else {}),
+                        **({"entities": payload["entities"]} if payload.get("entities") else {}),
+                    )
+            else:
+                result = await send_reply(
+                    source,
+                    credentials,
+                    payload["channel_id"],
+                    payload["text"],
+                    **(
+                        {"reply_markup": payload["reply_markup"]}
+                        if "reply_markup" in payload
+                        else {}
+                    ),
+                    **({"reset_keyboard": True} if payload.get("reset_keyboard") else {}),
+                    **({"entities": payload["entities"]} if payload.get("entities") else {}),
+                )
         if (
             source["platform"] == "telegram"
             and result.get("status") == "sent"
             and payload.get("photo_export")
         ):
             from app.connectors import send_telegram_photo
-            from app.infographics import generate_infographic_png
+            from app.infographics import generate_infographic_png, get_realistic_photo_prompt
 
             doc_id = payload["photo_export"].get("doc_id")
             with db(read_only=True) as c:
@@ -1246,16 +1297,14 @@ async def dispatch(job):
             if doc_row:
                 meta = json.loads(doc_row["preview"]) if doc_row["preview"] else {}
                 subject = meta.get("subject", "Общее")
+                flux_prompt, caption = get_realistic_photo_prompt(doc_row["name"], subject)
+
                 photo_bytes = None
                 if os.getenv("CF_ACCOUNT_ID") and os.getenv("CF_API_TOKEN"):
                     try:
                         from app.ai_router import FreeAIRouter
 
                         router = FreeAIRouter()
-                        flux_prompt = (
-                            f"Educational scientific diagram or illustration showing practical application of "
-                            f"{doc_row['name']}, {subject}, clear detailed academic textbook style"
-                        )
                         photo_bytes = await router.generate_image(flux_prompt)
                     except Exception as err:
                         _metrics.warning("flux image generation fallback: %s", err)
@@ -1269,13 +1318,18 @@ async def dispatch(job):
                         credentials,
                         payload["channel_id"],
                         photo_bytes,
-                        caption=f"🎨 Иллюстрация: {doc_row['name']}",
+                        caption=caption,
                     )
                 except Exception as error:
                     _metrics.warning("photo_export send failed type=%s", type(error).__name__)
 
         doc_export = payload.get("document_export")
-        if not doc_export and payload.get("study_note_doc_id"):
+        if (
+            not doc_export
+            and payload.get("study_note_doc_id")
+            and not payload.get("photo_export")
+            and not payload.get("audio_export")
+        ):
             doc_export = {"doc_id": payload["study_note_doc_id"], "format": "pdf"}
 
         if source["platform"] == "telegram" and result.get("status") == "sent" and doc_export:
