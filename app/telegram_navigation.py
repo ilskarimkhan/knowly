@@ -66,6 +66,11 @@ def screen(user, source, channel, action):
 
         if flashcard_action(action):
             return flashcard_handle(user, action, (source, channel))
+        from app.telegram_format_actions import handle as format_handle
+        from app.telegram_format_actions import recognizes as format_action
+
+        if format_action(action):
+            return format_handle(user, action, (source, channel))
         if action.startswith("p:"):
             from app.telegram_proposals import handle
 

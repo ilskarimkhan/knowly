@@ -115,11 +115,40 @@ CURATED_NOTES = {
 
 def translit(text):
     tbl = {
-        "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "yo", "ж": "zh",
-        "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o",
-        "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "kh", "ц": "ts",
-        "ч": "ch", "ш": "sh", "щ": "shch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu",
-        "я": "ya", " ": "_",
+        "а": "a",
+        "б": "b",
+        "в": "v",
+        "г": "g",
+        "д": "d",
+        "е": "e",
+        "ё": "yo",
+        "ж": "zh",
+        "з": "z",
+        "и": "i",
+        "й": "y",
+        "к": "k",
+        "л": "l",
+        "м": "m",
+        "н": "n",
+        "о": "o",
+        "п": "p",
+        "р": "r",
+        "с": "s",
+        "т": "t",
+        "у": "u",
+        "ф": "f",
+        "х": "kh",
+        "ц": "ts",
+        "ч": "ch",
+        "ш": "sh",
+        "щ": "shch",
+        "ъ": "",
+        "ы": "y",
+        "ь": "",
+        "э": "e",
+        "ю": "yu",
+        "я": "ya",
+        " ": "_",
     }
     res = "".join(tbl.get(c, c) for c in text.lower())
     return re.sub(r"[^a-zA-Z0-9_]+", "", res)[:30].strip("_") or "konspekt"
@@ -166,7 +195,11 @@ def generate_study_notes(c, user, topic, subject="Общее", task_id=None):
         ]
 
     # Build markdown document file
-    md_content = f"# {title}\n**Предмет:** {subj}\n\n" + summary_text + "\n\n## Карточки для самопроверки\n\n"
+    md_content = (
+        f"# {title}\n**Предмет:** {subj}\n\n"
+        + summary_text
+        + "\n\n## Карточки для самопроверки\n\n"
+    )
     for i, card in enumerate(cards, 1):
         md_content += f"**Вопрос {i}:** {card['q']}\n*Ответ:* {card['a']}\n\n"
 
@@ -177,9 +210,12 @@ def generate_study_notes(c, user, topic, subject="Общее", task_id=None):
     doc_id = str(uuid4())
     preview_data = {
         "type": "study_note",
+        "title": title,
         "topic": topic,
         "subject": subj,
         "task_id": task_id,
+        "formulas": matched.get("formulas", []) if matched else [],
+        "summary": summary_text,
         "cards": cards,
     }
 

@@ -15,7 +15,9 @@ class TestChatActions(CalendarFixture):
         now = datetime(2030, 1, 8, 10, 0, tzinfo=tz)
 
         # 1. Direct plan command
-        intent = parse_task_intent("Запланируй подготовку к физике на завтра в 16:00 на 45 минут", tz=tz, now=now)
+        intent = parse_task_intent(
+            "Запланируй подготовку к физике на завтра в 16:00 на 45 минут", tz=tz, now=now
+        )
         self.assertIsNotNone(intent)
         self.assertEqual(intent["action"], "create")
         self.assertIn("физик", intent["title"].lower())
@@ -25,7 +27,9 @@ class TestChatActions(CalendarFixture):
         self.assertEqual(intent["deadline"].day, 9)
 
         # 2. Shorter add command
-        intent2 = parse_task_intent("Добавь задачу: выучить формулы по алгебре на 30 мин", tz=tz, now=now)
+        intent2 = parse_task_intent(
+            "Добавь задачу: выучить формулы по алгебре на 30 мин", tz=tz, now=now
+        )
         self.assertIsNotNone(intent2)
         self.assertEqual(intent2["action"], "create")
         self.assertEqual(intent2["subject"], "Математика")
@@ -108,7 +112,9 @@ class TestChatActions(CalendarFixture):
             self.assertIn("выполнена", comp_result["text"].lower())
 
             # Verify status in DB
-            status = c.execute("SELECT status FROM task_details WHERE task_id=?", (task_id,)).fetchone()["status"]
+            status = c.execute(
+                "SELECT status FROM task_details WHERE task_id=?", (task_id,)
+            ).fetchone()["status"]
             self.assertEqual(status, "completed")
 
     def test_telegram_task_action_callbacks(self):
@@ -153,14 +159,18 @@ class TestChatActions(CalendarFixture):
         text, markup = handle(self.user, f"tc:{task_id}", binding)
         self.assertIn("выполнена", text.lower())
         with db() as c:
-            status = c.execute("SELECT status FROM task_details WHERE task_id=?", (task_id,)).fetchone()["status"]
+            status = c.execute(
+                "SELECT status FROM task_details WHERE task_id=?", (task_id,)
+            ).fetchone()["status"]
             self.assertEqual(status, "completed")
 
         # 3. Test undo callback tu:<id>
         text, markup = handle(self.user, f"tu:{task_id}", binding)
         self.assertIn("возвращена в план", text.lower())
         with db() as c:
-            status = c.execute("SELECT status FROM task_details WHERE task_id=?", (task_id,)).fetchone()["status"]
+            status = c.execute(
+                "SELECT status FROM task_details WHERE task_id=?", (task_id,)
+            ).fetchone()["status"]
             self.assertEqual(status, "scheduled")
 
         # 4. Test postpone callback tp:<id>
@@ -168,14 +178,18 @@ class TestChatActions(CalendarFixture):
         self.assertIn("перенесён на 1 час", text.lower())
         self.assertIn("19:00", text)
         with db() as c:
-            dl = c.execute("SELECT deadline FROM tasks WHERE id=?", (task_id,)).fetchone()["deadline"]
+            dl = c.execute("SELECT deadline FROM tasks WHERE id=?", (task_id,)).fetchone()[
+                "deadline"
+            ]
             self.assertIn("14:00:00", dl)
 
         # 5. Test cancel callback tx:<id>
         text, markup = handle(self.user, f"tx:{task_id}", binding)
         self.assertIn("отменена", text.lower())
         with db() as c:
-            status = c.execute("SELECT status FROM task_details WHERE task_id=?", (task_id,)).fetchone()["status"]
+            status = c.execute(
+                "SELECT status FROM task_details WHERE task_id=?", (task_id,)
+            ).fetchone()["status"]
             self.assertEqual(status, "cancelled")
 
         # 6. Test study note callback sn:<id>
@@ -205,11 +219,24 @@ class TestChatActions(CalendarFixture):
             )
             c.execute(
                 "INSERT INTO messages VALUES(?,?,?,?,?)",
-                (message_id, self.user, source_id, "ev-1", "Запланируй физику на завтра в 15:00 на 45 минут"),
+                (
+                    message_id,
+                    self.user,
+                    source_id,
+                    "ev-1",
+                    "Запланируй физику на завтра в 15:00 на 45 минут",
+                ),
             )
             c.execute(
                 "INSERT INTO message_details VALUES(?,?,?,?,?,?)",
-                (message_id, self.user, channel_id, "ext-1", "2030-01-08T10:00:00+00:00", "incoming"),
+                (
+                    message_id,
+                    self.user,
+                    channel_id,
+                    "ext-1",
+                    "2030-01-08T10:00:00+00:00",
+                    "incoming",
+                ),
             )
 
         job = {
@@ -266,7 +293,14 @@ class TestChatActions(CalendarFixture):
             )
             c.execute(
                 "INSERT INTO message_details VALUES(?,?,?,?,?,?)",
-                (message_id, self.user, channel_id, "ext-2", "2030-01-08T10:00:00+00:00", "incoming"),
+                (
+                    message_id,
+                    self.user,
+                    channel_id,
+                    "ext-2",
+                    "2030-01-08T10:00:00+00:00",
+                    "incoming",
+                ),
             )
 
         job = {
@@ -291,3 +325,45 @@ class TestChatActions(CalendarFixture):
             buttons = payload["reply_markup"]["inline_keyboard"][0]
             callbacks = [b["callback_data"] for b in buttons]
             self.assertTrue(any(cb.startswith("k:fc:q:") for cb in callbacks))
+
+    def test_parse_notes_intent_with_specific_formats(self):
+        from app.chat_actions import parse_task_intent
+
+        intent_pdf = parse_task_intent("Подготовь конспект по закону Кулона в pdf")
+        self.assertIsNotNone(intent_pdf)
+        self.assertEqual(intent_pdf["action"], "notes")
+        self.assertEqual(intent_pdf["format"], "pdf")
+        self.assertIn("кулон", intent_pdf["topic"].lower())
+
+        intent_docx = parse_task_intent("Сделай шпаргалку по физике в docx")
+        self.assertIsNotNone(intent_docx)
+        self.assertEqual(intent_docx["format"], "docx")
+
+        intent_img = parse_task_intent("Инфографика по закону Кулона")
+        self.assertIsNotNone(intent_img)
+        self.assertEqual(intent_img["format"], "img")
+
+        intent_html = parse_task_intent("Сделай конспект в html по геометрии")
+        self.assertIsNotNone(intent_html)
+        self.assertEqual(intent_html["format"], "html")
+
+    def test_execute_chat_action_with_formats(self):
+        from app.chat_actions import execute_chat_action
+
+        with db(write=True) as c:
+            # 1. Test PDF format
+            res_pdf = execute_chat_action(c, self.user, "Подготовь конспект по закону Кулона в pdf")
+            self.assertIsNotNone(res_pdf)
+            self.assertEqual(res_pdf["document_export"]["format"], "pdf")
+            all_buttons = [
+                b["callback_data"]
+                for row in res_pdf["reply_markup"]["inline_keyboard"]
+                for b in row
+            ]
+            self.assertTrue(any(cb.startswith("k:dl:pdf:") for cb in all_buttons))
+            self.assertTrue(any(cb.startswith("k:dl:img:") for cb in all_buttons))
+
+            # 2. Test Infographic format
+            res_img = execute_chat_action(c, self.user, "Инфографика по закону Кулона")
+            self.assertIsNotNone(res_img)
+            self.assertIn("photo_export", res_img)

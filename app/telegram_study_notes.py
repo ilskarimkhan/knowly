@@ -74,10 +74,7 @@ def handle(user, action, binding, job_id=None):
         card = cards[idx]
 
         if kind == "q":
-            text = (
-                f"🗂 **Карточка {idx + 1} из {total}**\n\n"
-                f"❓ **Вопрос:**\n{card['q']}"
-            )
+            text = f"🗂 **Карточка {idx + 1} из {total}**\n\n❓ **Вопрос:**\n{card['q']}"
             markup = inline(
                 [button("👀 Показать ответ", f"fc:a:{doc_id}:{idx}")],
                 [button("✕ Закончить", f"fc:done:{doc_id}")],

@@ -765,6 +765,16 @@ async def dispatch(job):
                                 if action_result.get("document_id")
                                 else {}
                             ),
+                            **(
+                                {"document_export": action_result["document_export"]}
+                                if action_result.get("document_export")
+                                else {}
+                            ),
+                            **(
+                                {"photo_export": action_result["photo_export"]}
+                                if action_result.get("photo_export")
+                                else {}
+                            ),
                         },
                         "reply:" + m["id"],
                     )
@@ -1148,32 +1158,90 @@ async def dispatch(job):
         if (
             source["platform"] == "telegram"
             and result.get("status") == "sent"
-            and payload.get("study_note_doc_id")
+            and payload.get("photo_export")
         ):
-            from app.connectors import send_telegram_document
+            from app.connectors import send_telegram_photo
+            from app.infographics import generate_infographic_png
 
+            doc_id = payload["photo_export"].get("doc_id")
             with db(read_only=True) as c:
                 doc_row = c.execute(
-                    "SELECT name, text FROM documents WHERE id=? AND user_id=?",
-                    (payload["study_note_doc_id"], user),
+                    "SELECT name, preview FROM documents WHERE id=? AND user_id=?",
+                    (doc_id, user),
                 ).fetchone()
             if doc_row:
-                from app.study_notes import translit
+                meta = json.loads(doc_row["preview"]) if doc_row["preview"] else {}
+                subject = meta.get("subject", "Общее")
+                photo_bytes = generate_infographic_png(doc_row["name"], subject)
+                try:
+                    await send_telegram_photo(
+                        source,
+                        credentials,
+                        payload["channel_id"],
+                        photo_bytes,
+                        caption=f"📊 Инфографика: {doc_row['name']}",
+                    )
+                except Exception as error:
+                    _metrics.warning("photo_export send failed type=%s", type(error).__name__)
 
-                filename = f"Konspekt_{translit(doc_row['name'])}.md"
+        doc_export = payload.get("document_export")
+        if not doc_export and payload.get("study_note_doc_id"):
+            doc_export = {"doc_id": payload["study_note_doc_id"], "format": "md"}
+
+        if source["platform"] == "telegram" and result.get("status") == "sent" and doc_export:
+            from app.connectors import send_telegram_document
+            from app.document_export import export_docx, export_html, export_pdf
+            from app.infographics import generate_infographic_png, generate_infographic_svg
+            from app.study_notes import translit
+
+            doc_id = doc_export.get("doc_id")
+            fmt = doc_export.get("format", "md").lower()
+            with db(read_only=True) as c:
+                doc_row = c.execute(
+                    "SELECT name, text, preview FROM documents WHERE id=? AND user_id=?",
+                    (doc_id, user),
+                ).fetchone()
+            if doc_row:
+                meta = json.loads(doc_row["preview"]) if doc_row["preview"] else {}
+                if not meta.get("summary"):
+                    meta["summary"] = doc_row["text"]
+                if not meta.get("title"):
+                    meta["title"] = doc_row["name"]
+
+                subject = meta.get("subject", "Общее")
+                clean_name = translit(doc_row["name"])
+
+                if fmt == "pdf":
+                    png_img = generate_infographic_png(doc_row["name"], subject)
+                    file_bytes = export_pdf(meta, infographic_png=png_img)
+                    filename = f"Konspekt_{clean_name}.pdf"
+                    caption = f"📄 Файл конспекта (PDF): {doc_row['name']}"
+                elif fmt == "docx":
+                    png_img = generate_infographic_png(doc_row["name"], subject)
+                    file_bytes = export_docx(meta, infographic_png=png_img)
+                    filename = f"Konspekt_{clean_name}.docx"
+                    caption = f"📝 Файл конспекта (Word): {doc_row['name']}"
+                elif fmt == "html":
+                    svg_img = generate_infographic_svg(doc_row["name"], subject)
+                    file_bytes = export_html(meta, infographic_svg=svg_img).encode("utf-8")
+                    filename = f"Konspekt_{clean_name}.html"
+                    caption = f"🌐 Интерактивный конспект (HTML): {doc_row['name']}"
+                else:  # md
+                    file_bytes = doc_row["text"].encode("utf-8")
+                    filename = f"Konspekt_{clean_name}.md"
+                    caption = f"📄 Файл конспекта: {doc_row['name']}"
+
                 try:
                     await send_telegram_document(
                         source,
                         credentials,
                         payload["channel_id"],
-                        doc_row["text"].encode("utf-8"),
+                        file_bytes,
                         filename,
-                        caption=f"📄 Файл конспекта: {doc_row['name']}",
+                        caption=caption,
                     )
                 except Exception as error:
-                    _metrics.warning(
-                        "study_note document send failed type=%s", type(error).__name__
-                    )
+                    _metrics.warning("document_export send failed type=%s", type(error).__name__)
         if (
             source["platform"] == "telegram"
             and result.get("status") == "sent"

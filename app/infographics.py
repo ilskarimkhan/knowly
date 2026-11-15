@@ -1,0 +1,414 @@
+"""High-resolution visual diagrams and infographics generator."""
+
+import io
+
+from PIL import Image, ImageDraw, ImageFont
+
+
+def _get_font(size=20, bold=False):
+    # Try standard system fonts or default fallback
+    font_names = (
+        ["arialbd.ttf", "calibrib.ttf", "segoeuib.ttf"]
+        if bold
+        else ["arial.ttf", "calibri.ttf", "segoeui.ttf"]
+    )
+    for name in font_names:
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _draw_header(draw, width, title, subject):
+    # Top banner with subject badge
+    draw.rectangle([0, 0, width, 110], fill="#0F172A")
+    draw.line([0, 110, width, 110], fill="#334155", width=2)
+
+    # Subject badge
+    draw.rounded_rectangle([40, 35, 170, 75], radius=8, fill="#1E293B", outline="#3B82F6", width=2)
+    font_badge = _get_font(16, bold=True)
+    draw.text((55, 45), subject.upper(), font=font_badge, fill="#60A5FA")
+
+    # Title
+    font_title = _get_font(26, bold=True)
+    draw.text((190, 42), title, font=font_title, fill="#F8FAFC")
+
+
+def _draw_footer(draw, width, height, text="Knowly AI · Учебный конспект"):
+    draw.line([0, height - 40, width, height - 40], fill="#1E293B", width=1)
+    font = _get_font(14)
+    draw.text((40, height - 28), text, font=font, fill="#64748B")
+
+
+def _render_coulomb_png(width=1200, height=800):
+    img = Image.new("RGB", (width, height), color="#090D16")
+    draw = ImageDraw.Draw(img)
+
+    _draw_header(draw, width, "Закон Кулона и электростатическое взаимодействие", "Физика")
+
+    # Left Charge (+ q1)
+    c1_x, c1_y, r1 = 300, 320, 65
+    draw.ellipse(
+        [c1_x - r1, c1_y - r1, c1_x + r1, c1_y + r1], fill="#7F1D1D", outline="#EF4444", width=4
+    )
+    draw.text((c1_x - 30, c1_y - 20), "+ q₁", font=_get_font(32, bold=True), fill="#FFFFFF")
+    draw.text((c1_x - 55, c1_y + 80), "Положительный", font=_get_font(16), fill="#FCA5A5")
+
+    # Right Charge (- q2)
+    c2_x, c2_y, r2 = 900, 320, 65
+    draw.ellipse(
+        [c2_x - r2, c2_y - r2, c2_x + r2, c2_y + r2], fill="#0C4A6E", outline="#0284C7", width=4
+    )
+    draw.text((c2_x - 25, c2_y - 20), "- q₂", font=_get_font(32, bold=True), fill="#FFFFFF")
+    draw.text((c2_x - 50, c2_y + 80), "Отрицательный", font=_get_font(16), fill="#7DD3FC")
+
+    # Force Vectors (Attraction)
+    # Arrow 1: from charge 1 pointing toward charge 2
+    draw.line([c1_x + r1 + 10, c1_y, c1_x + r1 + 130, c1_y], fill="#10B981", width=6)
+    draw.polygon(
+        [(c1_x + r1 + 145, c1_y), (c1_x + r1 + 125, c1_y - 12), (c1_x + r1 + 125, c1_y + 12)],
+        fill="#10B981",
+    )
+    draw.text(
+        (c1_x + r1 + 35, c1_y - 35), "F₁₂ (сила)", font=_get_font(18, bold=True), fill="#34D399"
+    )
+
+    # Arrow 2: from charge 2 pointing toward charge 1
+    draw.line([c2_x - r2 - 10, c2_y, c2_x - r2 - 130, c2_y], fill="#10B981", width=6)
+    draw.polygon(
+        [(c2_x - r2 - 145, c2_y), (c2_x - r2 - 125, c2_y - 12), (c2_x - r2 - 125, c2_y + 12)],
+        fill="#10B981",
+    )
+    draw.text(
+        (c2_x - r2 - 125, c2_y - 35), "F₂₁ (сила)", font=_get_font(18, bold=True), fill="#34D399"
+    )
+
+    # Distance line
+    draw.line([c1_x, c1_y + 130, c2_x, c1_y + 130], fill="#64748B", width=2)
+    draw.line([c1_x, c1_y + 115, c1_x, c1_y + 145], fill="#64748B", width=2)
+    draw.line([c2_x, c1_y + 115, c2_x, c1_y + 145], fill="#64748B", width=2)
+    draw.text(
+        (540, c1_y + 140),
+        "r — расстояние между зарядами (м)",
+        font=_get_font(16, bold=True),
+        fill="#94A3B8",
+    )
+
+    # Central Rule Badge
+    draw.rounded_rectangle(
+        [430, 200, 770, 245], radius=10, fill="#1E293B", outline="#10B981", width=2
+    )
+    draw.text(
+        (455, 212),
+        "⚡ Разноимённые заряды ПРИТЯГИВАЮТСЯ",
+        font=_get_font(15, bold=True),
+        fill="#6EE7B7",
+    )
+
+    # Formula Box
+    draw.rounded_rectangle(
+        [60, 520, 1140, 720], radius=16, fill="#0F172A", outline="#3B82F6", width=2
+    )
+    draw.text((90, 540), "ОСНОВНОЙ ЗАКОН:", font=_get_font(14, bold=True), fill="#60A5FA")
+    draw.text((90, 570), "F = k · |q₁ · q₂| / r²", font=_get_font(34, bold=True), fill="#FFFFFF")
+    draw.text(
+        (90, 630),
+        "• k ≈ 9 · 10⁹ Н·м²/Кл² (коэффициент пропорциональности в вакууме)",
+        font=_get_font(17),
+        fill="#E2E8F0",
+    )
+    draw.text(
+        (90, 665),
+        "• В диэлектрической среде сила ослабляется в ε раз: F_ср = F_вак / ε",
+        font=_get_font(17),
+        fill="#CBD5E1",
+    )
+
+    _draw_footer(draw, width, height)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _render_kinematics_png(width=1200, height=800):
+    img = Image.new("RGB", (width, height), color="#090D16")
+    draw = ImageDraw.Draw(img)
+
+    _draw_header(draw, width, "Кинематика: Прямолинейное и ускоренное движение", "Физика")
+
+    # Axes
+    ox0, oy0 = 150, 460
+    draw.line([ox0, oy0, 1050, oy0], fill="#475569", width=3)  # OX
+    draw.line([ox0, oy0, ox0, 160], fill="#475569", width=3)  # OY
+    draw.text((1060, oy0 - 15), "t (с)", font=_get_font(18, bold=True), fill="#94A3B8")
+    draw.text((ox0 - 45, 150), "v (м/с)", font=_get_font(18, bold=True), fill="#94A3B8")
+
+    # Velocity line (v = v0 + at)
+    v0_y = 380
+    v_end_x, v_end_y = 850, 200
+    draw.line([ox0, v0_y, v_end_x, v_end_y], fill="#38BDF8", width=5)
+    draw.text((ox0 - 40, v0_y - 10), "v₀", font=_get_font(20, bold=True), fill="#38BDF8")
+    draw.text(
+        (v_end_x + 15, v_end_y - 10),
+        "v(t) = v₀ + at",
+        font=_get_font(20, bold=True),
+        fill="#38BDF8",
+    )
+
+    # Shaded area under graph (displacement s)
+    draw.text(
+        (450, 390),
+        "Площадь под графиком = перемещение (s)",
+        font=_get_font(18, bold=True),
+        fill="#A7F3D0",
+    )
+
+    # Acceleration callout
+    draw.rounded_rectangle(
+        [860, 260, 1120, 350], radius=10, fill="#1E293B", outline="#F59E0B", width=2
+    )
+    draw.text((880, 275), "Ускорение a = const", font=_get_font(16, bold=True), fill="#FCD34D")
+    draw.text((880, 305), "a = (v - v₀) / t", font=_get_font(20, bold=True), fill="#FFFFFF")
+
+    # Formula Box
+    draw.rounded_rectangle(
+        [60, 520, 1140, 720], radius=16, fill="#0F172A", outline="#0284C7", width=2
+    )
+    draw.text(
+        (90, 540), "КЛЮЧЕВЫЕ ФОРМУЛЫ КИНЕМАТИКИ:", font=_get_font(14, bold=True), fill="#38BDF8"
+    )
+    draw.text(
+        (90, 570),
+        "s = v₀·t + (a·t²) / 2    |    v² - v₀² = 2·a·s",
+        font=_get_font(28, bold=True),
+        fill="#FFFFFF",
+    )
+    draw.text(
+        (90, 630),
+        "• Свободное падение: a = g ≈ 9.8 м/с² (направлено вниз)",
+        font=_get_font(17),
+        fill="#E2E8F0",
+    )
+    draw.text(
+        (90, 665),
+        "• При торможении проекция ускорения отрицательна (a < 0)",
+        font=_get_font(17),
+        fill="#CBD5E1",
+    )
+
+    _draw_footer(draw, width, height)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _render_quadratic_png(width=1200, height=800):
+    img = Image.new("RGB", (width, height), color="#090D16")
+    draw = ImageDraw.Draw(img)
+
+    _draw_header(draw, width, "Квадратные уравнения и свойства параболы", "Математика")
+
+    # Parabola drawing area
+    cx, cy = 400, 320
+    # Axes
+    draw.line([100, cy, 700, cy], fill="#475569", width=2)
+    draw.line([cx, 160, cx, 470], fill="#475569", width=2)
+    draw.text((710, cy - 10), "X", font=_get_font(16, bold=True), fill="#94A3B8")
+    draw.text((cx - 20, 140), "Y", font=_get_font(16, bold=True), fill="#94A3B8")
+
+    # Curve
+    points = []
+    for x_val in range(-200, 201, 10):
+        # y = a * x^2 + c
+        y_val = int(0.006 * (x_val**2) - 80)
+        points.append((cx + x_val, cy + y_val))
+    draw.line(points, fill="#A855F7", width=4)
+
+    # Roots
+    draw.ellipse([cx - 115 - 6, cy - 6, cx - 115 + 6, cy + 6], fill="#EC4899")
+    draw.ellipse([cx + 115 - 6, cy - 6, cx + 115 + 6, cy + 6], fill="#EC4899")
+    draw.text((cx - 130, cy + 15), "x₁", font=_get_font(18, bold=True), fill="#F472B6")
+    draw.text((cx + 110, cy + 15), "x₂", font=_get_font(18, bold=True), fill="#F472B6")
+
+    # Discriminant cards (right side)
+    cases = [
+        ("D > 0", "2 различных корня", "Парабола пересекает ось OX дважды", "#10B981"),
+        ("D = 0", "1 корень (x = -b/2a)", "Вершина лежит на оси OX", "#3B82F6"),
+        ("D < 0", "Нет действительных корней", "Парабола не касается оси OX", "#EF4444"),
+    ]
+    card_y = 170
+    for d_title, d_sub, d_desc, color in cases:
+        draw.rounded_rectangle(
+            [750, card_y, 1140, card_y + 80], radius=10, fill="#1E293B", outline=color, width=2
+        )
+        draw.text((770, card_y + 12), d_title, font=_get_font(20, bold=True), fill=color)
+        draw.text((860, card_y + 15), f"— {d_sub}", font=_get_font(16, bold=True), fill="#FFFFFF")
+        draw.text((770, card_y + 45), d_desc, font=_get_font(14), fill="#94A3B8")
+        card_y += 105
+
+    # Formula Box
+    draw.rounded_rectangle(
+        [60, 520, 1140, 720], radius=16, fill="#0F172A", outline="#8B5CF6", width=2
+    )
+    draw.text((90, 540), "РАСЧЁТНЫЕ ФОРМУЛЫ:", font=_get_font(14, bold=True), fill="#C084FC")
+    draw.text(
+        (90, 570),
+        "D = b² - 4ac    |    x₁,₂ = (-b ± √D) / (2a)",
+        font=_get_font(28, bold=True),
+        fill="#FFFFFF",
+    )
+    draw.text(
+        (90, 630),
+        "• Теорема Виета: x₁ + x₂ = -b/a,   x₁ · x₂ = c/a",
+        font=_get_font(18),
+        fill="#E2E8F0",
+    )
+    draw.text(
+        (90, 665),
+        "• Вершина параболы: x₀ = -b / (2a),   y₀ = y(x₀)",
+        font=_get_font(18),
+        fill="#CBD5E1",
+    )
+
+    _draw_footer(draw, width, height)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _render_universal_png(topic, subject, width=1200, height=800):
+    img = Image.new("RGB", (width, height), color="#090D16")
+    draw = ImageDraw.Draw(img)
+
+    _draw_header(draw, width, f"Инфографика: {topic}", subject)
+
+    # 3 Concept Blocks
+    blocks = [
+        (
+            "📌 1. Основное определение",
+            f"Базовый принцип и физический/теоретический смысл темы «{topic}».",
+            "#3B82F6",
+        ),
+        (
+            "⚡ 2. Ключевые закономерности",
+            "Связь между величинами, влияние условий и формулы расчёта.",
+            "#10B981",
+        ),
+        (
+            "🎯 3. Экзаменационный фокус",
+            "Подводные камни, типичные ошибки при расчётах и размерности СИ.",
+            "#F59E0B",
+        ),
+    ]
+    bx = 60
+    for b_title, b_desc, b_col in blocks:
+        draw.rounded_rectangle(
+            [bx, 170, bx + 330, 480], radius=14, fill="#131B2E", outline=b_col, width=2
+        )
+        draw.text((bx + 20, 200), b_title, font=_get_font(18, bold=True), fill=b_col)
+        # Wrap description
+        draw.text((bx + 20, 260), b_desc[:120], font=_get_font(16), fill="#E2E8F0")
+        draw.line([bx + 20, 340, bx + 310, 340], fill="#334155", width=1)
+        draw.text(
+            (bx + 20, 360),
+            "Чек-лист:\n✓ Знать формулы\n✓ Проверять СИ\n✓ Понимать график",
+            font=_get_font(15),
+            fill="#94A3B8",
+        )
+        bx += 370
+
+    # Bottom summary card
+    draw.rounded_rectangle(
+        [60, 520, 1140, 720], radius=16, fill="#0F172A", outline="#64748B", width=2
+    )
+    draw.text((90, 550), f"ТЕМА: {topic.upper()}", font=_get_font(16, bold=True), fill="#94A3B8")
+    draw.text(
+        (90, 590),
+        "Систематизированная шпаргалка и правила решения задач",
+        font=_get_font(26, bold=True),
+        fill="#FFFFFF",
+    )
+    draw.text(
+        (90, 650),
+        "Используйте карточки самопроверки в Knowly для закрепления материала.",
+        font=_get_font(17),
+        fill="#CBD5E1",
+    )
+
+    _draw_footer(draw, width, height)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def generate_infographic_png(topic: str, subject: str = "Общее") -> bytes:
+    """Generate high-resolution PNG infographic."""
+    low = topic.lower()
+    if "кулон" in low:
+        return _render_coulomb_png()
+    if "кинематик" in low:
+        return _render_kinematics_png()
+    if "квадратн" in low or "уравнен" in low or "парабол" in low:
+        return _render_quadratic_png()
+    return _render_universal_png(topic, subject)
+
+
+def generate_infographic_svg(topic: str, subject: str = "Общее") -> str:
+    """Generate modern SVG infographic diagram for embedding into HTML."""
+    low = topic.lower()
+    if "кулон" in low:
+        return """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 450" width="100%" height="auto" style="border-radius:12px; background:#0b0f19;">
+  <rect x="20" y="20" width="960" height="410" rx="14" fill="#0f172a" stroke="#1e293b" stroke-width="2"/>
+  <text x="50" y="60" fill="#38bdf8" font-size="20" font-weight="bold" font-family="sans-serif">ИНФОГРАФИКА: ЗАКОН КУЛОНА</text>
+  
+  <!-- Charge 1 -->
+  <circle cx="250" cy="180" r="45" fill="#7f1d1d" stroke="#ef4444" stroke-width="3"/>
+  <text x="235" y="190" fill="#ffffff" font-size="24" font-weight="bold" font-family="sans-serif">+ q₁</text>
+  
+  <!-- Charge 2 -->
+  <circle cx="750" cy="180" r="45" fill="#0c4a6e" stroke="#0284c7" stroke-width="3"/>
+  <text x="735" y="190" fill="#ffffff" font-size="24" font-weight="bold" font-family="sans-serif">- q₂</text>
+  
+  <!-- Force Arrows -->
+  <line x1="305" y1="180" x2="430" y2="180" stroke="#10b981" stroke-width="5" marker-end="url(#arrow)"/>
+  <polygon points="445,180 425,172 425,188" fill="#10b981"/>
+  <text x="330" y="160" fill="#34d399" font-size="16" font-weight="bold" font-family="sans-serif">F₁₂</text>
+  
+  <line x1="695" y1="180" x2="570" y2="180" stroke="#10b981" stroke-width="5"/>
+  <polygon points="555,180 575,172 575,188" fill="#10b981"/>
+  <text x="610" y="160" fill="#34d399" font-size="16" font-weight="bold" font-family="sans-serif">F₂₁</text>
+  
+  <!-- Distance -->
+  <line x1="250" y1="260" x2="750" y2="260" stroke="#64748b" stroke-width="2"/>
+  <line x1="250" y1="250" x2="250" y2="270" stroke="#64748b" stroke-width="2"/>
+  <line x1="750" y1="250" x2="750" y2="270" stroke="#64748b" stroke-width="2"/>
+  <text x="440" y="285" fill="#94a3b8" font-size="16" font-family="sans-serif">r (расстояние)</text>
+  
+  <!-- Formula -->
+  <rect x="50" y="320" width="900" height="85" rx="10" fill="#1e293b" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="80" y="360" fill="#ffffff" font-size="26" font-weight="bold" font-family="monospace">F = k · |q₁ · q₂| / r²</text>
+  <text x="80" y="388" fill="#94a3b8" font-size="14" font-family="sans-serif">k ≈ 9 · 10⁹ Н·м²/Кл²  |  Сила обратно пропорциональна квадрату расстояния</text>
+</svg>
+""".strip()
+    return f"""
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 350" width="100%" height="auto" style="border-radius:12px; background:#0b0f19;">
+  <rect x="20" y="20" width="960" height="310" rx="14" fill="#0f172a" stroke="#1e293b" stroke-width="2"/>
+  <text x="50" y="65" fill="#38bdf8" font-size="20" font-weight="bold" font-family="sans-serif">ИНФОГРАФИКА: {topic.upper()}</text>
+  <rect x="50" y="100" width="280" height="180" rx="10" fill="#1e293b" stroke="#3b82f6" stroke-width="1"/>
+  <text x="70" y="140" fill="#60a5fa" font-size="16" font-weight="bold" font-family="sans-serif">1. Базовый закон</text>
+  <text x="70" y="170" fill="#e2e8f0" font-size="14" font-family="sans-serif">Определения и формулы</text>
+  
+  <rect x="360" y="100" width="280" height="180" rx="10" fill="#1e293b" stroke="#10b981" stroke-width="1"/>
+  <text x="380" y="140" fill="#34d399" font-size="16" font-weight="bold" font-family="sans-serif">2. Закономерности</text>
+  <text x="380" y="170" fill="#e2e8f0" font-size="14" font-family="sans-serif">Связь ключевых величин</text>
+  
+  <rect x="670" y="100" width="280" height="180" rx="10" fill="#1e293b" stroke="#f59e0b" stroke-width="1"/>
+  <text x="690" y="140" fill="#fbbf24" font-size="16" font-weight="bold" font-family="sans-serif">3. Чек-лист СИ</text>
+  <text x="690" y="170" fill="#e2e8f0" font-size="14" font-family="sans-serif">Единицы и размерности</text>
+</svg>
+""".strip()

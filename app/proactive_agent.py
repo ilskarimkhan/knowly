@@ -20,7 +20,9 @@ def user_timezone(c, user):
             return ZoneInfo(timetable["timezone"])
         except ZoneInfoNotFoundError:
             pass
-    reminder = c.execute("SELECT timezone FROM learning_reminders WHERE user_id=?", (user,)).fetchone()
+    reminder = c.execute(
+        "SELECT timezone FROM learning_reminders WHERE user_id=?", (user,)
+    ).fetchone()
     if reminder and reminder["timezone"]:
         try:
             return ZoneInfo(reminder["timezone"])
@@ -121,7 +123,9 @@ def build_morning_briefing(c, user, now=None):
     text_lines = [f"🌅 Доброе утро! План на сегодня ({date_formatted}):\n"]
 
     if today_tasks:
-        text_lines.append(f"📋 Запланировано задач: {len(today_tasks)} (всего ~{total_minutes} мин)")
+        text_lines.append(
+            f"📋 Запланировано задач: {len(today_tasks)} (всего ~{total_minutes} мин)"
+        )
         for idx, (t, dl_dt) in enumerate(today_tasks[:5], 1):
             time_str = dl_dt.strftime("%H:%M")
             dur = f"{t['duration_minutes']} мин" if t["duration_minutes"] else "45 мин"
@@ -130,10 +134,14 @@ def build_morning_briefing(c, user, now=None):
         if len(today_tasks) > 5:
             text_lines.append(f"  ...и ещё {len(today_tasks) - 5} задач.")
     else:
-        text_lines.append("На сегодня нет горящих дедлайнов — отличный день, чтобы разобрать материалы или отдохнуть!")
+        text_lines.append(
+            "На сегодня нет горящих дедлайнов — отличный день, чтобы разобрать материалы или отдохнуть!"
+        )
 
     if proposals_count > 0:
-        text_lines.append(f"\n⚡ Есть {proposals_count} неразобранных заданий из чатов, ожидающих подтверждения.")
+        text_lines.append(
+            f"\n⚡ Есть {proposals_count} неразобранных заданий из чатов, ожидающих подтверждения."
+        )
 
     text_lines.append("\nХорошего и продуктивного учебного дня!")
 

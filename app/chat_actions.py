@@ -106,7 +106,7 @@ def parse_task_intent(text, tz=None, now=None):
                 duration = val * 60
             else:
                 duration = val
-            body = body[:m_dur.start()] + body[m_dur.end():]
+            body = body[: m_dur.start()] + body[m_dur.end() :]
 
         # Extract deadline
         target_date = now.date()
@@ -122,24 +122,45 @@ def parse_task_intent(text, tz=None, now=None):
             target_date = now.date()
             body = re.sub(r"на\s+сегодня|сегодня", "", body, flags=re.IGNORECASE)
 
+        has_explicit_hour = False
         m_time = re.search(r"(?:в|к|до)\s+(\d{1,2}):(\d{2})", body, re.IGNORECASE)
         if m_time:
             hour = int(m_time.group(1))
             minute = int(m_time.group(2))
             if 0 <= hour <= 23 and 0 <= minute <= 59:
                 target_time = (hour, minute)
-            body = body[:m_time.start()] + body[m_time.end():]
+            body = body[: m_time.start()] + body[m_time.end() :]
         else:
-            m_hour = re.search(r"(?:в|к|до)\s+(\d{1,2})\s*(?:ч|час|часов|:00)?", body, re.IGNORECASE)
+            m_hour = re.search(
+                r"(?:в|к|до)\s+(\d{1,2})\s*(?:ч|час|часов|:00)?", body, re.IGNORECASE
+            )
             if m_hour:
                 hour = int(m_hour.group(1))
                 if 0 <= hour <= 23:
                     target_time = (hour, 0)
-                body = body[:m_hour.start()] + body[m_hour.end():]
+                    has_explicit_hour = True
+                body = body[: m_hour.start()] + body[m_hour.end() :]
+
+        has_schedule_info = bool(
+            m_dur
+            or m_time
+            or has_explicit_hour
+            or any(
+                w in clean.lower()
+                for w in ("завтра", "послезавтра", "сегодня", "минут", "мин", "час")
+            )
+            or ":" in clean
+        )
+        if not has_schedule_info:
+            return None
 
         deadline_dt = datetime(
-            target_date.year, target_date.month, target_date.day,
-            target_time[0], target_time[1], tzinfo=tz
+            target_date.year,
+            target_date.month,
+            target_date.day,
+            target_time[0],
+            target_time[1],
+            tzinfo=tz,
         )
         if deadline_dt < now and target_date == now.date():
             deadline_dt = deadline_dt + timedelta(days=1)
@@ -161,21 +182,42 @@ def parse_task_intent(text, tz=None, now=None):
             "deadline": deadline_dt,
         }
 
-    # 3. Study note / conspect intent:
+    # 3. Study note / conspect / infographic intent:
     notes_pattern = (
-        r"^(?:подготовь|сделай|составь|создай|напиши)?\s*"
-        r"(?:краткий\s+)?(?:конспект|шпаргалк[уа]|памятк[уа]|материал[ы]?)"
+        r"^(?:подготовь|сделай|составь|создай|напиши|нарисуй|покажи)?\s*"
+        r"(?:краткий\s+)?(?:конспект|шпаргалк[уа]|памятк[уа]|материал[ы]?|инфографик[уа]|схем[уа]|диаграмм[уа])"
         r"(?:\s+(?:по|к|для|на\s+тему))?\s*(?::\s*)?(.+)$"
     )
     m_notes = re.match(notes_pattern, clean, re.IGNORECASE)
     if m_notes:
-        topic = m_notes.group(1).strip(" :.,;?")
-        if topic and not clean.endswith("?"):
+        raw_topic = m_notes.group(1).strip(" :.,;?")
+        if raw_topic and not clean.endswith("?"):
+            fmt = "md"
+            low_full = clean.lower()
+            if "инфографик" in low_full or "схем" in low_full or "диаграмм" in low_full:
+                fmt = "img"
+            elif "pdf" in low_full or "пдф" in low_full:
+                fmt = "pdf"
+            elif "docx" in low_full or "ворд" in low_full or "word" in low_full:
+                fmt = "docx"
+            elif "html" in low_full or "веб" in low_full:
+                fmt = "html"
+
+            topic = re.sub(
+                r"\b(?:в|в\s+формате)?\s*(?:pdf|пдф|docx|word|ворд|html|хтмл)\b",
+                "",
+                raw_topic,
+                flags=re.IGNORECASE,
+            ).strip(" :.,;?")
+            if not topic:
+                topic = raw_topic
+
             subject = detect_subject(topic)
             return {
                 "action": "notes",
                 "topic": topic,
                 "subject": subject,
+                "format": fmt,
             }
 
     return None
@@ -207,7 +249,13 @@ def execute_chat_action(c, user, text, timezone_name="Asia/Qyzylorda", now=None,
         task_id = add_task(c, user, task_obj)
 
         dl_dt = intent["deadline"]
-        date_str = "сегодня" if dl_dt.date() == stamp.date() else "завтра" if dl_dt.date() == stamp.date() + timedelta(days=1) else dl_dt.strftime("%d.%m")
+        date_str = (
+            "сегодня"
+            if dl_dt.date() == stamp.date()
+            else "завтра"
+            if dl_dt.date() == stamp.date() + timedelta(days=1)
+            else dl_dt.strftime("%d.%m")
+        )
         time_str = dl_dt.strftime("%H:%M")
 
         reply_text = (
@@ -237,28 +285,31 @@ def execute_chat_action(c, user, text, timezone_name="Asia/Qyzylorda", now=None,
 
     if intent["action"] == "notes":
         from app.study_notes import generate_study_notes
+        from app.telegram_format_actions import format_buttons
 
-        notes = generate_study_notes(
-            c, user, intent["topic"], subject=intent["subject"]
-        )
+        notes = generate_study_notes(c, user, intent["topic"], subject=intent["subject"])
+        fmt = intent.get("format", "md")
         reply_text = (
             f"📚 **{notes['title']}**\n\n"
             f"{notes['summary_text']}\n\n"
-            "📄 Полный файл конспекта прикреплён к вашим материалам.\n"
-            "Хотите проверить себя по карточкам?"
+            "📄 Вы можете скачать конспект в любом удобном формате, посмотреть инфографику или проверить себя по карточкам:"
         )
-        markup = inline(
-            [button("🗂 Карточки для самопроверки", f"fc:q:{notes['document_id']}:0")],
-            [button("📋 К списку задач", "tasks")],
-        )
-        return {
+        markup = format_buttons(notes["document_id"])
+
+        res = {
             "action": "notes",
             "document_id": notes["document_id"],
             "text": reply_text,
             "reply_markup": markup,
             "filename": notes["filename"],
             "file_bytes": notes["file_bytes"],
+            "format": fmt,
         }
+        if fmt == "img":
+            res["photo_export"] = {"doc_id": notes["document_id"]}
+        else:
+            res["document_export"] = {"doc_id": notes["document_id"], "format": fmt}
+        return res
 
     if intent["action"] == "complete":
         rows = c.execute(

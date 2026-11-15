@@ -357,6 +357,58 @@ async def send_telegram_document(
 
 
 @limited_output
+async def send_telegram_photo(
+    source, credentials, channel, photo_bytes, *, caption=None, reply_markup=None
+):
+    """Deliver an infographic or diagram photo directly to a Telegram chat."""
+    from app.http_client import ResponseTooLarge, UnexpectedContentEncoding, read_bounded
+
+    if source["platform"] != "telegram":
+        raise HTTPException(422, "send_telegram_photo only supports Telegram sources")
+    if not isinstance(photo_bytes, (bytes, bytearray)) or len(photo_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(422, "Invalid photo bytes")
+
+    try:
+        async with http_client() as client:
+            await preflight()
+            data = {"chat_id": channel}
+            if caption:
+                data["caption"] = caption[:1024]
+            if reply_markup is not None:
+                data["reply_markup"] = json.dumps(reply_markup)
+            files = {
+                "photo": (
+                    "infographic.png",
+                    bytes(photo_bytes),
+                    "image/png",
+                )
+            }
+            async with client.stream(
+                "POST",
+                f"https://api.telegram.org/bot{credentials['bot_token']}/sendPhoto",
+                headers={"Accept-Encoding": "identity"},
+                data=data,
+                files=files,
+                timeout=30,
+            ) as response:
+                body = await read_bounded(response, 100_000)
+                result_response = httpx.Response(
+                    response.status_code, headers=response.headers, content=body
+                )
+                await rejected(result_response)
+                if response.status_code >= 400:
+                    raise HTTPException(502, "Telegram photo delivery failed")
+        result = json.loads(body)
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            raise HTTPException(502, "Telegram photo delivery failed")
+        if context() is not None:
+            context()["sent"] += 1
+        return {"status": "sent", "message_id": result.get("result", {}).get("message_id")}
+    except (httpx.HTTPError, ValueError, ResponseTooLarge, UnexpectedContentEncoding):
+        raise HTTPException(502, "Telegram photo delivery unavailable") from None
+
+
+@limited_output
 async def send_reply(
     source, credentials, channel, text, reply_markup=None, reset_keyboard=False, entities=None
 ):

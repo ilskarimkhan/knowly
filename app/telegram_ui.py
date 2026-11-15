@@ -285,6 +285,10 @@ def parse_action(data):
 
     if flashcard_action(action):
         return action
+    from app.telegram_format_actions import recognizes as format_action
+
+    if format_action(action):
+        return action
     from app.telegram_task_actions import recognizes as task_action
 
     if task_action(action):
@@ -950,6 +954,11 @@ def act(user, action, binding=None, job_id=None, requested_at=None, text=None):
 
     if flashcard_action(action):
         return flashcard_handle(user, action, binding, job_id)
+    from app.telegram_format_actions import handle as format_handle
+    from app.telegram_format_actions import recognizes as format_action
+
+    if format_action(action):
+        return format_handle(user, action, binding, job_id)
     from app.telegram_proposals import handle as proposal_handle
     from app.telegram_proposals import recognizes as proposal_action
 
@@ -1280,6 +1289,16 @@ def process(user, payload, key):
                 **(
                     {"calendar_screen": screen.calendar_snapshot}
                     if isinstance(screen, DraftScreen) and screen.calendar_snapshot is not None
+                    else {}
+                ),
+                **(
+                    {"document_export": screen.document_export}
+                    if hasattr(screen, "document_export") and screen.document_export
+                    else {}
+                ),
+                **(
+                    {"photo_export": screen.photo_export}
+                    if hasattr(screen, "photo_export") and screen.photo_export
                     else {}
                 ),
                 **({"message_id": payload["message_id"]} if payload.get("message_id") else {}),

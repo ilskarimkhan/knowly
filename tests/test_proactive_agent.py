@@ -3,11 +3,8 @@
 import json
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
-from unittest.mock import patch
 
 from app.db import db
-from app.models import Task
-from app.service import add_task
 from tests.test_calendar import CalendarFixture
 
 
@@ -64,7 +61,7 @@ class TestProactiveAgent(CalendarFixture):
             self.assertTrue(any(btn["text"] for row in controls for btn in row))
 
     def test_deadline_alerts_due_and_content(self):
-        from app.proactive_agent import deadline_alerts_due, build_deadline_alert
+        from app.proactive_agent import build_deadline_alert, deadline_alerts_due
 
         tz = ZoneInfo("Asia/Qyzylorda")
         # Task deadline is 2030-01-08T18:00:00+05:00

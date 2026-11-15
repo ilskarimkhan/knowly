@@ -119,7 +119,5 @@ class TestTelegramSendDocument(unittest.IsolatedAsyncioTestCase):
             patch("app.connectors.preflight", AsyncMock()),
         ):
             with self.assertRaises(HTTPException) as ctx:
-                await send_telegram_document(
-                    source, credentials, "1001", b"data", "doc.txt"
-                )
+                await send_telegram_document(source, credentials, "1001", b"data", "doc.txt")
             self.assertEqual(ctx.exception.status_code, 502)
