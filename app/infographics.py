@@ -432,19 +432,18 @@ def get_realistic_photo_prompt(topic: str, subject: str = "Общее") -> tuple
     if "кинематик" in low or "движен" in low or "скорост" in low or "поезд" in low:
         if is_2d:
             prompt = (
-                "A clean crisp 2D vector graphic illustration of a modern sleek bullet train accelerating on tracks, "
-                "graphic cyan velocity vectors and orange acceleration arrows indicating motion, dashed trajectory lines, "
-                "minimalist flat design, dark background, bold geometric shapes, "
-                "absolutely NO text, NO words, NO letters, NO labels, NO typography, pure visual vector art"
+                "A clean crisp 2D vector graphic illustration of a modern sleek bullet train on tracks, "
+                "minimalist flat design, clean background, bold geometric shapes, "
+                "absolutely NO text, NO words, NO letters, NO labels, NO arrows, NO vectors, pure visual vector art"
             )
-            caption = "🎨 Кинематика в 2D: разгон скоростного поезда с графическими векторами скорости и траекторией движения 🚄📈"
+            caption = "🎨 Кинематика в 2D: скоростной поезд на рельсах 🚄"
         else:
             prompt = (
-                "A sleek aerodynamic high-speed modern bullet train rapidly accelerating on railway tracks, "
-                "natural daylight, professional photography, dynamic motion blur, cinematic lighting, 8k resolution, crisp focus, "
-                "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO diagrams, pure visual photography"
+                "A sleek aerodynamic high-speed modern bullet train rapidly moving on railway tracks through scenic landscape, "
+                "natural daylight, professional photography, dynamic motion, cinematic lighting, 8k resolution, crisp focus, "
+                "absolutely NO text, NO words, NO letters, NO labels, NO typography, NO arrows, NO vectors, NO diagrams, pure visual photography"
             )
-            caption = "🎨 Пример применения кинематики: разгон скоростного поезда. Формулы прямолинейного движения рассчитывают ускорение, скорость и длину тормозного пути 🚄"
+            caption = "🎨 Пример применения кинематики: скоростной поезд. Законы прямолинейного движения описывают его скорость, разгон и торможение 🚄"
         return prompt, caption
     elif "кулон" in low or "электростат" in low or "заряд" in low:
         if is_2d:
@@ -569,11 +568,11 @@ async def generate_contextual_image_prompt(
             "1. An exact, vivid, highly detailed image prompt in English (60-120 words).\n"
             "2. A friendly, helpful Russian caption explaining the visual and its practical educational connection (1-2 sentences with relevant emojis).\n\n"
             "CRITICAL STYLE & CONTENT RULES:\n"
-            "- Strictly obey user style: if user requests '2D', 'vector', 'flat illustration', 'схему', 'чертёж', 'blueprint', generate clean 2D vector graphic art with flat shapes and bold outlines!\n"
-            "- If user requests photorealism, realistic photo, or real-life example without 2D, generate professional photography with cinematic lighting.\n"
-            "- If user requests 'элементы кинематики / физики / стрелки': include graphic visual velocity arrows, acceleration vectors, motion paths, trajectory lines, coordinate grids.\n"
+            "- PURE AUTHENTIC PHOTOGRAPHY: Generate a crisp, realistic, professional photograph of the real-world object or natural phenomenon in action.\n"
             "- Context resolution: accurately resolve conversational references like 'этот поезд', 'его', 'ту же тему' using the provided chat history.\n"
-            "- ABSOLUTE RESTRICTION: absolutely NO text, NO words, NO letters, NO pseudo-words, NO typography, NO labels! Any vectors must be described visually as graphical colored arrows and lines without alphanumeric text.\n\n"
+            "- ABSOLUTE RESTRICTIONS:\n"
+            "  1. Absolutely NO text, NO words, NO letters, NO numbers, NO labels, NO typography!\n"
+            "  2. Absolutely NO arrows, NO vectors, NO trajectory lines, NO coordinate grids, NO artificial overlays, NO floating geometry, NO diagram elements! Diffusion models distort artificial arrows into chaotic slop. The photo must be a 100% natural, clean, real-world camera shot!\n\n"
             "Respond ONLY in valid JSON format:\n"
             "{\n"
             '  "prompt": "<English Flux prompt>",\n'
@@ -910,19 +909,24 @@ async def generate_educational_image(
                 clean_q = effective_topic
 
             results = await search_web_image(clean_q, count=3)
+            if not results and effective_topic and effective_topic != clean_q:
+                results = await search_web_image(effective_topic, count=3)
+
             for res in results:
-                img_bytes, mime, verified_url = await download_verified_image(
-                    res["url"], timeout_seconds=6.0
-                )
-                if img_bytes:
-                    source_title = res.get("title") or effective_topic
-                    source_domain = res.get("source_domain") or "Wikimedia Commons"
-                    caption = (
-                        f"📸 {source_title}\n\n"
-                        f"📌 Источник: {source_domain}\n"
-                        f"🔗 {res.get('source_page', verified_url)}"
+                try:
+                    img_bytes, mime, meta = await download_verified_image(
+                        res["url"], timeout_seconds=10.0
                     )
-                    return img_bytes, caption, "web_image", verified_url
+                    if img_bytes:
+                        source_title = res.get("title") or effective_topic
+                        source_domain = res.get("source") or "Wikimedia Commons"
+                        source_page = res.get("source_url") or res["url"]
+                        caption = (
+                            f"📸 {source_title}\n\n📌 Источник: {source_domain}\n🔗 {source_page}"
+                        )
+                        return img_bytes, caption, "web_image", res["url"]
+                except Exception:
+                    continue
         except Exception:
             pass
 

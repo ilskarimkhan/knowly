@@ -98,6 +98,34 @@ class TestAdaptiveEngine(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(img_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertTrue(len(caption) > 0)
 
+    def test_normalize_image_query(self):
+        from app.web_image_search import normalize_image_query
+
+        variants = normalize_image_query("найди реальное фото скоростного поезда Сапсан")
+        self.assertIn("скоростной поезд Сапсан", variants)
+        self.assertIn("поезд Сапсан", variants)
+        self.assertIn("Сапсан", variants)
+
+        tgv_variants = normalize_image_query("скинь мне фото поезда TGV")
+        self.assertIn("поезд TGV", tgv_variants)
+        self.assertIn("TGV", tgv_variants)
+
+    def test_visual_intent_parsing_edge_cases(self):
+        from app.chat_actions import parse_task_intent
+
+        intents = [
+            ("найди реальное фото скоростного поезда Сапсан", "img"),
+            ("скинь мне фото поезда TGV", "img"),
+            ("покажи фото поезда", "img"),
+            ("нарисуй график кинематики", "img"),
+            ("сделай чертеж поезда в 2д", "img"),
+        ]
+        for query, expected_fmt in intents:
+            res = parse_task_intent(query)
+            self.assertIsNotNone(res, f"Failed on query: {query}")
+            self.assertEqual(res["action"], "notes")
+            self.assertEqual(res["format"], expected_fmt)
+
 
 if __name__ == "__main__":
     unittest.main()

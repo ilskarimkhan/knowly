@@ -67,10 +67,10 @@ def parse_wikimedia_results(
             continue
 
         info = image_info_list[0]
-        raw_url = info.get("url")
+        raw_url = info.get("thumburl") or info.get("url")
         url = safe_image_url(raw_url)
-        width = info.get("width", 0)
-        height = info.get("height", 0)
+        width = info.get("thumbwidth") or info.get("width", 0)
+        height = info.get("thumbheight") or info.get("height", 0)
         mime = info.get("mime", "image/jpeg")
 
         # Skip files that are not raster images, or are too small
@@ -106,6 +106,7 @@ async def search_wikimedia_commons(query: str, count: int = 4) -> list[dict]:
         "gsrlimit": str(count * 2),
         "prop": "imageinfo",
         "iiprop": "url|size|mime",
+        "iiurlwidth": "1280",
         "format": "json",
     }
     headers = {"User-Agent": "KnowlyEducationalAgent/1.0 (https://knowly.app; info@knowly.app)"}
@@ -194,32 +195,118 @@ async def search_google_cse_images(query: str, count: int = 4) -> list[dict]:
     return []
 
 
+def normalize_image_query(query: str) -> list[str]:
+    """Generates clean, search-engine-friendly variants of Russian/multilingual queries."""
+    clean = re.sub(
+        r"^(?:скинь|найди|покажи|отправь|скачай|сделай|нарисуй)?\s*(?:пожалуйста|плиз)?\s*(?:мне|нам)?\s*"
+        r"(?:реальное|настоящее|красивое|наглядное|точную|научную|подробную)?\s*"
+        r"(?:фото(?:графию)?|картинку|изображение|схему|рисунок|график|чертеж|чертёж)?\s*"
+        r"(?:\b(?:с|со|на\s+тему|про|о|об|для)\b\s*)?",
+        "",
+        query,
+        flags=re.IGNORECASE,
+    ).strip(" :.,;?")
+    if not clean:
+        clean = query.strip(" :.,;?")
+
+    variants = [clean]
+
+    # 1. Oblique declension normalization (e.g. скоростного поезда -> скоростной поезд)
+    norm1 = re.sub(r"(\w+)ого\b", r"\1ой", clean, flags=re.IGNORECASE)
+    norm2 = re.sub(r"(\w+)ого\b", r"\1ый", clean, flags=re.IGNORECASE)
+    norm3 = re.sub(r"(\w+)его\b", r"\1ий", clean, flags=re.IGNORECASE)
+    for n in (norm1, norm2, norm3):
+        n = re.sub(r"поезда\b", "поезд", n, flags=re.IGNORECASE)
+        n = re.sub(r"самолета\b", "самолет", n, flags=re.IGNORECASE)
+        n = re.sub(r"самолёта\b", "самолёт", n, flags=re.IGNORECASE)
+        n = re.sub(r"автомобиля\b", "автомобиль", n, flags=re.IGNORECASE)
+        n = re.sub(r"применении\b", "применение", n, flags=re.IGNORECASE)
+        n = re.sub(r"примером\b", "", n, flags=re.IGNORECASE).strip()
+        if n and n != clean and n not in variants:
+            variants.append(n)
+
+    # 2. Extract capitalized / acronym terms (e.g. Сапсан, TGV, ICE, Shinkansen, Tesla)
+    caps = re.findall(r"\b[A-ZА-ЯЁ][a-zA-Zа-яА-ЯёЁ0-9-]+\b", clean)
+    for c in caps:
+        c_low = c.lower()
+        if c_low not in (
+            "найди",
+            "скинь",
+            "покажи",
+            "сделай",
+            "фото",
+            "пример",
+            "тема",
+            "новое",
+            "основы",
+        ):
+            combo = f"поезд {c}" if "поезд" in clean.lower() else c
+            if combo not in variants:
+                variants.append(combo)
+            if c not in variants:
+                variants.append(c)
+
+    # 3. Key noun phrases (words >= 4 chars, skipping noise)
+    noise = {
+        "фото",
+        "картинка",
+        "изображение",
+        "пример",
+        "применение",
+        "реальное",
+        "настоящее",
+        "красивое",
+        "пожалуйста",
+        "основы",
+    }
+    words = [
+        w
+        for w in re.findall(r"[a-zA-Zа-яА-ЯёЁ0-9-]+", clean)
+        if len(w) >= 4 and w.lower() not in noise
+    ]
+    if words:
+        kw = " ".join(words)
+        if kw not in variants:
+            variants.append(kw)
+        if len(words) > 1:
+            for w in reversed(words):
+                if w not in variants:
+                    variants.append(w)
+
+    return variants
+
+
 async def search_web_images(query: str, count: int = 3) -> list[dict]:
     """Multi-provider image search: queries Tavily/Google first, falling back to Wikimedia Commons."""
     clean_query = query.strip()
     if not clean_query:
         return []
 
-    # 1. Try Tavily if configured
-    results = await search_tavily_images(clean_query, count)
-    if results:
-        return results
+    variants = normalize_image_query(clean_query)
+    for variant in variants:
+        # 1. Try Tavily if configured
+        results = await search_tavily_images(variant, count)
+        if results:
+            return results
 
-    # 2. Try Google CSE if configured
-    results = await search_google_cse_images(clean_query, count)
-    if results:
-        return results
+        # 2. Try Google CSE if configured
+        results = await search_google_cse_images(variant, count)
+        if results:
+            return results
 
-    # 3. Always fallback to Wikimedia Commons (reliable, educational, no keys required)
-    results = await search_wikimedia_commons(clean_query, count)
-    return results
+        # 3. Always fallback to Wikimedia Commons (reliable, educational, no keys required)
+        results = await search_wikimedia_commons(variant, count)
+        if results:
+            return results
+
+    return []
 
 
 search_web_image = search_web_images
 
 
 async def download_verified_image(
-    url: str, output_path: str | None = None
+    url: str, output_path: str | None = None, timeout_seconds: float = 15.0
 ) -> tuple[bytes, str, dict]:
     """Downloads an image from a verified URL, verifies PIL decodability, and returns (bytes, mime, meta)."""
     valid_url = safe_image_url(url)
@@ -241,7 +328,7 @@ async def download_verified_image(
     }
 
     raw_bytes = bytearray()
-    async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+    async with httpx.AsyncClient(timeout=timeout_seconds, follow_redirects=True) as client:
         async with client.stream("GET", valid_url, headers=headers) as resp:
             if resp.status_code != 200:
                 raise ValueError(f"Failed to fetch image: HTTP {resp.status_code}")
