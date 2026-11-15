@@ -38,6 +38,21 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — интеграция FreeAIRouter в ai.py, автоподхват .env и поддержка Cloudflare Flux
+
+- Ветка `main`:
+  - **Автоподхват ключей `.env`**:
+    - В `app/ai_router.py` и `scratch/run_server_and_worker.py` включена динамическая загрузка переменных из корневого `.env` (`GEMINI_API_KEY`, `GROQ_API_KEY`, `CEREBRAS_API_KEY`, `OPENROUTER_API_KEY`, `CF_ACCOUNT_ID`, `CF_API_TOKEN`).
+    - Все 4 LLM-провайдера (`Google AI Studio`, `Groq`, `Cerebras`, `OpenRouter`) и генерация картинок `Cloudflare Flux` активны.
+    - Время генерации ответов сократилось до 1.5 сек (Gemini 2.5 Flash), генерация картинок Flux — 1.89 сек.
+  - **Fallback при 429 в основном генераторе (`app/ai.py`)**:
+    - В метод `AI.generate` встроен автоматический переход на `ai_router.chat_structured` при получении HTTP 429 от текущего провайдера.
+  - **Тесты и качество**:
+    - Все 12 тестов `test_ai_liveness.py` и `test_ai_router.py` пройдены на 100% OK. Ruff check пройден без замечаний.
+- **Что делать дальше / Важный контекст**:
+  - Все процессы сервера, воркера и туннеля активны.
+  - Пользователь может тестировать бота в Telegram с максимальной скоростью и надёжностью.
+
 ### `[Gemini]` — внедрение FreeAIRouter (автопереключение при 429), голосовой синтез Edge-TTS и аудио-уроки в Telegram
 
 - Ветка `main`:

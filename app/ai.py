@@ -285,7 +285,14 @@ class AI:
                         len(text),
                     )
             if response.status_code == 429:
-                raise HTTPException(503, f"{provider} rate limited; retry later")
+                try:
+                    from app.ai_router import ai_router
+
+                    result = await ai_router.chat_structured(schema, text, system_prompt=system)
+                    status = "ok"
+                    return result
+                except Exception:
+                    raise HTTPException(503, f"{provider} rate limited; retry later") from None
             if response.status_code != 200:
                 raise HTTPException(502, f"{provider} request failed ({response.status_code})")
             if len(response.content) > 500000:

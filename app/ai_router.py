@@ -14,7 +14,10 @@ import os
 from typing import Any, TypeVar
 
 import httpx
+from dotenv import load_dotenv
 from pydantic import BaseModel
+
+load_dotenv()
 
 _log = logging.getLogger("knowly.ai_router")
 
@@ -302,6 +305,7 @@ class FreeAIRouter:
         """
         import asyncio
         import tempfile
+
         import edge_tts
 
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
