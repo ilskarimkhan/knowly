@@ -143,9 +143,22 @@ def build_morning_briefing(c, user, now=None):
             f"\n⚡ Есть {proposals_count} неразобранных заданий из чатов, ожидающих подтверждения."
         )
 
+    # 3. Spaced repetition breakfast cards (Phase 3.2)
+    buttons = []
+    try:
+        from app.learning import due_fsrs_review_summary
+
+        fsrs_info = due_fsrs_review_summary(c, user, now_ts=stamp)
+        if fsrs_info and fsrs_info.get("due_count", 0) > 0:
+            text_lines.append(
+                f"\n💡 **Интервальное повторение за завтраком:** {fsrs_info['due_count']} карточек по теме «{fsrs_info['topic']}» (~{fsrs_info['recommended_minutes']} мин)."
+            )
+            buttons.append(button("🧠 Повторить", "review"))
+    except Exception:
+        pass
+
     text_lines.append("\nХорошего и продуктивного учебного дня!")
 
-    buttons = []
     if proposals_count > 0:
         buttons.append(button("⚡ Предложения", "menu"))
     buttons.append(button("📋 Задачи", "tasks"))
@@ -295,5 +308,13 @@ def tick_proactive(c, now=None):
                 key,
             )
             enqueued += 1
+
+    # 3. Check Goal Follow-ups and Evening Digest (Phase 3.1 & 3.2)
+    try:
+        from app.followup_engine import tick_followups
+
+        enqueued += tick_followups(c, now=stamp)
+    except Exception:
+        pass
 
     return enqueued
