@@ -27,7 +27,7 @@ def recognizes(action):
     if len(parts) != 3:
         return False
     fmt, doc_id = parts[1], parts[2]
-    if fmt not in ("pdf", "docx", "html", "img", "audio"):
+    if fmt not in ("pdf", "docx", "pptx", "html", "img", "audio"):
         return False
     try:
         return str(UUID(doc_id)) == doc_id
@@ -45,6 +45,7 @@ def format_buttons(doc_id: str) -> dict:
         [
             button("📄 PDF", f"dl:pdf:{doc_id}"),
             button("📝 DOCX", f"dl:docx:{doc_id}"),
+            button("📊 PPTX", f"dl:pptx:{doc_id}"),
             button("🌐 HTML", f"dl:html:{doc_id}"),
         ],
         [
@@ -92,6 +93,7 @@ def handle(user, action, binding, job_id=None):
         format_names = {
             "pdf": ("PDF", "📄"),
             "docx": ("Word (.docx)", "📝"),
+            "pptx": ("PowerPoint (.pptx)", "📊"),
             "html": ("интерактивном HTML", "🌐"),
         }
         name_label, emoji = format_names.get(fmt, (fmt.upper(), "📎"))

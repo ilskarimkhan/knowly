@@ -1,0 +1,863 @@
+"""app/presentation_generator.py - Academic PowerPoint (16:9) presentation generator.
+
+Creates publication-quality .pptx slide decks based on study notes and 300 DPI infographics:
+  1. Title slide (Title, subject badge, subtitle, academic branding).
+  2. Goals & agenda (Objectives, concepts, methodology).
+  3. Theoretical foundations (Key definitions, phenomena, core concepts).
+  4. Mathematical laws and formulas (Formula cards, variables, SI units).
+  5. Visual model and schematic (Embedded 300 DPI infographic poster with structural notes).
+  6. Self-assessment & questions (Flashcard question/answer pairs).
+  7. Key conclusions and summary (Main takeaways, practical applications).
+"""
+
+from __future__ import annotations
+
+import io
+import re
+from typing import Any
+
+import pptx
+from pptx.dml.color import RGBColor
+from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.text import PP_ALIGN
+from pptx.util import Inches, Pt
+
+
+def get_subject_palette(subject: str) -> dict[str, RGBColor]:
+    """Returns elegant academic color palette matching the discipline."""
+    low = subject.lower()
+
+    if any(k in low for k in ("биолог", "эколог", "природ", "ботаник", "медицин")):
+        # Forest Emerald & Mint
+        return {
+            "primary": RGBColor(5, 150, 105),  # Emerald-600
+            "primary_dark": RGBColor(4, 120, 87),  # Emerald-700
+            "primary_light": RGBColor(236, 253, 245),  # Emerald-50
+            "badge_bg": RGBColor(209, 250, 229),  # Emerald-100
+            "title": RGBColor(15, 23, 42),  # Slate-900
+            "body": RGBColor(51, 65, 85),  # Slate-700
+            "muted": RGBColor(100, 116, 139),  # Slate-500
+            "card_bg": RGBColor(255, 255, 255),
+            "card_border": RGBColor(203, 213, 225),  # Slate-300
+            "accent": RGBColor(16, 185, 129),  # Emerald-500
+        }
+    elif any(k in low for k in ("хим", "энерг", "термодин", "тепло")):
+        # Warm Amber & Crimson
+        return {
+            "primary": RGBColor(217, 119, 6),  # Amber-600
+            "primary_dark": RGBColor(180, 83, 9),  # Amber-700
+            "primary_light": RGBColor(254, 243, 199),  # Amber-50
+            "badge_bg": RGBColor(254, 243, 199),
+            "title": RGBColor(15, 23, 42),
+            "body": RGBColor(51, 65, 85),
+            "muted": RGBColor(100, 116, 139),
+            "card_bg": RGBColor(255, 255, 255),
+            "card_border": RGBColor(203, 213, 225),
+            "accent": RGBColor(220, 38, 38),  # Red-600
+        }
+    elif any(k in low for k in ("матем", "информ", "алгебр", "геометр", "програм")):
+        # Deep Indigo & Violet
+        return {
+            "primary": RGBColor(79, 70, 229),  # Indigo-600
+            "primary_dark": RGBColor(67, 56, 202),  # Indigo-700
+            "primary_light": RGBColor(238, 242, 255),  # Indigo-50
+            "badge_bg": RGBColor(224, 231, 255),
+            "title": RGBColor(15, 23, 42),
+            "body": RGBColor(51, 65, 85),
+            "muted": RGBColor(100, 116, 139),
+            "card_bg": RGBColor(255, 255, 255),
+            "card_border": RGBColor(203, 213, 225),
+            "accent": RGBColor(124, 58, 237),  # Violet-600
+        }
+    else:
+        # Classical Royal Blue (Physics, General Science)
+        return {
+            "primary": RGBColor(37, 99, 235),  # Blue-600
+            "primary_dark": RGBColor(29, 78, 216),  # Blue-700
+            "primary_light": RGBColor(239, 246, 255),  # Blue-50
+            "badge_bg": RGBColor(219, 234, 254),  # Blue-100
+            "title": RGBColor(15, 23, 42),
+            "body": RGBColor(51, 65, 85),
+            "muted": RGBColor(100, 116, 139),
+            "card_bg": RGBColor(255, 255, 255),
+            "card_border": RGBColor(203, 213, 225),
+            "accent": RGBColor(5, 150, 105),  # Emerald-600
+        }
+
+
+def clean_md(text: str) -> str:
+    """Strips markdown bold, italics, code markers while preserving readable text."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
+    cleaned = re.sub(r"\*(.+?)\*", r"\1", cleaned)
+    cleaned = re.sub(r"`(.+?)`", r"\1", cleaned)
+    cleaned = re.sub(r"^#+\s*", "", cleaned, flags=re.MULTILINE)
+    return cleaned.strip()
+
+
+def add_slide_header(
+    slide: Any,
+    title: str,
+    subtitle: str,
+    subject: str,
+    palette: dict[str, RGBColor],
+) -> None:
+    """Adds uniform academic header to content slides."""
+    # Top accent bar
+    top_bar = slide.shapes.add_shape(
+        MSO_SHAPE.RECTANGLE, Inches(0), Inches(0), Inches(13.333), Inches(0.12)
+    )
+    top_bar.fill.solid()
+    top_bar.fill.fore_color.rgb = palette["primary"]
+    top_bar.line.fill.background()
+
+    # Subject badge pill
+    badge = slide.shapes.add_shape(
+        MSO_SHAPE.ROUNDED_RECTANGLE,
+        Inches(0.9),
+        Inches(0.4),
+        Inches(2.8),
+        Inches(0.38),
+    )
+    badge.fill.solid()
+    badge.fill.fore_color.rgb = palette["badge_bg"]
+    badge.line.color.rgb = palette["primary"]
+    badge.line.width = Pt(1.0)
+
+    p_badge = badge.text_frame.paragraphs[0]
+    p_badge.text = f"ПРЕДМЕТ: {subject.upper()}"
+    p_badge.font.name = "Segoe UI"
+    p_badge.font.size = Pt(9.5)
+    p_badge.font.bold = True
+    p_badge.font.color.rgb = palette["primary_dark"]
+    p_badge.alignment = PP_ALIGN.CENTER
+
+    # Title box
+    tx_box = slide.shapes.add_textbox(Inches(0.85), Inches(0.85), Inches(11.5), Inches(0.8))
+    tf = tx_box.text_frame
+    tf.word_wrap = True
+    tf.margin_top = Inches(0)
+    tf.margin_left = Inches(0)
+
+    p_title = tf.paragraphs[0]
+    p_title.text = clean_md(title)
+    p_title.font.name = "Segoe UI"
+    p_title.font.size = Pt(22)
+    p_title.font.bold = True
+    p_title.font.color.rgb = palette["title"]
+
+    if subtitle:
+        p_sub = tf.add_paragraph()
+        p_sub.text = clean_md(subtitle)
+        p_sub.font.name = "Segoe UI"
+        p_sub.font.size = Pt(12)
+        p_sub.font.color.rgb = palette["muted"]
+        p_sub.space_before = Pt(3)
+
+    # Dividing line
+    div = slide.shapes.add_shape(
+        MSO_SHAPE.RECTANGLE,
+        Inches(0.9),
+        Inches(1.75),
+        Inches(11.533),
+        Inches(0.02),
+    )
+    div.fill.solid()
+    div.fill.fore_color.rgb = palette["card_border"]
+    div.line.fill.background()
+
+    # Watermark footer
+    footer_box = slide.shapes.add_textbox(Inches(0.9), Inches(7.05), Inches(11.5), Inches(0.35))
+    p_ft = footer_box.text_frame.paragraphs[0]
+    p_ft.text = "Knowly AI · Академический доклад (16:9)"
+    p_ft.font.name = "Segoe UI"
+    p_ft.font.size = Pt(9)
+    p_ft.font.color.rgb = palette["muted"]
+
+
+def add_title_slide(
+    prs: pptx.Presentation,
+    title: str,
+    subtitle: str,
+    subject: str,
+    palette: dict[str, RGBColor],
+) -> None:
+    """Builds Slide 1: Elegant Title Slide."""
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+
+    # Left color strip
+    strip = slide.shapes.add_shape(
+        MSO_SHAPE.RECTANGLE, Inches(0), Inches(0), Inches(0.4), Inches(7.5)
+    )
+    strip.fill.solid()
+    strip.fill.fore_color.rgb = palette["primary"]
+    strip.line.fill.background()
+
+    # Decorative background soft card
+    bg_card = slide.shapes.add_shape(
+        MSO_SHAPE.ROUNDED_RECTANGLE,
+        Inches(1.2),
+        Inches(0.9),
+        Inches(11.2),
+        Inches(5.7),
+    )
+    bg_card.fill.solid()
+    bg_card.fill.fore_color.rgb = palette["card_bg"]
+    bg_card.line.color.rgb = palette["card_border"]
+    bg_card.line.width = Pt(1.5)
+
+    # Subject badge
+    badge = slide.shapes.add_shape(
+        MSO_SHAPE.ROUNDED_RECTANGLE,
+        Inches(1.7),
+        Inches(1.4),
+        Inches(3.2),
+        Inches(0.45),
+    )
+    badge.fill.solid()
+    badge.fill.fore_color.rgb = palette["badge_bg"]
+    badge.line.color.rgb = palette["primary"]
+    badge.line.width = Pt(1.2)
+
+    p_badge = badge.text_frame.paragraphs[0]
+    p_badge.text = f"ПРЕДМЕТ: {subject.upper()}"
+    p_badge.font.name = "Segoe UI"
+    p_badge.font.size = Pt(11)
+    p_badge.font.bold = True
+    p_badge.font.color.rgb = palette["primary_dark"]
+    p_badge.alignment = PP_ALIGN.CENTER
+
+    # Main Title text
+    tx_box = slide.shapes.add_textbox(Inches(1.7), Inches(2.2), Inches(10.2), Inches(2.2))
+    tf = tx_box.text_frame
+    tf.word_wrap = True
+    p_title = tf.paragraphs[0]
+    p_title.text = clean_md(title)
+    p_title.font.name = "Segoe UI"
+    p_title.font.size = Pt(34)
+    p_title.font.bold = True
+    p_title.font.color.rgb = palette["title"]
+
+    p_sub = tf.add_paragraph()
+    p_sub.text = (
+        clean_md(subtitle)
+        if subtitle
+        else "Учебный доклад, систематизация теории, формул и ключевых закономерностей"
+    )
+    p_sub.font.name = "Segoe UI"
+    p_sub.font.size = Pt(16)
+    p_sub.font.color.rgb = palette["body"]
+    p_sub.space_before = Pt(14)
+
+    # Metadata card at bottom
+    meta_box = slide.shapes.add_shape(
+        MSO_SHAPE.ROUNDED_RECTANGLE,
+        Inches(1.7),
+        Inches(5.0),
+        Inches(10.2),
+        Inches(1.1),
+    )
+    meta_box.fill.solid()
+    meta_box.fill.fore_color.rgb = palette["primary_light"]
+    meta_box.line.color.rgb = palette["primary"]
+    meta_box.line.width = Pt(1.0)
+
+    p_meta = meta_box.text_frame.paragraphs[0]
+    p_meta.text = "🎯 Цель доклада: углублённое понимание явлений, физический смысл формул и решение типовых задач."
+    p_meta.font.name = "Segoe UI"
+    p_meta.font.size = Pt(12)
+    p_meta.font.bold = True
+    p_meta.font.color.rgb = palette["primary_dark"]
+
+    p_meta2 = meta_box.text_frame.add_paragraph()
+    p_meta2.text = "Материал систематизирован образовательным помощником Knowly AI."
+    p_meta2.font.name = "Segoe UI"
+    p_meta2.font.size = Pt(10.5)
+    p_meta2.font.color.rgb = palette["body"]
+    p_meta2.space_before = Pt(4)
+
+
+def add_objectives_slide(
+    prs: pptx.Presentation,
+    topic: str,
+    subject: str,
+    palette: dict[str, RGBColor],
+) -> None:
+    """Builds Slide 2: Objectives & Agenda."""
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    add_slide_header(
+        slide,
+        title="Цели и задачи изучения",
+        subtitle=f"Ориентиры и ожидаемые результаты освоения темы «{clean_md(topic)}»",
+        subject=subject,
+        palette=palette,
+    )
+
+    cards_data = [
+        (
+            "1. Понятийный аппарат",
+            "Освоение ключевых определений, терминологии и физической/биологической сущности изучаемых явлений.",
+            "• Понимание базовых терминов\n• Связь с предыдущими темами\n• Научная картина мира",
+        ),
+        (
+            "2. Математическая модель",
+            "Анализ фундаментальных законов, математических зависимостей, графиков и размерностей величин в СИ.",
+            "• Ключевые расчетные формулы\n• Графики функций и проекции\n• Единицы измерения в СИ",
+        ),
+        (
+            "3. Практика и применение",
+            "Развитие навыка применения знаний в решении расчетных задач и понимание практических технологий.",
+            "• Алгоритмы решения задач\n• Типовые ошибки и их анализ\n• Примеры в технике и природе",
+        ),
+    ]
+
+    card_width = Inches(3.64)
+    card_height = Inches(4.7)
+    start_x = Inches(0.9)
+    gap_x = Inches(0.3)
+    pos_y = Inches(2.05)
+
+    for i, (c_title, c_desc, c_bullets) in enumerate(cards_data):
+        pos_x = start_x + i * (card_width + gap_x)
+
+        card = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            pos_x,
+            pos_y,
+            card_width,
+            card_height,
+        )
+        card.fill.solid()
+        card.fill.fore_color.rgb = palette["card_bg"]
+        card.line.color.rgb = palette["card_border"]
+        card.line.width = Pt(1.5)
+
+        tf = card.text_frame
+        tf.word_wrap = True
+        tf.margin_top = Inches(0.3)
+        tf.margin_left = Inches(0.3)
+        tf.margin_right = Inches(0.3)
+
+        p_h = tf.paragraphs[0]
+        p_h.text = c_title
+        p_h.font.name = "Segoe UI"
+        p_h.font.size = Pt(16)
+        p_h.font.bold = True
+        p_h.font.color.rgb = palette["primary_dark"]
+
+        p_d = tf.add_paragraph()
+        p_d.text = c_desc
+        p_d.font.name = "Segoe UI"
+        p_d.font.size = Pt(11.5)
+        p_d.font.color.rgb = palette["body"]
+        p_d.space_before = Pt(8)
+
+        # Bullets divider
+        p_div = tf.add_paragraph()
+        p_div.text = "──────────────"
+        p_div.font.size = Pt(8)
+        p_div.font.color.rgb = palette["muted"]
+        p_div.space_before = Pt(10)
+
+        p_b = tf.add_paragraph()
+        p_b.text = c_bullets
+        p_b.font.name = "Segoe UI"
+        p_b.font.size = Pt(11)
+        p_b.font.color.rgb = palette["body"]
+        p_b.space_before = Pt(8)
+
+
+def add_theory_slide(
+    prs: pptx.Presentation,
+    summary_text: str,
+    subject: str,
+    palette: dict[str, RGBColor],
+) -> None:
+    """Builds Slide 3: Theoretical Foundations."""
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    add_slide_header(
+        slide,
+        title="Теоретические основы",
+        subtitle="Систематизация теоретических положений и понятий темы",
+        subject=subject,
+        palette=palette,
+    )
+
+    clean_summary = clean_md(summary_text)
+    paragraphs = [p.strip() for p in clean_summary.split("\n\n") if p.strip()]
+
+    # Left card: Main text & definitions
+    card_l = slide.shapes.add_shape(
+        MSO_SHAPE.ROUNDED_RECTANGLE,
+        Inches(0.9),
+        Inches(2.05),
+        Inches(6.8),
+        Inches(4.7),
+    )
+    card_l.fill.solid()
+    card_l.fill.fore_color.rgb = palette["card_bg"]
+    card_l.line.color.rgb = palette["card_border"]
+    card_l.line.width = Pt(1.5)
+
+    tf_l = card_l.text_frame
+    tf_l.word_wrap = True
+    tf_l.margin_top = Inches(0.3)
+    tf_l.margin_left = Inches(0.35)
+    tf_l.margin_right = Inches(0.35)
+
+    p_lh = tf_l.paragraphs[0]
+    p_lh.text = "📖 Сущность и определения"
+    p_lh.font.name = "Segoe UI"
+    p_lh.font.size = Pt(16)
+    p_lh.font.bold = True
+    p_lh.font.color.rgb = palette["primary_dark"]
+
+    lead_text = paragraphs[0] if paragraphs else "Ключевые теоретические основы темы."
+    p_lt = tf_l.add_paragraph()
+    p_lt.text = lead_text
+    p_lt.font.name = "Segoe UI"
+    p_lt.font.size = Pt(12)
+    p_lt.font.color.rgb = palette["body"]
+    p_lt.space_before = Pt(8)
+
+    if len(paragraphs) > 1:
+        p_ext = tf_l.add_paragraph()
+        p_ext.text = paragraphs[1][:380]
+        p_ext.font.name = "Segoe UI"
+        p_ext.font.size = Pt(11)
+        p_ext.font.color.rgb = palette["body"]
+        p_ext.space_before = Pt(8)
+
+    # Right card: Key principles & checklist
+    card_r = slide.shapes.add_shape(
+        MSO_SHAPE.ROUNDED_RECTANGLE,
+        Inches(8.0),
+        Inches(2.05),
+        Inches(4.433),
+        Inches(4.7),
+    )
+    card_r.fill.solid()
+    card_r.fill.fore_color.rgb = palette["primary_light"]
+    card_r.line.color.rgb = palette["primary"]
+    card_r.line.width = Pt(1.5)
+
+    tf_r = card_r.text_frame
+    tf_r.word_wrap = True
+    tf_r.margin_top = Inches(0.3)
+    tf_r.margin_left = Inches(0.35)
+    tf_r.margin_right = Inches(0.35)
+
+    p_rh = tf_r.paragraphs[0]
+    p_rh.text = "💡 Важные закономерности"
+    p_rh.font.name = "Segoe UI"
+    p_rh.font.size = Pt(16)
+    p_rh.font.bold = True
+    p_rh.font.color.rgb = palette["primary_dark"]
+
+    checklist = [
+        "Анализируйте физический/биологический контекст перед вычислениями.",
+        "Всегда проверяйте соответствие размерностей системе единиц СИ.",
+        "Сохраняйте знаки проекций при выборе координатной оси.",
+        "Связывайте микромир (молекулы, заряды) с макроскопическими проявлениями.",
+    ]
+
+    for item in checklist:
+        p_item = tf_r.add_paragraph()
+        p_item.text = f"✓ {item}"
+        p_item.font.name = "Segoe UI"
+        p_item.font.size = Pt(11.5)
+        p_item.font.color.rgb = palette["body"]
+        p_item.space_before = Pt(12)
+
+
+def add_formulas_slide(
+    prs: pptx.Presentation,
+    formulas: list[str],
+    subject: str,
+    palette: dict[str, RGBColor],
+) -> None:
+    """Builds Slide 4: Mathematical Laws and Formulas."""
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    add_slide_header(
+        slide,
+        title="Математический аппарат и законы",
+        subtitle="Ключевые формулы, законы сохранения и единицы величин",
+        subject=subject,
+        palette=palette,
+    )
+
+    clean_formulas = [clean_md(f) for f in formulas if f.strip()][:4]
+    if not clean_formulas:
+        clean_formulas = [
+            "v(t) = v_0 + at — уравнение скорости при равноускоренном движении",
+            "s(t) = v_0 t + at^2 / 2 — перемещение тела в проекции на ось OX",
+            "v^2 - v_0^2 = 2as — связь скорости и пути без времени",
+        ]
+
+    card_height = Inches(4.7 / len(clean_formulas) - 0.2)
+    start_y = Inches(2.05)
+
+    for i, form_str in enumerate(clean_formulas):
+        pos_y = start_y + i * (card_height + Inches(0.2))
+
+        card = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(0.9),
+            pos_y,
+            Inches(11.533),
+            card_height,
+        )
+        card.fill.solid()
+        card.fill.fore_color.rgb = palette["card_bg"]
+        card.line.color.rgb = palette["primary"]
+        card.line.width = Pt(1.5)
+
+        tf = card.text_frame
+        tf.word_wrap = True
+        tf.margin_top = Inches(0.18)
+        tf.margin_left = Inches(0.4)
+
+        # Formula title & equation
+        p_eq = tf.paragraphs[0]
+        p_eq.text = f"📐 Формула {i + 1}:  {form_str}"
+        p_eq.font.name = "Segoe UI"
+        p_eq.font.size = Pt(15)
+        p_eq.font.bold = True
+        p_eq.font.color.rgb = palette["primary_dark"]
+
+        p_desc = tf.add_paragraph()
+        p_desc.text = "Применяется для количественного расчета физических параметров и проверки размерностей СИ."
+        p_desc.font.name = "Segoe UI"
+        p_desc.font.size = Pt(11)
+        p_desc.font.color.rgb = palette["muted"]
+        p_desc.space_before = Pt(4)
+
+
+def add_infographic_slide(
+    prs: pptx.Presentation,
+    topic: str,
+    subject: str,
+    infographic_png: bytes,
+    palette: dict[str, RGBColor],
+) -> None:
+    """Builds Slide 5: Visual Schematics with embedded 300 DPI infographic."""
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    add_slide_header(
+        slide,
+        title="Наглядная схема и модель",
+        subtitle=f"Векторная модель и структурный анализ: «{clean_md(topic)}»",
+        subject=subject,
+        palette=palette,
+    )
+
+    # Left: Embedded Infographic Image
+    try:
+        img_stream = io.BytesIO(infographic_png)
+        # 16:9 friendly image dimensions: width 7.4 in, height 4.6 in
+        slide.shapes.add_picture(
+            img_stream,
+            Inches(0.9),
+            Inches(2.05),
+            width=Inches(7.4),
+            height=Inches(4.6),
+        )
+    except Exception:
+        # Fallback card if image stream fails
+        fb_card = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(0.9),
+            Inches(2.05),
+            Inches(7.4),
+            Inches(4.6),
+        )
+        fb_card.fill.solid()
+        fb_card.fill.fore_color.rgb = palette["card_bg"]
+        fb_card.line.color.rgb = palette["card_border"]
+        p_fb = fb_card.text_frame.paragraphs[0]
+        p_fb.text = f"Наглядная схема: {clean_md(topic)}"
+        p_fb.font.name = "Segoe UI"
+        p_fb.font.size = Pt(16)
+        p_fb.font.bold = True
+
+    # Right: Analysis Card
+    card_r = slide.shapes.add_shape(
+        MSO_SHAPE.ROUNDED_RECTANGLE,
+        Inches(8.55),
+        Inches(2.05),
+        Inches(3.88),
+        Inches(4.6),
+    )
+    card_r.fill.solid()
+    card_r.fill.fore_color.rgb = palette["primary_light"]
+    card_r.line.color.rgb = palette["primary"]
+    card_r.line.width = Pt(1.5)
+
+    tf_r = card_r.text_frame
+    tf_r.word_wrap = True
+    tf_r.margin_top = Inches(0.3)
+    tf_r.margin_left = Inches(0.3)
+    tf_r.margin_right = Inches(0.3)
+
+    p_rh = tf_r.paragraphs[0]
+    p_rh.text = "🔍 Особенности схемы"
+    p_rh.font.name = "Segoe UI"
+    p_rh.font.size = Pt(15)
+    p_rh.font.bold = True
+    p_rh.font.color.rgb = palette["primary_dark"]
+
+    points = [
+        "Точные выноски указывают на анатомические и конструктивные элементы.",
+        "Векторы отражают направления сил, скоростей и перемещений.",
+        "Цветовое кодирование разделяет входные и выходные параметры.",
+        "Высокое разрешение (300 DPI) обеспечивает идеальную читаемость.",
+    ]
+
+    for pt in points:
+        p_pt = tf_r.add_paragraph()
+        p_pt.text = f"• {pt}"
+        p_pt.font.name = "Segoe UI"
+        p_pt.font.size = Pt(11)
+        p_pt.font.color.rgb = palette["body"]
+        p_pt.space_before = Pt(8)
+
+
+def add_cards_slide(
+    prs: pptx.Presentation,
+    cards: list[dict[str, str]],
+    subject: str,
+    palette: dict[str, RGBColor],
+) -> None:
+    """Builds Slide 6: Self-Assessment Questions."""
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    add_slide_header(
+        slide,
+        title="Вопросы для самопроверки",
+        subtitle="Контроль усвоения материала и ключевых понятий",
+        subject=subject,
+        palette=palette,
+    )
+
+    clean_cards = cards[:3] if cards else []
+    if not clean_cards:
+        clean_cards = [
+            {
+                "q": "В чем заключается фундаментальная суть изучаемого закона?",
+                "a": "В установлении точной математической связи между параметрами системы.",
+            },
+            {
+                "q": "Какие единицы измерения являются ключевыми в СИ?",
+                "a": "Метры, секунды, килограммы, амперы и производные единицы (Н, Дж, Па).",
+            },
+        ]
+
+    card_width = Inches(11.533 / len(clean_cards) - 0.2)
+    start_x = Inches(0.9)
+    pos_y = Inches(2.05)
+
+    for i, c in enumerate(clean_cards):
+        pos_x = start_x + i * (card_width + Inches(0.2))
+
+        card = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            pos_x,
+            pos_y,
+            card_width,
+            Inches(4.7),
+        )
+        card.fill.solid()
+        card.fill.fore_color.rgb = palette["card_bg"]
+        card.line.color.rgb = palette["card_border"]
+        card.line.width = Pt(1.5)
+
+        tf = card.text_frame
+        tf.word_wrap = True
+        tf.margin_top = Inches(0.3)
+        tf.margin_left = Inches(0.3)
+        tf.margin_right = Inches(0.3)
+
+        p_qh = tf.paragraphs[0]
+        p_qh.text = f"❓ Вопрос {i + 1}"
+        p_qh.font.name = "Segoe UI"
+        p_qh.font.size = Pt(14)
+        p_qh.font.bold = True
+        p_qh.font.color.rgb = palette["primary_dark"]
+
+        p_q = tf.add_paragraph()
+        p_q.text = clean_md(c.get("q", ""))
+        p_q.font.name = "Segoe UI"
+        p_q.font.size = Pt(12)
+        p_q.font.bold = True
+        p_q.font.color.rgb = palette["title"]
+        p_q.space_before = Pt(8)
+
+        p_sep = tf.add_paragraph()
+        p_sep.text = "──────────"
+        p_sep.font.size = Pt(8)
+        p_sep.font.color.rgb = palette["muted"]
+        p_sep.space_before = Pt(10)
+
+        p_ah = tf.add_paragraph()
+        p_ah.text = "💡 Ответ:"
+        p_ah.font.name = "Segoe UI"
+        p_ah.font.size = Pt(12)
+        p_ah.font.bold = True
+        p_ah.font.color.rgb = palette["accent"]
+        p_ah.space_before = Pt(8)
+
+        p_a = tf.add_paragraph()
+        p_a.text = clean_md(c.get("a", ""))
+        p_a.font.name = "Segoe UI"
+        p_a.font.size = Pt(11)
+        p_a.font.color.rgb = palette["body"]
+        p_a.space_before = Pt(4)
+
+
+def add_conclusions_slide(
+    prs: pptx.Presentation,
+    topic: str,
+    subject: str,
+    palette: dict[str, RGBColor],
+) -> None:
+    """Builds Slide 7: Key Takeaways & Conclusions."""
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    add_slide_header(
+        slide,
+        title="Ключевые выводы и итоги",
+        subtitle=f"Главные тезисы для закрепления темы «{clean_md(topic)}»",
+        subject=subject,
+        palette=palette,
+    )
+
+    takeaways = [
+        (
+            "1. Понятийная целостность",
+            "Изученный материал формирует фундамент для понимания последующих разделов дисциплины и прикладных технологий.",
+        ),
+        (
+            "2. Точность математического описания",
+            "Все математические модели требуют строгого учёта граничных условий, системы координат и размерностей СИ.",
+        ),
+        (
+            "3. Практическая ценность",
+            "Рассмотренные закономерности напрямую применяются в современной инженерии, технологиях и решении олимпиадных задач.",
+        ),
+    ]
+
+    card_height = Inches(1.3)
+    start_y = Inches(2.05)
+
+    for i, (t_title, t_desc) in enumerate(takeaways):
+        pos_y = start_y + i * (card_height + Inches(0.25))
+
+        card = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(0.9),
+            pos_y,
+            Inches(11.533),
+            card_height,
+        )
+        card.fill.solid()
+        card.fill.fore_color.rgb = palette["card_bg"]
+        card.line.color.rgb = palette["primary"]
+        card.line.width = Pt(1.5)
+
+        tf = card.text_frame
+        tf.word_wrap = True
+        tf.margin_top = Inches(0.2)
+        tf.margin_left = Inches(0.4)
+
+        p_th = tf.paragraphs[0]
+        p_th.text = t_title
+        p_th.font.name = "Segoe UI"
+        p_th.font.size = Pt(14)
+        p_th.font.bold = True
+        p_th.font.color.rgb = palette["primary_dark"]
+
+        p_td = tf.add_paragraph()
+        p_td.text = t_desc
+        p_td.font.name = "Segoe UI"
+        p_td.font.size = Pt(11.5)
+        p_td.font.color.rgb = palette["body"]
+        p_td.space_before = Pt(4)
+
+
+def generate_presentation(
+    notes: dict[str, Any],
+    infographic_png: bytes | None = None,
+    output_path: str | None = None,
+) -> bytes:
+    """Generates an academic 16:9 widescreen PowerPoint presentation from study notes.
+
+    Args:
+        notes: Structured study notes dictionary (title, subject, summary, formulas, cards).
+        infographic_png: Optional pre-rendered 300 DPI infographic bytes.
+        output_path: Optional path to save .pptx file on disk.
+
+    Returns:
+        Presentation .pptx file bytes.
+    """
+    title = notes.get("title") or notes.get("topic") or "Учебный доклад"
+    subject = notes.get("subject", "Общее")
+    summary = notes.get("summary", "")
+    formulas = notes.get("formulas") or []
+    cards = notes.get("cards") or []
+
+    palette = get_subject_palette(subject)
+
+    prs = pptx.Presentation()
+    # 16:9 Widescreen dimensions
+    prs.slide_width = Inches(13.333)
+    prs.slide_height = Inches(7.5)
+
+    # 1. Title Slide
+    add_title_slide(prs, title=title, subtitle="", subject=subject, palette=palette)
+
+    # 2. Objectives & Agenda
+    add_objectives_slide(prs, topic=title, subject=subject, palette=palette)
+
+    # 3. Theoretical Foundations
+    add_theory_slide(prs, summary_text=summary, subject=subject, palette=palette)
+
+    # 4. Mathematical Laws & Formulas
+    add_formulas_slide(prs, formulas=formulas, subject=subject, palette=palette)
+
+    # 5. Visual Schematic / Infographic
+    if not infographic_png:
+        try:
+            from app.infographics import generate_infographic_png
+
+            infographic_png = generate_infographic_png(title, subject=subject)
+        except Exception:
+            infographic_png = None
+
+    if infographic_png:
+        add_infographic_slide(
+            prs,
+            topic=title,
+            subject=subject,
+            infographic_png=infographic_png,
+            palette=palette,
+        )
+
+    # 6. Self-Assessment Flashcards
+    if cards:
+        add_cards_slide(prs, cards=cards, subject=subject, palette=palette)
+
+    # 7. Conclusions
+    add_conclusions_slide(prs, topic=title, subject=subject, palette=palette)
+
+    buf = io.BytesIO()
+    prs.save(buf)
+    file_bytes = buf.getvalue()
+
+    if output_path:
+        with open(output_path, "wb") as f:
+            f.write(file_bytes)
+
+    return file_bytes
+
+
+def export_pptx(notes: dict[str, Any], infographic_png: bytes | None = None) -> bytes:
+    """Drop-in alias for export_pdf and export_docx in app.document_export."""
+    return generate_presentation(notes, infographic_png=infographic_png)

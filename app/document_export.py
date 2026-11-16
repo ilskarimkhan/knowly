@@ -478,3 +478,10 @@ def export_html(notes: dict[str, Any], infographic_svg: str | None = None) -> st
 </body>
 </html>
 """
+
+
+def export_pptx(notes: dict[str, Any], infographic_png: bytes | None = None) -> bytes:
+    """Export study notes to publication-quality 16:9 widescreen PowerPoint presentation."""
+    from app.presentation_generator import generate_presentation
+
+    return generate_presentation(notes, infographic_png=infographic_png)

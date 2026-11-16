@@ -1475,6 +1475,13 @@ async def dispatch(job):
                     file_bytes = export_docx(meta, infographic_png=png_img)
                     filename = f"Konspekt_{clean_name}.docx"
                     caption = f"📝 Файл конспекта (Word): {doc_row['name']}"
+                elif fmt in ("pptx", "presentation"):
+                    from app.presentation_generator import generate_presentation
+
+                    png_img = generate_infographic_png(doc_row["name"], subject)
+                    file_bytes = generate_presentation(meta, infographic_png=png_img)
+                    filename = f"Prezentatsiya_{clean_name}.pptx"
+                    caption = f"📊 Презентация PowerPoint: {doc_row['name']}"
                 elif fmt == "html":
                     svg_img = generate_infographic_svg(doc_row["name"], subject)
                     file_bytes = export_html(meta, infographic_svg=svg_img).encode("utf-8")
