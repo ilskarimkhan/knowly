@@ -19,3 +19,9 @@ supabase/.branches/
 
 # Hosted pilot secrets
 deploy/.env
+
+# Temporary artifacts and tests
+local.db
+*.png
+node_modules/
+scratch/
