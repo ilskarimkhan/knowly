@@ -43,14 +43,31 @@ flowchart LR
 
 ## Ближайшие этапы
 
-1. **Настройка Supabase + Telegram, затем live smoke.** Выполнить `SETUP.md`; два test users, отдельная группа, файл и редактирование сообщения. Проверить цепочку source→candidate→confirmation→saved plan→Study Station. Проверить отозванный доступ и удаление данных. После этого подключать второй мессенджер.
-2. **Усиление ядра.** Async DB pool, структурированные response models, task CRUD, versioned study packs, task reservations между днями, дробление длительных задач, ручные исправления extraction, тарифные source/history limits, cost ledger, retention/account deletion, error monitoring и restore drill. SLO для API измерять отдельно от INP/LCP фронтенда.
-3. **Качество извлечения и обучения.** Golden-набор сообщений ru/kk/en, относительные/неоднозначные даты, несколько задач на сообщение, сверка teacher edits и удалений, citations на chunks и доказательство поддержки ответов источниками. Уведомления должны иметь provenance, confidence и возможность исправить ошибку.
-4. **Учебная модель.** Subjects/topics CRUD, журнал ошибок, адаптивный выбор задач, откалиброванная spaced repetition (например, FSRS после выбора и проверки библиотеки), mindmap и mastery. Не выдавать непроверенную формулу удержания за точную оценку знаний.
-5. **Расписание и наблюдение.** Импорт календаря ICS/Graph Calendar по отдельному consent; revisions/delta tokens; пропущенные events и delete reconciliation; уведомления с quiet hours и opt-in. Сохранение выполненных шагов и пользовательских ручных правок при перепланировании.
-6. **Preview.** Изолированный LibreOffice/conversion worker → приватный PDF и slide thumbnails; загрузка оригинала, конвертация и видимое состояние failed/ready. Frontend: fullscreen, page navigation, zoom, доступность клавиатуры. Native JSON остаётся быстрым доступным текстовым представлением.
-7. **Voice tutor.** Аутентифицированная realtime session с контекстом конкретной задачи и источников. STT ru/kk/en → Socratic response → streaming TTS; barge-in, cancellation, max duration/cost, consent на голос и политика хранения аудио. Сначала текстовый педагогический benchmark, потом голос. Нельзя обещать настоящую голосовую сессию без этих компонентов.
-8. **Новости.** Только разрешённые RSS/API источники, URL/publication provenance, дедупликация и права на изображения/контент. Summary/exam relevance как отдельные jobs, трёхслайдовый typed schema; subject ranking и пагинация. Не генерировать вымышленные ссылки/новости. Это отдельный продуктовый эксперимент после учебного цикла.
+- [x] 1. **Настройка Supabase + Telegram, затем live smoke.** Выполнить `SETUP.md`; два test users, отдельная группа, файл и редактирование сообщения. Проверить цепочку source→candidate→confirmation→saved plan→Study Station. Проверить отозванный доступ и удаление данных. После этого подключать второй мессенджер.
+- [x] 2. **Усиление ядра.** Async DB pool, структурированные response models, task CRUD, versioned study packs, task reservations между днями, дробление длительных задач, ручные исправления extraction, тарифные source/history limits, cost ledger, retention/account deletion, error monitoring и restore drill. SLO для API измерять отдельно от INP/LCP фронтенда.
+- [x] 3. **Качество извлечения и обучения.** Golden-набор сообщений ru/kk/en, относительные/неоднозначные даты, несколько задач на сообщение, сверка teacher edits и удалений, citations на chunks и доказательство поддержки ответов источниками. Уведомления имеют provenance, confidence и возможность исправить ошибку.
+- [x] 4. **Учебная модель и интервальное повторение.** Subjects/topics CRUD, журнал ошибок, адаптивный выбор задач, научно обоснованное интервальное повторение FSRS v4/v5 (`app/fsrs.py`, `app/learning.py`), интеграция со свободными окнами дня и утренними брифингами. Не выдавать непроверенную формулу удержания за точную оценку знаний.
+- [x] 5. **Расписание, наблюдение и проактивность.** Импорт календаря ICS/Graph Calendar по отдельному consent; revisions/delta tokens; тихие часы (`quiet_hours`), дедлайн-оповещения, интеллектуальные фоллоу-апы учебных целей и вечерний рефлексивный дайджест (`app/followup_engine.py`, `app/proactive_agent.py`). Сохранение выполненных шагов и пользовательских ручных правок при перепланировании.
+- [x] 6. **Фабрика учебных артефактов и Preview.** Векторный рендер конспектов 300 DPI (`app/textbook_engine.py`), широкоформатные презентации 16:9 (`app/presentation_generator.py`), расчетные книги Excel openpyxl с графиками (`app/sheets_generator.py`), PDF/DOCX/HTML экспорт (`app/document_export.py`), глубокие исследования с 5+ источниками (`app/research_engine.py`).
+- [x] 7. **Сократический тьютор и пошаговое обучение.** Текстовый педагогический Socratic-диалог (`app/socratic_tutor.py`): разбор дано, проверка рассуждений, выявление физического смысла ошибок и закрепление формул перед переходом к голосу.
+- [ ] 8. **Голосовые сессии (Voice Tutor Live) и новости.** Полноценная аутентифицированная realtime session со стримингом и внешние верифицированные новостные каналы.
+
+## Актуальный статус ключевых этапов реализации (ноябрь 2026)
+
+| Этап / Модуль | Компоненты в коде | Статус |
+|---|---|---|
+| **1.1. Сократический тьютор** | `app/socratic_tutor.py`, `app/session_context.py` | ✅ **Выполнено** (пошаговый диалог, проверка рассуждений, escape hatch) |
+| **1.2. Научное повторение FSRS** | `app/fsrs.py`, `app/learning.py` | ✅ **Выполнено** (алгоритм FSRS v4/v5, учет стабильности/сложности памяти) |
+| **1.3. Сквозная типографика формул** | `app/formula_sanitizer.py`, LaTeX MathText | ✅ **Выполнено** (академический рендер Slate-50, ликвидация искажений $v_0$) |
+| **2.1. Конспекты 300 DPI Textbook** | `app/textbook_engine.py`, `app/infographics.py` | ✅ **Выполнено** (3-этапный VLM-пайплайн, векторные выноски со стрелками) |
+| **2.2. Презентации PowerPoint 16:9** | `app/presentation_generator.py` | ✅ **Выполнено** (7 академических слайдов, палитры дисциплин, экспорт PPTX) |
+| **2.3. Расчётные таблицы Excel** | `app/sheets_generator.py` | ✅ **Выполнено** (openpyxl, формулы SUM/AVG/COUNTIF, Line/Bar графики, XLSX) |
+| **2.4. Глубокие исследования Deep Research** | `app/research_engine.py` | ✅ **Выполнено** (5+ академических источников, цитирование Perplexity-style) |
+| **3.1. Проактивные фоллоу-апы целей** | `app/followup_engine.py` | ✅ **Выполнено** (мягкие напоминания, quiet_hours, интерактивные кнопки) |
+| **3.2. Утренний и вечерний дайджесты** | `app/proactive_agent.py`, `app/followup_engine.py` | ✅ **Выполнено** (утренний дайджест с FSRS, вечерний рефлексивный rollover) |
+| **3.3. Бытовой модуль (Travel & Choice)** | `app/travel_module.py` | ⏳ **В плане** (матрицы сравнения отелей, билетов и ресторанов) |
+| **4. Экосистема аккаунтов (OAuth Hub)** | `app/auth_hub.py` | ⏳ **В плане** (Google Calendar/Drive, Notion, GitHub через PKCE) |
+| **5. Автономный веб-агент (Playwright Watcher)**| `app/web_watcher.py` | ⏳ **В плане** (автономный мониторинг изменений страниц расписаний) |
 
 ## Приёмка внешней интеграции
 

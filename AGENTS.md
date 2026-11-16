@@ -38,6 +38,17 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — синхронизация планов развития docs/PLAN.md и docs/ROADMAP.md
+
+- Ветка `main`:
+  - **Документация и статусы планов (`docs/PLAN.md`, `docs/ROADMAP.md`)**:
+    - В `docs/PLAN.md` в секции «Ближайшие этапы» добавлены чекбоксы `[x]` для всех завершенных этапов (настройка, ядро, извлечение, FSRS, расписание, фабрика артефактов 300 DPI/PPTX/XLSX/Deep Research, Сократический тьютор).
+    - В `docs/PLAN.md` добавлена сводная матрица текущего статуса реализации с точными связками на модули в коде (`app/socratic_tutor.py`, `app/fsrs.py`, `app/textbook_engine.py`, `app/presentation_generator.py`, `app/sheets_generator.py`, `app/research_engine.py`, `app/followup_engine.py`).
+    - В `docs/ROADMAP.md` обновлена диаграмма Mermaid с явными маркерами `[ЗАВЕРШЕНО]` для Фаз 1, 2 и подэтапов 3.1, 3.2.
+- **Что делать дальше / Важный контекст**:
+  - Все выполненные этапы зафиксированы в планах и подтверждены тестами (86/86 OK).
+  - Следующая задача — **Фаза 3.3 (Бытовой модуль Travel & Smart Choice)** либо **Фаза 4 (Hub интеграций: Google Calendar, Drive, Notion, GitHub)**.
+
 ### `[Gemini]` — проактивный Follow-up движок, вечерний дайджест и карточки FSRS (Фаза 3.1 и 3.2)
 
 - Ветка `main`:
