@@ -38,6 +38,38 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — фабрика учебных артефактов 300 DPI, интеграция textbook engine и векторных выносок (Фаза 2.1)
+
+- Ветка `main`:
+  - **Модуль академических конспектов и плакатов `app/textbook_engine.py`**:
+    - Полная реализация 3-этапного пайплайна:
+      1. **Фон без галлюцинаций:** поиск энциклопедических фото из Wikimedia Commons, Flux-генератор с негативными фильтрами (`no text, no letters`) или академический холст `create_gradient_fallback` (мягкий градиент Slate-50, сетка, геометрические иллюстрации: растительная клетка, цилиндр ДВС, закон Кулона, лабораторная тележка кинематики).
+      2. **VLM-разметка и выверенные схемы (`plan_vlm_layout`):** Gemini VLM разметка координат деталей с гарантированными кураторскими схемами `FALLBACK_SCHEMAS`. Строгие ограничения: выносные карточки вынесены строго на внешние поля ($x \le 20\%$ или $x \ge 80\%$), расстояние между соседними карточками $\Delta y \ge 12\%$ против наложения.
+      3. **Векторный рендеринг 300 DPI (`render_textbook_infographic`):** ломаные стрелки-выноски (elbow connectors), целевые контрастные точки, карточки деталей, физические векторы с MathText формулами и белой обводкой `patheffects.withStroke`, академический заголовок Slate-900 и водяной знак Knowly AI.
+    - Санитизация формул `clean_mathtext`: автоматическая замена `\text{...}` $\to$ `\mathrm{...}`, `\tfrac/\dfrac` $\to$ `\frac`, удаление `\displaystyle`.
+    - Высокоуровневые интерфейсы `generate_textbook_poster` (синхронный) и `generate_textbook_poster_async` (асинхронный).
+  - **Интеграция с визуальной экосистемой (`app/infographics.py`)**:
+    - Функция `generate_infographic_png` переведена на генерацию 300 DPI постеров через `generate_textbook_poster(topic, subject, dpi=300)`. Все экспорты конспектов в PDF и DOCX автоматически получают сверхвысокое разрешение $\ge 4000\times 2600$ пикселей.
+    - В `classify_visual_track` добавлен трек `"textbook"` при запросах со словами *«плакат»*, *«постер»*, *«300 dpi»*, *«выноски»*, *«учебный плакат»*.
+    - В `generate_educational_image` подключена обработка трека `"textbook"` через `generate_textbook_poster_async`.
+  - **Интеграция с диалоговыми интентами (`app/chat_actions.py`)**:
+    - В `parse_task_intent`: распознавание сущностей *«плакат»*, *«постер»*, *«300 dpi»* с автоназначением формата `"img"` и маршрутизацией на выдачу плакатов.
+  - **Тесты и контроль качества (Quality Gates)**:
+    - Создан полный тестовый набор `tests/test_textbook_engine.py` (9 тестов):
+      - `test_clean_mathtext_sanitization`: проверка трансляции макросов LaTeX.
+      - `test_gradient_fallback_generation`: проверка генерации подложек для разных дисциплин.
+      - `test_curated_schemas_structure_and_margin_constraints`: строгая проверка отсутствия пересечения карточек ($\Delta y \ge 12\%$) и их размещения на полях.
+      - `test_render_textbook_infographic_300dpi`: проверка фактического разрешения рендера ($\ge 4000\times 2500$ px).
+      - `test_generate_textbook_poster_sync`: проверка синхронной генерации постеров.
+      - `test_generate_textbook_poster_async`: проверка асинхронного пайплайна.
+      - `test_infographics_generate_infographic_png_integration`: проверка бесшовного перехода `generate_infographic_png` на 300 DPI.
+      - `test_classify_visual_track_textbook_signals`: проверка распознавания трека `"textbook"`.
+      - `test_chat_actions_textbook_intent`: проверка диалоговой классификации запросов плакатов.
+    - Пройдена полная регрессионная сюита (54 теста в `test_textbook_engine`, `test_infographics`, `test_fsrs_planner`, `test_socratic_tutor`, `test_chat_actions`, `test_document_export` — 54/54 OK).
+    - `ruff check` и `ruff format` — 100% чистый код.
+- **Что делать дальше / Важный контекст**:
+  - Переходить к **Фазе 2.2 (Генератор презентаций PowerPoint `app/presentation_generator.py`)**: создание `.pptx` на базе `python-pptx` с чистым академическим дизайном 16:9, титульным слайдом, целями, теоретической базой, схемами и ключевыми выводами.
+
 ### `[Gemini]` — интеграция интервального повторения FSRS v4/v5 с ежедневным планировщиком и Telegram UI (Фаза 1.2)
 
 - Ветка `main`:

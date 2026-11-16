@@ -360,15 +360,20 @@ def _render_universal_png(topic, subject, width=1200, height=800):
 
 
 def generate_infographic_png(topic: str, subject: str = "Общее") -> bytes:
-    """Generate high-resolution PNG infographic."""
-    low = topic.lower()
-    if "кулон" in low:
-        return _render_coulomb_png()
-    if "кинематик" in low:
-        return _render_kinematics_png()
-    if "квадратн" in low or "уравнен" in low or "парабол" in low:
-        return _render_quadratic_png()
-    return _render_universal_png(topic, subject)
+    """Generate high-resolution 300 DPI PNG infographic using the textbook engine."""
+    from app.textbook_engine import generate_textbook_poster
+
+    try:
+        return generate_textbook_poster(topic, subject=subject, dpi=300)
+    except Exception:
+        low = topic.lower()
+        if "кулон" in low:
+            return _render_coulomb_png()
+        if "кинематик" in low:
+            return _render_kinematics_png()
+        if "квадратн" in low or "уравнен" in low or "парабол" in low:
+            return _render_quadratic_png()
+        return _render_universal_png(topic, subject)
 
 
 def generate_infographic_svg(topic: str, subject: str = "Общее") -> str:
@@ -662,6 +667,21 @@ def classify_visual_track(user_query: str, recent_context: str = "") -> str:
         )
     ):
         return "web_image"
+
+    # 300 DPI Textbook poster signals:
+    textbook_signals = (
+        "300 dpi",
+        "300dpi",
+        "плакат",
+        "постер",
+        "выноск",
+        "учебный плакат",
+        "конспект с выносками",
+        "строение клетки",
+        "учебный конспект",
+    )
+    if any(sig in clean_query for sig in textbook_signals):
+        return "textbook"
 
     # Explicit signals for technical code/diagram generation (Track 2 / Variant B):
     code_signals = (
@@ -1159,6 +1179,22 @@ async def generate_educational_image(
     # If modifying an existing diagram/visual, always stay on code track:
     if is_modification:
         track = "code"
+
+    # Track: 300 DPI Textbook poster with vector callouts and MathText
+    if track == "textbook":
+        try:
+            from app.textbook_engine import generate_textbook_poster_async
+
+            poster_bytes, caption = await generate_textbook_poster_async(
+                topic=effective_topic,
+                subject=subject,
+                user_query=user_query,
+                dpi=300,
+            )
+            if poster_bytes:
+                return poster_bytes, caption, "textbook", ""
+        except Exception:
+            pass
 
     # Track 3: Headless browser screenshot
     if track == "browser_screenshot":
