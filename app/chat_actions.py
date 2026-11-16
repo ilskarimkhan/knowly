@@ -231,6 +231,27 @@ def parse_task_intent(text, tz=None, now=None, user_id=""):
             "user_id": user_id,
         }
 
+    # 2.7. Deep Research intent (Phase 2.4):
+    research_pattern = (
+        r"^(?:(?:а|и|пожалуйста)\s+)*(?:можешь\s+(?:ли\s+)?)?"
+        r"(?:исследуй(?:те)?|проведи(?:те)?\s+(?:глубокое\s+)?исследование|глубокое\s+исследование|deep\s+research|"
+        r"аналитический\s+отчет|аналитический\s+отчёт|собери\s+источники(?:\s+по)?)\s*(?::\s*)?(.+)$"
+    )
+    m_research = re.match(research_pattern, clean, re.IGNORECASE)
+    if m_research:
+        raw_topic = m_research.group(1).strip(" :.,;?")
+        cleaned_topic = re.sub(
+            r"^(?:по\s+теме|тему|о|об|про|по)\s+", "", raw_topic, flags=re.IGNORECASE
+        ).strip(" :.,;?")
+        topic = cleaned_topic or raw_topic
+        subject = detect_subject(clean)
+        return {
+            "action": "research",
+            "topic": topic,
+            "subject": subject,
+            "user_query": clean,
+        }
+
     # 3. Media & Study note intent (conspectus, audio, infographic, illustration, or specific topic explanation):
     # Personal document/material search is handled by document search / RAG, not notes/media creation:
     if re.search(
@@ -551,6 +572,36 @@ def execute_chat_action(
             )
         return {
             "text": msg,
+            "reply_markup": markup,
+        }
+
+    if intent["action"] == "research":
+        from app.research_engine import deep_research_sync, format_research_telegram_response
+
+        report = deep_research_sync(
+            topic=intent["topic"],
+            subject=intent.get("subject", "Общее"),
+            max_sources=5,
+        )
+        reply_text = format_research_telegram_response(report)
+
+        topic_tag = intent["topic"][:16].replace(" ", "_")
+        markup = inline(
+            [
+                button("📝 Конспект", f"rn:notes:{topic_tag}"),
+                button("📊 Презентация", f"rn:pptx:{topic_tag}"),
+            ],
+            [
+                button("📈 Таблица", f"rn:xlsx:{topic_tag}"),
+            ],
+        )
+
+        return {
+            "action": "research",
+            "topic": intent["topic"],
+            "subject": intent.get("subject", "Общее"),
+            "report": report.to_dict(),
+            "text": reply_text,
             "reply_markup": markup,
         }
 
