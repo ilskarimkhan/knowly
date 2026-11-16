@@ -217,12 +217,36 @@ def handle(user, action, binding, job_id=None):
                 text += "\n… Полный ответ доступен в Knowly."
             text += "\n\nКак легко удалось вспомнить?"
 
+            from app.fsrs import intervals_preview
+            from app.learning_fsrs_guard import state as get_fsrs_state
+
+            prev_row = c.execute(
+                "SELECT result FROM learning_reviews WHERE user_id=? AND card_id=? ORDER BY reviewed_at DESC, id DESC LIMIT 1",
+                (user, row["id"]),
+            ).fetchone()
+            prev_fsrs, _ = get_fsrs_state(c, user, row, prev_row)
+            preview = intervals_preview(prev_fsrs, time.time())
+
+            def fmt_interval(days: float) -> str:
+                if days < 0.02:
+                    return "10м"
+                if days < 1.0:
+                    hours = int(round(days * 24))
+                    return f"{hours}ч"
+                d = int(round(days))
+                return f"{d}д"
+
             def grade(code):
                 return f"lg:{code}:{row['version']}:{row['id']}"
 
+            lbl_a = f"Не помню ({fmt_interval(preview['again'])})"
+            lbl_h = f"Сложно ({fmt_interval(preview['hard'])})"
+            lbl_g = f"Хорошо ({fmt_interval(preview['good'])})"
+            lbl_e = f"Легко ({fmt_interval(preview['easy'])})"
+
             rows = [
-                [button("Не помню", grade("a")), button("Сложно", grade("h"))],
-                [button("Хорошо", grade("g")), button("Легко", grade("e"))],
+                [button(lbl_a, grade("a")), button(lbl_h, grade("h"))],
+                [button(lbl_g, grade("g")), button(lbl_e, grade("e"))],
             ]
         return DraftScreen(
             text,

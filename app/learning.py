@@ -1,9 +1,12 @@
 """Private learning taxonomy and a transparent, user-rated review schedule."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import time
 import unicodedata
+from typing import Any
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -1003,3 +1006,42 @@ def adaptive_study_session(
             "interleaved": is_interleaved,
             "interpretation": "adaptive_session_retrieval_priority_heuristic",
         }
+
+
+def due_fsrs_review_summary(c, user: str, now_ts: float | None = None) -> dict[str, Any] | None:
+    """Calculates due FSRS review metrics to integrate spaced repetition into daily planner."""
+    if now_ts is None:
+        now_ts = time.time()
+
+    row = c.execute(
+        "SELECT COUNT(k.id) AS due_count "
+        "FROM learning_cards k "
+        "WHERE k.user_id=? AND k.archived=0 AND k.due_at<=?",
+        (user, now_ts),
+    ).fetchone()
+
+    due_count = row["due_count"] if row else 0
+    if not due_count:
+        return None
+
+    top_row = c.execute(
+        "SELECT s.name AS subject, t.name AS topic, COUNT(k.id) AS cnt "
+        "FROM learning_cards k "
+        "JOIN learning_topics t ON t.id=k.topic_id AND t.user_id=k.user_id "
+        "JOIN learning_subjects s ON s.id=t.subject_id AND s.user_id=k.user_id "
+        "WHERE k.user_id=? AND k.archived=0 AND k.due_at<=? "
+        "GROUP BY k.topic_id ORDER BY cnt DESC LIMIT 1",
+        (user, now_ts),
+    ).fetchone()
+
+    subject = top_row["subject"] if top_row else "Повторение"
+    topic = top_row["topic"] if top_row else "Материалы"
+    recommended_minutes = min(25, max(10, (due_count * 3) // 2))
+
+    return {
+        "due_count": due_count,
+        "subject": subject,
+        "topic": topic,
+        "recommended_minutes": recommended_minutes,
+        "now": now_ts,
+    }

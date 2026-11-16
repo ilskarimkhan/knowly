@@ -447,8 +447,16 @@ async def chat(user, body, document_id=None, message_id=None):
                 schedule = load_schedule(c, user)
                 day = datetime.now(timezone.utc).astimezone(ZoneInfo(schedule.timezone)).date()
                 plan = preview(c, user, day, _locked_snapshot=(base, schedule, planning_tasks))
-                plan["steps"] = [s for s in plan["steps"] if s["task_id"] in visible]
-                plan["unscheduled"] = [s for s in plan["unscheduled"] if s["task_id"] in visible]
+                plan["steps"] = [
+                    s
+                    for s in plan["steps"]
+                    if s["task_id"] in visible or s.get("kind") == "fsrs_review"
+                ]
+                plan["unscheduled"] = [
+                    s
+                    for s in plan["unscheduled"]
+                    if s["task_id"] in visible or s.get("kind") == "fsrs_review"
+                ]
             except HTTPException:
                 plan = None
             zone = schedule.timezone if plan is not None else "Asia/Qyzylorda"

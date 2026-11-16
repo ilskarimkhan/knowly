@@ -416,6 +416,46 @@ def plan_period(
         scheduled_mins = sum(s["duration_minutes"] for s in result["steps"])
         occupied_steps = [(_parse_utc(s["start"]), _parse_utc(s["end"])) for s in result["steps"]]
         free_minutes = interval_minutes(subtract(windows, occupied_steps))
+
+        # Integrate FSRS spaced repetition into free daytime windows
+        if target == today and free_minutes >= 10:
+            from app.learning import due_fsrs_review_summary
+
+            fsrs_summary = due_fsrs_review_summary(c, user, now.timestamp())
+            if fsrs_summary and fsrs_summary["due_count"] > 0:
+                free_intervals = subtract(windows, occupied_steps)
+                for left_free, right_free in free_intervals:
+                    slot_mins = int((right_free - left_free).total_seconds() // 60)
+                    if slot_mins >= 10:
+                        review_mins = min(fsrs_summary["recommended_minutes"], slot_mins, 25)
+                        review_start = left_free
+                        review_end = left_free + timedelta(minutes=review_mins)
+                        result["steps"].append(
+                            {
+                                "task_id": "fsrs_review",
+                                "title": f"Повторение FSRS: {fsrs_summary['topic']} ({fsrs_summary['due_count']} карт.)",
+                                "subject": fsrs_summary["subject"],
+                                "start": review_start.isoformat(),
+                                "end": review_end.isoformat(),
+                                "step_order": len(result["steps"]) + 1,
+                                "status": "scheduled",
+                                "duration_minutes": review_mins,
+                                "reason": "fsrs_spaced_repetition_scheduled",
+                                "kind": "fsrs_review",
+                                "cards_count": fsrs_summary["due_count"],
+                                "target_retention": 0.90,
+                            }
+                        )
+                        result["steps"] = sorted(result["steps"], key=lambda s: s["start"])
+                        for idx, step_item in enumerate(result["steps"], 1):
+                            step_item["step_order"] = idx
+                        scheduled_mins = sum(s["duration_minutes"] for s in result["steps"])
+                        occupied_steps = [
+                            (_parse_utc(s["start"]), _parse_utc(s["end"])) for s in result["steps"]
+                        ]
+                        free_minutes = interval_minutes(subtract(windows, occupied_steps))
+                        break
+
         utilization = (
             round((avail_capacity - free_minutes) / avail_capacity, 4) if avail_capacity else 0.0
         )

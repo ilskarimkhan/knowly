@@ -218,6 +218,19 @@ def parse_task_intent(text, tz=None, now=None, user_id=""):
             "subject": subject,
         }
 
+    # 2.6. Spaced repetition / Review summary intent:
+    review_trigger_pattern = (
+        r"^(?:(?:а|и|пожалуйста)\s+)*(?:что|какие\s+карточки)\s+(?:мне\s+)?(?:нужно\s+)?повторить|"
+        r"^(?:сессия\s+повторения|интервальное\s+повторение|повторение\s+карточек|карточки\s+на\s+повторение|"
+        r"сколько\s+карточек\s+(?:к\s+повторению|осталось\s+повторить))\b"
+    )
+    if re.search(review_trigger_pattern, clean, re.IGNORECASE):
+        return {
+            "action": "review_summary",
+            "text": clean,
+            "user_id": user_id,
+        }
+
     # 3. Media & Study note intent (conspectus, audio, infographic, illustration, or specific topic explanation):
     # Personal document/material search is handled by document search / RAG, not notes/media creation:
     if re.search(
@@ -487,6 +500,37 @@ def execute_chat_action(
             "reply_markup": socr_result.get("reply_markup"),
             "socratic_step": socr_result.get("step"),
             "socratic_status": socr_result.get("status"),
+        }
+
+    if intent["action"] == "review_summary":
+        from app.learning import due_fsrs_review_summary
+
+        summary = due_fsrs_review_summary(c, user)
+        if summary and summary["due_count"] > 0:
+            msg = (
+                f"🧠 **Интервальное повторение FSRS:**\n\n"
+                f"К повторению готово: **{summary['due_count']} карточек**.\n"
+                f"• Основной фокус: **{summary['subject']}** ({summary['topic']})\n"
+                f"• Рекомендуемое время: ~{summary['recommended_minutes']} минут\n\n"
+                f"Алгоритм FSRS уже рассчитал забываемость и выстроил карточки по приоритету удержания памяти 🚀"
+            )
+            markup = inline(
+                [button("📖 Начать повторение", "review")],
+                [button("📊 Статистика", "rs")],
+            )
+        else:
+            msg = (
+                "🎉 **Все карточки повторены!**\n\n"
+                "На данный момент нет карточек, требующих срочного повторения. Твоё удержание памяти находится на целевом уровне (90%+).\n"
+                "Новые интервалы откроются по расписанию FSRS!"
+            )
+            markup = inline(
+                [button("➕ Добавить карточку", "reviewhelp")],
+                [button("📊 Статистика", "rs")],
+            )
+        return {
+            "text": msg,
+            "reply_markup": markup,
         }
 
     if intent["action"] == "notes":
