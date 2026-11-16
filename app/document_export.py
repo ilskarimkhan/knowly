@@ -485,3 +485,10 @@ def export_pptx(notes: dict[str, Any], infographic_png: bytes | None = None) -> 
     from app.presentation_generator import generate_presentation
 
     return generate_presentation(notes, infographic_png=infographic_png)
+
+
+def export_xlsx(notes: dict[str, Any]) -> bytes:
+    """Export study notes to publication-quality Excel calculation spreadsheet."""
+    from app.sheets_generator import export_xlsx as _export_xlsx
+
+    return _export_xlsx(notes)

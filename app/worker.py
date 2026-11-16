@@ -1482,6 +1482,12 @@ async def dispatch(job):
                     file_bytes = generate_presentation(meta, infographic_png=png_img)
                     filename = f"Prezentatsiya_{clean_name}.pptx"
                     caption = f"📊 Презентация PowerPoint: {doc_row['name']}"
+                elif fmt in ("xlsx", "excel", "sheets"):
+                    from app.sheets_generator import export_xlsx
+
+                    file_bytes = export_xlsx(meta)
+                    filename = f"Tablitsa_{clean_name}.xlsx"
+                    caption = f"📈 Таблица Excel: {doc_row['name']}"
                 elif fmt == "html":
                     svg_img = generate_infographic_svg(doc_row["name"], subject)
                     file_bytes = export_html(meta, infographic_svg=svg_img).encode("utf-8")

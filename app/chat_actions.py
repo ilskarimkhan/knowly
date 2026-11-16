@@ -253,7 +253,7 @@ def parse_task_intent(text, tz=None, now=None, user_id=""):
     media_fillers = r"(?:(?:мне|нам|в\s+интернете|в\s+сети|пожалуйста|плиз)\s+)*"
     media_adj = r"(?:(?:реальн[а-я]*|настоящ[а-я]*|красив[а-я]*|наглядн[а-я]*|подробн[а-я]*|точн[а-я]*|кратк[а-я]*|быстр[а-я]*|2[dд]-?|научн[а-я]*|схематичн[а-я]*)\s+)*"
     media_nouns = (
-        r"(?:конспект[а-я]*|шпаргалк[уа]|памятк[уа]|материал[ы]?|инфографик[уа]|плакат[а-я]*|постер[а-я]*|презентаци[юя]|слайд[а-я]*|схем[уа]|диаграмм[уа]|"
+        r"(?:конспект[а-я]*|шпаргалк[уа]|памятк[уа]|материал[ы]?|инфографик[уа]|плакат[а-я]*|постер[а-я]*|презентаци[юя]|слайд[а-я]*|таблиц[а-я]*|расчет[а-я]*|расчёт[а-я]*|excel|эксель|xlsx|файл[а-я]*|схем[уа]|диаграмм[уа]|"
         r"график[а-я]*|чертеж[а-я]*|чертёж[а-я]*|скриншот[а-я]*|аудио(?:-конспект|урок)?|голосовое|"
         r"фото(?:графи[юя])?|картинк[уа]|иллюстраци[юя]|рисунок|изображени[ея]|выжимк[уа])\b"
     )
@@ -358,13 +358,22 @@ def parse_task_intent(text, tz=None, now=None, user_id=""):
                 or "powerpoint" in low_full
             ):
                 fmt = "pptx"
+            elif (
+                "xlsx" in low_full
+                or "excel" in low_full
+                or "эксель" in low_full
+                or "таблиц" in low_full
+                or "расчетн" in low_full
+                or "расчётн" in low_full
+            ):
+                fmt = "xlsx"
             elif "html" in low_full or "веб" in low_full:
                 fmt = "html"
             elif "pdf" in low_full or "пдф" in low_full:
                 fmt = "pdf"
 
             topic = re.sub(
-                r"\b(?:в|в\s+формате|голосом|кратко)?\s*(?:pdf|пдф|docx|word|ворд|pptx|презентаци[юя]|слайд[ы]?|powerpoint|html|хтмл|аудио|голос[ом]*|мп3|mp3|фото(?:графи[юя])?|картинк[уа]|схем[уа]|инфографик[уа])\b",
+                r"\b(?:в|в\s+формате|голосом|кратко)?\s*(?:pdf|пдф|docx|word|ворд|pptx|презентаци[юя]|слайд[ы]?|powerpoint|xlsx|excel|эксель|таблиц[а-я]*|расчет[а-я]*|расчёт[а-я]*|html|хтмл|аудио|голос[ом]*|мп3|mp3|фото(?:графи[юя])?|картинк[уа]|схем[уа]|инфографик[уа])\b",
                 "",
                 raw_topic,
                 flags=re.IGNORECASE,
@@ -656,6 +665,26 @@ def execute_chat_action(
                 f"📊 **Презентация PowerPoint: {notes['title']}**\n\n"
                 f"{notes['summary_text']}\n\n"
                 "Файл .pptx прикреплен ниже 👇"
+            )
+            markup = (
+                inline([button("🗂 Карточки (тест)", f"fc:q:{notes['document_id']}:0")])
+                if notes.get("flashcards")
+                else None
+            )
+        elif fmt == "xlsx":
+            record_document_artifact(
+                user_id=user,
+                doc_id=notes["document_id"],
+                title=notes["title"],
+                topic=intent["topic"],
+                subject=intent["subject"],
+                summary=notes.get("summary_text", ""),
+                format="xlsx",
+            )
+            reply_text = (
+                f"📈 **Расчётная таблица Excel: {notes['title']}**\n\n"
+                f"{notes['summary_text']}\n\n"
+                "Файл .xlsx с формулами и графиками прикреплен ниже 👇"
             )
             markup = (
                 inline([button("🗂 Карточки (тест)", f"fc:q:{notes['document_id']}:0")])
