@@ -49,11 +49,30 @@ class AudioArtifact:
 
 
 @dataclass
+class SocraticState:
+    is_active: bool = False
+    step: int = 0  # 0: Inactive, 1: Given & Laws, 2: Reasoning & Math, 3: Final Answer & Summary, 4: Completed
+    problem_text: str = ""
+    subject: str = "Физика"
+    topic: str = ""
+    known_data: dict[str, str] = field(default_factory=dict)
+    target_variable: str = ""
+    key_formula: str = ""
+    expected_law: str = ""
+    last_question: str = ""
+    step_history: list[dict[str, Any]] = field(default_factory=list)
+    hints_given: int = 0
+    full_solution: str = ""
+    timestamp: float = field(default_factory=time.time)
+
+
+@dataclass
 class UserSessionContext:
     user_id: str
     active_visual: VisualArtifact | None = None
     active_document: DocumentArtifact | None = None
     active_audio: AudioArtifact | None = None
+    socratic_state: SocraticState = field(default_factory=SocraticState)
     recent_turns: list[dict[str, str]] = field(default_factory=list)
 
 
@@ -185,6 +204,21 @@ def get_active_document(user_id: str) -> DocumentArtifact | None:
     return get_user_session(user_id).active_document
 
 
+def get_socratic_state(user_id: str) -> SocraticState:
+    """Returns the current socratic tutoring state for user."""
+    return get_user_session(user_id).socratic_state
+
+
+def set_socratic_state(user_id: str, state: SocraticState) -> None:
+    """Updates the socratic tutoring state for user."""
+    get_user_session(user_id).socratic_state = state
+
+
+def reset_socratic_state(user_id: str) -> None:
+    """Resets the socratic tutoring state to inactive."""
+    get_user_session(user_id).socratic_state = SocraticState()
+
+
 def get_session_summary_for_llm(user_id: str) -> str:
     """Builds a comprehensive markdown summary of active artifacts for LLM prompt context."""
     session = get_user_session(user_id)
@@ -205,13 +239,38 @@ def get_session_summary_for_llm(user_id: str) -> str:
         a = session.active_audio
         parts.append(f"- Активный аудио-урок: «{a.title}», тема: «{a.topic}».")
 
+    if session.socratic_state and session.socratic_state.is_active:
+        soc = session.socratic_state
+        step_names = {
+            1: "Шаг 1: Дано и базовые законы",
+            2: "Шаг 2: Проверка рассуждения и формулы",
+            3: "Шаг 3: Закрепление и итоговый расчёт",
+            4: "Завершено",
+        }
+        step_title = step_names.get(soc.step, f"Шаг {soc.step}")
+        parts.append(
+            f"- Активный сократический диалог [{step_title}]: Задача: «{soc.problem_text}», "
+            f"тема: «{soc.topic or soc.subject}». Последний вопрос: «{soc.last_question}»."
+        )
+
     if not parts:
         return ""
+
+    socratic_guidance = ""
+    if session.socratic_state and session.socratic_state.is_active:
+        socratic_guidance = (
+            "\nРЕЖИМ СОКРАТИЧЕСКОГО ТЬЮТОРА (Socratic Tutoring):\n"
+            "Сейчас ведётся пошаговое обучение по задаче. "
+            "НЕ вываливай готовый ответ целиком! Проверяй рассуждения ученика на текущем шаге. "
+            "Если ученик ошибся — дай мягкую подсказку с физическим смыслом (знак проекции ускорения a < 0 при торможении, перевод единиц в СИ). "
+            "Исключение: если ученик прямо просит «дай готовый ответ» / «реши сам», уважай его выбор и дай полное оформленное решение.\n"
+        )
 
     return (
         "АКТИВНЫЕ МАТЕРИАЛЫ В ТЕКУЩЕМ ЧАТЕ (ПОЛЬЗОВАТЕЛЬ ИХ ВИДИТ СЕЙЧАС):\n"
         + "\n".join(parts)
         + "\nВАЖНО: Если пользователь ссылается на «это фото», «эту картинку», «этот конспект», «перекрась», «добавь», «сделай красным» — он имеет в виду именно эти материалы!\n"
+        + socratic_guidance
     )
 
 

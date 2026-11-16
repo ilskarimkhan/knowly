@@ -325,6 +325,67 @@ async def chat(user, body, document_id=None, message_id=None):
                 else:
                     raise
 
+    if not document_id and not body.search_documents:
+        from app.session_context import get_socratic_state
+        from app.socratic_tutor import (
+            handle_socratic_turn,
+            is_escape_hatch,
+            is_socratic_trigger,
+        )
+
+        soc = get_socratic_state(user)
+        if (
+            (soc and soc.is_active)
+            or is_socratic_trigger(body.text)
+            or (soc and soc.step > 0 and is_escape_hatch(body.text))
+        ):
+            socr_res = handle_socratic_turn(user, body.text)
+            if socr_res and socr_res.get("text"):
+
+                def persist_socratic():
+                    with db(write=True) as c:
+                        existing = c.execute(
+                            "SELECT response FROM conversations WHERE user_id=? AND request_id=?",
+                            (user, body.request_id),
+                        ).fetchone()
+                        if existing:
+                            return cached_response(c, user, existing["response"], fingerprint)
+                        base = revision(c, user)
+                        result = {
+                            "reply": socr_res["text"],
+                            "proposal_id": None,
+                            "base_revision": base,
+                            "actions": [],
+                            "context_documents": [],
+                            "context_origins": [],
+                            "request_fingerprint": fingerprint,
+                            "socratic_step": socr_res.get("step"),
+                            "socratic_status": socr_res.get("status"),
+                        }
+                        conversation_id = str(uuid4())
+                        stored_response = json.dumps(result, ensure_ascii=False)
+                        c.execute(
+                            "INSERT INTO conversations VALUES(?,?,?,?)",
+                            (conversation_id, user, body.request_id, stored_response),
+                        )
+                        number = c.execute(
+                            "SELECT COALESCE(MAX(turn_number),0)+1 AS n FROM conversation_turns WHERE user_id=?",
+                            (user,),
+                        ).fetchone()["n"]
+                        c.execute(
+                            "INSERT INTO conversation_turns VALUES(?,?,?,?,?)",
+                            (
+                                conversation_id,
+                                user,
+                                scrub(body.text),
+                                datetime.now(timezone.utc).isoformat(),
+                                number,
+                            ),
+                        )
+                        return result
+
+                return await timed_stage("socratic_save", run(persist_socratic))
+
     def prepare():
         document = None
         message_snapshot = None

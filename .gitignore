@@ -24,4 +24,6 @@ deploy/.env
 local.db
 *.png
 node_modules/
+package.json
+package-lock.json
 scratch/

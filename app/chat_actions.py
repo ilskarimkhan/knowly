@@ -78,6 +78,28 @@ def parse_task_intent(text, tz=None, now=None, user_id=""):
     else:
         now = now.astimezone(tz)
 
+    # 0. Socratic Tutor ongoing session check:
+    if user_id:
+        from app.session_context import get_socratic_state
+
+        soc = get_socratic_state(user_id)
+        if soc and soc.is_active:
+            is_task_mgmt = bool(
+                re.match(
+                    r"^(?:запланируй|напомни|поставь\s+задачу|добавь\s+задачу)\b",
+                    clean,
+                    re.IGNORECASE,
+                )
+            )
+            if not is_task_mgmt:
+                return {
+                    "action": "socratic",
+                    "text": clean,
+                    "user_id": user_id,
+                    "is_ongoing": True,
+                    "subject": soc.subject,
+                }
+
     # 1. Complete task intent:
     # "я сделал физику", "выполнил домашку по геометрии", "завершил подготовку"
     complete_pattern = r"^(?:я\s+)?(?:сделал[а-я]?|выполнил[а-я]?|завершил[а-я]?|решил[а-я]?|закончил[а-я]?)\s+(.+)$"
@@ -180,6 +202,20 @@ def parse_task_intent(text, tz=None, now=None, user_id=""):
             "subject": subject,
             "duration_minutes": duration,
             "deadline": deadline_dt,
+        }
+
+    # 2.5. Socratic Tutor problem intent:
+    from app.socratic_tutor import is_socratic_trigger
+
+    if is_socratic_trigger(clean):
+        subject = detect_subject(clean)
+        return {
+            "action": "socratic",
+            "text": clean,
+            "problem_text": clean,
+            "user_id": user_id,
+            "is_ongoing": False,
+            "subject": subject,
         }
 
     # 3. Media & Study note intent (conspectus, audio, infographic, illustration, or specific topic explanation):
@@ -435,6 +471,22 @@ def execute_chat_action(
             "task_id": task_id,
             "text": reply_text,
             "reply_markup": markup,
+        }
+
+    if intent["action"] == "socratic":
+        from app.socratic_tutor import handle_socratic_turn
+
+        socr_result = handle_socratic_turn(
+            user_id=user,
+            user_text=text,
+            subject=intent.get("subject", "Физика"),
+            problem_text=intent.get("problem_text", ""),
+        )
+        return {
+            "text": socr_result["text"],
+            "reply_markup": socr_result.get("reply_markup"),
+            "socratic_step": socr_result.get("step"),
+            "socratic_status": socr_result.get("status"),
         }
 
     if intent["action"] == "notes":
