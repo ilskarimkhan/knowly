@@ -25,6 +25,7 @@ from app import (
     api_sync,
     api_telegram_business,
     api_voice,
+    api_web_watcher,
     miniapp,
 )
 from app.db import db as db
@@ -169,6 +170,7 @@ for module in (
     api_sync,
     api_personal,
     api_calendar,
+    api_web_watcher,
     miniapp,
 ):
     app.include_router(module.router)

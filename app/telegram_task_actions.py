@@ -17,7 +17,7 @@ def recognizes(action):
         return True
     if not isinstance(action, str) or len(action) > 62:
         return False
-    if action.startswith(("fp:", "tr:")):
+    if action.startswith(("fp:", "tr:", "ww:")):
         return True
     parts = action.split(":")
     try:
@@ -64,7 +64,7 @@ def handle(user, action, binding, job_id=None):
         raise HTTPException(400, "Unknown task action")
     with db(
         write=action.startswith(
-            ("mt:", "ts:", "u:", "tc:", "tp:", "tx:", "tu:", "sn:", "fp:", "tr:")
+            ("mt:", "ts:", "u:", "tc:", "tp:", "tx:", "tu:", "sn:", "fp:", "tr:", "ww:")
         )
     ) as c:
         if not binding or not bound(c, user, *binding):
@@ -83,6 +83,13 @@ def handle(user, action, binding, job_id=None):
             if res:
                 return res
             raise HTTPException(400, "Invalid travel action")
+        if action.startswith("ww:"):
+            from app.web_watcher import handle_web_watcher_callback
+
+            res = handle_web_watcher_callback(c, user, action)
+            if res:
+                return res
+            raise HTTPException(400, "Invalid web watcher action")
         parts = action.split(":")
         if parts[0] in ("tc", "tp", "tx", "tu", "sn"):
             from app.db import changed, revision

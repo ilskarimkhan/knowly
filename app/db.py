@@ -29,6 +29,7 @@ from app.study_versions_schema import SCHEMA as STUDY_VERSIONS_SCHEMA
 from app.task_actions_schema import SCHEMA as TASK_ACTIONS_SCHEMA
 from app.telegram_business_schema import SCHEMA as TELEGRAM_BUSINESS_SCHEMA
 from app.voice_settings_schema import SCHEMA as VOICE_SETTINGS_SCHEMA
+from app.web_watcher_schema import SCHEMA as WEB_WATCHER_SCHEMA
 
 _sqlite_ready = set()
 _sqlite_lock = threading.Lock()
@@ -207,6 +208,7 @@ def db(write=False, read_only=False, initialize=True):
                             + TELEGRAM_BUSINESS_SCHEMA
                             + VOICE_SETTINGS_SCHEMA
                             + AUTH_HUB_SCHEMA
+                            + WEB_WATCHER_SCHEMA
                         )
                         if identity:
                             if len(_sqlite_ready) >= 128:

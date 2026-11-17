@@ -345,6 +345,33 @@ def parse_task_intent(text, tz=None, now=None, user_id=""):
             "user_query": clean,
         }
 
+    # 2.10. Autonomous Web Watcher intent (Phase 5):
+    watch_pattern = (
+        r"^(?:(?:а|и|пожалуйста)\s+)*(?:можешь\s+(?:ли\s+)?)?"
+        r"(?:следи\s+за|отслеживай(?:\s+изменения\s+(?:на|в))?|мониторь|проверь\s+обновления\s+(?:на|в)|"
+        r"покажи\s+отслеживаемые\s+страницы|мои\s+подписки\s+на\s+страницы|веб[- ]слежени[ея])\s*(?::\s*)?(.+)?$"
+    )
+    m_watch = re.match(watch_pattern, clean, re.IGNORECASE)
+    if m_watch:
+        rest = (m_watch.group(1) or "").strip()
+        m_url = re.search(r"(https?://\S+)", clean)
+        url = m_url.group(1).rstrip(".,;)>") if m_url else None
+
+        selector = ""
+        m_sel = re.search(
+            r"(?:селектор[а-я]*|блок[а-я]*)\s*(?::\s*)?([#\.][\w-]+)", clean, re.IGNORECASE
+        )
+        if m_sel:
+            selector = m_sel.group(1)
+
+        return {
+            "action": "web_watcher",
+            "url": url,
+            "selector": selector,
+            "query": rest,
+            "user_query": clean,
+        }
+
     # 3. Media & Study note intent (conspectus, audio, infographic, illustration, or specific topic explanation):
     # Personal document/material search is handled by document search / RAG, not notes/media creation:
     if re.search(
@@ -838,6 +865,67 @@ def execute_chat_action(
             ],
         )
         return {"action": "integration", "text": reply_text, "reply_markup": markup}
+
+    if intent["action"] == "web_watcher":
+        from app.web_watcher import (
+            check_target_for_changes,
+            create_watch_target,
+            list_watch_targets,
+        )
+
+        url = intent.get("url")
+        if url:
+            target = create_watch_target(
+                c,
+                user_id=user,
+                url=url,
+                selector=intent.get("selector", ""),
+                interval_hours=24,
+            )
+            # Establish baseline snapshot
+            check_target_for_changes(c, user_id=user, target_id=target["id"])
+            reply_text = (
+                f"🌐 **Автономное слежение включено:**\n\n"
+                f"📌 Страница: {url}\n"
+                + (f"🎯 Селектор: `{intent['selector']}`\n" if intent.get("selector") else "")
+                + "⏱ Интервал проверки: каждые 24 часа (фоновый Playwright)\n\n"
+                "✅ **Базовый снимок сохранён.** При малейшем изменении расписания или текста Knowly сделает скриншот и моментально пришлёт уведомление с выжимкой правок 🚀"
+            )
+            markup = inline(
+                [button("🔍 Проверить сейчас", f"ww:check:{target['id']}")],
+                [button("🔕 Отключить слежение", f"ww:mute:{target['id']}")],
+            )
+            return {
+                "action": "web_watcher",
+                "target_id": target["id"],
+                "url": url,
+                "text": reply_text,
+                "reply_markup": markup,
+            }
+
+        # Otherwise list existing watched targets
+        targets = list_watch_targets(c, user)
+        if not targets:
+            reply_text = (
+                "🌐 **Центр автономного веб-слежения (Web Watcher):**\n\n"
+                "Вы пока не добавили страницы для мониторинга.\n\n"
+                "Чтобы поставить задачу агенту, отправьте ссылку, например:\n"
+                "• *«Следи за страницей https://university.edu/schedule»*\n"
+                "• *«Отслеживай изменения на https://vuz.kz/exams селектор #exam-table»*"
+            )
+            markup = inline([button("📋 Задачи", "tasks")])
+        else:
+            lines = ["🌐 **Ваши отслеживаемые страницы:**\n"]
+            for idx, t in enumerate(targets[:5], 1):
+                st_icon = "🟢" if t["status"] == "active" else "⏸"
+                lines.append(
+                    f"{idx}. {st_icon} **{t['title']}**\n   🔗 {t['url']}\n   ⏱ Каждые {t['interval_hours']} ч."
+                )
+            lines.append("\nПри изменениях бот пришлёт пуш со скриншотом диффа!")
+            reply_text = "\n".join(lines)
+            markup = inline([button("📋 Мои задачи", "tasks")])
+
+        return {"action": "web_watcher", "text": reply_text, "reply_markup": markup}
 
     if intent["action"] == "notes":
         from app.session_context import (
