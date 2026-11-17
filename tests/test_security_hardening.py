@@ -8,9 +8,10 @@ import io
 import os
 import socket
 import tempfile
+import threading
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 from cryptography.fernet import Fernet
@@ -530,6 +531,155 @@ class TestSecurityHardening(unittest.IsolatedAsyncioTestCase):
             ):
                 with self.assertRaises(ValueError):
                     get_github_file(c, self.u1, "student/physics-simulations", bad_path)
+
+    # ------------------------------------------------------------------
+    # 6. Fix Round 1: Playwright Route Guard & Async Non-Blocking DNS
+    # ------------------------------------------------------------------
+
+    async def test_playwright_capture_route_interceptor_and_nav_failure_guard(self):
+        from app.playwright_capture import capture_page_or_element
+
+        def _make_cm(mock_page):
+            mock_p = AsyncMock()
+            mock_browser = AsyncMock()
+            mock_context = AsyncMock()
+            mock_browser.new_context.return_value = mock_context
+            mock_context.new_page.return_value = mock_page
+            mock_p.chromium.launch.return_value = mock_browser
+
+            class MockCM:
+                async def __aenter__(self):
+                    return mock_p
+
+                async def __aexit__(self, exc_type, exc_val, exc_tb):
+                    return None
+
+            return MockCM()
+
+        # 1. Verify route interceptor registered before goto aborts private/metadata URLs
+        page_ok = AsyncMock()
+        page_ok.url = "https://university.edu/sim"
+        page_ok.goto.return_value = None
+        page_ok.screenshot.return_value = b"\x89PNG\r\n\x1a\nok"
+
+        with patch("app.playwright_capture.async_playwright", return_value=_make_cm(page_ok)):
+            shot = await capture_page_or_element("https://university.edu/sim")
+            self.assertEqual(shot, b"\x89PNG\r\n\x1a\nok")
+
+        page_ok.route.assert_awaited_once()
+        pattern, handler = page_ok.route.call_args.args
+        self.assertEqual(pattern, "**/*")
+
+        for unsafe in (
+            "http://169.254.169.254/latest/meta-data/",
+            "http://127.0.0.1:8000/internal",
+        ):
+            route = AsyncMock()
+            route.request.url = unsafe
+            await handler(route)
+            route.abort.assert_awaited_once()
+            route.continue_.assert_not_awaited()
+
+        safe_route = AsyncMock()
+        safe_route.request.url = "https://university.edu/assets/chart.png"
+        await handler(safe_route)
+        safe_route.continue_.assert_awaited_once()
+        safe_route.abort.assert_not_awaited()
+
+        # 2. Navigation failure must return None (never screenshot broken/aborted page)
+        page_err = AsyncMock()
+        page_err.goto.side_effect = RuntimeError("net::ERR_ABORTED")
+        with patch("app.playwright_capture.async_playwright", return_value=_make_cm(page_err)):
+            res_err = await capture_page_or_element("https://university.edu/redirect")
+            self.assertIsNone(res_err)
+            page_err.screenshot.assert_not_awaited()
+
+        # 3. Post-navigation unsafe URL must return None without taking screenshot
+        page_bad_url = AsyncMock()
+        page_bad_url.goto.return_value = None
+        page_bad_url.url = "http://127.0.0.1:8000/admin"
+        with patch("app.playwright_capture.async_playwright", return_value=_make_cm(page_bad_url)):
+            res_bad = await capture_page_or_element("https://university.edu/redirect")
+            self.assertIsNone(res_bad)
+            page_bad_url.screenshot.assert_not_awaited()
+
+    async def test_async_ssrf_guard_offloads_dns_off_event_loop(self):
+        from app.agentic_engine import WebWatchTargetTool
+        from app.playwright_capture import capture_page_or_element
+        from app.smart_reader import fetch_and_read_article
+        from app.ssrf_guard import async_validate_public_http_url
+        from app.web_image_search import download_verified_image
+
+        seen_threads: list[tuple[str, bool]] = []
+        main_thread = threading.main_thread()
+
+        def fake_getaddrinfo(host, port, *args, **kwargs):
+            seen_threads.append((host, threading.current_thread() is not main_thread))
+            if host == "rebind.example.com":
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))]
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+
+        # Prepare valid PNG bytes for download_verified_image mock
+        img = Image.new("RGB", (320, 240), color="#1E293B")
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+        mock_stream_resp = AsyncMock()
+        mock_stream_resp.status_code = 200
+        mock_stream_resp.headers = {"Content-Type": "image/png"}
+
+        async def _aiter_bytes(chunk_size=8192):
+            yield png_bytes
+
+        mock_stream_resp.aiter_bytes = _aiter_bytes
+
+        class MockStreamCtx:
+            async def __aenter__(self):
+                return mock_stream_resp
+
+            async def __aexit__(self, exc_type, exc_val, exc_tb):
+                return None
+
+        mock_get_resp = MagicMock()
+        mock_get_resp.status_code = 200
+        mock_get_resp.url = "https://university.edu/article"
+        mock_get_resp.text = (
+            "<html><body><h1>Physics</h1><p>Long educational paragraph for test.</p></body></html>"
+        )
+
+        with patch("app.ssrf_guard.socket.getaddrinfo", side_effect=fake_getaddrinfo):
+            # 1. Direct async_validate_public_http_url
+            norm = await async_validate_public_http_url("https://university.edu/direct")
+            self.assertEqual(norm, "https://university.edu/direct")
+            with self.assertRaises(ValueError):
+                await async_validate_public_http_url("https://rebind.example.com/bad")
+
+            # 2. smart_reader.fetch_and_read_article
+            with patch("httpx.AsyncClient.get", return_value=mock_get_resp):
+                art = await fetch_and_read_article("https://university.edu/article")
+                self.assertIn("Physics", art["title"])
+
+            # 3. web_image_search.download_verified_image
+            with patch("httpx.AsyncClient.stream", return_value=MockStreamCtx()):
+                raw, _, _ = await download_verified_image("https://upload.wikimedia.org/a.png")
+                self.assertEqual(raw, png_bytes)
+
+            # 4. agentic_engine.WebWatchTargetTool
+            tool_res = await WebWatchTargetTool().execute(
+                {"url": "https://university.edu/watch"}, user_id=self.u1
+            )
+            self.assertTrue(tool_res.metadata.get("staged"))
+
+            # 5. playwright_capture.capture_page_or_element
+            with patch("app.playwright_capture.async_playwright", None):
+                await capture_page_or_element("https://university.edu/sim")
+
+        self.assertGreaterEqual(len(seen_threads), 5)
+        self.assertTrue(
+            all(off_main for _, off_main in seen_threads),
+            f"DNS ran on main event-loop thread: {seen_threads}",
+        )
 
 
 if __name__ == "__main__":

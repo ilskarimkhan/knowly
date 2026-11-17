@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 
-from app.ssrf_guard import validate_public_http_url
+from app.ssrf_guard import async_validate_public_http_url, validate_public_http_url
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,15 @@ def safe_browser_url(url: str) -> bool:
         return False
 
 
+async def async_safe_browser_url(url: str) -> bool:
+    """Async variant of safe_browser_url avoiding blocking DNS on the event loop."""
+    try:
+        await async_validate_public_http_url(url)
+        return True
+    except ValueError:
+        return False
+
+
 async def capture_page_or_element(
     url: str,
     selector: str | None = None,
@@ -47,7 +56,7 @@ async def capture_page_or_element(
     Returns:
         PNG image bytes if successful, None otherwise.
     """
-    if not safe_browser_url(url):
+    if not await async_safe_browser_url(url):
         logger.warning("Unsafe or invalid browser URL rejected: %s", url)
         return None
 
@@ -78,15 +87,24 @@ async def capture_page_or_element(
                     ),
                 )
                 page = await context.new_page()
+
+                async def _guard_route(route) -> None:
+                    req_url = route.request.url
+                    if await async_safe_browser_url(req_url):
+                        await route.continue_()
+                    else:
+                        logger.warning("Blocked unsafe Playwright request URL: %s", req_url)
+                        await route.abort()
+
+                await page.route("**/*", _guard_route)
                 try:
                     await page.goto(url, timeout=timeout_ms, wait_until="load")
                 except Exception as nav_err:
-                    logger.warning("Playwright navigation timeout/error for %s: %s", url, nav_err)
+                    logger.warning("Playwright navigation failed for %s: %s", url, nav_err)
+                    return None
 
-                if (
-                    isinstance(getattr(page, "url", None), str)
-                    and page.url not in ("", "about:blank")
-                    and not safe_browser_url(page.url)
+                if isinstance(getattr(page, "url", None), str) and (
+                    page.url in ("", "about:blank") or not await async_safe_browser_url(page.url)
                 ):
                     logger.warning("Unsafe redirect URL blocked after navigation: %s", page.url)
                     return None

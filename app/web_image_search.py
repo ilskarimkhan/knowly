@@ -4,6 +4,7 @@ Supports Tavily, Google CSE, Brave Search Images, and keyless Wikimedia Commons 
 Safely downloads, validates MIME type, image resolution, and decodability.
 """
 
+import asyncio
 import io
 import ipaddress
 import logging
@@ -14,7 +15,7 @@ from urllib.parse import quote_plus, urljoin, urlsplit
 import httpx
 from PIL import Image
 
-from app.ssrf_guard import validate_public_http_url
+from app.ssrf_guard import async_validate_public_http_url, validate_public_http_url
 
 logger = logging.getLogger("knowly.web_image_search")
 
@@ -23,13 +24,7 @@ MIN_WIDTH = 300
 MIN_HEIGHT = 200
 
 
-def safe_image_url(url: str) -> str | None:
-    """Validates that a URL is a clean, public HTTPS link suitable for downloading."""
-    try:
-        normalized = validate_public_http_url(url, max_length=1000)
-    except ValueError:
-        return None
-
+def _check_https_image_url(normalized: str) -> str | None:
     parts = urlsplit(normalized)
     if parts.scheme != "https":
         return None
@@ -44,6 +39,24 @@ def safe_image_url(url: str) -> str | None:
         pass
 
     return normalized
+
+
+def safe_image_url(url: str) -> str | None:
+    """Validates that a URL is a clean, public HTTPS link suitable for downloading."""
+    try:
+        normalized = validate_public_http_url(url, max_length=1000)
+    except ValueError:
+        return None
+    return _check_https_image_url(normalized)
+
+
+async def async_safe_image_url(url: str) -> str | None:
+    """Async variant of safe_image_url avoiding blocking DNS on the event loop."""
+    try:
+        normalized = await async_validate_public_http_url(url, max_length=1000)
+    except ValueError:
+        return None
+    return _check_https_image_url(normalized)
 
 
 def parse_wikimedia_results(
@@ -113,7 +126,7 @@ async def search_wikimedia_commons(query: str, count: int = 4) -> list[dict]:
             resp = await client.get(endpoint, params=params, headers=headers)
             if resp.status_code == 200:
                 data = resp.json()
-                return parse_wikimedia_results(data)[:count]
+                return (await asyncio.to_thread(parse_wikimedia_results, data))[:count]
     except Exception as e:
         logger.warning(f"Wikimedia Commons search error: {e}")
     return []
@@ -141,7 +154,7 @@ async def search_tavily_images(query: str, count: int = 4) -> list[dict]:
                 images = data.get("images", [])
                 results = []
                 for img_url in images:
-                    valid_url = safe_image_url(img_url)
+                    valid_url = await async_safe_image_url(img_url)
                     if valid_url:
                         results.append(
                             {
@@ -173,7 +186,7 @@ async def search_google_cse_images(query: str, count: int = 4) -> list[dict]:
                 items = resp.json().get("items", [])
                 results = []
                 for item in items:
-                    img_url = safe_image_url(item.get("link"))
+                    img_url = await async_safe_image_url(item.get("link"))
                     if img_url:
                         results.append(
                             {
@@ -306,7 +319,7 @@ async def download_verified_image(
     url: str, output_path: str | None = None, timeout_seconds: float = 15.0
 ) -> tuple[bytes, str, dict]:
     """Downloads an image from a verified URL, verifies PIL decodability, and returns (bytes, mime, meta)."""
-    valid_url = safe_image_url(url)
+    valid_url = await async_safe_image_url(url)
     if not valid_url:
         raise ValueError(f"Invalid or insecure image URL: {url}")
 
@@ -333,7 +346,7 @@ async def download_verified_image(
                     location = resp.headers.get("location") or resp.headers.get("Location")
                     if not location:
                         raise ValueError("Image redirect missing location")
-                    next_url = safe_image_url(urljoin(current_url, location))
+                    next_url = await async_safe_image_url(urljoin(current_url, location))
                     if not next_url:
                         raise ValueError(f"Blocked unsafe redirect URL: {location}")
                     current_url = next_url

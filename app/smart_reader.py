@@ -12,7 +12,7 @@ from urllib.parse import urljoin
 
 import httpx
 
-from app.ssrf_guard import validate_public_http_url
+from app.ssrf_guard import async_validate_public_http_url
 from app.web_image_search import safe_image_url
 
 HAS_LXML = importlib.util.find_spec("lxml.html") is not None
@@ -150,7 +150,7 @@ def extract_article_content(html_content: str, base_url: str = "") -> dict:
 
 async def fetch_and_read_article(url: str, timeout: float = 12.0) -> dict:
     """Fetches a public web page and extracts clean educational text with diagrams."""
-    current_url = validate_public_http_url(url)
+    current_url = await async_validate_public_http_url(url)
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -163,7 +163,7 @@ async def fetch_and_read_article(url: str, timeout: float = 12.0) -> dict:
                 location = resp.headers.get("location") or resp.headers.get("Location")
                 if not location:
                     raise ValueError("Redirect missing location header")
-                current_url = validate_public_http_url(urljoin(current_url, location))
+                current_url = await async_validate_public_http_url(urljoin(current_url, location))
                 continue
             break
         else:

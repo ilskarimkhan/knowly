@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import re
 import socket
@@ -148,3 +149,8 @@ def validate_public_http_url(url: str, max_length: int = 2000) -> str:
         netloc = netloc_host
 
     return urlunsplit((scheme, netloc, parts.path or "/", parts.query, ""))
+
+
+async def async_validate_public_http_url(url: str, max_length: int = 2000) -> str:
+    """Async variant of validate_public_http_url offloading DNS checks off the event loop."""
+    return await asyncio.to_thread(validate_public_http_url, url, max_length)

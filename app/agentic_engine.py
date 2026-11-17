@@ -294,11 +294,11 @@ class WebWatchTargetTool(AgentTool):
     }
 
     async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
-        from app.ssrf_guard import validate_public_http_url
+        from app.ssrf_guard import async_validate_public_http_url
 
         raw_url = str(args.get("url") or "").strip()
         try:
-            url = validate_public_http_url(raw_url)
+            url = await async_validate_public_http_url(raw_url)
         except ValueError:
             return ToolResult(
                 name=self.name,
