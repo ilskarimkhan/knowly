@@ -645,8 +645,24 @@ class TestSecurityHardening(unittest.IsolatedAsyncioTestCase):
         mock_get_resp.status_code = 200
         mock_get_resp.url = "https://university.edu/article"
         mock_get_resp.text = (
-            "<html><body><h1>Physics</h1><p>Long educational paragraph for test.</p></body></html>"
+            "<html><body><h1>Physics</h1>"
+            "<p>Long educational paragraph for test.</p>"
+            '<img src="https://upload.wikimedia.org/test.png" width="800" height="600" />'
+            "</body></html>"
         )
+
+        mock_wiki_resp = MagicMock()
+        mock_wiki_resp.status_code = 200
+        mock_wiki_resp.json.return_value = {
+            "query": {
+                "pages": {
+                    "1": {
+                        "title": "File:Wave.png",
+                        "imageinfo": [{"url": "https://upload.wikimedia.org/wave.png"}],
+                    }
+                }
+            }
+        }
 
         with patch("app.ssrf_guard.socket.getaddrinfo", side_effect=fake_getaddrinfo):
             # 1. Direct async_validate_public_http_url
@@ -655,10 +671,11 @@ class TestSecurityHardening(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await async_validate_public_http_url("https://rebind.example.com/bad")
 
-            # 2. smart_reader.fetch_and_read_article
+            # 2. smart_reader.fetch_and_read_article (including embedded <img> extraction)
             with patch("httpx.AsyncClient.get", return_value=mock_get_resp):
                 art = await fetch_and_read_article("https://university.edu/article")
                 self.assertIn("Physics", art["title"])
+                self.assertEqual(len(art["images"]), 1)
 
             # 3. web_image_search.download_verified_image
             with patch("httpx.AsyncClient.stream", return_value=MockStreamCtx()):
@@ -675,7 +692,14 @@ class TestSecurityHardening(unittest.IsolatedAsyncioTestCase):
             with patch("app.playwright_capture.async_playwright", None):
                 await capture_page_or_element("https://university.edu/sim")
 
-        self.assertGreaterEqual(len(seen_threads), 5)
+            # 6. research_engine.fetch_wikimedia_diagrams
+            from app.research_engine import fetch_wikimedia_diagrams
+
+            with patch("httpx.AsyncClient.get", return_value=mock_wiki_resp):
+                diags = await fetch_wikimedia_diagrams("wave optics")
+                self.assertEqual(len(diags), 1)
+
+        self.assertGreaterEqual(len(seen_threads), 7)
         self.assertTrue(
             all(off_main for _, off_main in seen_threads),
             f"DNS ran on main event-loop thread: {seen_threads}",

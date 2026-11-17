@@ -24,7 +24,7 @@ from urllib.parse import quote
 
 import httpx
 
-from app.web_image_search import safe_image_url
+from app.web_image_search import async_safe_image_url
 
 logger = logging.getLogger("knowly.research_engine")
 
@@ -421,7 +421,7 @@ async def fetch_wikimedia_diagrams(query: str, limit: int = 2) -> list[DiagramAs
                 if not info_list:
                     continue
                 info = info_list[0]
-                img_url = safe_image_url(info.get("thumburl") or info.get("url"))
+                img_url = await async_safe_image_url(info.get("thumburl") or info.get("url"))
                 if img_url:
                     diagrams.append(
                         DiagramAsset(

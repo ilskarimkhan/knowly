@@ -4,6 +4,7 @@ Extracts core article text, stripping navigation/ads, and locates high-resolutio
 educational diagrams, illustrations, and schemas on the page.
 """
 
+import asyncio
 import html
 import importlib.util
 import logging
@@ -172,4 +173,8 @@ async def fetch_and_read_article(url: str, timeout: float = 12.0) -> dict:
         if resp is None or resp.status_code != 200:
             code = resp.status_code if resp is not None else "unknown"
             raise ValueError(f"Failed to fetch article: HTTP {code}")
-        return extract_article_content(resp.text, base_url=str(resp.url or current_url))
+        return await asyncio.to_thread(
+            extract_article_content,
+            resp.text,
+            str(resp.url or current_url),
+        )
