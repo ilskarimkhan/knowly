@@ -17,7 +17,7 @@ def recognizes(action):
         return True
     if not isinstance(action, str) or len(action) > 62:
         return False
-    if action.startswith("fp:"):
+    if action.startswith(("fp:", "tr:")):
         return True
     parts = action.split(":")
     try:
@@ -63,7 +63,9 @@ def handle(user, action, binding, job_id=None):
     if not recognizes(action):
         raise HTTPException(400, "Unknown task action")
     with db(
-        write=action.startswith(("mt:", "ts:", "u:", "tc:", "tp:", "tx:", "tu:", "sn:", "fp:"))
+        write=action.startswith(
+            ("mt:", "ts:", "u:", "tc:", "tp:", "tx:", "tu:", "sn:", "fp:", "tr:")
+        )
     ) as c:
         if not binding or not bound(c, user, *binding):
             raise HTTPException(403, "Private chat no longer bound")
@@ -74,6 +76,13 @@ def handle(user, action, binding, job_id=None):
             if res:
                 return res
             raise HTTPException(400, "Invalid followup action")
+        if action.startswith("tr:"):
+            from app.travel_module import handle_travel_callback
+
+            res = handle_travel_callback(c, user, action)
+            if res:
+                return res
+            raise HTTPException(400, "Invalid travel action")
         parts = action.split(":")
         if parts[0] in ("tc", "tp", "tx", "tu", "sn"):
             from app.db import changed, revision

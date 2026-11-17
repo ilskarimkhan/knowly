@@ -252,6 +252,57 @@ def parse_task_intent(text, tz=None, now=None, user_id=""):
             "user_query": clean,
         }
 
+    # 2.8. Smart Choice / Travel Comparison intent (Phase 3.3):
+    choice_pattern = (
+        r"^(?:(?:а|и|пожалуйста)\s+)*(?:можешь\s+(?:ли\s+)?)?"
+        r"(?:сравни(?:те)?|подбери(?:те)?|помоги\s+выбрать|что\s+лучше\s+выбрать|матрица\s+сравнения)\s*(?::\s*)?(.+)$"
+    )
+    m_choice = re.match(choice_pattern, clean, re.IGNORECASE)
+    if m_choice:
+        raw_query = m_choice.group(1).strip(" :.,;?")
+        low_q = raw_query.lower()
+        cat = "auto"
+        if any(
+            w in low_q for w in ("отел", "гостиниц", "жиль", "хостел", "апарт", "где остановить")
+        ):
+            cat = "hotel"
+        elif any(
+            w in low_q
+            for w in (
+                "билет",
+                "поезд",
+                "самолет",
+                "самолёт",
+                "рейс",
+                "доехать",
+                "добраться",
+                "транспорт",
+            )
+        ):
+            cat = "transport"
+        elif any(
+            w in low_q
+            for w in (
+                "коворкинг",
+                "кафе для",
+                "библиотек",
+                "позаниматься где",
+                "место для учебы",
+            )
+        ):
+            cat = "coworking"
+        elif any(
+            w in low_q for w in ("ноутбук", "лэптоп", "планшет", "макбук", "техник", "компьютер")
+        ):
+            cat = "device"
+
+        return {
+            "action": "smart_choice",
+            "query": raw_query,
+            "category": cat,
+            "user_query": clean,
+        }
+
     # 3. Media & Study note intent (conspectus, audio, infographic, illustration, or specific topic explanation):
     # Personal document/material search is handled by document search / RAG, not notes/media creation:
     if re.search(
@@ -601,6 +652,29 @@ def execute_chat_action(
             "topic": intent["topic"],
             "subject": intent.get("subject", "Общее"),
             "report": report.to_dict(),
+            "text": reply_text,
+            "reply_markup": markup,
+        }
+
+    if intent["action"] == "smart_choice":
+        from app.travel_module import (
+            format_comparison_telegram_response,
+            generate_smart_choice_matrix,
+        )
+
+        matrix = generate_smart_choice_matrix(
+            query=intent["query"],
+            category=intent.get("category", "auto"),
+        )
+        reply_text, markup = format_comparison_telegram_response(matrix)
+
+        return {
+            "action": "smart_choice",
+            "query": intent["query"],
+            "category": matrix.category,
+            "matrix_id": matrix.matrix_id,
+            "winner_id": matrix.winner_id,
+            "matrix": matrix.to_dict(),
             "text": reply_text,
             "reply_markup": markup,
         }

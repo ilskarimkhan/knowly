@@ -65,7 +65,7 @@ flowchart LR
 | **2.4. Глубокие исследования Deep Research** | `app/research_engine.py` | ✅ **Выполнено** (5+ академических источников, цитирование Perplexity-style) |
 | **3.1. Проактивные фоллоу-апы целей** | `app/followup_engine.py` | ✅ **Выполнено** (мягкие напоминания, quiet_hours, интерактивные кнопки) |
 | **3.2. Утренний и вечерний дайджесты** | `app/proactive_agent.py`, `app/followup_engine.py` | ✅ **Выполнено** (утренний дайджест с FSRS, вечерний рефлексивный rollover) |
-| **3.3. Бытовой модуль (Travel & Choice)** | `app/travel_module.py` | ⏳ **В плане** (матрицы сравнения отелей, билетов и ресторанов) |
+| **3.3. Бытовой модуль (Travel & Choice)** | `app/travel_module.py` | ✅ **Выполнено** (матрицы сравнения отелей, билетов, коворкингов, девайсов, XLSX openpyxl) |
 | **4. Экосистема аккаунтов (OAuth Hub)** | `app/auth_hub.py` | ⏳ **В плане** (Google Calendar/Drive, Notion, GitHub через PKCE) |
 | **5. Автономный веб-агент (Playwright Watcher)**| `app/web_watcher.py` | ⏳ **В плане** (автономный мониторинг изменений страниц расписаний) |
 

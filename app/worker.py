@@ -1483,11 +1483,25 @@ async def dispatch(job):
                     filename = f"Prezentatsiya_{clean_name}.pptx"
                     caption = f"📊 Презентация PowerPoint: {doc_row['name']}"
                 elif fmt in ("xlsx", "excel", "sheets"):
-                    from app.sheets_generator import export_xlsx
+                    if meta.get("matrix_id"):
+                        from app.travel_module import (
+                            ACTIVE_MATRICES,
+                            export_comparison_xlsx,
+                            generate_smart_choice_matrix,
+                        )
 
-                    file_bytes = export_xlsx(meta)
-                    filename = f"Tablitsa_{clean_name}.xlsx"
-                    caption = f"📈 Таблица Excel: {doc_row['name']}"
+                        mat = ACTIVE_MATRICES.get(meta["matrix_id"])
+                        if not mat:
+                            mat = generate_smart_choice_matrix(doc_row["name"])
+                        file_bytes = export_comparison_xlsx(mat)
+                        filename = f"Sravnenie_{clean_name}.xlsx"
+                        caption = f"📈 Матрица сравнения Excel: {doc_row['name']}"
+                    else:
+                        from app.sheets_generator import export_xlsx
+
+                        file_bytes = export_xlsx(meta)
+                        filename = f"Tablitsa_{clean_name}.xlsx"
+                        caption = f"📈 Таблица Excel: {doc_row['name']}"
                 elif fmt == "html":
                     svg_img = generate_infographic_svg(doc_row["name"], subject)
                     file_bytes = export_html(meta, infographic_svg=svg_img).encode("utf-8")
