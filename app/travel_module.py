@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import re
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -117,6 +119,20 @@ class SmartChoiceMatrix:
             "winner_id": self.winner_id,
         }
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "SmartChoiceMatrix":
+        criteria = [Criterion(**c) for c in data.get("criteria", [])]
+        options = [OptionItem(**o) for o in data.get("options", [])]
+        return cls(
+            matrix_id=str(data["matrix_id"]),
+            title=str(data["title"]),
+            category=str(data.get("category", "general")),
+            criteria=criteria,
+            options=options,
+            verdict=str(data.get("verdict", "")),
+            winner_id=str(data.get("winner_id", "")),
+        )
+
     def to_markdown(self) -> str:
         """Generates a clean Markdown comparison table with pros & cons and verdict."""
         lines = [
@@ -170,11 +186,62 @@ class SmartChoiceMatrix:
         return "\n".join(lines)
 
 
-# In-memory storage for active session matrices so users can export to XLSX or schedule
+_log = logging.getLogger("knowly.travel_module")
+
+# L1 in-memory cache; durable storage lives in `smart_choice_matrices` SQL table.
 ACTIVE_MATRICES: dict[str, SmartChoiceMatrix] = {}
 
 
-def generate_hotel_comparison(city_or_topic: str) -> SmartChoiceMatrix:
+def save_matrix(matrix: SmartChoiceMatrix, user_id: str = "", connection=None) -> None:
+    """Stores SmartChoiceMatrix in L1 cache and durable `smart_choice_matrices` SQL table."""
+    ACTIVE_MATRICES[matrix.matrix_id] = matrix
+    payload_json = json.dumps(matrix.to_dict(), ensure_ascii=False)
+    now = time.time()
+    try:
+        if connection is not None and not getattr(connection, "read_only", False):
+            connection.execute(
+                "INSERT INTO smart_choice_matrices (id, user_id, payload_json, created_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET user_id=excluded.user_id, payload_json=excluded.payload_json",
+                (matrix.matrix_id, str(user_id or ""), payload_json, now),
+            )
+            return
+        from app.db import db
+
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO smart_choice_matrices (id, user_id, payload_json, created_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET user_id=excluded.user_id, payload_json=excluded.payload_json",
+                (matrix.matrix_id, str(user_id or ""), payload_json, now),
+            )
+    except Exception as exc:
+        _log.debug("Durable matrix save skipped (%s); kept in L1 cache", exc)
+
+
+def get_saved_matrix(c, matrix_id: str, user_id: str | None = None) -> SmartChoiceMatrix | None:
+    """Loads SmartChoiceMatrix from L1 cache or `smart_choice_matrices` SQL table."""
+    cached = ACTIVE_MATRICES.get(matrix_id)
+    if cached is not None:
+        return cached
+    if c is None:
+        return None
+    row = c.execute(
+        "SELECT user_id, payload_json FROM smart_choice_matrices WHERE id=?",
+        (matrix_id,),
+    ).fetchone()
+    if not row:
+        return None
+    if user_id is not None and row["user_id"] and row["user_id"] != user_id:
+        return None
+    matrix = SmartChoiceMatrix.from_dict(json.loads(row["payload_json"]))
+    ACTIVE_MATRICES[matrix_id] = matrix
+    return matrix
+
+
+def generate_hotel_comparison(
+    city_or_topic: str, user_id: str = "", connection=None
+) -> SmartChoiceMatrix:
     """Generates a high-fidelity accommodation comparison matrix tailored for study/trips."""
     clean_city = re.sub(r"^(?:в|для|отели|гостиницы)\s+", "", city_or_topic, flags=re.I).strip(
         " :.,;"
@@ -248,11 +315,13 @@ def generate_hotel_comparison(city_or_topic: str) -> SmartChoiceMatrix:
         verdict=verdict,
         winner_id="opt_2",
     )
-    ACTIVE_MATRICES[mat_id] = matrix
+    save_matrix(matrix, user_id=user_id, connection=connection)
     return matrix
 
 
-def generate_transport_comparison(route_or_topic: str) -> SmartChoiceMatrix:
+def generate_transport_comparison(
+    route_or_topic: str, user_id: str = "", connection=None
+) -> SmartChoiceMatrix:
     """Generates a transport comparison matrix (High-speed Train vs Flight vs Compartment)."""
     clean_route = re.sub(
         r"^(?:на|билеты|поезд|самолет|в)\s+", "", route_or_topic, flags=re.I
@@ -326,11 +395,13 @@ def generate_transport_comparison(route_or_topic: str) -> SmartChoiceMatrix:
         verdict=verdict,
         winner_id="opt_1",
     )
-    ACTIVE_MATRICES[mat_id] = matrix
+    save_matrix(matrix, user_id=user_id, connection=connection)
     return matrix
 
 
-def generate_coworking_comparison(location_or_topic: str) -> SmartChoiceMatrix:
+def generate_coworking_comparison(
+    location_or_topic: str, user_id: str = "", connection=None
+) -> SmartChoiceMatrix:
     """Generates a comparison matrix for co-workings and study spaces."""
     title = f"Коворкинги и учебные пространства ({location_or_topic or 'Город'})"
 
@@ -396,11 +467,13 @@ def generate_coworking_comparison(location_or_topic: str) -> SmartChoiceMatrix:
         verdict=verdict,
         winner_id="opt_1",
     )
-    ACTIVE_MATRICES[mat_id] = matrix
+    save_matrix(matrix, user_id=user_id, connection=connection)
     return matrix
 
 
-def generate_device_comparison(device_topic: str) -> SmartChoiceMatrix:
+def generate_device_comparison(
+    device_topic: str, user_id: str = "", connection=None
+) -> SmartChoiceMatrix:
     """Generates comparison matrix for student laptops and study gadgets."""
     title = f"Сравнение техники для учебы ({device_topic or 'Ноутбуки'})"
 
@@ -470,7 +543,7 @@ def generate_device_comparison(device_topic: str) -> SmartChoiceMatrix:
         verdict=verdict,
         winner_id="opt_1",
     )
-    ACTIVE_MATRICES[mat_id] = matrix
+    save_matrix(matrix, user_id=user_id, connection=connection)
     return matrix
 
 
@@ -612,30 +685,32 @@ def export_comparison_xlsx(matrix: SmartChoiceMatrix, output_path: str | None = 
     return data
 
 
-def generate_smart_choice_matrix(query: str, category: str = "auto") -> SmartChoiceMatrix:
+def generate_smart_choice_matrix(
+    query: str, category: str = "auto", user_id: str = "", connection=None
+) -> SmartChoiceMatrix:
     """Master factory routing a user query to the appropriate structured comparison matrix."""
     low = query.lower()
 
     if category == "hotel" or any(
         w in low for w in ("отел", "гостиниц", "жиль", "хостел", "апарт", "где остановить")
     ):
-        return generate_hotel_comparison(query)
+        return generate_hotel_comparison(query, user_id=user_id, connection=connection)
     elif category == "transport" or any(
         w in low for w in ("билет", "поезд", "самолет", "самолёт", "рейс", "доехать", "добраться")
     ):
-        return generate_transport_comparison(query)
+        return generate_transport_comparison(query, user_id=user_id, connection=connection)
     elif category == "coworking" or any(
         w in low
         for w in ("коворкинг", "кафе для", "библиотек", "позаниматься где", "место для учебы")
     ):
-        return generate_coworking_comparison(query)
+        return generate_coworking_comparison(query, user_id=user_id, connection=connection)
     elif category == "device" or any(
         w in low for w in ("ноутбук", "лэптоп", "планшет", "макбук", "техник", "компьютер")
     ):
-        return generate_device_comparison(query)
+        return generate_device_comparison(query, user_id=user_id, connection=connection)
     else:
         # Default smart travel fallback
-        return generate_hotel_comparison(query)
+        return generate_hotel_comparison(query, user_id=user_id, connection=connection)
 
 
 def format_comparison_telegram_response(matrix: SmartChoiceMatrix) -> tuple[str, dict]:
@@ -669,9 +744,12 @@ def handle_travel_callback(c, user: str, action: str):
         return None
 
     cmd, mat_id = parts[1], parts[2]
-    mat = ACTIVE_MATRICES.get(mat_id)
+    mat = get_saved_matrix(c, mat_id, user_id=user)
     if not mat:
-        mat = generate_smart_choice_matrix("Поездка")
+        return (
+            "⚠️ Матрица сравнения не найдена или устарела. Запросите сравнение заново.",
+            inline([button("📋 Мои задачи", "tasks")]),
+        )
 
     if cmd == "xlsx":
         from app.telegram_format_actions import FormatScreen

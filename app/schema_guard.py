@@ -7,6 +7,13 @@ from app.db import db
 # Children precede their parents. This is also the deletion contract: adding a
 # user-owned table to erasure automatically includes it in the schema check.
 ERASURE_TABLES = (
+    "smart_choice_matrices",
+    "user_session_contexts",
+    "brain_proposals",
+    "web_watcher_changes",
+    "web_watcher_targets",
+    "auth_hub_sessions",
+    "auth_hub_accounts",
     "telegram_voice_reply_settings",
     "telegram_business_bindings",
     "learning_reminder_scans",

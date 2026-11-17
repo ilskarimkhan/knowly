@@ -321,14 +321,16 @@ def handle_followup_callback(
         if not task_row:
             return "Задача не найдена.", inline([button("📋 Задачи", "tasks")])
 
+        from app.session_context import use_session_db
         from app.socratic_tutor import handle_socratic_turn
 
-        socr = handle_socratic_turn(
-            user_id=user,
-            user_text=f"Помоги с темой {task_row['title']}",
-            subject=task_row["subject"] or "Физика",
-            problem_text=task_row["title"],
-        )
+        with use_session_db(c):
+            socr = handle_socratic_turn(
+                user_id=user,
+                user_text=f"Помоги с темой {task_row['title']}",
+                subject=task_row["subject"] or "Физика",
+                problem_text=task_row["title"],
+            )
         return socr["text"], socr.get("reply_markup") or inline([button("📋 Задачи", "tasks")])
 
     elif verb == "rollover" and param == "today":

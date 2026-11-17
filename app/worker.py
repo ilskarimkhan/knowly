@@ -1392,11 +1392,11 @@ async def dispatch(job):
                     else None
                 )
                 recent_msgs_rows = c.execute(
-                    "SELECT text FROM messages WHERE user_id=? ORDER BY rowid DESC LIMIT 5",
+                    "SELECT text FROM messages WHERE user_id=? ORDER BY id DESC LIMIT 5",
                     (user,),
                 ).fetchall()
                 recent_docs_rows = c.execute(
-                    "SELECT name, preview FROM documents WHERE user_id=? ORDER BY rowid DESC LIMIT 3",
+                    "SELECT name, preview FROM documents WHERE user_id=? ORDER BY id DESC LIMIT 3",
                     (user,),
                 ).fetchall()
 
@@ -1546,14 +1546,15 @@ async def dispatch(job):
                 elif fmt in ("xlsx", "excel", "sheets"):
                     if meta.get("matrix_id"):
                         from app.travel_module import (
-                            ACTIVE_MATRICES,
                             export_comparison_xlsx,
                             generate_smart_choice_matrix,
+                            get_saved_matrix,
                         )
 
-                        mat = ACTIVE_MATRICES.get(meta["matrix_id"])
+                        with db(read_only=True) as c_mat:
+                            mat = get_saved_matrix(c_mat, meta["matrix_id"], user_id=user)
                         if not mat:
-                            mat = generate_smart_choice_matrix(doc_row["name"])
+                            mat = generate_smart_choice_matrix(doc_row["name"], user_id=user)
                         file_bytes = export_comparison_xlsx(mat)
                         filename = f"Sravnenie_{clean_name}.xlsx"
                         caption = f"📈 Матрица сравнения Excel: {doc_row['name']}"

@@ -21,21 +21,6 @@ _log = logging.getLogger("knowly.agentic_engine")
 # Ephemeral mirror for zero-DB unit tests; durable storage lives in `brain_proposals` SQL table.
 _STAGED_PROPOSALS: dict[str, dict[str, Any]] = {}
 
-PROPOSALS_DDL = """
-CREATE TABLE IF NOT EXISTS brain_proposals (
-    id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    payload_json TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending',
-    created_at REAL NOT NULL
-)
-"""
-
-
-def _ensure_proposals_table(c) -> None:
-    c.execute(PROPOSALS_DDL)
-
 
 def clear_ephemeral_proposals() -> None:
     """Clears in-memory proposal cache (used in tests to verify durable DB persistence)."""
@@ -49,7 +34,6 @@ def _save_staged_proposal(proposal_id: str, payload: dict[str, Any]) -> None:
         from app.db import db
 
         with db(write=True) as c:
-            _ensure_proposals_table(c)
             c.execute(
                 "INSERT INTO brain_proposals (id, user_id, kind, payload_json, status, created_at) "
                 "VALUES (?, ?, ?, ?, 'pending', ?)",
@@ -77,7 +61,6 @@ def get_staged_proposal(proposal_id: str, user_id: str | None = None) -> dict[st
         from app.db import db
 
         with db(read_only=True) as c:
-            _ensure_proposals_table(c)
             row = c.execute(
                 "SELECT user_id, payload_json, status FROM brain_proposals WHERE id=?",
                 (proposal_id,),
@@ -93,7 +76,6 @@ def get_staged_proposal(proposal_id: str, user_id: str | None = None) -> dict[st
 
 def consume_staged_proposal(c, user_id: str, proposal_id: str) -> dict[str, Any] | None:
     """Atomically verifies ownership and marks a proposal consumed (single-use, IDOR-safe)."""
-    _ensure_proposals_table(c)
     row = c.execute(
         "SELECT user_id, payload_json, status FROM brain_proposals WHERE id=?",
         (proposal_id,),
@@ -320,20 +302,14 @@ class WebWatchTargetTool(AgentTool):
                 "created_at": time.time(),
             },
         )
-        reply_markup = {
-            "inline_keyboard": [
-                [
-                    {
-                        "text": "✅ Подтвердить мониторинг",
-                        "callback_data": f"prop:apply:{proposal_id}",
-                    },
-                    {
-                        "text": "✏️ Изменить",
-                        "callback_data": f"prop:edit:{proposal_id}",
-                    },
-                ]
+        from app.telegram_ui import button, inline
+
+        reply_markup = inline(
+            [
+                button("✅ Подтвердить мониторинг", f"prop:apply:{proposal_id}"),
+                button("✏️ Изменить", f"prop:edit:{proposal_id}"),
             ]
-        }
+        )
         sel_line = f"\n🎯 Селектор: `{selector}`" if selector else ""
         output = (
             f"🌐 **Предложение включить мониторинг:** «{title}»\n"
@@ -373,7 +349,7 @@ class CompareOptionsMCDATool(AgentTool):
                 generate_smart_choice_matrix,
             )
 
-            matrix = generate_smart_choice_matrix(query, category=cat)
+            matrix = generate_smart_choice_matrix(query, category=cat, user_id=user_id)
             reply_text, markup = format_comparison_telegram_response(matrix)
             xlsx_bytes = export_comparison_xlsx(matrix)
             winner_name = next(
@@ -436,14 +412,14 @@ class StageTaskProposalTool(AgentTool):
                 "created_at": time.time(),
             },
         )
-        reply_markup = {
-            "inline_keyboard": [
-                [
-                    {"text": "✅ Подтвердить", "callback_data": f"task:create:{proposal_id}"},
-                    {"text": "✏️ Изменить", "callback_data": f"task:edit:{proposal_id}"},
-                ]
+        from app.telegram_ui import button, inline
+
+        reply_markup = inline(
+            [
+                button("✅ Подтвердить", f"task:create:{proposal_id}"),
+                button("✏️ Изменить", f"task:edit:{proposal_id}"),
             ]
-        }
+        )
         output = (
             f"📋 **Предложение запланировать:** «{title}» ({subject})\n"
             f"⏱ Длительность: {duration} мин | 📅 Срок: {deadline}\n"

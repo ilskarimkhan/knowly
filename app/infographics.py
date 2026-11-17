@@ -7,8 +7,6 @@ import os
 import re
 import subprocess
 import sys
-import time
-from typing import Any
 
 import matplotlib
 
@@ -769,29 +767,17 @@ def execute_diagram_code(code: str, timeout: float = 6.0) -> bytes | None:
     return None
 
 
-# User diagram memory: user_id -> {"code": str, "topic": str, "timestamp": float}
-_USER_DIAGRAM_CACHE: dict[str, dict[str, Any]] = {}
-
-
 def get_last_diagram_code(user_id: str) -> str:
     """Returns the most recent diagram Python code for this user."""
     from app.session_context import get_active_visual
 
     active = get_active_visual(user_id)
-    if active and active.code:
-        return active.code
-    item = _USER_DIAGRAM_CACHE.get(user_id)
-    return item["code"] if item else ""
+    return active.code if (active and active.code) else ""
 
 
 def set_last_diagram_code(user_id: str, code: str, topic: str = ""):
-    """Saves diagram code in session memory for future modifications."""
+    """Saves diagram code in durable session context for future modifications."""
     if user_id and code:
-        _USER_DIAGRAM_CACHE[user_id] = {
-            "code": code,
-            "topic": topic,
-            "timestamp": time.time(),
-        }
         from app.session_context import record_visual_artifact
 
         record_visual_artifact(

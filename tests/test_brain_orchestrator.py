@@ -94,7 +94,7 @@ class TestBrainOrchestrator(unittest.IsolatedAsyncioTestCase):
             text="Поставил расписание на мониторинг и подготовил черновик задачи.",
             reply_markup={
                 "inline_keyboard": [
-                    [{"text": "✅ Подтвердить", "callback_data": "task:create:abc123"}]
+                    [{"text": "✅ Подтвердить", "callback_data": "k:task:create:abc123"}]
                 ]
             },
             steps_taken=2,

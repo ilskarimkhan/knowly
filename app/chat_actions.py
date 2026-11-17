@@ -598,6 +598,32 @@ def execute_chat_action(
     if not intent:
         return None
 
+    from app.session_context import use_session_db
+
+    with use_session_db(c):
+        return _execute_chat_action_inner(
+            c,
+            user,
+            text,
+            intent,
+            tz,
+            now=now,
+            message_id=message_id,
+            structured_data=structured_data,
+        )
+
+
+def _execute_chat_action_inner(
+    c,
+    user,
+    text,
+    intent,
+    tz,
+    now=None,
+    message_id=None,
+    structured_data: dict | None = None,
+):
+
     stamp = datetime.now(tz) if now is None else now
     if stamp.tzinfo is None:
         stamp = stamp.replace(tzinfo=tz)
@@ -734,6 +760,8 @@ def execute_chat_action(
         matrix = generate_smart_choice_matrix(
             query=intent["query"],
             category=intent.get("category", "auto"),
+            user_id=user,
+            connection=c,
         )
         reply_text, markup = format_comparison_telegram_response(matrix)
 
@@ -775,7 +803,7 @@ def execute_chat_action(
                     )
                     return {"action": "integration", "text": reply_text, "reply_markup": markup}
                 last_doc = c.execute(
-                    "SELECT name, text FROM documents WHERE user_id=? ORDER BY rowid DESC LIMIT 1",
+                    "SELECT name, text FROM documents WHERE user_id=? ORDER BY id DESC LIMIT 1",
                     (user,),
                 ).fetchone()
                 doc_title = last_doc["name"] if last_doc else "Конспект Knowly"
@@ -802,7 +830,7 @@ def execute_chat_action(
                     )
                     return {"action": "integration", "text": reply_text, "reply_markup": markup}
                 last_doc = c.execute(
-                    "SELECT name, text FROM documents WHERE user_id=? ORDER BY rowid DESC LIMIT 1",
+                    "SELECT name, text FROM documents WHERE user_id=? ORDER BY id DESC LIMIT 1",
                     (user,),
                 ).fetchone()
                 doc_title = last_doc["name"] if last_doc else "Конспект Knowly"

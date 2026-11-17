@@ -13,12 +13,24 @@ from app.tasks import view
 
 
 def recognizes(action):
-    if action == "last":
+    if action in ("last", "sn:save", "taskhelp"):
+        return True
+    if action in ("soc:hint", "soc:escape", "soc:cancel"):
+        return True
+    if action in (
+        "app:integrations",
+        "app:integrations:google",
+        "app:integrations:notion",
+        "app:integrations:github",
+    ):
         return True
     if not isinstance(action, str) or len(action) > 62:
         return False
     if action.startswith(("fp:", "tr:", "ww:")):
         return True
+    if action.startswith(("rn:notes:", "rn:pptx:", "rn:xlsx:")):
+        parts = action.split(":", 2)
+        return len(parts) == 3 and bool(parts[2].strip())
     if bool(re.fullmatch(r"(?:task|prop):(?:create|apply|edit):[0-9a-f]{6,16}", action)):
         return True
     parts = action.split(":")
@@ -64,6 +76,20 @@ def handle(user, action, binding, job_id=None):
 
     if not recognizes(action):
         raise HTTPException(400, "Unknown task action")
+    if action.startswith("soc:"):
+        with db(read_only=True) as c:
+            if not binding or not bound(c, user, *binding):
+                raise HTTPException(403, "Private chat no longer bound")
+        from app.socratic_tutor import handle_socratic_turn
+
+        soc_prompts = {
+            "soc:hint": "подсказка",
+            "soc:escape": "дай готовый ответ",
+            "soc:cancel": "отмена",
+        }
+        res = handle_socratic_turn(user_id=user, user_text=soc_prompts[action])
+        return res["text"], res.get("reply_markup") or inline([button("📋 Задачи", "tasks")])
+
     with db(
         write=action.startswith(
             (
@@ -75,6 +101,7 @@ def handle(user, action, binding, job_id=None):
                 "tx:",
                 "tu:",
                 "sn:",
+                "rn:",
                 "fp:",
                 "tr:",
                 "ww:",
@@ -82,9 +109,106 @@ def handle(user, action, binding, job_id=None):
                 "prop:",
             )
         )
+        and action != "sn:save"
     ) as c:
         if not binding or not bound(c, user, *binding):
             raise HTTPException(403, "Private chat no longer bound")
+        if action == "sn:save":
+            return (
+                "✅ Решение сохранено в материалы!",
+                inline([button("📎 Документы", "documents")]),
+            )
+        if action == "taskhelp":
+            return (
+                "📝 **Как создавать и управлять задачами:**\n\n"
+                "Напишите в чат обычным языком, например:\n"
+                "• *«Запланируй физику завтра в 18:00 на 45 минут»*\n"
+                "• *«Напомни повторить кинематику сегодня в 20:00»*\n"
+                "• *«Я сделал физику»* — отметить задачу выполненной",
+                inline([button("📋 Все задачи", "tasks")]),
+            )
+        if action.startswith("app:integrations"):
+            from app.auth_hub import list_user_integrations
+
+            items = list_user_integrations(c, user)
+            sub_parts = action.split(":")
+            provider_filter = sub_parts[2] if len(sub_parts) == 3 else None
+
+            if provider_filter:
+                item = next((it for it in items if it["provider"] == provider_filter), None)
+                if not item:
+                    raise HTTPException(400, "Unknown integration provider")
+                if item["status"] == "connected":
+                    label = item["account_label"] or "аккаунт"
+                    text = (
+                        f"{item['icon']} **{item['name']}**\n\n"
+                        f"Статус: ✅ Подключено ({label})\n"
+                        f"{item['description']}\n\n"
+                        "Токены зашифрованы AES-GCM через OAuth 2.0 PKCE."
+                    )
+                else:
+                    text = (
+                        f"{item['icon']} **{item['name']}**\n\n"
+                        f"Статус: ⚪ Не подключено\n"
+                        f"{item['description']}\n\n"
+                        f"Откройте Mini App Knowly или авторизуйтесь через OAuth 2.0 PKCE (`/api/auth/{provider_filter}/start`). "
+                        "Пароли и токены никогда не запрашиваются в чате."
+                    )
+                markup = inline(
+                    [button("⚙️ Все интеграции", "app:integrations"), button("📋 Задачи", "tasks")]
+                )
+                return text, markup
+
+            lines = []
+            for it in items:
+                st = (
+                    f"✅ Подключено ({it['account_label']})"
+                    if it["status"] == "connected"
+                    else "⚪ Не подключено"
+                )
+                lines.append(f"{it['icon']} **{it['name']}**: {st}")
+            text = (
+                "🔐 **Центр интеграций Knowly (Auth Hub):**\n\n"
+                + "\n".join(lines)
+                + "\n\nВсе подключения работают по протоколу OAuth 2.0 PKCE с шифрованием AES-GCM."
+            )
+            markup = inline(
+                [button("📅 Google Workspace", "app:integrations:google")],
+                [
+                    button("📑 Notion", "app:integrations:notion"),
+                    button("🐙 GitHub", "app:integrations:github"),
+                ],
+                [button("📋 Задачи", "tasks")],
+            )
+            return text, markup
+        if action.startswith("rn:"):
+            from app.study_notes import generate_study_notes
+            from app.telegram_format_actions import FormatScreen
+
+            rn_parts = action.split(":", 2)
+            rn_kind = rn_parts[1]
+            topic = rn_parts[2].replace("_", " ").strip() or "Учебная тема"
+            notes = generate_study_notes(c, user, topic)
+            fmt = "pdf" if rn_kind == "notes" else rn_kind
+            fmt_label = {
+                "notes": "Конспект",
+                "pptx": "Презентация PowerPoint",
+                "xlsx": "Таблица Excel",
+            }.get(rn_kind, "Конспект")
+            text = (
+                f"📚 **{fmt_label}: {notes['title']}**\n\n"
+                f"{notes['summary_text']}\n\n"
+                "📄 Материал сохранён в ваши материалы."
+            )
+            markup = inline(
+                [button("🗂 Карточки для самопроверки", f"fc:q:{notes['document_id']}:0")],
+                [button("📎 Документы", "documents"), button("📋 Задачи", "tasks")],
+            )
+            return FormatScreen(
+                text,
+                markup,
+                document_export={"doc_id": notes["document_id"], "format": fmt},
+            )
         if action.startswith(("task:", "prop:")):
             from app.brain_orchestrator import handle_proposal_callback
 

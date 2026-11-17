@@ -93,12 +93,15 @@ def _is_explicit_escape_from_socratic(text: str) -> bool:
     )
 
 
-def _parse_deadline_str(deadline_raw: str, timezone_name: str = "UTC") -> datetime:
+def _parse_deadline_str(deadline_raw: str, timezone_name: str | ZoneInfo = "UTC") -> datetime:
     """Parses Russian relative deadlines ('завтра в 16:30', 'сегодня в 19:00') or ISO timestamps."""
-    try:
-        tz = ZoneInfo(timezone_name)
-    except ZoneInfoNotFoundError:
-        tz = ZoneInfo("UTC")
+    if isinstance(timezone_name, ZoneInfo):
+        tz = timezone_name
+    else:
+        try:
+            tz = ZoneInfo(str(timezone_name))
+        except ZoneInfoNotFoundError:
+            tz = ZoneInfo("UTC")
 
     clean = (deadline_raw or "").strip()
     if clean:
@@ -459,7 +462,7 @@ def handle_proposal_callback(c, user_id: str, action: str) -> tuple[str, dict[st
     cmd, proposal_id = parts[1], parts[2]
     if cmd in ("create", "apply"):
         zone = user_zone(user_id, c)
-        applied = apply_staged_proposal(c, user_id, proposal_id, timezone_name=zone)
+        applied = apply_staged_proposal(c, user_id, proposal_id, timezone_name=zone.key)
         if not applied:
             return (
                 "⚠️ Черновик предложения уже применён или истёк.",

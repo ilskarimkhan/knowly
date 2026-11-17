@@ -122,7 +122,7 @@ class TestTieredIntegration(unittest.IsolatedAsyncioTestCase):
             text="Мониторинг и таблица сравнения готовы!",
             reply_markup={
                 "inline_keyboard": [
-                    [{"text": "✅ Подтвердить", "callback_data": "task:create:1234abcd"}]
+                    [{"text": "✅ Подтвердить", "callback_data": "k:task:create:1234abcd"}]
                 ]
             },
             photo_bytes=b"\x89PNG\r\n\x1a\nPosterBytes",

@@ -7,12 +7,31 @@ conversational coreferences across multi-turn interactions (e.g. 'на этом 
 
 from __future__ import annotations
 
+import contextvars
+import json
 import logging
 import time
-from dataclasses import dataclass, field
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 _log = logging.getLogger("knowly.session_context")
+_active_session_db: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "_active_session_db", default=None
+)
+
+
+@contextmanager
+def use_session_db(connection):
+    """Binds an active writable DB connection to avoid nested SQLite write locks."""
+    if connection is None or getattr(connection, "read_only", False):
+        yield
+        return
+    token = _active_session_db.set(connection)
+    try:
+        yield
+    finally:
+        _active_session_db.reset(token)
 
 
 @dataclass
@@ -80,12 +99,98 @@ class UserSessionContext:
 _SESSION_REGISTRY: dict[str, UserSessionContext] = {}
 
 
+def clear_session_cache() -> None:
+    """Clears in-memory session cache so subsequent reads recover from SQL."""
+    _SESSION_REGISTRY.clear()
+
+
+def _serialize_session(session: UserSessionContext) -> str:
+    session.recent_turns = list(session.recent_turns)[-6:]
+    payload = {
+        "active_visual": asdict(session.active_visual) if session.active_visual else None,
+        "active_document": asdict(session.active_document) if session.active_document else None,
+        "active_audio": asdict(session.active_audio) if session.active_audio else None,
+        "socratic_state": asdict(session.socratic_state)
+        if session.socratic_state
+        else asdict(SocraticState()),
+        "recent_turns": session.recent_turns,
+    }
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def _deserialize_session(user_id: str, raw_json: str) -> UserSessionContext:
+    data = json.loads(raw_json)
+    vis = data.get("active_visual")
+    doc = data.get("active_document")
+    aud = data.get("active_audio")
+    soc = data.get("socratic_state")
+    turns = list(data.get("recent_turns") or [])[-6:]
+    return UserSessionContext(
+        user_id=user_id,
+        active_visual=VisualArtifact(**vis) if isinstance(vis, dict) else None,
+        active_document=DocumentArtifact(**doc) if isinstance(doc, dict) else None,
+        active_audio=AudioArtifact(**aud) if isinstance(aud, dict) else None,
+        socratic_state=SocraticState(**soc) if isinstance(soc, dict) else SocraticState(),
+        recent_turns=turns,
+    )
+
+
+def _load_user_session(user_id: str) -> UserSessionContext | None:
+    try:
+        bound_conn = _active_session_db.get()
+        if bound_conn is not None:
+            row = bound_conn.execute(
+                "SELECT payload_json FROM user_session_contexts WHERE user_id=?",
+                (user_id,),
+            ).fetchone()
+        else:
+            from app.db import db
+
+            with db(read_only=True) as c:
+                row = c.execute(
+                    "SELECT payload_json FROM user_session_contexts WHERE user_id=?",
+                    (user_id,),
+                ).fetchone()
+        if row and row["payload_json"]:
+            return _deserialize_session(user_id, row["payload_json"])
+    except Exception as exc:
+        _log.debug("Session context DB load skipped for %s: %s", user_id, exc)
+    return None
+
+
+def _save_user_session(session: UserSessionContext) -> None:
+    try:
+        payload_json = _serialize_session(session)
+        now = time.time()
+        bound_conn = _active_session_db.get()
+        if bound_conn is not None:
+            bound_conn.execute(
+                "INSERT INTO user_session_contexts (user_id, payload_json, updated_at) "
+                "VALUES (?, ?, ?) "
+                "ON CONFLICT(user_id) DO UPDATE SET payload_json=excluded.payload_json, updated_at=excluded.updated_at",
+                (session.user_id, payload_json, now),
+            )
+            return
+        from app.db import db
+
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO user_session_contexts (user_id, payload_json, updated_at) "
+                "VALUES (?, ?, ?) "
+                "ON CONFLICT(user_id) DO UPDATE SET payload_json=excluded.payload_json, updated_at=excluded.updated_at",
+                (session.user_id, payload_json, now),
+            )
+    except Exception as exc:
+        _log.debug("Session context DB save skipped for %s: %s", session.user_id, exc)
+
+
 def get_user_session(user_id: str) -> UserSessionContext:
     """Retrieves or creates session context for the given user."""
     if not user_id:
         user_id = "default_user"
     if user_id not in _SESSION_REGISTRY:
-        _SESSION_REGISTRY[user_id] = UserSessionContext(user_id=user_id)
+        loaded = _load_user_session(user_id)
+        _SESSION_REGISTRY[user_id] = loaded or UserSessionContext(user_id=user_id)
     return _SESSION_REGISTRY[user_id]
 
 
@@ -149,6 +254,7 @@ def record_visual_artifact(
         timestamp=time.time(),
     )
     session.active_visual = artifact
+    _save_user_session(session)
     _log.info(
         "Recorded visual artifact for user %s: entity=%s, type=%s, topic=%s",
         user_id,
@@ -179,6 +285,7 @@ def record_document_artifact(
         timestamp=time.time(),
     )
     session.active_document = artifact
+    _save_user_session(session)
     _log.info("Recorded document artifact for user %s: doc_id=%s, title=%s", user_id, doc_id, title)
 
 
@@ -192,6 +299,17 @@ def record_audio_artifact(user_id: str, doc_id: str, title: str, topic: str):
         timestamp=time.time(),
     )
     session.active_audio = artifact
+    _save_user_session(session)
+
+
+def record_conversation_turn(user_id: str, role: str, text: str) -> None:
+    """Appends a turn to recent_turns (capped to last 6) and persists to SQL."""
+    session = get_user_session(user_id)
+    session.recent_turns.append(
+        {"role": str(role), "text": str(text)[:1000], "timestamp": str(time.time())}
+    )
+    session.recent_turns = session.recent_turns[-6:]
+    _save_user_session(session)
 
 
 def get_active_visual(user_id: str) -> VisualArtifact | None:
@@ -210,13 +328,17 @@ def get_socratic_state(user_id: str) -> SocraticState:
 
 
 def set_socratic_state(user_id: str, state: SocraticState) -> None:
-    """Updates the socratic tutoring state for user."""
-    get_user_session(user_id).socratic_state = state
+    """Updates the socratic tutoring state for user and persists to SQL."""
+    session = get_user_session(user_id)
+    session.socratic_state = state
+    _save_user_session(session)
 
 
 def reset_socratic_state(user_id: str) -> None:
-    """Resets the socratic tutoring state to inactive."""
-    get_user_session(user_id).socratic_state = SocraticState()
+    """Resets the socratic tutoring state to inactive and persists to SQL."""
+    session = get_user_session(user_id)
+    session.socratic_state = SocraticState()
+    _save_user_session(session)
 
 
 def get_session_summary_for_llm(user_id: str) -> str:

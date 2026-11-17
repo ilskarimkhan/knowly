@@ -125,8 +125,8 @@ class TestAgenticEngine(unittest.IsolatedAsyncioTestCase):
             for row in result.reply_markup.get("inline_keyboard", [])
             for btn in row
         ]
-        self.assertTrue(any(cb.startswith("prop:apply:") for cb in all_cbs))
-        self.assertTrue(any(cb.startswith("task:create:") for cb in all_cbs))
+        self.assertTrue(any(cb.startswith("k:prop:apply:") for cb in all_cbs))
+        self.assertTrue(any(cb.startswith("k:task:create:") for cb in all_cbs))
 
     @patch("app.agentic_engine._call_reasoning_llm", new_callable=AsyncMock)
     async def test_react_loop_accumulates_media_artifacts(self, mock_llm):

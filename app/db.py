@@ -14,6 +14,7 @@ from pathlib import Path
 
 from app import db_metrics
 from app.auth_hub_schema import SCHEMA as AUTH_HUB_SCHEMA
+from app.brain_schema import SCHEMA as BRAIN_SCHEMA
 from app.calendar_schema import SCHEMA as CALENDAR_SCHEMA
 from app.continuation_schema import SCHEMA as CONTINUATION_SCHEMA
 from app.db_errors import unavailable
@@ -209,6 +210,7 @@ def db(write=False, read_only=False, initialize=True):
                             + VOICE_SETTINGS_SCHEMA
                             + AUTH_HUB_SCHEMA
                             + WEB_WATCHER_SCHEMA
+                            + BRAIN_SCHEMA
                         )
                         if identity:
                             if len(_sqlite_ready) >= 128:
