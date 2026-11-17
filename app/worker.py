@@ -870,9 +870,15 @@ async def dispatch(job):
                 from app.brain_orchestrator import orchestrate_telegram_turn
                 from app.chat_actions import execute_chat_action, parse_task_intent
                 from app.reflex_gate import extract_deterministic_intent
+                from app.runtime import mode
+                from app.session_context import get_active_visual
                 from app.telegram_ui import user_zone
 
-                det_intent = extract_deterministic_intent(m["text"])
+                active_vis = get_active_visual(user)
+                active_vis_dict = (
+                    {"entity": active_vis.entity, "topic": active_vis.topic} if active_vis else None
+                )
+                det_intent = extract_deterministic_intent(m["text"], active_visual=active_vis_dict)
                 structured_data = None
                 intent = (
                     None
@@ -890,11 +896,15 @@ async def dispatch(job):
                         )
 
                 precomputed_brain_action = None
-                if det_intent.requires_agentic_loop:
+                if det_intent.requires_agentic_loop or not intent:
+                    from app.blocking import run as _blocking_run
+
+                    user_mode = await _blocking_run(mode, user)
                     precomputed_brain_action = await orchestrate_telegram_turn(
                         user_id=user,
                         text=m["text"],
                         message_id=m["id"],
+                        allow_cloud=(user_mode != "local" and not payload.get("voice_input")),
                     )
 
                 with db(write=True) as c:
@@ -946,6 +956,11 @@ async def dispatch(job):
                                 **(
                                     {"audio_export": action_result["audio_export"]}
                                     if action_result.get("audio_export")
+                                    else {}
+                                ),
+                                **(
+                                    {"raw_file_export": action_result["raw_file_export"]}
+                                    if action_result.get("raw_file_export")
                                     else {}
                                 ),
                             },
@@ -1433,17 +1448,18 @@ async def dispatch(job):
             if executed_code:
                 set_last_diagram_code(user, executed_code, doc_name)
 
-            from app.session_context import record_visual_artifact
+            if not photo_cfg.get("skip_context_overwrite"):
+                from app.session_context import record_visual_artifact
 
-            record_visual_artifact(
-                user_id=user,
-                visual_type=track,
-                title=doc_name,
-                topic=doc_name,
-                subject=subject,
-                code=executed_code or previous_code,
-                caption=caption,
-            )
+                record_visual_artifact(
+                    user_id=user,
+                    visual_type=track,
+                    title=doc_name,
+                    topic=doc_name,
+                    subject=subject,
+                    code=executed_code or previous_code,
+                    caption=caption,
+                )
 
             try:
                 await send_telegram_photo(
@@ -1455,6 +1471,28 @@ async def dispatch(job):
                 )
             except Exception as error:
                 _metrics.warning("photo_export send failed type=%s", type(error).__name__)
+
+        if (
+            source["platform"] == "telegram"
+            and result.get("status") == "sent"
+            and payload.get("raw_file_export")
+        ):
+            import base64 as _b64_file
+
+            from app.connectors import send_telegram_document
+
+            raw_cfg = payload["raw_file_export"]
+            try:
+                await send_telegram_document(
+                    source,
+                    credentials,
+                    payload["channel_id"],
+                    _b64_file.b64decode(raw_cfg["file_bytes_b64"]),
+                    raw_cfg.get("filename") or "Attachment.xlsx",
+                    caption=raw_cfg.get("caption") or "",
+                )
+            except Exception as error:
+                _metrics.warning("raw_file_export send failed type=%s", type(error).__name__)
 
         doc_export = payload.get("document_export")
         if (

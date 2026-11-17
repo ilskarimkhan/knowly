@@ -204,9 +204,10 @@ class FreeAIRouter:
         system_prompt: str = "Return only valid JSON adhering to the specified schema.",
         temperature: float = 0.1,
         max_tokens: int = 4096,
+        role: str | None = None,
     ) -> T:
         """Generates structured Pydantic model with automatic fallback across providers."""
-        providers = self.get_providers()
+        providers = self.get_providers(role=role)
         if not providers:
             raise RuntimeError(
                 "Нет доступных AI-провайдеров. Укажите GROQ_API_KEY или GEMINI_API_KEY в .env."
@@ -283,6 +284,72 @@ class FreeAIRouter:
         raise RuntimeError(
             f"Не удалось получить валидный структурированный ответ ни от одного провайдера. Ошибка: {last_error}"
         )
+
+    async def chat_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        tools_schema: list[dict[str, Any]],
+        system_prompt: str = "",
+        temperature: float = 0.2,
+        max_tokens: int = 2048,
+        role: str = "reasoning_code",
+    ) -> dict[str, Any]:
+        """Native OpenAI-compatible Tool Calling across providers with structured message history."""
+        providers = self.get_providers(role=role)
+        if not providers:
+            raise RuntimeError("Нет доступных AI-провайдеров.")
+
+        openai_tools = [{"type": "function", "function": t} for t in tools_schema]
+        full_messages: list[dict[str, Any]] = []
+        if system_prompt:
+            full_messages.append({"role": "system", "content": system_prompt})
+        full_messages.extend(messages)
+
+        last_error: Exception | None = None
+        for p in providers:
+            url = f"{p['base_url'].rstrip('/')}/chat/completions"
+            headers = {
+                "Authorization": f"Bearer {p['api_key']}",
+                "Content-Type": "application/json",
+            }
+            body: dict[str, Any] = {
+                "model": p["model"],
+                "messages": full_messages,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+            if openai_tools and p.get("supports_json_schema"):
+                body["tools"] = openai_tools
+                body["tool_choice"] = "auto"
+
+            try:
+                async with httpx.AsyncClient(
+                    transport=self.transport, timeout=httpx.Timeout(30.0, connect=8.0)
+                ) as client:
+                    resp = await client.post(url, headers=headers, json=body)
+                    if resp.status_code in (429,) or resp.status_code >= 500:
+                        last_error = RuntimeError(f"{p['name']} HTTP {resp.status_code}")
+                        continue
+                    resp.raise_for_status()
+                    msg = resp.json()["choices"][0]["message"]
+                    tool_calls = msg.get("tool_calls") or []
+                    if tool_calls:
+                        fn = tool_calls[0].get("function", {})
+                        raw_args = fn.get("arguments", "{}")
+                        parsed_args = (
+                            json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
+                        )
+                        return {
+                            "tool_call": {"tool": fn.get("name", ""), "args": parsed_args},
+                            "content": msg.get("content") or "",
+                        }
+                    return {"tool_call": None, "content": msg.get("content") or ""}
+            except Exception as err:
+                _log.warning("[AI Router ToolCall Error] %s: %s", p["name"], err)
+                last_error = err
+                continue
+
+        raise RuntimeError(f"Все AI-провайдеры недоступны для Tool Calling: {last_error}")
 
     async def speech_to_text(self, audio_data: bytes, language: str = "ru") -> str:
         """Fast speech transcription using Groq Whisper Large V3 Turbo."""

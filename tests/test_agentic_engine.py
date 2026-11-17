@@ -119,6 +119,14 @@ class TestAgenticEngine(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Подготовил мониторинг", result.text)
         self.assertIsNotNone(result.reply_markup)
         self.assertTrue(result.metadata.get("staged"))
+        self.assertEqual(len(result.metadata.get("proposal_ids", [])), 2)
+        all_cbs = [
+            btn.get("callback_data", "")
+            for row in result.reply_markup.get("inline_keyboard", [])
+            for btn in row
+        ]
+        self.assertTrue(any(cb.startswith("prop:apply:") for cb in all_cbs))
+        self.assertTrue(any(cb.startswith("task:create:") for cb in all_cbs))
 
     @patch("app.agentic_engine._call_reasoning_llm", new_callable=AsyncMock)
     async def test_react_loop_accumulates_media_artifacts(self, mock_llm):

@@ -6,7 +6,7 @@ import re
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -29,9 +29,11 @@ from app import (
     api_web_watcher,
     miniapp,
 )
+from app.blocking import run
 from app.db import db as db
 from app.documents import MAX_BYTES
 from app.ingress import IngressGuard
+from app.security import owner
 
 
 class BodyLimit:
@@ -199,24 +201,23 @@ async def health():
 
 
 class BrainChatRequest(BaseModel):
-    user_id: str = Field(default="default_user", min_length=1, max_length=100)
     text: str = Field(min_length=1, max_length=6000)
     channel: str = Field(default="api", max_length=32)
     session_ctx: dict[str, Any] | None = None
 
 
 class ProposalApplyRequest(BaseModel):
-    user_id: str = Field(default="default_user", min_length=1, max_length=100)
+    timezone_name: str = Field(default="UTC", max_length=64)
 
 
 @app.post("/api/chat", tags=["brain"])
-async def unified_brain_chat(body: BrainChatRequest):
+async def unified_brain_chat(body: BrainChatRequest, user: str = Depends(owner)):
     """Unified Tiered Brain Orchestrator endpoint (Level 1 Reflex Gate + Level 2 ReAct)."""
     from app.brain_orchestrator import process_user_request
 
     res = await process_user_request(
         text=body.text,
-        user_id=body.user_id,
+        user_id=user,
         channel=body.channel,
         session_ctx=body.session_ctx,
     )
@@ -224,16 +225,27 @@ async def unified_brain_chat(body: BrainChatRequest):
 
 
 @app.post("/api/chat/proposals/{proposal_id}/apply", tags=["brain"])
-async def confirm_brain_proposal(proposal_id: str, body: ProposalApplyRequest):
-    """Applies a Human-in-the-Loop staged proposal confirmed by the user."""
+async def confirm_brain_proposal(
+    proposal_id: str,
+    body: ProposalApplyRequest | None = None,
+    user: str = Depends(owner),
+):
+    """Applies a Human-in-the-Loop staged proposal confirmed by the authenticated user."""
     from app.brain_orchestrator import apply_staged_proposal
 
-    with db(write=True) as c:
-        c.execute(
-            "INSERT INTO user_state (user_id, revision) VALUES (?, 0) ON CONFLICT(user_id) DO NOTHING",
-            (body.user_id,),
-        )
-        applied = apply_staged_proposal(c, user_id=body.user_id, proposal_id=proposal_id)
+    tz_name = body.timezone_name if body else "UTC"
+
+    def _work():
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO user_state (user_id, revision) VALUES (?, 0) ON CONFLICT(user_id) DO NOTHING",
+                (user,),
+            )
+            return apply_staged_proposal(
+                c, user_id=user, proposal_id=proposal_id, timezone_name=tz_name
+            )
+
+    applied = await run(_work)
     if not applied:
         raise HTTPException(404, "Proposal not found or already expired")
     return applied

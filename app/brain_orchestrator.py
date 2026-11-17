@@ -9,21 +9,23 @@ Acts as the single cognitive ingress for both Telegram Worker and REST API:
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.agentic_engine import (
     CompareOptionsMCDATool,
     ResearchTopicTool,
     StageTaskProposalTool,
     WebWatchTargetTool,
+    consume_staged_proposal,
     get_default_engine,
-    get_staged_proposal,
 )
-from app.reflex_gate import IntentType, classify_intent_fast
+from app.reflex_gate import IntentType, StructuredIntent, classify_intent_fast
 from app.session_context import (
     get_active_visual,
     get_session_summary_for_llm,
@@ -39,6 +41,7 @@ class OrchestratorResult:
     text: str
     reply_markup: dict[str, Any] | None = None
     photo_bytes: bytes | None = None
+    photo_filename: str = ""
     file_bytes: bytes | None = None
     filename: str = ""
     format: str = "text"
@@ -52,6 +55,7 @@ class OrchestratorResult:
             "has_photo": self.photo_bytes is not None,
             "has_file": self.file_bytes is not None,
             "filename": self.filename,
+            "photo_filename": self.photo_filename,
             "format": self.format,
             "action_type": self.action_type,
             "metadata": self.metadata,
@@ -89,6 +93,47 @@ def _is_explicit_escape_from_socratic(text: str) -> bool:
     )
 
 
+def _parse_deadline_str(deadline_raw: str, timezone_name: str = "UTC") -> datetime:
+    """Parses Russian relative deadlines ('завтра в 16:30', 'сегодня в 19:00') or ISO timestamps."""
+    try:
+        tz = ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError:
+        tz = ZoneInfo("UTC")
+
+    clean = (deadline_raw or "").strip()
+    if clean:
+        try:
+            dt = datetime.fromisoformat(clean)
+            return dt if dt.tzinfo else dt.replace(tzinfo=tz)
+        except ValueError:
+            pass
+
+    now = datetime.now(tz)
+    low = clean.lower()
+    day_offset = 2 if "послезавтра" in low else (0 if "сегодня" in low else 1)
+    target_date = now.date() + timedelta(days=day_offset)
+
+    hour, minute = 18, 0
+    m_time = re.search(r"(\d{1,2}):(\d{2})", low)
+    if m_time:
+        hh, mm = int(m_time.group(1)), int(m_time.group(2))
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            hour, minute = hh, mm
+    else:
+        m_hr = re.search(r"(?:в|к|до)\s+(\d{1,2})\b", low)
+        if m_hr:
+            hh = int(m_hr.group(1))
+            if 0 <= hh <= 23:
+                hour, minute = hh, 0
+
+    candidate = datetime(
+        target_date.year, target_date.month, target_date.day, hour, minute, tzinfo=tz
+    )
+    if candidate < now and day_offset == 0:
+        candidate += timedelta(days=1)
+    return candidate
+
+
 async def _fast_chat_reply(text: str, recent_context: str = "") -> str:
     """Generates a concise, helpful Russian academic reply via fast NLU provider with safe fallback."""
     try:
@@ -122,6 +167,7 @@ async def process_user_request(
     user_id: str,
     channel: str = "telegram",
     session_ctx: dict[str, Any] | None = None,
+    preclassified: StructuredIntent | None = None,
 ) -> OrchestratorResult:
     """Unified Tiered Orchestrator entrypoint for Telegram and REST API."""
     clean_text = (text or "").strip()
@@ -133,7 +179,12 @@ async def process_user_request(
 
     # 0. Active Socratic Tutoring Fast-Path (<50ms)
     soc_state = get_socratic_state(user_id)
-    if soc_state and soc_state.is_active and not _is_explicit_escape_from_socratic(clean_text):
+    if (
+        preclassified is None
+        and soc_state
+        and soc_state.is_active
+        and not _is_explicit_escape_from_socratic(clean_text)
+    ):
         from app.socratic_tutor import handle_socratic_turn
 
         socr = handle_socratic_turn(
@@ -158,7 +209,7 @@ async def process_user_request(
         recent_summary = f"{recent_summary}\n{session_ctx['recent_context']}".strip()
 
     # 1. Level 1: Reflex Gate (<250ms semantic classification)
-    structured = await classify_intent_fast(
+    structured = preclassified or await classify_intent_fast(
         clean_text,
         recent_context=recent_summary,
         active_visual=active_vis_dict,
@@ -185,6 +236,7 @@ async def process_user_request(
             text=agent_res.text,
             reply_markup=agent_res.reply_markup,
             photo_bytes=agent_res.photo_bytes,
+            photo_filename=agent_res.photo_filename,
             file_bytes=agent_res.file_bytes,
             filename=agent_res.filename,
             format=agent_res.format,
@@ -254,6 +306,7 @@ async def process_user_request(
         return OrchestratorResult(
             text=caption,
             photo_bytes=img_bytes,
+            photo_filename="diagram.png",
             filename="diagram.png",
             format="img",
             action_type=action_name,
@@ -331,7 +384,6 @@ async def process_user_request(
             metadata=res.metadata,
         )
 
-    # Default: Conversational Chat
     reply_text = structured.direct_reply or await _fast_chat_reply(
         clean_text, recent_context=recent_summary
     )
@@ -342,9 +394,11 @@ async def process_user_request(
     )
 
 
-def apply_staged_proposal(c, user_id: str, proposal_id: str) -> dict[str, Any] | None:
-    """Applies a Human-in-the-Loop staged proposal (task creation or web watcher) once confirmed."""
-    prop = get_staged_proposal(proposal_id)
+def apply_staged_proposal(
+    c, user_id: str, proposal_id: str, timezone_name: str = "UTC"
+) -> dict[str, Any] | None:
+    """Atomically verifies ownership, consumes, and applies a Human-in-the-Loop proposal."""
+    prop = consume_staged_proposal(c, user_id, proposal_id)
     if not prop:
         return None
 
@@ -353,13 +407,16 @@ def apply_staged_proposal(c, user_id: str, proposal_id: str) -> dict[str, Any] |
         from app.models import Task
         from app.service import add_task
 
-        tz = ZoneInfo("UTC")
-        deadline_dt = datetime.now(tz) + timedelta(days=1)
+        try:
+            dur = max(5, min(int(prop.get("duration_minutes", 45) or 45), 480))
+        except (TypeError, ValueError):
+            dur = 45
+        deadline_dt = _parse_deadline_str(str(prop.get("deadline") or ""), timezone_name)
         task_obj = Task(
-            title=prop["title"][:100],
-            duration_minutes=int(prop.get("duration_minutes", 45)),
+            title=str(prop.get("title") or "Учебная задача")[:100],
+            duration_minutes=dur,
             deadline=deadline_dt.isoformat(),
-            subject=prop.get("subject", "Общее"),
+            subject=str(prop.get("subject") or "Общее")[:60],
             exam_weight=0.0,
         )
         task_id = add_task(c, user_id, task_obj)
@@ -394,14 +451,15 @@ def apply_staged_proposal(c, user_id: str, proposal_id: str) -> dict[str, Any] |
 
 def handle_proposal_callback(c, user_id: str, action: str) -> tuple[str, dict[str, Any]] | None:
     """Handles Telegram inline callbacks for staged proposals (task:create:..., prop:apply:...)."""
-    from app.telegram_ui import button, inline
+    from app.telegram_ui import button, inline, user_zone
 
     parts = action.split(":")
     if len(parts) != 3 or parts[0] not in ("task", "prop"):
         return None
     cmd, proposal_id = parts[1], parts[2]
     if cmd in ("create", "apply"):
-        applied = apply_staged_proposal(c, user_id, proposal_id)
+        zone = user_zone(user_id, c)
+        applied = apply_staged_proposal(c, user_id, proposal_id, timezone_name=zone)
         if not applied:
             return (
                 "⚠️ Черновик предложения уже применён или истёк.",
@@ -424,6 +482,29 @@ def handle_proposal_callback(c, user_id: str, action: str) -> tuple[str, dict[st
     return None
 
 
+def _pack_telegram_envelope(res: OrchestratorResult, raw_text: str) -> dict[str, Any]:
+    env: dict[str, Any] = {
+        "text": res.text,
+        "reply_markup": res.reply_markup,
+        "action": res.action_type,
+    }
+    if res.photo_bytes:
+        env["photo_export"] = {
+            "user_query": raw_text,
+            "precomputed_photo_b64": base64.b64encode(res.photo_bytes).decode("ascii"),
+            "caption": res.text[:200],
+            "is_modification": res.action_type == "modify_visual",
+            "skip_context_overwrite": True,
+        }
+    if res.file_bytes:
+        env["raw_file_export"] = {
+            "filename": res.filename or "Attachment.xlsx",
+            "file_bytes_b64": base64.b64encode(res.file_bytes).decode("ascii"),
+            "caption": f"📎 {res.filename or 'Файл'}",
+        }
+    return env
+
+
 async def orchestrate_telegram_turn(
     user_id: str,
     text: str,
@@ -431,20 +512,19 @@ async def orchestrate_telegram_turn(
     timezone_name: str = "Asia/Qyzylorda",
     message_id: str | None = None,
     structured_data: dict[str, Any] | None = None,
+    allow_cloud: bool = True,
 ) -> dict[str, Any] | None:
     """Unified Telegram worker adapter:
     - Preserves personal document RAG pass-through to agent.chat().
-    - Routes multi-step queries to Level 2 ReAct AgenticEngine.
-    - Combines chat_actions deterministic handlers with Reflex Gate semantic NLU.
+    - Checks active Socratic state BEFORE running NLU.
+    - Runs classify_intent_fast ONCE and passes `preclassified` downstream (zero duplicate calls).
+    - Preserves both photo_bytes and file_bytes (.xlsx) attachments.
     """
-    import base64
-    import re
-
     clean = (text or "").strip()
     if not clean:
         return None
 
-    # Personal document search always delegates to private RAG engine (agent.chat)
+    # 1. Personal document search always delegates to private RAG engine (agent.chat)
     if re.search(
         r"\b(?:в|по)\s+мо(?:их|им)\s+(?:материал[а-я]*|документ[а-я]*|файл[а-я]*|запис[а-я]*)",
         clean,
@@ -452,31 +532,29 @@ async def orchestrate_telegram_turn(
     ):
         return None
 
+    # 2. Active Socratic fast-path BEFORE NLU call
+    soc_state = get_socratic_state(user_id)
+    if soc_state and soc_state.is_active and not _is_explicit_escape_from_socratic(clean):
+        res = await process_user_request(clean, user_id=user_id, channel="telegram")
+        return _pack_telegram_envelope(res, clean)
+
     active_vis_dict = _active_visual_to_dict(user_id)
     recent_summary = get_session_summary_for_llm(user_id)
     structured = await classify_intent_fast(
         clean,
         recent_context=recent_summary,
         active_visual=active_vis_dict,
+        allow_cloud=allow_cloud,
     )
 
-    # 1. Level 2 Multi-Step ReAct Path
+    # 3. Level 2 Multi-Step ReAct Path
     if structured.requires_agentic_loop or structured.intent == IntentType.COMPLEX_AGENTIC:
-        res = await process_user_request(clean, user_id=user_id, channel="telegram")
-        env: dict[str, Any] = {
-            "text": res.text,
-            "reply_markup": res.reply_markup,
-            "action": res.action_type,
-        }
-        if res.photo_bytes:
-            env["photo_export"] = {
-                "user_query": clean,
-                "precomputed_photo_b64": base64.b64encode(res.photo_bytes).decode("ascii"),
-                "caption": res.text[:200],
-            }
-        return env
+        res = await process_user_request(
+            clean, user_id=user_id, channel="telegram", preclassified=structured
+        )
+        return _pack_telegram_envelope(res, clean)
 
-    # 2. Existing rich database-backed Telegram actions (tasks, notes, study exports, auth hub)
+    # 4. Existing database-backed Telegram actions (study notes, exports, auth hub, task completion)
     if c is not None:
         from app.chat_actions import execute_chat_action
 
@@ -491,22 +569,11 @@ async def orchestrate_telegram_turn(
         if legacy_action:
             return legacy_action
 
-    # 3. Semantic NLU catch-all for informal phrasing missed by static regexes
+    # 5. Semantic NLU catch-all for informal phrasing missed by static regexes
     if structured.intent != IntentType.CHAT:
-        res = await process_user_request(clean, user_id=user_id, channel="telegram")
-        env = {
-            "text": res.text,
-            "reply_markup": res.reply_markup,
-            "action": res.action_type,
-        }
-        if res.photo_bytes:
-            env["photo_export"] = {
-                "user_query": clean,
-                "precomputed_photo_b64": base64.b64encode(res.photo_bytes).decode("ascii"),
-                "caption": res.text[:200],
-                "is_modification": res.action_type == "modify_visual",
-            }
-        return env
+        res = await process_user_request(
+            clean, user_id=user_id, channel="telegram", preclassified=structured
+        )
+        return _pack_telegram_envelope(res, clean)
 
-    # Pure conversational / RAG queries fall through to agent.chat()
     return None

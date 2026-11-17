@@ -38,6 +38,28 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — полная реализация двухуровневого гибридного мозга (Tiered Orchestrator Brain), ReAct макро-инструментов и Security Hardening
+
+- Ветка `main`:
+  - **Уровень 1 — семантический классификатор `app/reflex_gate.py`**:
+    - Модели `IntentType` и `StructuredIntent` (Pydantic v2 JSON Schema через `FreeAIRouter.chat_structured` с ролью `fast_nlu`).
+    - Детерминированное и LLM-распознавание составных запросов (как с URL, так и без URL), извлечение цветов, сроков сдачи (`завтра в 16:30`), длительности (`5..480` мин) и анафор к активным артефактам из `app/session_context.py`.
+  - **Уровень 2 — агентный ReAct-движок `app/agentic_engine.py`**:
+    - Реестр макро-инструментов: `research_topic`, `render_textbook_infographic` (300 DPI), `web_watch_target`, `compare_options_mcda` (`.xlsx`), `stage_task_proposal`.
+    - Нативный вызов инструментов (`FreeAIRouter.chat_with_tools`), жёсткий потолок в 3 шага, склейка инлайн-клавиатур между шагами (`_merge_inline_keyboards`), раздельное накопление фото и файлов `.xlsx`.
+    - Долговременная таблица БД `brain_proposals` с криптографическими `proposal_id` (`secrets.token_hex`), привязкой к `user_id` (защита от IDOR) и атомарным однократным погашением (защита от повторного применения).
+  - **Единый фасад и интеграция `app/brain_orchestrator.py`, `app/worker.py`, `app/telegram_task_actions.py`, `app/main.py`, `app/ai_router.py`**:
+    - Специализация ролей моделей (`fast_nlu`, `reasoning_code`, `vision`) в `FreeAIRouter`.
+    - Защищённые эндпоинты `POST /api/chat` и `POST /api/chat/proposals/{proposal_id}/apply` с обязательной проверкой `Depends(owner)` и неблокирующим `await run(...)`.
+    - В воркере Telegram (`app/worker.py`) и `app/telegram_task_actions.py` подключены многошаговые ReAct-сценарии, доставка `.xlsx` вложений (`raw_file_export`) и подтверждение карточек `task:create:...` / `prop:apply:...` без блокировки личного RAG-поиска и голосового согласия.
+    - Обновлён контракт `docs/openapi.json`.
+  - **Тесты и контроль качества (Quality Gates)**:
+    - Созданы 4 тестовых набора: `tests/test_reflex_gate.py`, `tests/test_agentic_engine.py`, `tests/test_brain_orchestrator.py`, `tests/test_tiered_integration.py` (30 тестов — 100% OK), а также проверены регрессии коннекторов, голосового модуля и действий чата (42/42 OK).
+    - `ruff check`, `ruff format` и OpenAPI-контракт — 100% чистые.
+- **Что делать дальше / Важный контекст**:
+  - Провести боевой сквозной пилот на реальном устройстве (Вектор 1): живой запуск Telegram-бота и Mini App через туннель, проверка многошаговых запросов и подтверждения предложений.
+  - Затем перейти к UI 2.0 для Telegram Mini App или упаковке Production Docker/CI окружения (Вектор 3).
+
 ### `[Gemini]` — дизайн-документ двухуровневого гибридного мозга (Tiered Orchestrator Brain) и Builder Check
 
 - Ветка `main`:

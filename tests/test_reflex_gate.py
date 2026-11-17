@@ -86,6 +86,13 @@ class TestReflexGate(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.intent, IntentType.COMPLEX_AGENTIC)
         self.assertTrue(result.requires_agentic_loop)
 
+        # Non-URL compound request MUST ALSO trigger COMPLEX_AGENTIC
+        non_url = await classify_intent_fast(
+            "Проведи исследование по физике и запланируй подготовку на завтра в 17:00"
+        )
+        self.assertEqual(non_url.intent, IntentType.COMPLEX_AGENTIC)
+        self.assertTrue(non_url.requires_agentic_loop)
+
     def test_deterministic_fallback_when_offline(self):
         fallback = extract_deterministic_intent("нарисуй поезд в 2д")
         self.assertEqual(fallback.intent, IntentType.GENERATE_VISUAL)

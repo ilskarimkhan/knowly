@@ -31,26 +31,26 @@
 - Create: `app/reflex_gate.py`
 - Test: `tests/test_reflex_gate.py`
 
-- [ ] **Step 1: Написать провальные тесты в `tests/test_reflex_gate.py`**
+- [x] **Step 1: Написать провальные тесты в `tests/test_reflex_gate.py`**
   - Тест 1: Классификация простого приветствия/вопроса как `IntentType.CHAT`.
   - Тест 2: Классификация задачи по физике как `IntentType.SOCRATIC_STEP`.
   - Тест 3: Классификация запроса на иллюстрацию (*«нарисуй синий вагон поезда»*) как `IntentType.GENERATE_VISUAL` с `entity="поезд"`.
   - Тест 4: Разрешение анафор (*«сделай его красным на этом фото»*) как `IntentType.MODIFY_VISUAL` с сохранением `entity` из контекста.
   - Тест 5: Офлайн/таймаут-фоллбэк на детерминированные правила при сбое LLM.
 
-- [ ] **Step 2: Запустить тесты и убедиться, что они падают**
+- [x] **Step 2: Запустить тесты и убедиться, что они падают**
   - Запуск: `.\.venv\Scripts\python.exe -m unittest tests/test_reflex_gate.py`.
 
-- [ ] **Step 3: Реализовать `app/reflex_gate.py`**
+- [x] **Step 3: Реализовать `app/reflex_gate.py`**
   - Описать Pydantic-модели: `IntentType`, `StructuredIntent`.
   - Реализовать функцию `classify_intent_fast(user_text, recent_context="", timeout_ms=250) -> StructuredIntent`.
   - Использовать Structured Output через `FreeAIRouter` (роль `fast_nlu`: Groq Llama 3.3 70B / Gemini Flash).
   - Встроить быстрый локальный эвристический фоллбэк на базе нормализации текста и regex, если API недоступен или превышен таймаут.
 
-- [ ] **Step 4: Прогнать тесты и убедиться в успешном прохождении**
+- [x] **Step 4: Прогнать тесты и убедиться в успешном прохождении**
   - Запуск: `.\.venv\Scripts\python.exe -m unittest tests/test_reflex_gate.py`.
 
-- [ ] **Step 5: Зафиксировать изменения в git**
+- [x] **Step 5: Зафиксировать изменения в git**
   - Коммит: `[Gemini] feat(brain): implement fast semantic reflex gate with structured intent extraction`.
 
 ---
@@ -61,17 +61,17 @@
 - Create: `app/agentic_engine.py`
 - Test: `tests/test_agentic_engine.py`
 
-- [ ] **Step 1: Написать тесты для ReAct-движка в `tests/test_agentic_engine.py`**
+- [x] **Step 1: Написать тесты для ReAct-движка в `tests/test_agentic_engine.py`**
   - Тест 1: Регистрация макро-инструментов (`research_topic`, `render_textbook_infographic`, `web_watch_target`, `compare_options_mcda`, `stage_task_proposal`).
   - Тест 2: Выполнение одношагового инструмента с возвратом текста и медиа-артефакта.
   - Тест 3: Выполнение 2-шаговой цепочки (например, поиск данных $\to$ формирование предложения в расписание).
   - Тест 4: Защита от превышения лимита шагов (max 3 шага).
   - Тест 5: Staging мутаций в предложения (`Proposal`) с кнопками `[✅ Подтвердить]`.
 
-- [ ] **Step 2: Запустить тесты и убедиться, что они падают**
+- [x] **Step 2: Запустить тесты и убедиться, что они падают**
   - Запуск: `.\.venv\Scripts\python.exe -m unittest tests/test_agentic_engine.py`.
 
-- [ ] **Step 3: Реализовать `app/agentic_engine.py`**
+- [x] **Step 3: Реализовать `app/agentic_engine.py`**
   - Определить базовые классы: `AgentTool`, `ToolCall`, `ToolResult`, `AgenticEnvelope`.
   - Зарегистрировать макро-адаптеры к существующим модулям Knowly:
     - `research_topic` $\to$ вызов `app/research_engine.py`.
@@ -81,10 +81,10 @@
     - `stage_task_proposal` $\to$ формирование драфта задачи с подтверждением.
   - Реализовать ReAct-цикл: вызов Reasoning LLM (Gemini 2.5 Flash / Groq GPT-OSS) с перехватом Function Calls и возвратом финального синтезированного ответа с медиа-вложениями.
 
-- [ ] **Step 4: Прогнать тесты и убедиться в успехе**
+- [x] **Step 4: Прогнать тесты и убедиться в успехе**
   - Запуск: `.\.venv\Scripts\python.exe -m unittest tests/test_agentic_engine.py`.
 
-- [ ] **Step 5: Зафиксировать изменения в git**
+- [x] **Step 5: Зафиксировать изменения в git**
   - Коммит: `[Gemini] feat(brain): implement react agentic engine with macro-tools and proposal staging`.
 
 ---
@@ -95,26 +95,26 @@
 - Create: `app/brain_orchestrator.py`
 - Test: `tests/test_brain_orchestrator.py`
 
-- [ ] **Step 1: Написать тесты для оркестратора в `tests/test_brain_orchestrator.py`**
+- [x] **Step 1: Написать тесты для оркестратора в `tests/test_brain_orchestrator.py`**
   - Тест 1: Быстрый путь (Level 1 Fast-Path) для Сократовского диалога (`socratic_step`) без вызова ReAct.
   - Тест 2: Быстрый путь для одиночной генерации схемы (возврат `photo_bytes`).
   - Тест 3: Маршрутизация комплексного запроса на Уровень 2 (ReAct).
   - Тест 4: Сохранение контекста и регистрация артефактов в `session_context.py`.
   - Тест 5: Контракт `OrchestratorResult` (текст, кнопки, медиа).
 
-- [ ] **Step 2: Запустить тесты и убедиться, что они падают**
+- [x] **Step 2: Запустить тесты и убедиться, что они падают**
   - Запуск: `.\.venv\Scripts\python.exe -m unittest tests/test_brain_orchestrator.py`.
 
-- [ ] **Step 3: Реализовать `app/brain_orchestrator.py`**
+- [x] **Step 3: Реализовать `app/brain_orchestrator.py`**
   - Структура `OrchestratorResult`.
   - Главная функция `async def process_user_request(text: str, user_id: str, channel: str = "telegram", session_ctx: dict | None = None) -> OrchestratorResult`.
   - Связка: вызов `classify_intent_fast` $\to$ если `requires_agentic_loop=False` — мгновенный вызов обработчика / генератора $\to$ если `True` — передача в `agentic_engine`.
   - Автоматическая регистрация активных визуалов/документов в `app/session_context.py`.
 
-- [ ] **Step 4: Прогнать тесты и убедиться в успехе**
+- [x] **Step 4: Прогнать тесты и убедиться в успехе**
   - Запуск: `.\.venv\Scripts\python.exe -m unittest tests/test_brain_orchestrator.py`.
 
-- [ ] **Step 5: Зафиксировать изменения в git**
+- [x] **Step 5: Зафиксировать изменения в git**
   - Коммит: `[Gemini] feat(brain): implement unified brain orchestrator facade for fast and agentic paths`.
 
 ---
@@ -126,22 +126,22 @@
 - Modify: `app/main.py` (эндпоинт `/api/chat`)
 - Test: `tests/test_tiered_integration.py`
 
-- [ ] **Step 1: Написать сквозные интеграционные тесты в `tests/test_tiered_integration.py`**
+- [x] **Step 1: Написать сквозные интеграционные тесты в `tests/test_tiered_integration.py`**
   - Проверка отправки сообщения в воркер Telegram с получением `OrchestratorResult`.
   - Проверка вызова эндпоинта `/api/chat` с получением унифицированного JSON-ответа.
   - Проверка работы инлайн-кнопок и колбэков.
 
-- [ ] **Step 2: Интегрировать `brain_orchestrator` в `app/worker.py`**
+- [x] **Step 2: Интегрировать `brain_orchestrator` в `app/worker.py`**
   - Заменить устаревший каскад `parse_task_intent` вызовом `brain_orchestrator.process_user_request`.
   - Конвертировать `OrchestratorResult` в элементы очереди ответов Telegram (`send_telegram_photo`, `send_telegram_document`, `reply_markup`).
 
-- [ ] **Step 3: Интегрировать `brain_orchestrator` в `app/main.py` (`/api/chat`)**
+- [x] **Step 3: Интегрировать `brain_orchestrator` в `app/main.py` (`/api/chat`)**
   - Использовать `brain_orchestrator` в теле обработчика роута `/api/chat`.
 
-- [ ] **Step 4: Прогнать интеграционные тесты**
+- [x] **Step 4: Прогнать интеграционные тесты**
   - Запуск: `.\.venv\Scripts\python.exe -m unittest tests/test_tiered_integration.py`.
 
-- [ ] **Step 5: Зафиксировать изменения в git**
+- [x] **Step 5: Зафиксировать изменения в git**
   - Коммит: `[Gemini] feat(ingress): wire unified brain orchestrator into telegram worker and rest api`.
 
 ---
@@ -151,13 +151,13 @@
 **Files:**
 - Modify: `AGENTS.md` (обновление журнала эстафеты)
 
-- [ ] **Step 1: Запустить линтер и проверку форматирования**
+- [x] **Step 1: Запустить линтер и проверку форматирования**
   - `.\.venv\Scripts\python.exe -m ruff check app/ tests/`
   - `.\.venv\Scripts\python.exe -m ruff format app/ tests/`
 
-- [ ] **Step 2: Запустить сквозную проверку бэкенда**
+- [x] **Step 2: Запустить сквозную проверку бэкенда**
   - `.\.venv\Scripts\python.exe -m tools.check_backend`
   - Убедиться, что контракт OpenAPI и тесты проходят без ошибок.
 
-- [ ] **Step 3: Обновить `AGENTS.md` и сделать финальный коммит**
+- [x] **Step 3: Обновить `AGENTS.md` и сделать финальный коммит**
   - Коммит: `[Gemini] chore: quality gates verification for tiered orchestrator brain`.

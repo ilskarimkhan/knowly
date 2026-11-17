@@ -1,14 +1,15 @@
 """app/reflex_gate.py - Level 1 Fast Semantic Intent Classifier (Reflex Gate).
 
-Provides sub-200ms structured intent extraction using fast NLU models (Groq Llama 3.3 70B /
-Gemini 2.5 Flash) with deterministic fallback for offline or high-latency scenarios.
+Provides sub-200ms structured intent extraction using fast NLU models (Groq GPT-OSS /
+Gemini 2.5 Flash via JSON Schema Structured Outputs) with deterministic fallback for
+offline or high-latency scenarios.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
+import os
 import re
 from enum import Enum
 from typing import Any
@@ -64,6 +65,100 @@ def _extract_color(text: str) -> str:
     return ""
 
 
+def _extract_schedule_attrs(clean: str) -> dict[str, Any]:
+    low = clean.lower()
+    subj = "Общее"
+    for prefix, label in (
+        ("математик", "Математика"),
+        ("физик", "Физика"),
+        ("биолог", "Биология"),
+        ("хим", "Химия"),
+        ("информатик", "Информатика"),
+        ("язык", "Языки"),
+    ):
+        if prefix in low:
+            subj = label
+            break
+
+    duration = 45
+    m_dur = re.search(r"на\s+(\d{1,3})\s*(?:мин|минут|ч|час)", low)
+    if m_dur:
+        val = int(m_dur.group(1))
+        duration = val * 60 if "ч" in m_dur.group(0) else val
+        duration = max(5, min(duration, 480))
+
+    day_part = (
+        "послезавтра" if "послезавтра" in low else ("сегодня" if "сегодня" in low else "завтра")
+    )
+    time_part = "18:00"
+    m_time = re.search(r"(?:в|к|до)\s+(\d{1,2}):(\d{2})", low)
+    if m_time:
+        hh, mm = int(m_time.group(1)), int(m_time.group(2))
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            time_part = f"{hh:02d}:{mm:02d}"
+    else:
+        m_hr = re.search(r"(?:в|к|до)\s+(\d{1,2})\s*(?:ч|час|часов)?\b", low)
+        if m_hr:
+            hh = int(m_hr.group(1))
+            if 0 <= hh <= 23:
+                time_part = f"{hh:02d}:00"
+
+    return {
+        "title": clean[:100],
+        "subject": subj,
+        "duration_minutes": duration,
+        "deadline": f"{day_part} в {time_part}",
+    }
+
+
+def _count_distinct_action_buckets(low: str, has_url: bool) -> int:
+    """Counts distinct macro-tool action categories present in a single user utterance."""
+    buckets = 0
+    if has_url and any(
+        kw in low for kw in ("следи", "отслеживай", "монитор", "проверяй", "проверь сайт")
+    ):
+        buckets += 1
+    if any(
+        kw in low
+        for kw in (
+            "найди информацию",
+            "проведи исследование",
+            "исследуй",
+            "deep research",
+            "сделай ресерч",
+        )
+    ):
+        buckets += 1
+    if any(
+        kw in low
+        for kw in (
+            "запланируй",
+            "добавь в календарь",
+            "добавь задачу",
+            "поставь занятие",
+            "спланируй",
+        )
+    ):
+        buckets += 1
+    if any(
+        kw in low
+        for kw in (
+            "составь конспект",
+            "нарисуй",
+            "сделай инфографик",
+            "иллюстрац",
+            "2д-схем",
+        )
+    ):
+        buckets += 1
+    if any(
+        kw in low
+        for kw in ("сравни отели", "сравни билеты", "сравни варианты", "матрица сравнения")
+    ):
+        buckets += 1
+    return buckets
+
+
 def extract_deterministic_intent(
     user_text: str,
     recent_context: str = "",
@@ -73,29 +168,31 @@ def extract_deterministic_intent(
     clean = user_text.strip()
     low = clean.lower()
 
-    # Detect visual entity
     from app.session_context import detect_visual_entity
 
     entity = detect_visual_entity(clean)
     if not entity and active_visual and isinstance(active_visual, dict):
         entity = active_visual.get("entity", "")
 
-    # 1. Complex multi-step agentic signals
-    has_url = bool(re.search(r"https?://[^\s]+", clean))
-    is_compound = any(
+    # 1. Complex multi-step agentic signals (both URL and non-URL compound requests!)
+    m_url = re.search(r"https?://[^\s,;)»\"]+", clean)
+    has_url = m_url is not None
+    has_compound_connector = any(
         conj in low
         for conj in (
             "если изменилось",
             "если обновилось",
             "и составь конспект",
             "и добавь в календарь",
+            "и запланируй",
             "и спланируй",
-            "а потом сделай",
-            "затем создай",
+            "а потом ",
+            "а затем ",
+            "сначала ",
         )
     )
-    if has_url and is_compound:
-        m_url = re.search(r"https?://[^\s]+", clean)
+    distinct_buckets = _count_distinct_action_buckets(low, has_url)
+    if distinct_buckets >= 2 or (has_compound_connector and distinct_buckets >= 1):
         return StructuredIntent(
             intent=IntentType.COMPLEX_AGENTIC,
             confidence=0.95,
@@ -108,7 +205,6 @@ def extract_deterministic_intent(
     if has_url and any(
         kw in low for kw in ("следи", "отслеживай", "монитор", "проверяй страницу", "проверь сайт")
     ):
-        m_url = re.search(r"https?://[^\s]+", clean)
         return StructuredIntent(
             intent=IntentType.WATCH_WEB,
             confidence=0.95,
@@ -243,16 +339,11 @@ def extract_deterministic_intent(
             "завтра в",
             "сегодня в",
         )
-    ) and any(kw in low for kw in ("завтра", "сегодня", "минут", "мин", ":00", "в ", "на ")):
-        subj = "Общее"
-        for candidate_subj in ("математик", "физик", "биолог", "хим", "информатик", "язык"):
-            if candidate_subj in low:
-                subj = candidate_subj.capitalize()
-                break
+    ) and any(kw in low for kw in ("завтра", "сегодня", "минут", "мин", ":", "в ", "на ")):
         return StructuredIntent(
             intent=IntentType.CREATE_TASK,
             confidence=0.9,
-            attributes={"title": clean, "subject": subj},
+            attributes=_extract_schedule_attrs(clean),
             requires_agentic_loop=False,
         )
 
@@ -274,7 +365,6 @@ def extract_deterministic_intent(
             requires_agentic_loop=False,
         )
 
-    # Default: conversational chat
     return StructuredIntent(
         intent=IntentType.CHAT,
         confidence=0.85,
@@ -289,48 +379,28 @@ async def _call_llm_classifier(
     active_visual: Any = None,
     timeout_seconds: float = 0.35,
 ) -> StructuredIntent:
-    """Calls fast LLM to parse user query into a validated StructuredIntent."""
+    """Calls fast NLU LLM via native JSON Schema Structured Output (`chat_structured`)."""
     from app.ai_router import FreeAIRouter
 
     router = FreeAIRouter()
-
     system_prompt = (
-        "You are the Reflex Gate of Knowly AI assistant. Your job is to classify user queries into structured JSON.\n"
-        "Available intent types:\n"
-        "- 'chat': casual greeting, capabilities, conversation\n"
-        "- 'socratic_step': requests to solve, explain, or guide through a homework/academic problem\n"
-        "- 'create_task': schedule a study slot or task with deadline\n"
-        "- 'generate_visual': draw, create 2D diagram, schematic, or educational visual\n"
-        "- 'modify_visual': modify or change an existing visual (e.g. change color, add vector/friction)\n"
-        "- 'research': search or compile research report from sources\n"
-        "- 'watch_web': track changes on a webpage URL\n"
-        "- 'travel_choice': compare hotels, transport, coworiking, or devices\n"
-        "- 'complex_agentic': multi-step task involving 2+ actions (e.g. check website, create task, AND make notes)\n\n"
-        "Output ONLY raw JSON matching this schema:\n"
-        "{\n"
-        '  "intent": "chat" | "socratic_step" | "create_task" | "generate_visual" | "modify_visual" | "research" | "watch_web" | "travel_choice" | "complex_agentic",\n'
-        '  "confidence": 0.0 to 1.0,\n'
-        '  "entity": "train" | "car" | "cell" | "pendulum" | "physics_object" | "",\n'
-        '  "attributes": {"color": "#HEX", "url": "http...", "subject": "Math", ...},\n'
-        '  "is_modification": true | false,\n'
-        '  "requires_agentic_loop": true | false\n'
-        "}"
+        "You are the Reflex Gate of Knowly AI assistant. Classify the user query into a StructuredIntent JSON.\n"
+        "Set requires_agentic_loop=true and intent='complex_agentic' whenever the user requests 2+ distinct actions "
+        "in a single message (e.g. research + schedule, watch URL + schedule, visual + quiz)."
     )
-
     ctx_info = f"Recent context:\n{recent_context}\n" if recent_context else ""
     visual_info = f"Active visual: {active_visual}\n" if active_visual else ""
     user_msg = f"{ctx_info}{visual_info}User input: {user_text}"
 
     async with asyncio.timeout(timeout_seconds):
-        raw_resp = await router.chat_or_code(
-            user_msg, system_prompt=system_prompt, temperature=0.1, role="fast_nlu"
+        return await router.chat_structured(
+            StructuredIntent,
+            user_msg,
+            system_prompt=system_prompt,
+            temperature=0.1,
+            max_tokens=512,
+            role="fast_nlu",
         )
-        # Parse JSON
-        m_json = re.search(r"\{[\s\S]*\}", raw_resp)
-        if m_json:
-            parsed = json.loads(m_json.group(0))
-            return StructuredIntent(**parsed)
-    raise ValueError("Failed to parse LLM classifier response")
 
 
 async def classify_intent_fast(
@@ -338,21 +408,31 @@ async def classify_intent_fast(
     recent_context: str = "",
     active_visual: Any = None,
     timeout_ms: int = 350,
+    allow_cloud: bool = True,
 ) -> StructuredIntent:
-    """Sub-200ms structured intent classifier combining fast LLM with resilient deterministic fallback."""
-    # 1. Fast deterministic check first for unambiguous patterns (<1ms)
+    """Sub-200ms structured intent classifier combining fast Structured Outputs with resilient fallback."""
     deterministic = extract_deterministic_intent(user_text, recent_context, active_visual)
     if deterministic.intent != IntentType.CHAT:
         return deterministic
 
     low = user_text.strip().lower()
-    if any(
-        low.startswith(g)
-        for g in ("привет", "здравств", "добрый день", "добрый вечер", "что ты умеешь", "кто ты")
+    if (
+        not allow_cloud
+        or os.getenv("KNOWLY_OFFLINE") == "1"
+        or any(
+            low.startswith(g)
+            for g in (
+                "привет",
+                "здравств",
+                "добрый день",
+                "добрый вечер",
+                "что ты умеешь",
+                "кто ты",
+            )
+        )
     ):
         return deterministic
 
-    # 2. Try fast LLM classifier for ambiguous/informal phrasing if within timeout
     try:
         llm_intent = await _call_llm_classifier(
             user_text,
@@ -360,7 +440,6 @@ async def classify_intent_fast(
             active_visual=active_visual,
             timeout_seconds=timeout_ms / 1000.0,
         )
-        # Preserve coreference entity if active_visual was present
         if not llm_intent.entity and deterministic.entity:
             llm_intent.entity = deterministic.entity
         return llm_intent

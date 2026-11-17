@@ -16124,15 +16124,27 @@
         "summary": "Unified Brain Chat",
         "description": "Unified Tiered Brain Orchestrator endpoint (Level 1 Reflex Gate + Level 2 ReAct).",
         "operationId": "unified_brain_chat_api_chat_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/BrainChatRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -16162,7 +16174,7 @@
           "brain"
         ],
         "summary": "Confirm Brain Proposal",
-        "description": "Applies a Human-in-the-Loop staged proposal confirmed by the user.",
+        "description": "Applies a Human-in-the-Loop staged proposal confirmed by the authenticated user.",
         "operationId": "confirm_brain_proposal_api_chat_proposals__proposal_id__apply_post",
         "parameters": [
           {
@@ -16173,14 +16185,31 @@
               "type": "string",
               "title": "Proposal Id"
             }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
           }
         ],
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ProposalApplyRequest"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ProposalApplyRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
               }
             }
           }
@@ -16581,13 +16610,6 @@
       },
       "BrainChatRequest": {
         "properties": {
-          "user_id": {
-            "type": "string",
-            "maxLength": 100,
-            "minLength": 1,
-            "title": "User Id",
-            "default": "default_user"
-          },
           "text": {
             "type": "string",
             "maxLength": 6000,
@@ -21060,12 +21082,11 @@
       },
       "ProposalApplyRequest": {
         "properties": {
-          "user_id": {
+          "timezone_name": {
             "type": "string",
-            "maxLength": 100,
-            "minLength": 1,
-            "title": "User Id",
-            "default": "default_user"
+            "maxLength": 64,
+            "title": "Timezone Name",
+            "default": "UTC"
           }
         },
         "type": "object",
