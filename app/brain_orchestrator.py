@@ -1,0 +1,392 @@
+"""app/brain_orchestrator.py - Unified Tiered Orchestrator Facade for Knowly.
+
+Acts as the single cognitive ingress for both Telegram Worker and REST API:
+- Level 1 (Fast-Path, <200ms): Reflex Gate semantic NLU, Socratic Tutor, direct renders,
+  and Human-in-the-Loop staged proposals.
+- Level 2 (Deep ReAct, max 3 steps): Multi-step macro-tool orchestration via AgenticEngine.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from app.agentic_engine import (
+    CompareOptionsMCDATool,
+    ResearchTopicTool,
+    StageTaskProposalTool,
+    WebWatchTargetTool,
+    get_default_engine,
+    get_staged_proposal,
+)
+from app.reflex_gate import IntentType, classify_intent_fast
+from app.session_context import (
+    get_active_visual,
+    get_session_summary_for_llm,
+    get_socratic_state,
+    record_visual_artifact,
+)
+
+_log = logging.getLogger("knowly.brain_orchestrator")
+
+
+@dataclass
+class OrchestratorResult:
+    text: str
+    reply_markup: dict[str, Any] | None = None
+    photo_bytes: bytes | None = None
+    file_bytes: bytes | None = None
+    filename: str = ""
+    format: str = "text"
+    action_type: str = "chat"
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "text": self.text,
+            "reply_markup": self.reply_markup,
+            "has_photo": self.photo_bytes is not None,
+            "has_file": self.file_bytes is not None,
+            "filename": self.filename,
+            "format": self.format,
+            "action_type": self.action_type,
+            "metadata": self.metadata,
+        }
+
+
+def _active_visual_to_dict(user_id: str) -> dict[str, Any] | None:
+    vis = get_active_visual(user_id)
+    if not vis:
+        return None
+    return {
+        "entity": vis.entity,
+        "title": vis.title,
+        "topic": vis.topic,
+        "subject": vis.subject,
+        "visual_type": vis.visual_type,
+        "code": vis.code,
+    }
+
+
+def _is_explicit_escape_from_socratic(text: str) -> bool:
+    low = text.lower()
+    return any(
+        kw in low
+        for kw in (
+            "нарисуй",
+            "изобрази",
+            "сделай фото",
+            "следи за страниц",
+            "сравни отели",
+            "сравни билеты",
+            "запланируй занятие",
+            "проверь сайт",
+        )
+    )
+
+
+async def _fast_chat_reply(text: str, recent_context: str = "") -> str:
+    """Generates a concise, helpful Russian academic reply via fast NLU provider with safe fallback."""
+    try:
+        from app.ai_router import FreeAIRouter
+
+        router = FreeAIRouter()
+        sys_prompt = (
+            "Ты — Knowly, доброжелательный и точный учебный ИИ-помощник. "
+            "Отвечай лаконично, грамотно, на русском языке, без лишней воды."
+        )
+        if recent_context:
+            sys_prompt += f"\n\n{recent_context}"
+        reply = await asyncio.wait_for(
+            router.chat_or_code(text, system_prompt=sys_prompt, temperature=0.3, role="fast_nlu"),
+            timeout=3.5,
+        )
+        if reply and reply.strip():
+            return reply.strip()
+    except Exception as exc:
+        _log.debug("Fast chat LLM fallback triggered: %s", exc)
+
+    return (
+        "👋 Привет! Я учебный агент **Knowly**.\n\n"
+        "Я могу помочь разобрать задачу по шагам, построить точную 2D-схему или конспект 300 DPI, "
+        "провести исследование с источниками, сравнить варианты (MCDA) или поставить расписание на мониторинг."
+    )
+
+
+async def process_user_request(
+    text: str,
+    user_id: str,
+    channel: str = "telegram",
+    session_ctx: dict[str, Any] | None = None,
+) -> OrchestratorResult:
+    """Unified Tiered Orchestrator entrypoint for Telegram and REST API."""
+    clean_text = (text or "").strip()
+    if not clean_text:
+        return OrchestratorResult(
+            text="Отправьте вопрос, задачу или тему для разбора.",
+            action_type="chat",
+        )
+
+    # 0. Active Socratic Tutoring Fast-Path (<50ms)
+    soc_state = get_socratic_state(user_id)
+    if soc_state and soc_state.is_active and not _is_explicit_escape_from_socratic(clean_text):
+        from app.socratic_tutor import handle_socratic_turn
+
+        socr = handle_socratic_turn(
+            user_id=user_id,
+            user_text=clean_text,
+            subject=soc_state.subject or "Физика",
+        )
+        return OrchestratorResult(
+            text=socr["text"],
+            reply_markup=socr.get("reply_markup"),
+            action_type="socratic_step",
+            metadata={
+                "step": socr.get("step"),
+                "status": socr.get("status"),
+                "channel": channel,
+            },
+        )
+
+    active_vis_dict = _active_visual_to_dict(user_id)
+    recent_summary = get_session_summary_for_llm(user_id)
+    if session_ctx and session_ctx.get("recent_context"):
+        recent_summary = f"{recent_summary}\n{session_ctx['recent_context']}".strip()
+
+    # 1. Level 1: Reflex Gate (<250ms semantic classification)
+    structured = await classify_intent_fast(
+        clean_text,
+        recent_context=recent_summary,
+        active_visual=active_vis_dict,
+    )
+
+    # 2. Level 2: Complex Multi-Step Agentic Loop (ReAct)
+    if structured.requires_agentic_loop or structured.intent == IntentType.COMPLEX_AGENTIC:
+        engine = get_default_engine()
+        agent_res = await engine.run(
+            clean_text,
+            user_id=user_id,
+            max_steps=3,
+            context=recent_summary,
+        )
+        if agent_res.photo_bytes:
+            record_visual_artifact(
+                user_id=user_id,
+                visual_type="code",
+                title=clean_text[:60],
+                topic=clean_text[:60],
+                caption=agent_res.text[:120],
+            )
+        return OrchestratorResult(
+            text=agent_res.text,
+            reply_markup=agent_res.reply_markup,
+            photo_bytes=agent_res.photo_bytes,
+            file_bytes=agent_res.file_bytes,
+            filename=agent_res.filename,
+            format=agent_res.format,
+            action_type="complex_agentic",
+            metadata={
+                **agent_res.metadata,
+                "steps_taken": agent_res.steps_taken,
+                "channel": channel,
+            },
+        )
+
+    # 3. Level 1 Fast-Path Dispatches
+    intent = structured.intent
+
+    if intent == IntentType.SOCRATIC_STEP:
+        from app.socratic_tutor import handle_socratic_turn
+
+        subj = structured.attributes.get("subject", "Физика")
+        socr = handle_socratic_turn(
+            user_id=user_id,
+            user_text=clean_text,
+            subject=subj,
+            problem_text=clean_text,
+        )
+        return OrchestratorResult(
+            text=socr["text"],
+            reply_markup=socr.get("reply_markup"),
+            action_type="socratic_step",
+            metadata={"step": socr.get("step"), "status": socr.get("status")},
+        )
+
+    if intent in (IntentType.GENERATE_VISUAL, IntentType.MODIFY_VISUAL):
+        from app.infographics import generate_educational_image
+
+        is_mod = intent == IntentType.MODIFY_VISUAL or structured.is_modification
+        prev_code = active_vis_dict.get("code", "") if active_vis_dict else ""
+        entity = structured.entity or (active_vis_dict.get("entity", "") if active_vis_dict else "")
+        topic = (
+            (active_vis_dict.get("topic") if (is_mod and active_vis_dict) else None)
+            or entity
+            or clean_text[:80]
+        )
+        subject = structured.attributes.get("subject") or (
+            active_vis_dict.get("subject", "Физика") if active_vis_dict else "Физика"
+        )
+
+        img_bytes, caption, track, code_or_src = await generate_educational_image(
+            user_query=clean_text,
+            topic=topic,
+            subject=subject,
+            recent_context=recent_summary,
+            previous_code=prev_code,
+            is_modification=is_mod,
+            user_id=user_id,
+        )
+        record_visual_artifact(
+            user_id=user_id,
+            visual_type=track,
+            title=f"{topic} ({entity})" if entity and entity not in topic else topic,
+            topic=topic,
+            subject=subject,
+            code=code_or_src if track == "code" else prev_code,
+            caption=caption,
+        )
+        color = structured.attributes.get("color", "")
+        action_name = "modify_visual" if is_mod else "generate_visual"
+        return OrchestratorResult(
+            text=caption,
+            photo_bytes=img_bytes,
+            filename="diagram.png",
+            format="img",
+            action_type=action_name,
+            metadata={
+                "entity": entity,
+                "color": color,
+                "track": track,
+                "is_modification": is_mod,
+            },
+        )
+
+    if intent == IntentType.RESEARCH:
+        res = await ResearchTopicTool().execute(
+            {
+                "topic": structured.attributes.get("query") or clean_text,
+                "subject": structured.attributes.get("subject", "Общее"),
+            },
+            user_id=user_id,
+        )
+        return OrchestratorResult(
+            text=res.output,
+            reply_markup=res.reply_markup,
+            action_type="research",
+            metadata=res.metadata,
+        )
+
+    if intent == IntentType.TRAVEL_CHOICE:
+        res = await CompareOptionsMCDATool().execute(
+            {
+                "query": structured.attributes.get("query") or clean_text,
+                "category": structured.attributes.get("category", "auto"),
+            },
+            user_id=user_id,
+        )
+        return OrchestratorResult(
+            text=res.output,
+            reply_markup=res.reply_markup,
+            file_bytes=res.file_bytes,
+            filename=res.filename,
+            format="xlsx" if res.file_bytes else "text",
+            action_type="travel_choice",
+            metadata=res.metadata,
+        )
+
+    if intent == IntentType.WATCH_WEB:
+        res = await WebWatchTargetTool().execute(
+            {
+                "url": structured.attributes.get("url", ""),
+                "selector": structured.attributes.get("selector", ""),
+                "title": structured.attributes.get("title", "Мониторинг страницы"),
+            },
+            user_id=user_id,
+        )
+        return OrchestratorResult(
+            text=res.output,
+            reply_markup=res.reply_markup,
+            action_type="watch_web",
+            metadata=res.metadata,
+        )
+
+    if intent == IntentType.CREATE_TASK:
+        res = await StageTaskProposalTool().execute(
+            {
+                "title": structured.attributes.get("title") or clean_text,
+                "subject": structured.attributes.get("subject", "Общее"),
+                "duration_minutes": structured.attributes.get("duration_minutes", 45),
+                "deadline": structured.attributes.get("deadline", "завтра в 18:00"),
+            },
+            user_id=user_id,
+        )
+        return OrchestratorResult(
+            text=res.output,
+            reply_markup=res.reply_markup,
+            action_type="create_task",
+            metadata=res.metadata,
+        )
+
+    # Default: Conversational Chat
+    reply_text = structured.direct_reply or await _fast_chat_reply(
+        clean_text, recent_context=recent_summary
+    )
+    return OrchestratorResult(
+        text=reply_text,
+        action_type="chat",
+        metadata={"confidence": structured.confidence, "channel": channel},
+    )
+
+
+def apply_staged_proposal(c, user_id: str, proposal_id: str) -> dict[str, Any] | None:
+    """Applies a Human-in-the-Loop staged proposal (task creation or web watcher) once confirmed."""
+    prop = get_staged_proposal(proposal_id)
+    if not prop:
+        return None
+
+    kind = prop.get("kind")
+    if kind == "create_task":
+        from app.models import Task
+        from app.service import add_task
+
+        tz = ZoneInfo("UTC")
+        deadline_dt = datetime.now(tz) + timedelta(days=1)
+        task_obj = Task(
+            title=prop["title"][:100],
+            duration_minutes=int(prop.get("duration_minutes", 45)),
+            deadline=deadline_dt.isoformat(),
+            subject=prop.get("subject", "Общее"),
+            exam_weight=0.0,
+        )
+        task_id = add_task(c, user_id, task_obj)
+        return {
+            "applied": True,
+            "kind": "create_task",
+            "task_id": task_id,
+            "text": f"✅ Задача «{prop['title']}» подтверждена и добавлена в расписание!",
+        }
+
+    if kind == "web_watch":
+        from app.web_watcher import check_target_for_changes, create_watch_target
+
+        target = create_watch_target(
+            c,
+            user_id=user_id,
+            url=prop["url"],
+            title=prop.get("title"),
+            selector=prop.get("selector", ""),
+            interval_hours=24,
+        )
+        check_target_for_changes(c, user_id=user_id, target_id=target["id"])
+        return {
+            "applied": True,
+            "kind": "web_watch",
+            "target_id": target["id"],
+            "text": f"✅ Мониторинг страницы {prop['url']} подтверждён и активирован!",
+        }
+
+    return None
