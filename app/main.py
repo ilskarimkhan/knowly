@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from app import (
+    api_auth_hub,
     api_calendar,
     api_core,
     api_hooks,
@@ -155,6 +156,7 @@ app.add_middleware(
 
 
 for module in (
+    api_auth_hub,
     api_core,
     api_plans,
     api_learning,

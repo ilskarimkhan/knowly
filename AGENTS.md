@@ -38,6 +38,52 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — экосистема аккаунтов, безопасный Auth Hub, коннекторы Google Workspace, Notion и GitHub (Фаза 4)
+
+- Ветка `main`:
+  - **Безопасное хранилище и схема БД `app/auth_hub_schema.py`, `app/db.py`**:
+    - Таблицы `auth_hub_accounts` (токены, области видимости scopes, метки аккаунтов) и `auth_hub_sessions` (PKCE верификаторы, хэши state).
+    - Вектор безопасности: **токены шифруются AES-GCM (Fernet) и никогда не попадают в открытый чат или консольные логи**.
+  - **Движок авторизации OAuth 2.0 PKCE `app/auth_hub.py`**:
+    - Стандарт RFC 7636 PKCE (S256 `code_challenge` + `code_verifier`).
+    - Поддержка провайдеров Google Workspace, Notion, GitHub с автоматическим отзывом и ротацией сессий.
+    - Очищенный API статуса подключений `list_user_integrations` и безопасное отключение `disconnect_user_integration`.
+    - Фирменная страница подтверждения успешного входа `render_oauth_success_html`.
+  - **Коннектор Google Workspace `app/google_connector.py` (Фаза 4.2)**:
+    - `list_google_calendar_events`: запрос предстоящих событий Google Calendar для предотвращения наложений в учебном плане Knowly.
+    - `create_google_calendar_event`: экспорт учебных сессий и задач в Google Calendar с напоминаниями.
+    - `create_google_doc`: экспорт конспектов и формул в личный Google Drive пользователя в виде Google Docs.
+    - `create_gmail_draft`: создание черновика обращения к преподавателю с темой и форматированием.
+  - **Коннектор Notion & GitHub `app/notion_github_connector.py` (Фаза 4.3)**:
+    - `export_notes_to_notion`: трансформация Markdown в блоки Notion (заголовки, параграфы, формулы).
+    - `sync_fsrs_cards_to_notion`: выгрузка карточек интервального повторения FSRS в базы данных Notion.
+    - `list_github_repositories`: получение репозиториев студента (язык, описание, статус).
+    - `get_github_file`: загрузка и декодирование файлов исходного кода для совместного код-ревью с Тьютором.
+  - **API роуты и интеграция с Telegram Mini App `app/api_auth_hub.py`, `app/miniapp.py`, `app/main.py`**:
+    - Маршруты `/api/auth/{provider}/start`, `/api/auth/{provider}/callback`, `/api/auth/integrations`, `/api/auth/integrations/disconnect`.
+    - В Mini App: защищенные эндпоинты с проверкой подписи `init_data` (`/mini/{source_id}/integrations*`).
+  - **Интеграция с диалоговыми интентами `app/chat_actions.py`**:
+    - Распознавание интентов: *«Подключи Google Calendar»*, *«Экспортируй конспект в Google Docs»*, *«Синхронизируй с Notion»*, *«Покажи мои репозитории на GitHub»*, *«Покажи интеграции»*.
+    - Выдача защищенных ссылок на Webview Mini App Hub (без запроса паролей/токенов в чате).
+  - **Тесты и контроль качества (Quality Gates)**:
+    - Создан полный тестовый набор `tests/test_auth_hub.py` (8 тестов):
+      - Генерация PKCE пар (verifier/challenge S256).
+      - Старт авторизации и формирование URL провайдеров.
+      - Завершение OAuth flow, AES-GCM шифрование токенов и очистка сессий.
+      - Список и безопасное отключение интеграций.
+      - Вызовы Google Calendar, Google Docs, Gmail draft.
+      - Вызовы Notion export, FSRS sync, GitHub repos, GitHub file content.
+      - Диалоговые интенты в чате с проверкой скрытия токенов.
+      - HTTP API эндпоинты в `TestClient(app)`.
+    - Пройдена полная сюита (21 тест в `test_auth_hub.py` и `test_travel_module.py` — 21/21 OK).
+    - `ruff check` и `ruff format` — 100% чистый код.
+- **Что делать дальше / Важный контекст**:
+  - Фазы 1, 2, 3 и 4 ПОЛНОСТЬЮ ЗАВЕРШЕНЫ.
+  - Следующий рубеж — **Фаза 5: Автономный веб-агент (Playwright Web Watcher)**:
+    - **5.1 Модуль отслеживания изменений (Web Watcher `app/web_watcher.py`)**:
+      - Автономный мониторинг страниц расписания занятий/экзаменов через headless браузер.
+      - Хэширование селекторов, детекция изменений, пуш-уведомление со скриншотом диффа в Telegram.
+
 ### `[Gemini]` — бытовой модуль Travel & Smart Choice, матрицы сравнения MCDA, openpyxl XLSX и 1-click интеграция с задачами (Фаза 3.3)
 
 - Ветка `main`:

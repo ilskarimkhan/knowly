@@ -98,6 +98,19 @@ class TaskAction(RequestData):
     request_id: str = Field(min_length=1, max_length=200)
 
 
+class MiniIntegrations(RequestData):
+    pass
+
+
+class MiniIntegrationStart(RequestData):
+    provider: Literal["google", "notion", "github"]
+    redirect_uri: str | None = Field(default=None, max_length=500)
+
+
+class MiniIntegrationDisconnect(RequestData):
+    provider: Literal["google", "notion", "github"]
+
+
 class MiniTaskUndo(RequestData):
     action_id: UUID
     expected_revision: int = Field(strict=True, ge=0)
@@ -3169,6 +3182,47 @@ async def mini_telegram_business_revoke(source_id: UUID, body: MiniBusinessRevok
                 "chat_ingestion_enabled": False,
                 "provider_chat_access_verified": False,
             }
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/integrations")
+async def mini_integrations(source_id: UUID, body: MiniIntegrations):
+    def work():
+        with db(read_only=True) as c:
+            user, _ = authenticate(c, str(source_id), body.init_data)
+            from app.auth_hub import list_user_integrations
+
+            items = list_user_integrations(c, user)
+            return {"integrations": items}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/integrations/start")
+async def mini_integration_start(source_id: UUID, body: MiniIntegrationStart):
+    def work():
+        with db(write=True) as c:
+            user, _ = authenticate(c, str(source_id), body.init_data)
+            from app.auth_hub import start_oauth_flow
+
+            result = start_oauth_flow(
+                c, user_id=user, provider=body.provider, redirect_uri=body.redirect_uri
+            )
+            return result
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/integrations/disconnect")
+async def mini_integration_disconnect(source_id: UUID, body: MiniIntegrationDisconnect):
+    def work():
+        with db(write=True) as c:
+            user, _ = authenticate(c, str(source_id), body.init_data)
+            from app.auth_hub import disconnect_user_integration
+
+            result = disconnect_user_integration(c, user_id=user, provider=body.provider)
+            return result
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 

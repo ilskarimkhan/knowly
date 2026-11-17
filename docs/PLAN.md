@@ -66,7 +66,7 @@ flowchart LR
 | **3.1. Проактивные фоллоу-апы целей** | `app/followup_engine.py` | ✅ **Выполнено** (мягкие напоминания, quiet_hours, интерактивные кнопки) |
 | **3.2. Утренний и вечерний дайджесты** | `app/proactive_agent.py`, `app/followup_engine.py` | ✅ **Выполнено** (утренний дайджест с FSRS, вечерний рефлексивный rollover) |
 | **3.3. Бытовой модуль (Travel & Choice)** | `app/travel_module.py` | ✅ **Выполнено** (матрицы сравнения отелей, билетов, коворкингов, девайсов, XLSX openpyxl) |
-| **4. Экосистема аккаунтов (OAuth Hub)** | `app/auth_hub.py` | ⏳ **В плане** (Google Calendar/Drive, Notion, GitHub через PKCE) |
+| **4. Экосистема аккаунтов (OAuth Hub)** | `app/auth_hub.py`, `app/google_connector.py`, `app/notion_github_connector.py` | ✅ **Выполнено** (OAuth 2.0 PKCE, Google Calendar/Docs/Gmail, Notion, GitHub, AES-GCM шифрование) |
 | **5. Автономный веб-агент (Playwright Watcher)**| `app/web_watcher.py` | ⏳ **В плане** (автономный мониторинг изменений страниц расписаний) |
 
 ## Приёмка внешней интеграции

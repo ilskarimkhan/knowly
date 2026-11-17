@@ -303,6 +303,48 @@ def parse_task_intent(text, tz=None, now=None, user_id=""):
             "user_query": clean,
         }
 
+    # 2.9. Account Ecosystem & Integrations Hub intent (Phase 4):
+    integration_pattern = (
+        r"^(?:(?:а|и|пожалуйста)\s+)*(?:можешь\s+(?:ли\s+)?)?"
+        r"(?:(?:покажи(?:те)?\s+)?интеграци[ия]|(?:покажи(?:те)?\s+)?подключенные\s+сервисы|"
+        r"подключи(?:ть)?|настрой(?:ть)?|экспортируй(?:те)?|синхронизируй(?:те)?|выгрузи(?:те)?|"
+        r"покажи\s+(?:мои\s+)?репозитори[ия])\s*(?::\s*)?(.+)?$"
+    )
+    m_int = re.match(integration_pattern, clean, re.IGNORECASE)
+    if m_int:
+        rest = (m_int.group(1) or "").strip().lower()
+        target = "hub"
+        if any(
+            w in rest
+            for w in (
+                "google",
+                "гугл",
+                "calendar",
+                "календар",
+                "drive",
+                "диск",
+                "docs",
+                "докс",
+                "gmail",
+            )
+        ):
+            target = "google"
+        elif any(w in rest for w in ("notion", "ноушен", "ноушн")):
+            target = "notion"
+        elif any(w in rest for w in ("github", "гитхаб", "репозитор")):
+            target = "github"
+
+        is_export = any(w in clean.lower() for w in ("экспорт", "синхрониз", "сохрани в"))
+        is_list_repos = any(w in clean.lower() for w in ("репозитор", "репо"))
+
+        return {
+            "action": "integration",
+            "target": target,
+            "is_export": is_export,
+            "is_list_repos": is_list_repos,
+            "user_query": clean,
+        }
+
     # 3. Media & Study note intent (conspectus, audio, infographic, illustration, or specific topic explanation):
     # Personal document/material search is handled by document search / RAG, not notes/media creation:
     if re.search(
@@ -678,6 +720,124 @@ def execute_chat_action(
             "text": reply_text,
             "reply_markup": markup,
         }
+
+    if intent["action"] == "integration":
+        from app.auth_hub import list_user_integrations
+        from app.google_connector import create_google_doc, is_google_connected
+        from app.notion_github_connector import (
+            export_notes_to_notion,
+            is_github_connected,
+            is_notion_connected,
+            list_github_repositories,
+        )
+
+        target = intent.get("target", "hub")
+
+        if intent.get("is_export"):
+            if target == "google":
+                if not is_google_connected(c, user):
+                    reply_text = (
+                        "🔒 **Аккаунт Google Workspace не подключен.**\n\n"
+                        "Для безопасного экспорта конспектов в Google Docs и синхронизации с Google Calendar "
+                        "авторизуйтесь через наш защищенный OAuth 2.0 PKCE Hub.\n\n"
+                        "⚠️ *В целях безопасности пароли и токены никогда не запрашиваются и не пересылаются в чат.*"
+                    )
+                    markup = inline(
+                        [button("🔗 Подключить Google", "app:integrations:google")],
+                        [button("⚙️ Все интеграции", "app:integrations")],
+                    )
+                    return {"action": "integration", "text": reply_text, "reply_markup": markup}
+                last_doc = c.execute(
+                    "SELECT name, text FROM documents WHERE user_id=? ORDER BY rowid DESC LIMIT 1",
+                    (user,),
+                ).fetchone()
+                doc_title = last_doc["name"] if last_doc else "Конспект Knowly"
+                doc_text = last_doc["text"] if last_doc else "Учебный конспект Knowly"
+                res = create_google_doc(c, user, doc_title, doc_text)
+                reply_text = (
+                    f"📄 **Конспект успешно экспортирован в Google Docs!**\n\n"
+                    f"Документ: «{res['title']}»\n"
+                    f"🔗 Ссылка: {res['url']}"
+                )
+                markup = inline([button("🌐 Открыть документ", "documents")])
+                return {"action": "integration", "text": reply_text, "reply_markup": markup}
+
+            if target == "notion":
+                if not is_notion_connected(c, user):
+                    reply_text = (
+                        "🔒 **Аккаунт Notion не подключен.**\n\n"
+                        "Для экспорта конспектов и карточек FSRS в Notion подключите рабочее пространство через безопасный OAuth 2.0 PKCE Hub.\n\n"
+                        "⚠️ *Токены защищены шифрованием AES-GCM и никогда не передаются в чат.*"
+                    )
+                    markup = inline(
+                        [button("🔗 Подключить Notion", "app:integrations:notion")],
+                        [button("⚙️ Все интеграции", "app:integrations")],
+                    )
+                    return {"action": "integration", "text": reply_text, "reply_markup": markup}
+                last_doc = c.execute(
+                    "SELECT name, text FROM documents WHERE user_id=? ORDER BY rowid DESC LIMIT 1",
+                    (user,),
+                ).fetchone()
+                doc_title = last_doc["name"] if last_doc else "Конспект Knowly"
+                doc_text = last_doc["text"] if last_doc else "Учебный конспект Knowly"
+                res = export_notes_to_notion(c, user, doc_title, doc_text)
+                reply_text = (
+                    f"📑 **Материал успешно экспортирован в Notion!**\n\n"
+                    f"Страница: «{res['title']}»\n"
+                    f"🔗 Ссылка: {res['url']}"
+                )
+                markup = inline([button("📎 Документы", "documents")])
+                return {"action": "integration", "text": reply_text, "reply_markup": markup}
+
+        if intent.get("is_list_repos") or target == "github":
+            if not is_github_connected(c, user):
+                reply_text = (
+                    "🔒 **GitHub не подключен.**\n\n"
+                    "Для просмотра учебных репозиториев и помощи в разборе кода подключите GitHub в безопасном Hub интеграций.\n\n"
+                    "⚠️ *Токены не попадают в чат и шифруются в Supabase Vault.*"
+                )
+                markup = inline(
+                    [button("🔗 Подключить GitHub", "app:integrations:github")],
+                    [button("⚙️ Все интеграции", "app:integrations")],
+                )
+                return {"action": "integration", "text": reply_text, "reply_markup": markup}
+            repos = list_github_repositories(c, user)
+            repo_lines = [
+                f"• **{r['name']}** ({r['language']}) — {r['description'] or 'Без описания'}"
+                for r in repos[:5]
+            ]
+            reply_text = (
+                "🐙 **Ваши репозитории на GitHub:**\n\n"
+                + "\n".join(repo_lines)
+                + "\n\nВы можете попросить меня разобрать код любого файла из этих репозиториев!"
+            )
+            markup = inline([button("⚙️ Интеграции", "app:integrations")])
+            return {"action": "integration", "text": reply_text, "reply_markup": markup}
+
+        # Default integrations status overview:
+        items = list_user_integrations(c, user)
+        status_lines = []
+        for it in items:
+            st = (
+                "✅ Подключено (" + it["account_label"] + ")"
+                if it["status"] == "connected"
+                else "⚪ Не подключено"
+            )
+            status_lines.append(f"{it['icon']} **{it['name']}**: {st}")
+
+        reply_text = (
+            "🔐 **Центр интеграций Knowly (Auth Hub):**\n\n"
+            + "\n".join(status_lines)
+            + "\n\nВсе интеграции работают по безопасному протоколу OAuth 2.0 PKCE. Токены шифруются AES-GCM и никогда не передаются в открытый чат."
+        )
+        markup = inline(
+            [button("📅 Google Workspace", "app:integrations:google")],
+            [
+                button("📑 Notion", "app:integrations:notion"),
+                button("🐙 GitHub", "app:integrations:github"),
+            ],
+        )
+        return {"action": "integration", "text": reply_text, "reply_markup": markup}
 
     if intent["action"] == "notes":
         from app.session_context import (
