@@ -29,12 +29,12 @@
 ### Task 1: Security & Boundary Hardening (Auth, SSRF, OAuth, AST Sandbox)
 - Create `app/ssrf_guard.py`, `tests/test_security_hardening.py`.
 - Modify `app/api_web_watcher.py`, `app/api_auth_hub.py`, `app/auth_hub.py`, `app/smart_reader.py`, `app/web_watcher.py`, `app/playwright_capture.py`, `app/web_image_search.py`, `app/diagram_runner.py`, `app/infographics.py`, `app/google_connector.py`, `app/notion_github_connector.py`, `tests/test_web_watcher.py`, `tests/test_auth_hub.py`, `docs/openapi.json`.
-- [ ] Complete TDD implementation, refresh OpenAPI contract, pass tests & ruff, commit `[Gemini] fix(security): enforce owner auth, ssrf guard, oauth safety, and ast diagram sandbox`.
+- [x] Complete TDD implementation, refresh OpenAPI contract, pass tests & ruff, commit `[Gemini] fix(security): enforce owner auth, ssrf guard, oauth safety, and ast diagram sandbox`.
 
 ### Task 2: Telegram `k:` Callback Routing & Durable SQL Session/Matrix Persistence
 - Create `supabase/migrations/20261117000000_brain_and_connectors.sql`, `tests/test_callbacks_and_persistence.py`.
 - Modify `app/db.py`, `app/schema_guard.py`, `app/agentic_engine.py`, `app/session_context.py`, `app/travel_module.py`, `app/telegram_task_actions.py`, `app/chat_actions.py`.
-- [ ] Complete TDD implementation, pass tests & ruff, commit `[Gemini] feat(state): wire telegram callbacks with k-prefix and persist session and mcda state in db`.
+- [x] Complete TDD implementation, pass tests & ruff, commit `[Gemini] feat(state): wire telegram callbacks with k-prefix and persist session and mcda state in db`.
 
 ### Task 3: Full 12-Tool Capability Catalog in Unified Brain & Smart Socratic Escape
 - Create `tests/test_full_catalog_brain.py`.

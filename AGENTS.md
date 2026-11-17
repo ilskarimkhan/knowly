@@ -38,6 +38,26 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Генеральный план качества и безопасности (`docs/MASTER_QUALITY_PLAN.md`) + реализация Волны 1 (Security P0) и Волны 2 (Callbacks & SQL Persistence P0) через SDD
+
+- Ветка `feat/master-quality-hardening`:
+  - **Глубокий 3-потоковый аудит и Генеральный план (`docs/MASTER_QUALITY_PLAN.md`, `docs/superpowers/plans/2026-11-17-master-quality-security-catalog.md`)**:
+    - Сформированы 6 приоритетных волн по закрытию всех дыр безопасности, починки живых колбэков и БД-памяти, расширению каталога агента до 12 макро-инструментов, переводу учебных движков с шаблонов на LLM и стабилизации воркера.
+  - **Волна 1 (P0 — Завершена и принята ревьюером, коммиты `4657756..7c7ecb9`)**:
+    - Обязательная аутентификация `Depends(owner)` добавлена на все роуты `app/api_web_watcher.py` и защищённые роуты `app/api_auth_hub.py` (ликвидирован IDOR через `user_id`), обновлён `docs/openapi.json`.
+    - Создан единый SSRF-фильтр `app/ssrf_guard.py` (`validate_public_http_url` и неблокирующий `async_validate_public_http_url`) с проверкой IPv4/IPv6/integer/hex IP, DNS-резолвингом вне event loop и перехватчиком `page.route("**/*")` в `playwright_capture.py` и `web_watcher.py`; убран опасный откат `or url` в `smart_reader.py`.
+    - В `app/auth_hub.py` закрыты XSS (`html.escape`), Open Redirect (`_validate_redirect_uri`), State Replay (атомарное погашение сессии до внешнего запроса) и выдача mock-токенов без `KNOWLY_OAUTH_ALLOW_MOCK=1`.
+    - В `app/diagram_runner.py` и `app/infographics.py` внедрена строгая AST-валидация (запрет `_`-атрибутов, запрещённых импортов и встроенных функций, лимиты DPI/figsize) и очистка переменных окружения подпроцесса от секретов.
+    - В `app/google_connector.py` и `app/notion_github_connector.py` добавлена защита от CRLF-инъекций и path traversal (`tests/test_security_hardening.py`).
+  - **Волна 2 (P0 — Завершена и принята ревьюером, коммиты `fa7d2ec..94aaf62`)**:
+    - Исправлен префикс `"k:"` через `telegram_ui.button()` в `app/agentic_engine.py` и подключены обработчики `soc:hint/escape/cancel`, `sn:save`, `rn:notes/pptx/xlsx`, `app:integrations*` и `taskhelp` в `app/telegram_task_actions.py`.
+    - Создана схема `app/brain_schema.py` и PostgreSQL-миграция `supabase/migrations/20261117000000_brain_and_connectors.sql` с RLS и `ERASURE_TABLES` для 7 таблиц (`user_session_contexts`, `smart_choice_matrices`, `brain_proposals`, `auth_hub_*`, `web_watcher_*`); убран `ORDER BY rowid`.
+    - Контекст сессии (`app/session_context.py`) и матрицы MCDA (`app/travel_module.py`, с проверкой владельца `_MATRIX_OWNERS` на тёплом кэше) сохраняются и восстанавливаются из БД между процессами (`tests/test_callbacks_and_persistence.py`).
+- **Что делать дальше / Важный контекст (точка продолжения на завтра)**:
+  - Рабочая ветка: `feat/master-quality-hardening` (оба P0-блока полностью зелёные и чистые по `ruff` и `openapi.json`).
+  - Продолжить выполнение плана `docs/MASTER_QUALITY_PLAN.md` по методологии `subagent-driven-development` строго с **Волны 3 (Task 3: Расширение каталога единого мозга и ReAct до всех 12 макро-инструментов + умный выход из Сократического режима)**, далее **Волна 4 (LLM-интеллект в Socratic/Research/MCDA)**, **Волна 5 (Визуальный роутинг и Unicode PDF)** и **Волна 6 (Монотонная FIFO-очередь и фоновый тик Web Watcher)**. Готовые ТЗ для субагентов лежат в `.superpowers/sdd/master-quality/task-3-brief.md` .. `task-6-brief.md`.
+  - Не запускать живой Telegram-демон без команды пользователя.
+
 ### `[Gemini]` — полная реализация двухуровневого гибридного мозга (Tiered Orchestrator Brain), ReAct макро-инструментов и Security Hardening
 
 - Ветка `main`:

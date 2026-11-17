@@ -49,19 +49,19 @@ flowchart TD
 
 ---
 
-### Волна 1 (P0): Безопасность, авторизация, SSRF-щит и изоляция песочницы
-- [ ] **1.1. Обязательная аутентификация API (`Depends(owner)`):** закрыть все эндпоинты в `app/api_web_watcher.py` и `app/api_auth_hub.py`, удалив приём сырого `user_id` из запросов.
-- [ ] **1.2. Единый SSRF-фильтр (`app/ssrf_guard.py`):** DNS-резолвинг и блокировка всех локальных, приватных, link-local, CGNAT и IPv6-внутренних адресов в `smart_reader.py`, `web_watcher.py`, `playwright_capture.py`, `web_image_search.py` и `WebWatchTargetTool`. Убрать опасный откат `or url`.
-- [ ] **1.3. Защита OAuth 2.0 (`app/auth_hub.py`):** экранирование HTML (`html.escape`), белый список `redirect_uri`, атомарное погашение `auth_hub_sessions` до внешнего HTTP-вызова и запрет mock-токенов вне явного тестового флага `KNOWLY_OAUTH_ALLOW_MOCK=1`.
-- [ ] **1.4. AST-песочница `app/diagram_runner.py` и очистка `env`:** запрет любых `_`-атрибутов, запрет неразрешённых импортов и `exec/eval/open`, лимит `dpi <= 300` / `figsize <= (16, 12)` и запуск подпроцесса с очищенным словарём окружения без ключей шифрования и API-токенов.
-- [ ] **1.5. Санитизация коннекторов:** очистка `\r\n` в `google_connector.py` и строгая проверка `repo_full_name` / `file_path` в `notion_github_connector.py`.
+### Волна 1 (P0): Безопасность, авторизация, SSRF-щит и изоляция песочницы [ЗАВЕРШЕНО ✅]
+- [x] **1.1. Обязательная аутентификация API (`Depends(owner)`):** закрыть все эндпоинты в `app/api_web_watcher.py` и `app/api_auth_hub.py`, удалив приём сырого `user_id` из запросов.
+- [x] **1.2. Единый SSRF-фильтр (`app/ssrf_guard.py`):** DNS-резолвинг и блокировка всех локальных, приватных, link-local, CGNAT и IPv6-внутренних адресов в `smart_reader.py`, `web_watcher.py`, `playwright_capture.py`, `web_image_search.py` и `WebWatchTargetTool`. Убрать опасный откат `or url`.
+- [x] **1.3. Защита OAuth 2.0 (`app/auth_hub.py`):** экранирование HTML (`html.escape`), белый список `redirect_uri`, атомарное погашение `auth_hub_sessions` до внешнего HTTP-вызова и запрет mock-токенов вне явного тестового флага `KNOWLY_OAUTH_ALLOW_MOCK=1`.
+- [x] **1.4. AST-песочница `app/diagram_runner.py` и очистка `env`:** запрет любых `_`-атрибутов, запрет неразрешённых импортов и `exec/eval/open`, лимит `dpi <= 300` / `figsize <= (16, 12)` и запуск подпроцесса с очищенным словарём окружения без ключей шифрования и API-токенов.
+- [x] **1.5. Санитизация коннекторов:** очистка `\r\n` в `google_connector.py` и строгая проверка `repo_full_name` / `file_path` в `notion_github_connector.py`.
 
 ---
 
-### Волна 2 (P0): Живые колбэки Telegram, префикс `k:` и долговременная память в БД
-- [ ] **2.1. Починка инлайн-кнопок и роутинга:** перевести кнопки в `agentic_engine.py` на `telegram_ui.button()` (`k:prop:apply:*`, `k:task:create:*`) и подключить обработчики `soc:hint`, `soc:escape`, `soc:cancel`, `sn:save`, `rn:notes:*`, `rn:pptx:*`, `rn:xlsx:*`, `app:integrations*`, `taskhelp` в `telegram_task_actions.py`.
-- [ ] **2.2. БД-персистентность контекста (`user_session_contexts`) и матриц (`smart_choice_matrices`):** сохранять активную схему (включая код Matplotlib), документ, аудио, `SocraticState` и историю последних реплик в SQLite/PostgreSQL, синхронизируя API и воркер.
-- [ ] **2.3. Чистая схема БД и миграции PostgreSQL:** вынести `brain_proposals`, `user_session_contexts` и `smart_choice_matrices` в инициализацию `app/db.py` и файл миграции `supabase/migrations/` с RLS-политиками, убрав DDL из `read_only` соединений и заменив `ORDER BY rowid` в `chat_actions.py`.
+### Волна 2 (P0): Живые колбэки Telegram, префикс `k:` и долговременная память в БД [ЗАВЕРШЕНО ✅]
+- [x] **2.1. Починка инлайн-кнопок и роутинга:** перевести кнопки в `agentic_engine.py` на `telegram_ui.button()` (`k:prop:apply:*`, `k:task:create:*`) и подключить обработчики `soc:hint`, `soc:escape`, `soc:cancel`, `sn:save`, `rn:notes:*`, `rn:pptx:*`, `rn:xlsx:*`, `app:integrations*`, `taskhelp` в `telegram_task_actions.py`.
+- [x] **2.2. БД-персистентность контекста (`user_session_contexts`) и матриц (`smart_choice_matrices`):** сохранять активную схему (включая код Matplotlib), документ, аудио, `SocraticState` и историю последних реплик в SQLite/PostgreSQL, синхронизируя API и воркер.
+- [x] **2.3. Чистая схема БД и миграции PostgreSQL:** вынести `brain_proposals`, `user_session_contexts` и `smart_choice_matrices` в инициализацию `app/db.py` и файл миграции `supabase/migrations/` с RLS-политиками, убрав DDL из `read_only` соединений и заменив `ORDER BY rowid` в `chat_actions.py`.
 
 ---
 
