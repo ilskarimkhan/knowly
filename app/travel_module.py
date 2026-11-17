@@ -190,11 +190,16 @@ _log = logging.getLogger("knowly.travel_module")
 
 # L1 in-memory cache; durable storage lives in `smart_choice_matrices` SQL table.
 ACTIVE_MATRICES: dict[str, SmartChoiceMatrix] = {}
+_MATRIX_OWNERS: dict[str, str] = {}
 
 
 def save_matrix(matrix: SmartChoiceMatrix, user_id: str = "", connection=None) -> None:
     """Stores SmartChoiceMatrix in L1 cache and durable `smart_choice_matrices` SQL table."""
     ACTIVE_MATRICES[matrix.matrix_id] = matrix
+    if user_id:
+        _MATRIX_OWNERS[matrix.matrix_id] = str(user_id)
+    else:
+        _MATRIX_OWNERS.pop(matrix.matrix_id, None)
     payload_json = json.dumps(matrix.to_dict(), ensure_ascii=False)
     now = time.time()
     try:
@@ -223,6 +228,9 @@ def get_saved_matrix(c, matrix_id: str, user_id: str | None = None) -> SmartChoi
     """Loads SmartChoiceMatrix from L1 cache or `smart_choice_matrices` SQL table."""
     cached = ACTIVE_MATRICES.get(matrix_id)
     if cached is not None:
+        owner = _MATRIX_OWNERS.get(matrix_id)
+        if user_id is not None and owner and owner != user_id:
+            return None
         return cached
     if c is None:
         return None
@@ -236,6 +244,10 @@ def get_saved_matrix(c, matrix_id: str, user_id: str | None = None) -> SmartChoi
         return None
     matrix = SmartChoiceMatrix.from_dict(json.loads(row["payload_json"]))
     ACTIVE_MATRICES[matrix_id] = matrix
+    if row["user_id"]:
+        _MATRIX_OWNERS[matrix_id] = str(row["user_id"])
+    else:
+        _MATRIX_OWNERS.pop(matrix_id, None)
     return matrix
 
 

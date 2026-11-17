@@ -231,11 +231,21 @@ class TestCallbacksAndPersistence(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mat.category, "transport")
         mat_id = mat.matrix_id
 
+        # Warm L1 cache MUST enforce tenant user_id isolation
+        with db(read_only=True) as c_ro:
+            self.assertIsNone(get_saved_matrix(c_ro, mat_id, user_id="other_user"))
+            self.assertIsNotNone(get_saved_matrix(c_ro, mat_id, user_id=self.user))
+
+        with db(write=True) as c_wr:
+            denied_text, _ = handle_travel_callback(c_wr, "other_user", f"tr:plan:{mat_id}")
+            self.assertIn("не найдена", denied_text)
+
         # Simulate process restart by wiping RAM cache
         ACTIVE_MATRICES.clear()
 
         with db(write=True) as c:
-            recovered = get_saved_matrix(c, mat_id)
+            self.assertIsNone(get_saved_matrix(c, mat_id, user_id="other_user"))
+            recovered = get_saved_matrix(c, mat_id, user_id=self.user)
             self.assertIsNotNone(recovered)
             self.assertEqual(recovered.matrix_id, mat_id)
             self.assertEqual(recovered.category, "transport")
