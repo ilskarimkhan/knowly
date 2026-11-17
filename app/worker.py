@@ -867,11 +867,18 @@ async def dispatch(job):
             )
 
             if not is_voice_chat_request:
+                from app.brain_orchestrator import orchestrate_telegram_turn
                 from app.chat_actions import execute_chat_action, parse_task_intent
+                from app.reflex_gate import extract_deterministic_intent
                 from app.telegram_ui import user_zone
 
+                det_intent = extract_deterministic_intent(m["text"])
                 structured_data = None
-                intent = parse_task_intent(m["text"], user_id=user)
+                intent = (
+                    None
+                    if det_intent.requires_agentic_loop
+                    else parse_task_intent(m["text"], user_id=user)
+                )
                 if intent and intent.get("action") == "notes":
                     from app.study_notes import CURATED_NOTES, generate_deep_study_notes
 
@@ -882,9 +889,17 @@ async def dispatch(job):
                             intent["topic"], subject=intent.get("subject", "Общее")
                         )
 
+                precomputed_brain_action = None
+                if det_intent.requires_agentic_loop:
+                    precomputed_brain_action = await orchestrate_telegram_turn(
+                        user_id=user,
+                        text=m["text"],
+                        message_id=m["id"],
+                    )
+
                 with db(write=True) as c:
                     zone = user_zone(user, c)
-                    action_result = execute_chat_action(
+                    action_result = precomputed_brain_action or execute_chat_action(
                         c,
                         user,
                         m["text"],
@@ -1397,15 +1412,23 @@ async def dispatch(job):
 
             previous_code = get_last_diagram_code(user)
 
-            photo_bytes, caption, track, executed_code = await generate_educational_image(
-                user_query=user_query,
-                topic=doc_name,
-                subject=subject,
-                recent_context=recent_context,
-                previous_code=previous_code,
-                is_modification=is_modification,
-                user_id=user,
-            )
+            if photo_cfg.get("precomputed_photo_b64"):
+                import base64 as _b64
+
+                photo_bytes = _b64.b64decode(photo_cfg["precomputed_photo_b64"])
+                caption = photo_cfg.get("caption") or doc_name
+                track = "code"
+                executed_code = ""
+            else:
+                photo_bytes, caption, track, executed_code = await generate_educational_image(
+                    user_query=user_query,
+                    topic=doc_name,
+                    subject=subject,
+                    recent_context=recent_context,
+                    previous_code=previous_code,
+                    is_modification=is_modification,
+                    user_id=user,
+                )
 
             if executed_code:
                 set_last_diagram_code(user, executed_code, doc_name)

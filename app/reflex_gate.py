@@ -340,17 +340,19 @@ async def classify_intent_fast(
     timeout_ms: int = 350,
 ) -> StructuredIntent:
     """Sub-200ms structured intent classifier combining fast LLM with resilient deterministic fallback."""
-    # 1. Fast deterministic check first for unambiguous patterns
+    # 1. Fast deterministic check first for unambiguous patterns (<1ms)
     deterministic = extract_deterministic_intent(user_text, recent_context, active_visual)
-    if deterministic.intent in (
-        IntentType.COMPLEX_AGENTIC,
-        IntentType.WATCH_WEB,
-        IntentType.TRAVEL_CHOICE,
-        IntentType.MODIFY_VISUAL,
+    if deterministic.intent != IntentType.CHAT:
+        return deterministic
+
+    low = user_text.strip().lower()
+    if any(
+        low.startswith(g)
+        for g in ("привет", "здравств", "добрый день", "добрый вечер", "что ты умеешь", "кто ты")
     ):
         return deterministic
 
-    # 2. Try fast LLM classifier if within timeout
+    # 2. Try fast LLM classifier for ambiguous/informal phrasing if within timeout
     try:
         llm_intent = await _call_llm_classifier(
             user_text,

@@ -390,3 +390,123 @@ def apply_staged_proposal(c, user_id: str, proposal_id: str) -> dict[str, Any] |
         }
 
     return None
+
+
+def handle_proposal_callback(c, user_id: str, action: str) -> tuple[str, dict[str, Any]] | None:
+    """Handles Telegram inline callbacks for staged proposals (task:create:..., prop:apply:...)."""
+    from app.telegram_ui import button, inline
+
+    parts = action.split(":")
+    if len(parts) != 3 or parts[0] not in ("task", "prop"):
+        return None
+    cmd, proposal_id = parts[1], parts[2]
+    if cmd in ("create", "apply"):
+        applied = apply_staged_proposal(c, user_id, proposal_id)
+        if not applied:
+            return (
+                "⚠️ Черновик предложения уже применён или истёк.",
+                inline([button("📋 Мои задачи", "tasks")]),
+            )
+        if applied["kind"] == "create_task":
+            task_id = applied["task_id"]
+            markup = inline(
+                [button("✅ Завершить", f"tc:{task_id}")],
+                [button("📋 Все задачи", "tasks")],
+            )
+            return applied["text"], markup
+        return applied["text"], inline([button("📋 Все задачи", "tasks")])
+
+    if cmd == "edit":
+        return (
+            "✏️ Напишите обновлённые параметры (например, новое время или тему), и я пересоберу предложение!",
+            inline([button("📋 Мои задачи", "tasks")]),
+        )
+    return None
+
+
+async def orchestrate_telegram_turn(
+    user_id: str,
+    text: str,
+    c=None,
+    timezone_name: str = "Asia/Qyzylorda",
+    message_id: str | None = None,
+    structured_data: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Unified Telegram worker adapter:
+    - Preserves personal document RAG pass-through to agent.chat().
+    - Routes multi-step queries to Level 2 ReAct AgenticEngine.
+    - Combines chat_actions deterministic handlers with Reflex Gate semantic NLU.
+    """
+    import base64
+    import re
+
+    clean = (text or "").strip()
+    if not clean:
+        return None
+
+    # Personal document search always delegates to private RAG engine (agent.chat)
+    if re.search(
+        r"\b(?:в|по)\s+мо(?:их|им)\s+(?:материал[а-я]*|документ[а-я]*|файл[а-я]*|запис[а-я]*)",
+        clean,
+        re.IGNORECASE,
+    ):
+        return None
+
+    active_vis_dict = _active_visual_to_dict(user_id)
+    recent_summary = get_session_summary_for_llm(user_id)
+    structured = await classify_intent_fast(
+        clean,
+        recent_context=recent_summary,
+        active_visual=active_vis_dict,
+    )
+
+    # 1. Level 2 Multi-Step ReAct Path
+    if structured.requires_agentic_loop or structured.intent == IntentType.COMPLEX_AGENTIC:
+        res = await process_user_request(clean, user_id=user_id, channel="telegram")
+        env: dict[str, Any] = {
+            "text": res.text,
+            "reply_markup": res.reply_markup,
+            "action": res.action_type,
+        }
+        if res.photo_bytes:
+            env["photo_export"] = {
+                "user_query": clean,
+                "precomputed_photo_b64": base64.b64encode(res.photo_bytes).decode("ascii"),
+                "caption": res.text[:200],
+            }
+        return env
+
+    # 2. Existing rich database-backed Telegram actions (tasks, notes, study exports, auth hub)
+    if c is not None:
+        from app.chat_actions import execute_chat_action
+
+        legacy_action = execute_chat_action(
+            c,
+            user_id,
+            clean,
+            timezone_name=timezone_name,
+            message_id=message_id,
+            structured_data=structured_data,
+        )
+        if legacy_action:
+            return legacy_action
+
+    # 3. Semantic NLU catch-all for informal phrasing missed by static regexes
+    if structured.intent != IntentType.CHAT:
+        res = await process_user_request(clean, user_id=user_id, channel="telegram")
+        env = {
+            "text": res.text,
+            "reply_markup": res.reply_markup,
+            "action": res.action_type,
+        }
+        if res.photo_bytes:
+            env["photo_export"] = {
+                "user_query": clean,
+                "precomputed_photo_b64": base64.b64encode(res.photo_bytes).decode("ascii"),
+                "caption": res.text[:200],
+                "is_modification": res.action_type == "modify_visual",
+            }
+        return env
+
+    # Pure conversational / RAG queries fall through to agent.chat()
+    return None

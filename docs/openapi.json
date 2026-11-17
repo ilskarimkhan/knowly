@@ -16116,6 +16116,97 @@
         }
       }
     },
+    "/api/chat": {
+      "post": {
+        "tags": [
+          "brain"
+        ],
+        "summary": "Unified Brain Chat",
+        "description": "Unified Tiered Brain Orchestrator endpoint (Level 1 Reflex Gate + Level 2 ReAct).",
+        "operationId": "unified_brain_chat_api_chat_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrainChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chat/proposals/{proposal_id}/apply": {
+      "post": {
+        "tags": [
+          "brain"
+        ],
+        "summary": "Confirm Brain Proposal",
+        "description": "Applies a Human-in-the-Loop staged proposal confirmed by the user.",
+        "operationId": "confirm_brain_proposal_api_chat_proposals__proposal_id__apply_post",
+        "parameters": [
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Proposal Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProposalApplyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ready": {
       "get": {
         "tags": [
@@ -16487,6 +16578,46 @@
           "file"
         ],
         "title": "Body_upload_document_api_documents_post"
+      },
+      "BrainChatRequest": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "User Id",
+            "default": "default_user"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 6000,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "channel": {
+            "type": "string",
+            "maxLength": 32,
+            "title": "Channel",
+            "default": "api"
+          },
+          "session_ctx": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Ctx"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "BrainChatRequest"
       },
       "BufferSearch": {
         "properties": {
@@ -20926,6 +21057,19 @@
           "indices"
         ],
         "title": "ProposalApply"
+      },
+      "ProposalApplyRequest": {
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "User Id",
+            "default": "default_user"
+          }
+        },
+        "type": "object",
+        "title": "ProposalApplyRequest"
       },
       "ProposalCorrection": {
         "properties": {

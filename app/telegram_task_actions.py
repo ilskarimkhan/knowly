@@ -19,6 +19,8 @@ def recognizes(action):
         return False
     if action.startswith(("fp:", "tr:", "ww:")):
         return True
+    if bool(re.fullmatch(r"(?:task|prop):(?:create|apply|edit):[0-9a-f]{6,16}", action)):
+        return True
     parts = action.split(":")
     try:
         if len(parts) == 2 and parts[0] in ("tc", "tp", "tx", "tu", "sn"):
@@ -64,11 +66,32 @@ def handle(user, action, binding, job_id=None):
         raise HTTPException(400, "Unknown task action")
     with db(
         write=action.startswith(
-            ("mt:", "ts:", "u:", "tc:", "tp:", "tx:", "tu:", "sn:", "fp:", "tr:", "ww:")
+            (
+                "mt:",
+                "ts:",
+                "u:",
+                "tc:",
+                "tp:",
+                "tx:",
+                "tu:",
+                "sn:",
+                "fp:",
+                "tr:",
+                "ww:",
+                "task:",
+                "prop:",
+            )
         )
     ) as c:
         if not binding or not bound(c, user, *binding):
             raise HTTPException(403, "Private chat no longer bound")
+        if action.startswith(("task:", "prop:")):
+            from app.brain_orchestrator import handle_proposal_callback
+
+            res = handle_proposal_callback(c, user, action)
+            if res:
+                return res
+            raise HTTPException(400, "Invalid proposal action")
         if action.startswith("fp:"):
             from app.followup_engine import handle_followup_callback
 

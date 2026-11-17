@@ -30,7 +30,9 @@ class TestReflexGate(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.requires_agentic_loop)
 
     async def test_classify_socratic_step(self):
-        result = await classify_intent_fast("Помоги решить задачу по физике на второй закон Ньютона")
+        result = await classify_intent_fast(
+            "Помоги решить задачу по физике на второй закон Ньютона"
+        )
         self.assertEqual(result.intent, IntentType.SOCRATIC_STEP)
         self.assertFalse(result.requires_agentic_loop)
 
@@ -39,7 +41,11 @@ class TestReflexGate(unittest.IsolatedAsyncioTestCase):
             "Запланируй занятие по математике завтра в 16:00 на 45 минут"
         )
         self.assertEqual(result.intent, IntentType.CREATE_TASK)
-        self.assertIn("математик", result.attributes.get("subject", "").lower() + result.attributes.get("title", "").lower())
+        self.assertIn(
+            "математик",
+            result.attributes.get("subject", "").lower()
+            + result.attributes.get("title", "").lower(),
+        )
 
     async def test_classify_generate_visual(self):
         result = await classify_intent_fast("Нарисуй синий поезд на рельсах с векторами кинематики")

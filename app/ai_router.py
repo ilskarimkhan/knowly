@@ -51,11 +51,11 @@ class FreeAIRouter:
                 }
             )
 
-        # 2. Groq (Fast Llama 3.3 / GPT-OSS)
+        # 2. Groq (Fast GPT-OSS)
         groq_key = os.getenv("GROQ_API_KEY")
         if groq_key:
-            fast_model = os.getenv("GROQ_FAST_MODEL", "llama-3.3-70b-versatile")
             default_model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+            fast_model = os.getenv("GROQ_FAST_MODEL", default_model)
             providers.append(
                 {
                     "name": "Groq",

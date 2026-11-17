@@ -4,12 +4,13 @@ import asyncio
 import os
 import re
 from contextlib import asynccontextmanager
+from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from app import (
     api_auth_hub,
@@ -195,6 +196,47 @@ async def health():
             "proposal_corrections": True,
         },
     }
+
+
+class BrainChatRequest(BaseModel):
+    user_id: str = Field(default="default_user", min_length=1, max_length=100)
+    text: str = Field(min_length=1, max_length=6000)
+    channel: str = Field(default="api", max_length=32)
+    session_ctx: dict[str, Any] | None = None
+
+
+class ProposalApplyRequest(BaseModel):
+    user_id: str = Field(default="default_user", min_length=1, max_length=100)
+
+
+@app.post("/api/chat", tags=["brain"])
+async def unified_brain_chat(body: BrainChatRequest):
+    """Unified Tiered Brain Orchestrator endpoint (Level 1 Reflex Gate + Level 2 ReAct)."""
+    from app.brain_orchestrator import process_user_request
+
+    res = await process_user_request(
+        text=body.text,
+        user_id=body.user_id,
+        channel=body.channel,
+        session_ctx=body.session_ctx,
+    )
+    return res.to_dict()
+
+
+@app.post("/api/chat/proposals/{proposal_id}/apply", tags=["brain"])
+async def confirm_brain_proposal(proposal_id: str, body: ProposalApplyRequest):
+    """Applies a Human-in-the-Loop staged proposal confirmed by the user."""
+    from app.brain_orchestrator import apply_staged_proposal
+
+    with db(write=True) as c:
+        c.execute(
+            "INSERT INTO user_state (user_id, revision) VALUES (?, 0) ON CONFLICT(user_id) DO NOTHING",
+            (body.user_id,),
+        )
+        applied = apply_staged_proposal(c, user_id=body.user_id, proposal_id=proposal_id)
+    if not applied:
+        raise HTTPException(404, "Proposal not found or already expired")
+    return applied
 
 
 @app.get("/ready", tags=["operations"])
