@@ -17,11 +17,12 @@ import re
 import tempfile
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 from uuid import uuid4
 
 import httpx
 
+from app.ssrf_guard import validate_public_http_url
 from app.telegram_ui import button, inline
 
 SCREENSHOTS_DIR = os.path.join(tempfile.gettempdir(), "knowly_web_watcher_screenshots")
@@ -103,6 +104,7 @@ def fetch_page_content(
 
     Returns: (extracted_text, raw_html, screenshot_path)
     """
+    url = validate_public_http_url(url)
     raw_html = ""
     extracted_text = ""
     screenshot_path = None
@@ -123,43 +125,75 @@ def fetch_page_content(
 
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-gpu"])
-            page = browser.new_page(viewport={"width": 1280, "height": 800})
-            page.goto(url, timeout=15000, wait_until="domcontentloaded")
+            try:
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
 
-            if selector:
-                try:
-                    locator = page.locator(selector).first
-                    extracted_text = locator.inner_text(timeout=3000)
-                    raw_html = locator.inner_html(timeout=3000)
+                def _guard_route(route):
+                    try:
+                        validate_public_http_url(route.request.url)
+                        route.continue_()
+                    except ValueError:
+                        route.abort()
+
+                page.route("**/*", _guard_route)
+                page.goto(url, timeout=15000, wait_until="domcontentloaded")
+                validate_public_http_url(page.url)
+
+                if selector:
+                    try:
+                        locator = page.locator(selector).first
+                        extracted_text = locator.inner_text(timeout=3000)
+                        raw_html = locator.inner_html(timeout=3000)
+                        if capture_screenshot:
+                            screenshot_path = os.path.join(
+                                SCREENSHOTS_DIR, f"shot_{uuid4().hex[:8]}.png"
+                            )
+                            locator.screenshot(path=screenshot_path)
+                    except Exception:
+                        extracted_text = page.inner_text("body")
+                        raw_html = page.content()
+                else:
+                    extracted_text = page.inner_text("body")
+                    raw_html = page.content()
                     if capture_screenshot:
                         screenshot_path = os.path.join(
                             SCREENSHOTS_DIR, f"shot_{uuid4().hex[:8]}.png"
                         )
-                        locator.screenshot(path=screenshot_path)
-                except Exception:
-                    extracted_text = page.inner_text("body")
-                    raw_html = page.content()
-            else:
-                extracted_text = page.inner_text("body")
-                raw_html = page.content()
-                if capture_screenshot:
-                    screenshot_path = os.path.join(SCREENSHOTS_DIR, f"shot_{uuid4().hex[:8]}.png")
-                    page.screenshot(path=screenshot_path)
+                        page.screenshot(path=screenshot_path)
 
-            browser.close()
-            return normalize_text(extracted_text), raw_html, screenshot_path
+                return normalize_text(extracted_text), raw_html, screenshot_path
+            finally:
+                browser.close()
+    except ValueError:
+        raise
     except Exception:
-        # Fallback to fast httpx GET if Playwright is unavailable or offline
-        client = http_client or httpx.Client(timeout=10.0, follow_redirects=True)
+        # Fallback to fast httpx GET with strict redirect validation if Playwright is unavailable
+        client = http_client or httpx.Client(timeout=10.0, follow_redirects=False)
         try:
-            resp = client.get(
-                url,
-                headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 KnowlyBot/1.0"
-                },
-            )
-            raw_html = resp.text
+            current_url = url
+            resp = None
+            for _ in range(4):
+                resp = client.get(
+                    current_url,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 KnowlyBot/1.0"
+                    },
+                    follow_redirects=False,
+                )
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    location = resp.headers.get("location") or resp.headers.get("Location")
+                    if not location:
+                        raise ValueError("Redirect missing location header")
+                    current_url = validate_public_http_url(urljoin(current_url, location))
+                    continue
+                break
+            else:
+                raise ValueError("Too many redirects while fetching target")
+
+            raw_html = resp.text if resp is not None else ""
             extracted_text = normalize_text(raw_html)
+        except ValueError:
+            raise
         except Exception as exc:
             extracted_text = f"Error fetching {url}: {exc}"
         finally:
@@ -183,9 +217,8 @@ def create_watch_target(
     interval_hours: int = 24,
 ) -> dict[str, Any]:
     """Registers a new web observation target."""
+    url = validate_public_http_url(url)
     parsed = urlparse(url)
-    if not parsed.scheme or not parsed.netloc:
-        raise ValueError("Invalid URL format")
 
     target_id = str(uuid4())
     eff_title = title or f"Мониторинг: {parsed.netloc}"
@@ -237,13 +270,14 @@ def update_watch_target_status(c, user_id: str, target_id: str, status: str) -> 
     return {"id": target_id, "status": status}
 
 
-def delete_watch_target(c, user_id: str, target_id: str) -> dict[str, str]:
+def delete_watch_target(c, user_id: str, target_id: str) -> dict[str, Any]:
     """Deletes an observation target and its change history."""
-    c.execute(
+    cur = c.execute(
         "DELETE FROM web_watcher_targets WHERE id=? AND user_id=?",
         (target_id, user_id),
     )
-    return {"id": target_id, "deleted": True}
+    deleted = bool(getattr(cur, "rowcount", 1))
+    return {"id": target_id, "deleted": deleted}
 
 
 # ---------------------------------------------------------------------------

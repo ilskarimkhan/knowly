@@ -294,11 +294,15 @@ class WebWatchTargetTool(AgentTool):
     }
 
     async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
-        url = str(args.get("url") or "").strip()
-        if not re.match(r"^https?://[^\s/$.?#].[^\s]*$", url, re.IGNORECASE):
+        from app.ssrf_guard import validate_public_http_url
+
+        raw_url = str(args.get("url") or "").strip()
+        try:
+            url = validate_public_http_url(raw_url)
+        except ValueError:
             return ToolResult(
                 name=self.name,
-                output="⚠️ Укажите корректный http(s):// адрес страницы для мониторинга.",
+                output="⚠️ Укажите корректный публичный http(s):// адрес страницы для мониторинга.",
                 metadata={"error": "invalid_url"},
             )
         selector = str(args.get("selector") or "").strip()[:200]

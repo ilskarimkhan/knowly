@@ -9,10 +9,12 @@ Exposes:
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from app.blocking import run
 from app.db import db
+from app.security import owner
 from app.web_watcher import (
     check_target_for_changes,
     create_watch_target,
@@ -24,7 +26,6 @@ router = APIRouter(prefix="/api/watcher", tags=["web-watcher"])
 
 
 class TargetCreateRequest(BaseModel):
-    user_id: str = Field(min_length=1, max_length=100)
     url: str = Field(min_length=5, max_length=1000)
     title: str | None = Field(default=None, max_length=200)
     selector: str = Field(default="", max_length=200)
@@ -32,51 +33,69 @@ class TargetCreateRequest(BaseModel):
 
 
 @router.post("/targets", status_code=201)
-async def create_target(body: TargetCreateRequest):
+async def create_target(body: TargetCreateRequest, user: str = Depends(owner)):
     """Registers a new web observation target."""
-    with db(write=True) as c:
-        try:
-            target = create_watch_target(
-                c,
-                user_id=body.user_id,
-                url=body.url,
-                title=body.title,
-                selector=body.selector,
-                interval_hours=body.interval_hours,
+
+    def _work():
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO user_state (user_id, revision) VALUES (?, 0) "
+                "ON CONFLICT(user_id) DO NOTHING",
+                (user,),
             )
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-    return target
+            try:
+                return create_watch_target(
+                    c,
+                    user_id=user,
+                    url=body.url,
+                    title=body.title,
+                    selector=body.selector,
+                    interval_hours=body.interval_hours,
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+
+    return await run(_work)
 
 
 @router.get("/targets")
-async def get_targets(user_id: str = Query(..., min_length=1, max_length=100)):
+async def get_targets(user: str = Depends(owner)):
     """Lists all monitored targets for the user."""
-    with db(read_only=True) as c:
-        targets = list_watch_targets(c, user_id=user_id)
+
+    def _work():
+        with db(read_only=True) as c:
+            return list_watch_targets(c, user_id=user)
+
+    targets = await run(_work)
     return {"targets": targets}
 
 
 @router.post("/targets/{target_id}/check")
 async def check_target(
     target_id: str,
-    user_id: str = Query(..., min_length=1, max_length=100),
+    user: str = Depends(owner),
 ):
     """Triggers an on-demand check for changes."""
-    with db(write=True) as c:
-        try:
-            res = check_target_for_changes(c, user_id=user_id, target_id=target_id)
-        except ValueError as exc:
-            raise HTTPException(404, str(exc)) from exc
-    return res
+
+    def _work():
+        with db(write=True) as c:
+            try:
+                return check_target_for_changes(c, user_id=user, target_id=target_id)
+            except ValueError as exc:
+                raise HTTPException(404, str(exc)) from exc
+
+    return await run(_work)
 
 
 @router.delete("/targets/{target_id}")
 async def remove_target(
     target_id: str,
-    user_id: str = Query(..., min_length=1, max_length=100),
+    user: str = Depends(owner),
 ):
     """Deletes an observation target."""
-    with db(write=True) as c:
-        res = delete_watch_target(c, user_id=user_id, target_id=target_id)
-    return res
+
+    def _work():
+        with db(write=True) as c:
+            return delete_watch_target(c, user_id=user, target_id=target_id)
+
+    return await run(_work)

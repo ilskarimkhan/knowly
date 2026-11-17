@@ -14,6 +14,7 @@ import hashlib
 import os
 import unittest
 from datetime import datetime, timezone
+from unittest.mock import patch
 from uuid import uuid4
 
 from cryptography.fernet import Fernet
@@ -325,36 +326,47 @@ class TestAuthHub(unittest.TestCase):
 
     def test_api_routes(self):
         """Checks HTTP API endpoints for Auth Hub."""
+        token = f"tok_{self.user}"
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO users (id, token_hash) VALUES (?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET token_hash=excluded.token_hash",
+                (self.user, digest),
+            )
+        headers = {"Authorization": f"Bearer {token}"}
         client = TestClient(app)
 
-        # 1. Start route
-        resp = client.get(f"/api/auth/google/start?user_id={self.user}")
-        self.assertEqual(resp.status_code, 200)
-        data = resp.json()
-        self.assertIn("auth_url", data)
-        self.assertIn("state", data)
-        state = data["state"]
+        with patch.dict(os.environ, {"KNOWLY_OAUTH_ALLOW_MOCK": "1"}, clear=False):
+            # 1. Start route
+            resp = client.get("/api/auth/google/start", headers=headers)
+            self.assertEqual(resp.status_code, 200)
+            data = resp.json()
+            self.assertIn("auth_url", data)
+            self.assertIn("state", data)
+            state = data["state"]
 
-        # 2. Callback route
-        resp_cb = client.get(f"/api/auth/google/callback?code=mock_code&state={state}")
-        self.assertEqual(resp_cb.status_code, 200)
-        self.assertIn("text/html", resp_cb.headers["content-type"])
-        self.assertIn("Подключение успешно", resp_cb.text)
+            # 2. Callback route
+            resp_cb = client.get(f"/api/auth/google/callback?code=mock_code&state={state}")
+            self.assertEqual(resp_cb.status_code, 200)
+            self.assertIn("text/html", resp_cb.headers["content-type"])
+            self.assertIn("Подключение успешно", resp_cb.text)
 
-        # 3. Integrations status route
-        resp_list = client.get(f"/api/auth/integrations?user_id={self.user}")
-        self.assertEqual(resp_list.status_code, 200)
-        ints = resp_list.json()["integrations"]
-        g_item = next(i for i in ints if i["provider"] == "google")
-        self.assertEqual(g_item["status"], "connected")
+            # 3. Integrations status route
+            resp_list = client.get("/api/auth/integrations", headers=headers)
+            self.assertEqual(resp_list.status_code, 200)
+            ints = resp_list.json()["integrations"]
+            g_item = next(i for i in ints if i["provider"] == "google")
+            self.assertEqual(g_item["status"], "connected")
 
-        # 4. Disconnect route
-        resp_disc = client.post(
-            "/api/auth/integrations/disconnect",
-            json={"user_id": self.user, "provider": "google"},
-        )
-        self.assertEqual(resp_disc.status_code, 200)
-        self.assertEqual(resp_disc.json()["status"], "disconnected")
+            # 4. Disconnect route
+            resp_disc = client.post(
+                "/api/auth/integrations/disconnect",
+                json={"provider": "google"},
+                headers=headers,
+            )
+            self.assertEqual(resp_disc.status_code, 200)
+            self.assertEqual(resp_disc.json()["status"], "disconnected")
 
 
 if __name__ == "__main__":

@@ -9,11 +9,12 @@ import ipaddress
 import logging
 import os
 import re
-import unicodedata
-from urllib.parse import quote_plus, urlsplit, urlunsplit
+from urllib.parse import quote_plus, urljoin, urlsplit
 
 import httpx
 from PIL import Image
+
+from app.ssrf_guard import validate_public_http_url
 
 logger = logging.getLogger("knowly.web_image_search")
 
@@ -24,29 +25,25 @@ MIN_HEIGHT = 200
 
 def safe_image_url(url: str) -> str | None:
     """Validates that a URL is a clean, public HTTPS link suitable for downloading."""
-    if not isinstance(url, str) or not url or len(url) > 240:
-        return None
-    if "\\" in url or any(unicodedata.category(c).startswith("C") or c.isspace() for c in url):
-        return None
-
     try:
-        parts = urlsplit(url)
-        if parts.scheme != "https":
-            return None
-        host = (parts.hostname or "").lower().encode("idna").decode("ascii")
-        if not host or not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host):
-            return None
-        if host.endswith((".local", ".internal", ".localhost", ".test")):
-            return None
-        try:
-            ipaddress.ip_address(host)
-            return None  # Disallow raw IP addresses
-        except ValueError:
-            pass
-
-        return urlunsplit(("https", host, parts.path or "/", parts.query, ""))
-    except Exception:
+        normalized = validate_public_http_url(url, max_length=1000)
+    except ValueError:
         return None
+
+    parts = urlsplit(normalized)
+    if parts.scheme != "https":
+        return None
+
+    host = (parts.hostname or "").lower()
+    if host.endswith(".test"):
+        return None
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return None  # Disallow raw IP addresses
+    except ValueError:
+        pass
+
+    return normalized
 
 
 def parse_wikimedia_results(
@@ -328,17 +325,31 @@ async def download_verified_image(
     }
 
     raw_bytes = bytearray()
-    async with httpx.AsyncClient(timeout=timeout_seconds, follow_redirects=True) as client:
-        async with client.stream("GET", valid_url, headers=headers) as resp:
-            if resp.status_code != 200:
-                raise ValueError(f"Failed to fetch image: HTTP {resp.status_code}")
+    current_url = valid_url
+    async with httpx.AsyncClient(timeout=timeout_seconds, follow_redirects=False) as client:
+        for _ in range(4):
+            async with client.stream("GET", current_url, headers=headers) as resp:
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    location = resp.headers.get("location") or resp.headers.get("Location")
+                    if not location:
+                        raise ValueError("Image redirect missing location")
+                    next_url = safe_image_url(urljoin(current_url, location))
+                    if not next_url:
+                        raise ValueError(f"Blocked unsafe redirect URL: {location}")
+                    current_url = next_url
+                    continue
+                if resp.status_code != 200:
+                    raise ValueError(f"Failed to fetch image: HTTP {resp.status_code}")
 
-            content_type = resp.headers.get("Content-Type", "").lower()
+                content_type = resp.headers.get("Content-Type", "").lower()
 
-            async for chunk in resp.aiter_bytes(chunk_size=16384):
-                raw_bytes.extend(chunk)
-                if len(raw_bytes) > MAX_IMAGE_BYTES:
-                    raise ValueError(f"Image exceeded maximum size of {MAX_IMAGE_BYTES} bytes")
+                async for chunk in resp.aiter_bytes(chunk_size=16384):
+                    raw_bytes.extend(chunk)
+                    if len(raw_bytes) > MAX_IMAGE_BYTES:
+                        raise ValueError(f"Image exceeded maximum size of {MAX_IMAGE_BYTES} bytes")
+                break
+        else:
+            raise ValueError("Too many image redirects")
 
     # Verify PIL can decode it and extract true dimensions
     try:

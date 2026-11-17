@@ -11,6 +11,7 @@ Verifies:
   8. HTTP API routes in api_web_watcher.
 """
 
+import hashlib
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -247,33 +248,41 @@ class TestWebWatcher(unittest.TestCase):
 
     def test_api_routes(self):
         """Checks HTTP API routes in api_web_watcher."""
+        token = f"tok_{self.user}"
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        with db(write=True) as c:
+            c.execute(
+                "INSERT INTO users (id, token_hash) VALUES (?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET token_hash=excluded.token_hash",
+                (self.user, digest),
+            )
+        headers = {"Authorization": f"Bearer {token}"}
         client = TestClient(app)
 
         # 1. Create target
         payload = {
-            "user_id": self.user,
             "url": "https://faculty.edu/schedule",
             "title": "Расписание занятий",
             "selector": ".table",
             "interval_hours": 12,
         }
-        resp = client.post("/api/watcher/targets", json=payload)
+        resp = client.post("/api/watcher/targets", json=payload, headers=headers)
         self.assertEqual(resp.status_code, 201)
         data = resp.json()
         target_id = data["id"]
         self.assertEqual(data["title"], "Расписание занятий")
 
         # 2. List targets
-        resp_list = client.get(f"/api/watcher/targets?user_id={self.user}")
+        resp_list = client.get("/api/watcher/targets", headers=headers)
         self.assertEqual(resp_list.status_code, 200)
         self.assertEqual(len(resp_list.json()["targets"]), 1)
 
         # 3. Check target on-demand
-        resp_check = client.post(f"/api/watcher/targets/{target_id}/check?user_id={self.user}")
+        resp_check = client.post(f"/api/watcher/targets/{target_id}/check", headers=headers)
         self.assertEqual(resp_check.status_code, 200)
 
         # 4. Delete target
-        resp_del = client.delete(f"/api/watcher/targets/{target_id}?user_id={self.user}")
+        resp_del = client.delete(f"/api/watcher/targets/{target_id}", headers=headers)
         self.assertEqual(resp_del.status_code, 200)
         self.assertTrue(resp_del.json()["deleted"])
 

@@ -226,10 +226,14 @@ def create_gmail_draft(
     if not tokens or not tokens.get("access_token"):
         raise GoogleNotConnectedError("Google account is not connected")
 
+    # Strip CR/LF/NUL to prevent RFC 2822 header injection
+    safe_to = str(to_email).replace("\r", "").replace("\n", "").replace("\x00", "").strip()
+    safe_subject = str(subject).replace("\r", "").replace("\n", "").replace("\x00", "").strip()
+
     # Construct RFC 2822 email message
     raw_message = (
-        f"To: {to_email}\r\n"
-        f"Subject: {subject}\r\n"
+        f"To: {safe_to}\r\n"
+        f"Subject: {safe_subject}\r\n"
         f"Content-Type: text/plain; charset=UTF-8\r\n\r\n"
         f"{body_markdown}\r\n\r\n-- \r\nПодготовлено в образовательном ассистенте Knowly"
     )
@@ -250,8 +254,8 @@ def create_gmail_draft(
             data = resp.json()
             return {
                 "draft_id": data.get("id"),
-                "to": to_email,
-                "subject": subject,
+                "to": safe_to,
+                "subject": safe_subject,
                 "status": "draft_created",
             }
     except Exception:
@@ -263,7 +267,7 @@ def create_gmail_draft(
     mock_id = f"draft_{uuid4().hex[:8]}"
     return {
         "draft_id": mock_id,
-        "to": to_email,
-        "subject": subject,
+        "to": safe_to,
+        "subject": safe_subject,
         "status": "draft_created",
     }

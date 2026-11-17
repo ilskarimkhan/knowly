@@ -25,17 +25,6 @@
             }
           },
           {
-            "name": "user_id",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 100,
-              "title": "User Id"
-            }
-          },
-          {
             "name": "redirect_uri",
             "in": "query",
             "required": false,
@@ -49,6 +38,16 @@
                 }
               ],
               "title": "Redirect Uri"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
             }
           }
         ],
@@ -147,14 +146,13 @@
         "operationId": "get_integrations_api_auth_integrations_get",
         "parameters": [
           {
-            "name": "user_id",
-            "in": "query",
-            "required": true,
+            "name": "authorization",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 100,
-              "title": "User Id"
+              "default": "",
+              "title": "Authorization"
             }
           }
         ],
@@ -188,15 +186,27 @@
         "summary": "Disconnect Integration",
         "description": "Disconnects and revokes an integration for the user.",
         "operationId": "disconnect_integration_api_auth_integrations_disconnect_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/DisconnectRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -11187,6 +11197,18 @@
         "summary": "Create Target",
         "description": "Registers a new web observation target.",
         "operationId": "create_target_api_watcher_targets_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -11227,14 +11249,13 @@
         "operationId": "get_targets_api_watcher_targets_get",
         "parameters": [
           {
-            "name": "user_id",
-            "in": "query",
-            "required": true,
+            "name": "authorization",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 100,
-              "title": "User Id"
+              "default": "",
+              "title": "Authorization"
             }
           }
         ],
@@ -11279,14 +11300,13 @@
             }
           },
           {
-            "name": "user_id",
-            "in": "query",
-            "required": true,
+            "name": "authorization",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 100,
-              "title": "User Id"
+              "default": "",
+              "title": "Authorization"
             }
           }
         ],
@@ -11331,14 +11351,13 @@
             }
           },
           {
-            "name": "user_id",
-            "in": "query",
-            "required": true,
+            "name": "authorization",
+            "in": "header",
+            "required": false,
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 100,
-              "title": "User Id"
+              "default": "",
+              "title": "Authorization"
             }
           }
         ],
@@ -17745,12 +17764,6 @@
       },
       "DisconnectRequest": {
         "properties": {
-          "user_id": {
-            "type": "string",
-            "maxLength": 100,
-            "minLength": 1,
-            "title": "User Id"
-          },
           "provider": {
             "type": "string",
             "pattern": "^(google|notion|github)$",
@@ -17759,7 +17772,6 @@
         },
         "type": "object",
         "required": [
-          "user_id",
           "provider"
         ],
         "title": "DisconnectRequest"
@@ -22394,12 +22406,6 @@
       },
       "TargetCreateRequest": {
         "properties": {
-          "user_id": {
-            "type": "string",
-            "maxLength": 100,
-            "minLength": 1,
-            "title": "User Id"
-          },
           "url": {
             "type": "string",
             "maxLength": 1000,
@@ -22434,7 +22440,6 @@
         },
         "type": "object",
         "required": [
-          "user_id",
           "url"
         ],
         "title": "TargetCreateRequest"

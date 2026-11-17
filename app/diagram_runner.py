@@ -1,5 +1,6 @@
 """app/diagram_runner.py - Isolated sandbox runner for dynamic matplotlib diagrams."""
 
+import ast
 import io
 import math
 import os
@@ -57,10 +58,53 @@ if not hasattr(mlines, "FancyArrow"):
 plt.show = lambda *args, **kwargs: None
 
 
+ALLOWED_IMPORT_ROOTS = frozenset(
+    {"matplotlib", "numpy", "math", "PIL", "io", "re", "random", "collections"}
+)
+FORBIDDEN_AST_NAMES = frozenset(
+    {
+        "__builtins__",
+        "__import__",
+        "eval",
+        "exec",
+        "compile",
+        "open",
+        "getattr",
+        "setattr",
+        "delattr",
+        "globals",
+        "locals",
+        "vars",
+        "breakpoint",
+        "input",
+    }
+)
+
+
+def validate_diagram_ast(code: str) -> None:
+    """Validate diagram Python code via AST before execution to block sandbox escapes."""
+    tree = ast.parse(code, mode="exec")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+            raise ValueError(f"Disallowed private/dunder attribute: {node.attr}")
+        if isinstance(node, ast.Name) and node.id in FORBIDDEN_AST_NAMES:
+            raise ValueError(f"Disallowed builtin or name: {node.id}")
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split(".")[0]
+                if top not in ALLOWED_IMPORT_ROOTS:
+                    raise ValueError(f"Disallowed import module: {alias.name}")
+        if isinstance(node, ast.ImportFrom):
+            if node.level != 0 or not node.module:
+                raise ValueError("Relative imports are not allowed in diagram sandbox")
+            top = node.module.split(".")[0]
+            if top not in ALLOWED_IMPORT_ROOTS:
+                raise ValueError(f"Disallowed import module: {node.module}")
+
+
 def safe_import(name, globals=None, locals=None, fromlist=(), level=0):
-    allowed_roots = ("matplotlib", "numpy", "math", "io", "scipy", "random", "collections", "re")
     root = name.split(".")[0]
-    if root not in allowed_roots:
+    if root not in ALLOWED_IMPORT_ROOTS:
         raise ImportError(f"Importing module '{name}' is not permitted in the diagram sandbox.")
     return __import__(name, globals, locals, fromlist, level)
 
@@ -143,7 +187,8 @@ def run():
     plt.close = lambda *args, **kwargs: None
 
     try:
-        # Execute user code in sandbox
+        # Validate AST before execution and run inside restricted globals
+        validate_diagram_ast(code)
         exec(code, sandbox_globals)
 
         # Get current figure
@@ -152,11 +197,20 @@ def run():
             sys.stderr.write("No axes plotted in figure\n")
             sys.exit(1)
 
+        # Clamp DPI and pixel size to prevent memory exhaustion DoS
+        if fig.get_dpi() > 300:
+            fig.set_dpi(300)
+        width_in, height_in = fig.get_size_inches()
+        clamped_w = min(max(float(width_in), 1.0), 16.0)
+        clamped_h = min(max(float(height_in), 1.0), 12.0)
+        if clamped_w != width_in or clamped_h != height_in:
+            fig.set_size_inches(clamped_w, clamped_h)
+
         buf = io.BytesIO()
         plt.savefig(
             buf,
             format="png",
-            dpi=150,
+            dpi=min(max(int(fig.get_dpi() or 150), 1), 300),
             bbox_inches="tight",
             facecolor=fig.get_facecolor(),
             edgecolor="none",

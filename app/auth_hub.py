@@ -13,13 +13,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
 import json
 import os
 import secrets
 import time
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -101,6 +102,58 @@ def get_provider_credentials(provider: str) -> tuple[str, str]:
     return client_id, client_secret
 
 
+def _effective_port(parsed) -> int:
+    if parsed.port is not None:
+        return parsed.port
+    return 443 if parsed.scheme.lower() == "https" else 80
+
+
+def _validate_redirect_uri(redirect_uri: str) -> str:
+    """Validate OAuth redirect_uri against loopback origins or KNOWLY_PUBLIC_BASE_URL."""
+    if not isinstance(redirect_uri, str) or not redirect_uri.strip():
+        raise ValueError("Untrusted redirect_uri")
+    cleaned = redirect_uri.strip()
+    try:
+        parsed = urlsplit(cleaned)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Untrusted redirect_uri") from exc
+
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if (
+        scheme not in ("http", "https")
+        or not host
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise ValueError("Untrusted redirect_uri")
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError("Untrusted redirect_uri")
+
+    if scheme == "http" and host in ("localhost", "127.0.0.1"):
+        return cleaned
+
+    public_base = os.getenv("KNOWLY_PUBLIC_BASE_URL", "").strip()
+    if public_base:
+        try:
+            pub = urlsplit(public_base)
+            pub_port = _effective_port(pub)
+        except ValueError:
+            pub = None
+            pub_port = -1
+        if (
+            pub is not None
+            and pub.scheme.lower() in ("http", "https")
+            and pub.hostname
+            and (scheme, host, _effective_port(parsed))
+            == (pub.scheme.lower(), pub.hostname.lower(), pub_port)
+        ):
+            return cleaned
+
+    raise ValueError("Untrusted redirect_uri")
+
+
 def start_oauth_flow(
     c,
     user_id: str,
@@ -121,14 +174,18 @@ def start_oauth_flow(
     cfg = PROVIDERS[provider]
     client_id, _ = get_provider_credentials(provider)
     if not client_id:
-        # Fallback dummy client_id for developer/testing environments
+        # Fallback placeholder client_id for authorization URL formatting
         client_id = f"dummy_{provider}_client_id"
 
     verifier, challenge = generate_pkce_pair()
     state = generate_state()
     state_hash = hashlib.sha256(state.encode("utf-8")).hexdigest()
 
-    effective_redirect = redirect_uri or (base_url.rstrip("/") + cfg["default_redirect"])
+    if redirect_uri is not None:
+        effective_redirect = _validate_redirect_uri(redirect_uri)
+    else:
+        effective_base = (os.getenv("KNOWLY_PUBLIC_BASE_URL") or base_url).strip()
+        effective_redirect = effective_base.rstrip("/") + cfg["default_redirect"]
     scopes = custom_scopes or cfg["default_scopes"]
     scope_str = " ".join(scopes)
 
@@ -205,13 +262,23 @@ def complete_oauth_flow(
     state_hash = hashlib.sha256(state.encode("utf-8")).hexdigest()
     now = time.time()
 
-    # Look up session by state digest
+    # Look up session by state digest and atomically consume it BEFORE any external HTTP calls
     row = c.execute(
         "SELECT * FROM auth_hub_sessions WHERE state_hash=? AND provider=?",
         (state_hash, provider),
     ).fetchone()
 
-    if not row or row["expires_at"] <= now:
+    if not row:
+        raise HTTPException(400, "OAuth session expired or invalid state")
+
+    cur = c.execute(
+        "DELETE FROM auth_hub_sessions WHERE id=? AND state_hash=? AND provider=?",
+        (row["id"], state_hash, provider),
+    )
+    if getattr(cur, "rowcount", 1) == 0:
+        raise HTTPException(400, "OAuth session expired or invalid state")
+
+    if row["expires_at"] <= now:
         raise HTTPException(400, "OAuth session expired or invalid state")
 
     user_id = row["user_id"]
@@ -219,6 +286,9 @@ def complete_oauth_flow(
     verifier = decrypt(row["verifier_ciphertext"])
 
     client_id, client_secret = get_provider_credentials(provider)
+    allow_mock = os.getenv("KNOWLY_OAUTH_ALLOW_MOCK") == "1" or client_id.startswith(
+        ("test_", "mock_")
+    )
 
     token_data: dict[str, Any] = {}
     account_label = f"connected_{provider}_user"
@@ -226,6 +296,18 @@ def complete_oauth_flow(
     if mock_token_data:
         token_data = dict(mock_token_data)
         account_label = token_data.get("account_label", account_label)
+    elif not client_id and not allow_mock:
+        raise ValueError(
+            f"OAuth provider '{provider}' is not configured; set client credentials or KNOWLY_OAUTH_ALLOW_MOCK=1"
+        )
+    elif not client_id and allow_mock and http_client is None:
+        token_data = {
+            "access_token": f"mock_{provider}_access_token",
+            "refresh_token": f"mock_{provider}_refresh_token",
+            "token_type": "Bearer",
+            "expires_in": 3600,
+        }
+        account_label = f"student_{provider}@knowly.edu"
     else:
         # Live HTTPS exchange
         headers = {"Accept": "application/json"}
@@ -267,7 +349,7 @@ def complete_oauth_flow(
                             or u_info.get("name")
                             or account_label
                         )
-            elif not client_id or "dummy" in client_id:
+            elif allow_mock:
                 token_data = {
                     "access_token": f"mock_{provider}_access_token",
                     "refresh_token": f"mock_{provider}_refresh_token",
@@ -280,8 +362,8 @@ def complete_oauth_flow(
         except HTTPException:
             raise
         except Exception as exc:
-            # Fallback for dev / offline mode:
-            if not client_id or "dummy" in client_id:
+            # Fallback only when mock mode is explicitly enabled
+            if allow_mock:
                 token_data = {
                     "access_token": f"mock_{provider}_access_token",
                     "refresh_token": f"mock_{provider}_refresh_token",
@@ -324,9 +406,6 @@ def complete_oauth_flow(
             now_iso,
         ),
     )
-
-    # Delete used session
-    c.execute("DELETE FROM auth_hub_sessions WHERE id=?", (row["id"],))
 
     return {
         "status": "connected",
@@ -403,8 +482,9 @@ def disconnect_user_integration(c, user_id: str, provider: str) -> dict[str, str
 def render_oauth_success_html(provider: str, account_label: str = "") -> str:
     """Renders a clean, academic Slate-800/Slate-50 confirmation page after OAuth authorization."""
     p_info = PROVIDERS.get(provider, {"name": provider.capitalize(), "icon": "🔗"})
-    name = p_info["name"]
-    icon = p_info["icon"]
+    name = html.escape(str(p_info["name"]), quote=True)
+    icon = html.escape(str(p_info["icon"]), quote=True)
+    safe_label = html.escape(str(account_label or "Пользователь"), quote=True)
 
     return f"""<!doctype html>
 <html lang="ru">
@@ -465,7 +545,7 @@ def render_oauth_success_html(provider: str, account_label: str = "") -> str:
     <div class="icon">{icon}</div>
     <div class="badge">✅ Подключение успешно</div>
     <h1>{name} готов к работе</h1>
-    <p>Аккаунт <b>{account_label or "Пользователь"}</b> надёжно авторизован. Токены защищены шифрованием AES-GCM в Supabase Vault.<br><br>Вы можете закрыть это окно и вернуться в диалог Knowly.</p>
+    <p>Аккаунт <b>{safe_label}</b> надёжно авторизован. Токены защищены шифрованием AES-GCM в Supabase Vault.<br><br>Вы можете закрыть это окно и вернуться в диалог Knowly.</p>
     <a href="https://t.me/" class="btn" onclick="window.close();">Вернуться в Telegram</a>
   </div>
 </body>

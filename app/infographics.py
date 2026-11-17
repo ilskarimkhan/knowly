@@ -729,10 +729,26 @@ def classify_visual_track(user_query: str, recent_context: str = "") -> str:
     return "code"
 
 
+_SAFE_DIAGRAM_ENV_KEYS = (
+    "PATH",
+    "SYSTEMROOT",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "HOME",
+    "USERPROFILE",
+    "PYTHONPATH",
+    "MPLCONFIGDIR",
+)
+
+
 def execute_diagram_code(code: str, timeout: float = 6.0) -> bytes | None:
     """Executes Matplotlib diagram code in an isolated sandbox subprocess, returning PNG bytes."""
     if not code or not code.strip():
         return None
+
+    safe_env = {k: os.environ[k] for k in _SAFE_DIAGRAM_ENV_KEYS if k in os.environ}
+    safe_env["MPLBACKEND"] = "Agg"
 
     try:
         proc = subprocess.run(
@@ -740,6 +756,7 @@ def execute_diagram_code(code: str, timeout: float = 6.0) -> bytes | None:
             input=code.encode("utf-8"),
             capture_output=True,
             timeout=timeout,
+            env=safe_env,
         )
         if proc.returncode == 0 and proc.stdout.startswith(b"\x89PNG\r\n\x1a\n"):
             return proc.stdout

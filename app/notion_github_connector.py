@@ -8,7 +8,9 @@ Provides:
 from __future__ import annotations
 
 import base64
+import re
 from typing import Any
+from urllib.parse import unquote
 from uuid import uuid4
 
 import httpx
@@ -260,6 +262,28 @@ def get_github_file(
     http_client: httpx.Client | None = None,
 ) -> dict[str, Any]:
     """Retrieves file contents from a GitHub repository for code review or tutoring."""
+    if not isinstance(repo_full_name, str) or not re.fullmatch(
+        r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo_full_name
+    ):
+        raise ValueError("Invalid GitHub repository name")
+    repo_owner, repo_name = repo_full_name.split("/", 1)
+    if repo_owner in (".", "..") or repo_name in (".", ".."):
+        raise ValueError("Invalid GitHub repository name")
+
+    if not isinstance(file_path, str) or not file_path:
+        raise ValueError("Invalid GitHub file path")
+    decoded_path = unquote(file_path)
+    for candidate in (file_path, decoded_path):
+        if (
+            candidate.startswith("/")
+            or ".." in candidate
+            or "?" in candidate
+            or "#" in candidate
+            or "\\" in candidate
+            or any(ord(ch) < 32 for ch in candidate)
+        ):
+            raise ValueError("Invalid GitHub file path")
+
     tokens = get_integration_token(c, user_id, "github")
     if not tokens or not tokens.get("access_token"):
         raise GitHubNotConnectedError("GitHub account is not connected")

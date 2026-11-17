@@ -7,7 +7,8 @@ and graceful fallback when browsers or network access are unavailable.
 from __future__ import annotations
 
 import logging
-from urllib.parse import urlparse
+
+from app.ssrf_guard import validate_public_http_url
 
 logger = logging.getLogger(__name__)
 
@@ -24,43 +25,11 @@ def is_playwright_available() -> bool:
 
 def safe_browser_url(url: str) -> bool:
     """Validate URL safety: only public http/https, no localhost or loopback."""
-    if not url or not isinstance(url, str):
+    try:
+        validate_public_http_url(url)
+        return True
+    except ValueError:
         return False
-    parsed = urlparse(url.strip())
-    if parsed.scheme not in ("http", "https"):
-        return False
-    host = (parsed.hostname or "").lower()
-    if not host:
-        return False
-    blocked = [
-        "localhost",
-        "127.0.0.1",
-        "::1",
-        "0.0.0.0",
-        "169.254.",
-        "10.",
-        "192.168.",
-        "172.16.",
-        "172.17.",
-        "172.18.",
-        "172.19.",
-        "172.20.",
-        "172.21.",
-        "172.22.",
-        "172.23.",
-        "172.24.",
-        "172.25.",
-        "172.26.",
-        "172.27.",
-        "172.28.",
-        "172.29.",
-        "172.30.",
-        "172.31.",
-    ]
-    for b in blocked:
-        if host == b or host.startswith(b):
-            return False
-    return True
 
 
 async def capture_page_or_element(
@@ -113,6 +82,14 @@ async def capture_page_or_element(
                     await page.goto(url, timeout=timeout_ms, wait_until="load")
                 except Exception as nav_err:
                     logger.warning("Playwright navigation timeout/error for %s: %s", url, nav_err)
+
+                if (
+                    isinstance(getattr(page, "url", None), str)
+                    and page.url not in ("", "about:blank")
+                    and not safe_browser_url(page.url)
+                ):
+                    logger.warning("Unsafe redirect URL blocked after navigation: %s", page.url)
+                    return None
 
                 if selector:
                     loc = page.locator(selector)

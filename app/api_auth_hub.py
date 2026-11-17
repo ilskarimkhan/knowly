@@ -9,7 +9,7 @@ Exposes:
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
@@ -20,26 +20,35 @@ from app.auth_hub import (
     render_oauth_success_html,
     start_oauth_flow,
 )
+from app.blocking import run
 from app.db import db
+from app.security import owner
 
 router = APIRouter(prefix="/api/auth", tags=["auth-hub"])
 
 
 class DisconnectRequest(BaseModel):
-    user_id: str = Field(min_length=1, max_length=100)
     provider: str = Field(pattern=r"^(google|notion|github)$")
 
 
 @router.get("/{provider}/start")
 async def oauth_start(
     provider: str,
-    user_id: str = Query(..., min_length=1, max_length=100),
     redirect_uri: str | None = Query(None),
+    user: str = Depends(owner),
 ):
     """Initiates an OAuth 2.0 PKCE flow for the user."""
-    with db(write=True) as c:
-        result = start_oauth_flow(c, user_id=user_id, provider=provider, redirect_uri=redirect_uri)
-    return result
+
+    def _work():
+        with db(write=True) as c:
+            try:
+                return start_oauth_flow(
+                    c, user_id=user, provider=provider, redirect_uri=redirect_uri
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+
+    return await run(_work)
 
 
 @router.get("/{provider}/callback", response_class=HTMLResponse)
@@ -49,23 +58,37 @@ async def oauth_callback(
     state: str = Query(..., min_length=1),
 ):
     """Processes the redirect callback from the OAuth provider."""
-    with db(write=True) as c:
-        res = complete_oauth_flow(c, provider=provider, code=code, state=state)
+
+    def _work():
+        with db(write=True) as c:
+            try:
+                return complete_oauth_flow(c, provider=provider, code=code, state=state)
+            except ValueError as exc:
+                raise HTTPException(503, str(exc)) from exc
+
+    res = await run(_work)
     html = render_oauth_success_html(provider=provider, account_label=res.get("account_label", ""))
     return HTMLResponse(content=html, status_code=200)
 
 
 @router.get("/integrations")
-async def get_integrations(user_id: str = Query(..., min_length=1, max_length=100)):
+async def get_integrations(user: str = Depends(owner)):
     """Returns a list of all supported integrations and their connection status."""
-    with db(read_only=True) as c:
-        items = list_user_integrations(c, user_id=user_id)
+
+    def _work():
+        with db(read_only=True) as c:
+            return list_user_integrations(c, user_id=user)
+
+    items = await run(_work)
     return {"integrations": items}
 
 
 @router.post("/integrations/disconnect")
-async def disconnect_integration(payload: DisconnectRequest):
+async def disconnect_integration(payload: DisconnectRequest, user: str = Depends(owner)):
     """Disconnects and revokes an integration for the user."""
-    with db(write=True) as c:
-        res = disconnect_user_integration(c, user_id=payload.user_id, provider=payload.provider)
-    return res
+
+    def _work():
+        with db(write=True) as c:
+            return disconnect_user_integration(c, user_id=user, provider=payload.provider)
+
+    return await run(_work)

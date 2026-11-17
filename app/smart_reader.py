@@ -12,6 +12,7 @@ from urllib.parse import urljoin
 
 import httpx
 
+from app.ssrf_guard import validate_public_http_url
 from app.web_image_search import safe_image_url
 
 HAS_LXML = importlib.util.find_spec("lxml.html") is not None
@@ -149,13 +150,26 @@ def extract_article_content(html_content: str, base_url: str = "") -> dict:
 
 async def fetch_and_read_article(url: str, timeout: float = 12.0) -> dict:
     """Fetches a public web page and extracts clean educational text with diagrams."""
-    valid_url = safe_image_url(url) or url
+    current_url = validate_public_http_url(url)
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     }
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-        resp = await client.get(valid_url, headers=headers)
-        if resp.status_code != 200:
-            raise ValueError(f"Failed to fetch article: HTTP {resp.status_code}")
-        return extract_article_content(resp.text, base_url=str(resp.url))
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        resp = None
+        for _ in range(4):
+            resp = await client.get(current_url, headers=headers)
+            if resp.status_code in (301, 302, 303, 307, 308):
+                location = resp.headers.get("location") or resp.headers.get("Location")
+                if not location:
+                    raise ValueError("Redirect missing location header")
+                current_url = validate_public_http_url(urljoin(current_url, location))
+                continue
+            break
+        else:
+            raise ValueError("Too many redirects while fetching article")
+
+        if resp is None or resp.status_code != 200:
+            code = resp.status_code if resp is not None else "unknown"
+            raise ValueError(f"Failed to fetch article: HTTP {code}")
+        return extract_article_content(resp.text, base_url=str(resp.url or current_url))
