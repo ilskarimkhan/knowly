@@ -50,7 +50,7 @@ flowchart LR
 - [x] 5. **Расписание, наблюдение и проактивность.** Импорт календаря ICS/Graph Calendar по отдельному consent; revisions/delta tokens; тихие часы (`quiet_hours`), дедлайн-оповещения, интеллектуальные фоллоу-апы учебных целей и вечерний рефлексивный дайджест (`app/followup_engine.py`, `app/proactive_agent.py`). Сохранение выполненных шагов и пользовательских ручных правок при перепланировании.
 - [x] 6. **Фабрика учебных артефактов и Preview.** Векторный рендер конспектов 300 DPI (`app/textbook_engine.py`), широкоформатные презентации 16:9 (`app/presentation_generator.py`), расчетные книги Excel openpyxl с графиками (`app/sheets_generator.py`), PDF/DOCX/HTML экспорт (`app/document_export.py`), глубокие исследования с 5+ источниками (`app/research_engine.py`).
 - [x] 7. **Сократический тьютор и пошаговое обучение.** Текстовый педагогический Socratic-диалог (`app/socratic_tutor.py`): разбор дано, проверка рассуждений, выявление физического смысла ошибок и закрепление формул перед переходом к голосу.
-- [ ] 8. **Голосовые сессии (Voice Tutor Live) и новости.** Полноценная аутентифицированная realtime session со стримингом и внешние верифицированные новостные каналы.
+- [x] 8. **Голосовые сессии (Voice Tutor Live) и новости.** Полноценная аутентифицированная realtime session со стримингом (`app/voice_tutor.py`, `app/api_voice.py`) и внешние верифицированные новостные каналы (`app/news.py`, `app/api_news.py`).
 
 ## Актуальный статус ключевых этапов реализации (ноябрь 2026)
 
@@ -68,6 +68,8 @@ flowchart LR
 | **3.3. Бытовой модуль (Travel & Choice)** | `app/travel_module.py` | ✅ **Выполнено** (матрицы сравнения отелей, билетов, коворкингов, девайсов, XLSX openpyxl) |
 | **4. Экосистема аккаунтов (OAuth Hub)** | `app/auth_hub.py`, `app/google_connector.py`, `app/notion_github_connector.py` | ✅ **Выполнено** (OAuth 2.0 PKCE, Google Calendar/Docs/Gmail, Notion, GitHub, AES-GCM шифрование) |
 | **5. Автономный веб-агент (Playwright Watcher)**| `app/web_watcher.py` | ✅ **Выполнено** (мониторинг расписаний, SHA-256 селекторов, дифф правок, скриншоты, Telegram-действия, REST API) |
+| **6. Голосовой тьютор (Voice Tutor Live)** | `app/voice_tutor.py`, `app/api_voice.py` | ✅ **Выполнено** (realtime сессии, Socratic scaffolding, barge-in прерывание, квоты) |
+| **7. Курируемые новости (Curated News)** | `app/news.py`, `app/api_news.py` | ✅ **Выполнено** (ранжирование под учебный план и слабые темы, слайд-дайджесты) |
 
 ## Приёмка внешней интеграции
 

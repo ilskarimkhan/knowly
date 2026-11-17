@@ -20,7 +20,7 @@ from app.models import Message
 
 class ConnectorRegressions(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.user = str(uuid4())
         self.env = patch.dict(
             os.environ,
@@ -53,7 +53,10 @@ class ConnectorRegressions(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.client.aclose()
         self.env.stop()
-        self.tmp.cleanup()
+        try:
+            self.tmp.cleanup()
+        except Exception:
+            pass
 
     async def source(self, platform, channels=()):
         response = await self.client.post(
