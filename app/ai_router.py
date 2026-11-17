@@ -28,8 +28,13 @@ class FreeAIRouter:
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None):
         self.transport = transport
 
-    def get_providers(self) -> list[dict[str, Any]]:
-        """Returns configured providers in fallback order."""
+    def get_model_for_role(self, role: str = "reasoning_code") -> dict[str, Any] | None:
+        """Returns the preferred top provider configuration for the given cognitive role."""
+        providers = self.get_providers(role=role)
+        return providers[0] if providers else None
+
+    def get_providers(self, role: str | None = None) -> list[dict[str, Any]]:
+        """Returns configured providers in fallback order, prioritized by role."""
         providers: list[dict[str, Any]] = []
 
         # 1. Google AI Studio (OpenAI-compatible endpoint)
@@ -42,19 +47,23 @@ class FreeAIRouter:
                     "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
                     "model": os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
                     "supports_json_schema": True,
+                    "roles": ("vision", "reasoning_code", "fast_nlu"),
                 }
             )
 
-        # 2. Groq (Fast GPT-OSS / Qwen)
+        # 2. Groq (Fast Llama 3.3 / GPT-OSS)
         groq_key = os.getenv("GROQ_API_KEY")
         if groq_key:
+            fast_model = os.getenv("GROQ_FAST_MODEL", "llama-3.3-70b-versatile")
+            default_model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
             providers.append(
                 {
                     "name": "Groq",
                     "api_key": groq_key,
                     "base_url": "https://api.groq.com/openai/v1",
-                    "model": os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
+                    "model": fast_model if role == "fast_nlu" else default_model,
                     "supports_json_schema": True,
+                    "roles": ("fast_nlu", "reasoning_code"),
                 }
             )
 
@@ -68,6 +77,7 @@ class FreeAIRouter:
                     "base_url": "https://api.cerebras.ai/v1",
                     "model": os.getenv("CEREBRAS_MODEL", "gpt-oss-120b"),
                     "supports_json_schema": False,
+                    "roles": ("fast_nlu", "reasoning_code"),
                 }
             )
 
@@ -81,6 +91,7 @@ class FreeAIRouter:
                     "base_url": "https://openrouter.ai/api/v1",
                     "model": os.getenv("OPENROUTER_MODEL", "inclusionai/ling-3.2-flash:free"),
                     "supports_json_schema": False,
+                    "roles": ("reasoning_code", "fast_nlu"),
                 }
             )
 
@@ -94,8 +105,17 @@ class FreeAIRouter:
                     "base_url": ollama_url.rstrip("/"),
                     "model": os.getenv("OLLAMA_MODEL", "llama3.2:latest"),
                     "supports_json_schema": False,
+                    "roles": ("fast_nlu", "reasoning_code"),
                 }
             )
+
+        if role == "fast_nlu":
+            # Prioritize ultra-low latency hardware (Groq / Cerebras) before Gemini
+            priority = {"Groq": 0, "Cerebras": 1, "Google AI Studio": 2}
+            providers.sort(key=lambda p: priority.get(p["name"], 99))
+        elif role == "vision":
+            priority = {"Google AI Studio": 0}
+            providers.sort(key=lambda p: priority.get(p["name"], 99))
 
         return providers
 
@@ -105,9 +125,10 @@ class FreeAIRouter:
         system_prompt: str = "Ты полезный учебный ИИ-помощник Knowly.",
         temperature: float = 0.4,
         max_tokens: int = 4096,
+        role: str | None = None,
     ) -> str:
         """Sends chat completion with automatic fallback across free providers on 429/5xx."""
-        providers = self.get_providers()
+        providers = self.get_providers(role=role)
         if not providers:
             raise RuntimeError(
                 "Нет доступных AI-провайдеров. Укажите GROQ_API_KEY или GEMINI_API_KEY в .env."

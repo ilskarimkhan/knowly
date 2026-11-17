@@ -323,7 +323,7 @@ async def _call_llm_classifier(
 
     async with asyncio.timeout(timeout_seconds):
         raw_resp = await router.chat_or_code(
-            user_msg, system_prompt=system_prompt, temperature=0.1
+            user_msg, system_prompt=system_prompt, temperature=0.1, role="fast_nlu"
         )
         # Parse JSON
         m_json = re.search(r"\{[\s\S]*\}", raw_resp)
