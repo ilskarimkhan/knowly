@@ -825,7 +825,8 @@ class SocraticTutorTool(AgentTool):
         eff_user = user_id or "default_user"
         problem_text = str(args.get("problem_text") or "").strip() or "Разбор задачи"
         subject = str(args.get("subject") or "Физика").strip() or "Физика"
-        res = handle_socratic_turn(
+        res = await asyncio.to_thread(
+            handle_socratic_turn,
             user_id=eff_user,
             user_text=problem_text,
             subject=subject,
@@ -1229,7 +1230,12 @@ class AgenticEngine:
         user_id: str,
     ) -> AgenticResult:
         """Executes a safe deterministic macro-tool plan if external LLMs are unreachable."""
-        from app.reflex_gate import _detect_subject, _extract_study_artifact_attrs
+        from app.reflex_gate import (
+            _detect_subject,
+            _extract_study_artifact_attrs,
+            _is_external_export_phrase,
+            _is_non_task_completion_phrase,
+        )
 
         low = user_query.lower()
         outputs: list[str] = []
@@ -1281,6 +1287,29 @@ class AgenticEngine:
                 )
             )
 
+        has_visual_req = any(
+            k in low
+            for k in (
+                "схем",
+                "инфографик",
+                "иллюстрац",
+                "нарисуй",
+                "изобрази",
+                "2д",
+                "2d",
+                "плакат",
+                "постер",
+            )
+        )
+        has_study_note_req = any(
+            k in low
+            for k in (
+                "составь конспект",
+                "сделай конспект",
+                "создай конспект",
+                "подготовь конспект",
+            )
+        )
         has_artifact_req = any(
             k in low
             for k in (
@@ -1301,10 +1330,7 @@ class AgenticEngine:
                 "аудио конспект",
                 "аудиоконспект",
             )
-        )
-        has_visual_req = any(
-            k in low for k in ("схем", "инфографик", "иллюстрац", "нарисуй", "изобрази", "2д", "2d")
-        )
+        ) or (has_study_note_req and not has_visual_req)
 
         if has_artifact_req and self.get_tool("generate_study_artifact") and steps < 3:
             steps += 1
@@ -1319,11 +1345,7 @@ class AgenticEngine:
                     user_id=user_id,
                 )
             )
-        elif (
-            (has_visual_req or "конспект" in low)
-            and self.get_tool("render_textbook_infographic")
-            and steps < 3
-        ):
+        elif has_visual_req and self.get_tool("render_textbook_infographic") and steps < 3:
             steps += 1
             _collect(
                 await self._tools["render_textbook_infographic"].execute(
@@ -1344,8 +1366,18 @@ class AgenticEngine:
                 )
             )
 
-        if (
-            any(
+        if self.get_tool("manage_tasks") and steps < 3:
+            m_comp_fb = re.search(
+                r"(?:я\s+)?(?:сделал[а-я]?|выполнил[а-я]?|завершил[а-я]?|закончил[а-я]?)\s+([^,.;!?]+)",
+                user_query,
+                re.IGNORECASE,
+            )
+            m_post_fb = re.search(
+                r"(?:перенеси|отложи)(?:\s+задачу)?\s+([^,.;!?]+)",
+                user_query,
+                re.IGNORECASE,
+            )
+            if any(
                 k in low
                 for k in (
                     "покажи мои задачи",
@@ -1353,14 +1385,35 @@ class AgenticEngine:
                     "список задач",
                     "активные задачи",
                 )
-            )
-            and self.get_tool("manage_tasks")
-            and steps < 3
-        ):
-            steps += 1
-            _collect(
-                await self._tools["manage_tasks"].execute({"operation": "list"}, user_id=user_id)
-            )
+            ):
+                steps += 1
+                _collect(
+                    await self._tools["manage_tasks"].execute(
+                        {"operation": "list", "query": ""}, user_id=user_id
+                    )
+                )
+            elif m_comp_fb and not _is_non_task_completion_phrase(m_comp_fb.group(1)):
+                steps += 1
+                _collect(
+                    await self._tools["manage_tasks"].execute(
+                        {"operation": "complete", "query": m_comp_fb.group(1).strip()},
+                        user_id=user_id,
+                    )
+                )
+            elif m_post_fb and "невыполненн" not in low:
+                steps += 1
+                post_q = re.sub(
+                    r"\s+на\s+(?:завтра|послезавтра|сегодня|час).*$",
+                    "",
+                    m_post_fb.group(1),
+                    flags=re.IGNORECASE,
+                ).strip()
+                _collect(
+                    await self._tools["manage_tasks"].execute(
+                        {"operation": "postpone", "query": post_q or m_post_fb.group(1).strip()},
+                        user_id=user_id,
+                    )
+                )
 
         if (
             any(
@@ -1392,20 +1445,61 @@ class AgenticEngine:
             )
 
         if (
-            any(k in low for k in ("интеграц", "репозитор", "экспорт в notion", "экспорт в google"))
+            (
+                _is_external_export_phrase(low)
+                or any(
+                    k in low
+                    for k in ("интеграц", "репозитор", "экспорт в notion", "экспорт в google")
+                )
+            )
             and self.get_tool("integrations_hub")
             and steps < 3
         ):
             steps += 1
-            _collect(await self._tools["integrations_hub"].execute({}, user_id=user_id))
+            int_target = "hub"
+            if any(w in low for w in ("google", "гугл", "docs", "докс", "calendar", "drive")):
+                int_target = "google"
+            elif any(w in low for w in ("notion", "ноушен", "ноушн")):
+                int_target = "notion"
+            elif any(w in low for w in ("github", "гитхаб", "репозитор")):
+                int_target = "github"
+
+            if _is_external_export_phrase(low) or any(
+                w in low for w in ("экспорт", "выгрузи", "синхрониз")
+            ):
+                int_action = "export_doc"
+            elif "репозитор" in low:
+                int_action = "list_repos"
+            else:
+                int_action = "status"
+
+            _collect(
+                await self._tools["integrations_hub"].execute(
+                    {"target": int_target, "action": int_action}, user_id=user_id
+                )
+            )
 
         if (
-            any(k in low for k in ("утренний дайджест", "вечерний разбор", "итоги дня"))
+            any(
+                k in low
+                for k in (
+                    "утренний дайджест",
+                    "утренний брифинг",
+                    "вечерний разбор",
+                    "вечерний дайджест",
+                    "итоги дня",
+                    "перенеси невыполненное",
+                )
+            )
             and self.get_tool("proactive_digest")
             and steps < 3
         ):
             steps += 1
-            dt = "evening" if ("вечер" in low or "итог" in low) else "morning"
+            dt = (
+                "evening"
+                if ("вечер" in low or "итог" in low or "перенеси невыполненное" in low)
+                else "morning"
+            )
             _collect(
                 await self._tools["proactive_digest"].execute({"digest_type": dt}, user_id=user_id)
             )

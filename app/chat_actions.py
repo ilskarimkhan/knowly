@@ -80,6 +80,7 @@ def parse_task_intent(text, tz=None, now=None, user_id=""):
 
     # 0. Socratic Tutor ongoing session check:
     if user_id:
+        from app.brain_orchestrator import _is_explicit_escape_from_socratic
         from app.session_context import get_socratic_state
 
         soc = get_socratic_state(user_id)
@@ -91,7 +92,7 @@ def parse_task_intent(text, tz=None, now=None, user_id=""):
                     re.IGNORECASE,
                 )
             )
-            if not is_task_mgmt:
+            if not is_task_mgmt and not _is_explicit_escape_from_socratic(clean):
                 return {
                     "action": "socratic",
                     "text": clean,
@@ -105,9 +106,11 @@ def parse_task_intent(text, tz=None, now=None, user_id=""):
     complete_pattern = r"^(?:я\s+)?(?:сделал[а-я]?|выполнил[а-я]?|завершил[а-я]?|решил[а-я]?|закончил[а-я]?)\s+(.+)$"
     m_comp = re.match(complete_pattern, clean, re.IGNORECASE)
     if m_comp:
+        from app.reflex_gate import _is_non_task_completion_phrase
+
         query = m_comp.group(1).strip()
-        # Ensure it's not a question
-        if not query.endswith("?"):
+        # Ensure it's not a question or a physics/math calculation step
+        if not query.endswith("?") and not _is_non_task_completion_phrase(query):
             return {"action": "complete", "query": query}
 
     # 2. Create task intent:

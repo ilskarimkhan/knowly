@@ -126,7 +126,6 @@ def _detect_subject(low: str) -> str:
         ("кулон", "Физика"),
         ("кинематик", "Физика"),
         ("ньютон", "Физика"),
-        ("ом", "Физика"),
         ("биолог", "Биология"),
         ("хим", "Химия"),
         ("информатик", "Информатика"),
@@ -136,7 +135,28 @@ def _detect_subject(low: str) -> str:
     ):
         if prefix in low:
             return label
+    if re.search(r"\bзакон[а-я]*\s+ома?\b|\bома\b", low):
+        return "Физика"
     return "Общее"
+
+
+def _is_non_task_completion_phrase(text: str) -> bool:
+    return bool(
+        re.search(
+            r"\b(?:перевод\s+в\s+си|в\s+си|расч[её]т|подстановк|замен|вывод|уравнени|формул)\b",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _is_external_export_phrase(low: str) -> bool:
+    return bool(
+        re.search(
+            r"(?:экспортир|выгрузи|сохрани|синхрониз)\w*.*?\b(?:notion|ноушен|ноушн|google\s*docs|google|гугл)\b",
+            low,
+        )
+    )
 
 
 def _extract_study_artifact_attrs(clean: str) -> dict[str, Any]:
@@ -231,6 +251,7 @@ def _count_distinct_action_buckets(low: str, has_url: bool) -> int:
             "составь конспект",
             "сделай конспект",
             "создай конспект",
+            "подготовь конспект",
             "презентаци",
             "pptx",
             "docx",
@@ -252,18 +273,22 @@ def _count_distinct_action_buckets(low: str, has_url: bool) -> int:
         for kw in ("сравни отели", "сравни билеты", "сравни варианты", "матрица сравнения")
     ):
         buckets += 1
-    if any(
-        kw in low
-        for kw in (
-            "покажи мои задачи",
-            "мои задачи",
-            "список задач",
-            "активные задачи",
-            "я сделал ",
-            "выполнил ",
-            "завершил задачу",
-            "перенеси ",
+    if (
+        any(
+            kw in low
+            for kw in (
+                "покажи мои задачи",
+                "мои задачи",
+                "список задач",
+                "активные задачи",
+                "завершил задачу",
+            )
         )
+        or (
+            any(kw in low for kw in ("я сделал ", "выполнил "))
+            and not _is_non_task_completion_phrase(low)
+        )
+        or ("перенеси " in low and "невыполненн" not in low)
     ):
         buckets += 1
     if any(
@@ -287,7 +312,7 @@ def _count_distinct_action_buckets(low: str, has_url: bool) -> int:
         )
     ):
         buckets += 1
-    if any(
+    if _is_external_export_phrase(low) or any(
         kw in low
         for kw in (
             "покажи интеграции",
@@ -296,10 +321,6 @@ def _count_distinct_action_buckets(low: str, has_url: bool) -> int:
             "подключи notion",
             "подключи github",
             "репозитории github",
-            "экспортируй в notion",
-            "экспортируй в google",
-            "экспорт в notion",
-            "экспорт в google",
         )
     ):
         buckets += 1
@@ -446,7 +467,7 @@ def extract_deterministic_intent(
         )
 
     # 5. Integrations Hub (Google, Notion, GitHub)
-    if any(
+    if _is_external_export_phrase(low) or any(
         kw in low
         for kw in (
             "интеграц",
@@ -456,12 +477,8 @@ def extract_deterministic_intent(
             "подключи notion",
             "подключи github",
             "репозитори",
-            "экспортируй в notion",
-            "экспортируй в google",
             "экспорт в notion",
             "экспорт в google",
-            "выгрузи в notion",
-            "выгрузи в google",
         )
     ):
         target = "hub"
@@ -472,7 +489,9 @@ def extract_deterministic_intent(
         elif any(w in low for w in ("github", "гитхаб", "репозитор")):
             target = "github"
 
-        if any(w in low for w in ("экспорт", "выгрузи", "синхрониз")):
+        if _is_external_export_phrase(low) or any(
+            w in low for w in ("экспорт", "выгрузи", "синхрониз")
+        ):
             action = "export_doc"
         elif (
             "репозитор" in low
@@ -578,7 +597,7 @@ def extract_deterministic_intent(
         clean,
         re.IGNORECASE,
     )
-    if m_comp and not clean.endswith("?"):
+    if m_comp and not clean.endswith("?") and not _is_non_task_completion_phrase(m_comp.group(1)):
         return StructuredIntent(
             intent=IntentType.MANAGE_TASKS,
             confidence=0.91,
@@ -591,7 +610,7 @@ def extract_deterministic_intent(
         clean,
         re.IGNORECASE,
     )
-    if m_post and not clean.endswith("?"):
+    if m_post and not clean.endswith("?") and "невыполненн" not in low:
         post_query = re.sub(
             r"\s+на\s+(?:завтра|послезавтра|сегодня|час).*$",
             "",

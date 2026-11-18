@@ -433,6 +433,105 @@ class TestFullCatalogBrain(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.file_bytes, b"ID3FakeMp3Bytes")
         self.assertTrue(res.filename.endswith(".mp3"))
 
+    async def test_fix_round_1_regressions_and_edge_cases(self):
+        from app.chat_actions import parse_task_intent
+        from app.reflex_gate import _detect_subject
+
+        # 1. Bucket collision fix: "перенеси невыполненное" -> PROACTIVE_DIGEST (evening)
+        roll_res = await classify_intent_fast("перенеси невыполненное", allow_cloud=False)
+        self.assertEqual(roll_res.intent, IntentType.PROACTIVE_DIGEST)
+        self.assertEqual(roll_res.attributes.get("digest_type"), "evening")
+        self.assertFalse(roll_res.requires_agentic_loop)
+
+        # 2. Bare "ом" substring fix: unrelated words must NOT misclassify as Физика
+        self.assertEqual(_detect_subject("конспект по химии с рисунком"), "Химия")
+        self.assertEqual(_detect_subject("анатомия и экономика"), "Общее")
+        self.assertEqual(_detect_subject("астрономия"), "Общее")
+        self.assertEqual(_detect_subject("конспект по закону ома"), "Физика")
+        art_chem = extract_deterministic_intent("Сделай конспект по химии с рисунком в DOCX")
+        self.assertEqual(art_chem.intent, IntentType.STUDY_ARTIFACT)
+        self.assertEqual(art_chem.attributes.get("subject"), "Химия")
+
+        # 3. Export named note routes to INTEGRATIONS, not STUDY_ARTIFACT
+        exp_notion = await classify_intent_fast("Экспортируй конспект в Notion", allow_cloud=False)
+        self.assertEqual(exp_notion.intent, IntentType.INTEGRATIONS)
+        self.assertEqual(exp_notion.attributes.get("target"), "notion")
+        self.assertEqual(exp_notion.attributes.get("action"), "export_doc")
+
+        # 4. Postpone task HitL proposal + apply
+        orig_dl = datetime(2026, 11, 20, 14, 0, tzinfo=timezone.utc)
+        with db(write=True) as c:
+            task_id = add_task(
+                c,
+                self.user_id,
+                Task(
+                    title="Лабораторная по оптике",
+                    duration_minutes=60,
+                    deadline=orig_dl.isoformat(),
+                    subject="Физика",
+                ),
+            )
+        post_resp = self.client.post(
+            "/api/chat",
+            headers=self.headers,
+            json={"text": "Перенеси оптику на завтра"},
+        )
+        self.assertEqual(post_resp.status_code, 200)
+        post_body = post_resp.json()
+        self.assertEqual(post_body["action_type"], "manage_tasks")
+        prop_id = post_body["metadata"]["proposal_id"]
+
+        apply_resp = self.client.post(
+            f"/api/chat/proposals/{prop_id}/apply",
+            headers=self.headers,
+            json={},
+        )
+        self.assertEqual(apply_resp.status_code, 200)
+        self.assertEqual(apply_resp.json()["kind"], "postpone_task")
+        with db(read_only=True) as c:
+            new_dl_row = c.execute(
+                "SELECT deadline FROM tasks WHERE id=? AND user_id=?", (task_id, self.user_id)
+            ).fetchone()
+            self.assertEqual(
+                datetime.fromisoformat(new_dl_row["deadline"]).date(),
+                (orig_dl + timedelta(days=1)).date(),
+            )
+
+        # 5. Socratic escape parity in parse_task_intent + physics step guard ("я сделал перевод в СИ")
+        self.client.post(
+            "/api/chat",
+            headers=self.headers,
+            json={"text": "Помоги решить задачу по физике на второй закон Ньютона"},
+        )
+        self.assertTrue(get_socratic_state(self.user_id).is_active)
+
+        step_intent = parse_task_intent("Я сделал перевод в СИ", user_id=self.user_id)
+        self.assertEqual(step_intent["action"], "socratic")
+
+        escape_resp = self.client.post(
+            "/api/chat",
+            headers=self.headers,
+            json={"text": "Я сделал перевод в СИ"},
+        )
+        self.assertEqual(escape_resp.status_code, 200)
+        self.assertEqual(escape_resp.json()["action_type"], "socratic_step")
+
+        escaped_parse = parse_task_intent("Покажи мои задачи", user_id=self.user_id)
+        self.assertIsNone(escaped_parse)
+
+        # 6. Plain "составь конспект" in fallback generates PDF artifact
+        pdf_compound = self.client.post(
+            "/api/chat",
+            headers=self.headers,
+            json={"text": "Исследуй закон Кулона и составь конспект"},
+        )
+        self.assertEqual(pdf_compound.status_code, 200)
+        pdf_body = pdf_compound.json()
+        self.assertEqual(pdf_body["action_type"], "complex_agentic")
+        self.assertTrue(pdf_body["has_file"])
+        self.assertEqual(pdf_body["format"], "pdf")
+        self.assertTrue(pdf_body["filename"].endswith(".pdf"))
+
 
 if __name__ == "__main__":
     unittest.main()
