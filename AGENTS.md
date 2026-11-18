@@ -40,7 +40,7 @@
 
 ### `[Gemini]` — Полная реализация Генерального плана качества, безопасности и надежности воркера (Волны 1–6) через SDD (`docs/MASTER_QUALITY_PLAN.md`)
 
-- Ветка `feat/master-quality-hardening`:
+- Ветка `feat/master-quality-hardening` (влита в `main`):
   - **Волна 1 (Security & Boundary Hardening P0, коммиты `4657756..7c7ecb9`)**:
     - Обязательная аутентификация `Depends(owner)` на всех роутах `app/api_web_watcher.py` и `app/api_auth_hub.py` (ликвидация IDOR через `user_id`), актуализация `docs/openapi.json`.
     - Единый SSRF-фильтр `app/ssrf_guard.py` (`validate_public_http_url` и неблокирующий `async_validate_public_http_url`) с проверкой IPv4/IPv6/integer/hex IP, DNS-резолвингом вне event loop и перехватчиком `page.route("**/*")` в `playwright_capture.py` и `web_watcher.py`; убран опасный откат `or url` в `smart_reader.py`.
@@ -75,7 +75,7 @@
     - `python -m tools.check_backend --refresh-contract` — OpenAPI контракт полностью синхронизирован.
     - `tools/load_probe.py --accounts 2 --rounds 1` — "passed": true (все 19 синтетических задач выполнены без гонок и дедлоков).
 - **Что делать дальше / Важный контекст**:
-  - Ветка `feat/master-quality-hardening` полностью завершена, протестирована и готова к слиянию (merge / PR) в `main`.
+  - Ветка `feat/master-quality-hardening` полностью завершена, протестирована и влита в `main` (fast-forward merge). Все 6 волн Генерального плана качества, безопасности и надежности воркера закрыты.
   - В Telegram ничего не запускать до явной команды пользователя. Когда пользователь скажет — провести боевой пилот на реальном устройстве (запуск бота через `python run_server_and_worker.py` и туннель к Telegram Mini App).
 
 ### `[Gemini]` — полная реализация двухуровневого гибридного мозга (Tiered Orchestrator Brain), ReAct макро-инструментов и Security Hardening
