@@ -212,7 +212,8 @@ async def generate_deep_study_notes(
 def generate_study_notes(
     c, user, topic, subject="Общее", task_id=None, structured_data: dict | None = None
 ):
-    low = topic.lower()
+    clean_topic = (topic or "Учебный материал").strip() or "Учебный материал"
+    low = clean_topic.lower()
 
     # 1. Use structured data from deep LLM if provided
     matched = None
@@ -236,13 +237,13 @@ def generate_study_notes(
             cards = matched["cards"]
             formulas = matched.get("formulas", [])
         else:
-            title = f"Конспект: {topic[0].upper() + topic[1:]}"
+            title = f"Конспект: {clean_topic[0].upper() + clean_topic[1:]}"
             subj = subject
             summary_text = (
                 f"📌 **{title}**\n"
                 f"Предмет: {subj}\n\n"
                 f"💡 **Основные понятия темы:**\n"
-                f"• Систематизация ключевых определений и законов по теме «{topic}».\n"
+                f"• Систематизация ключевых определений и законов по теме «{clean_topic}».\n"
                 f"• Взаимосвязь величин и физический/математический смысл изучаемых явлений.\n\n"
                 f"🎯 **Чек-лист для самопроверки:**\n"
                 f"1. Можете ли вы сформулировать главное определение темы своими словами?\n"
@@ -251,11 +252,11 @@ def generate_study_notes(
             )
             cards = [
                 {
-                    "q": f"В чем основная суть темы «{topic}»?",
+                    "q": f"В чем основная суть темы «{clean_topic}»?",
                     "a": f"Изучение базовых законов, формул и практического применения в рамках предмета {subj}.",
                 },
                 {
-                    "q": f"Какой первый шаг при решении задач по теме «{topic}»?",
+                    "q": f"Какой первый шаг при решении задач по теме «{clean_topic}»?",
                     "a": "Внимательно записать «Дано», перевести все величины в систему СИ и выбрать расчетную формулу.",
                 },
             ]
@@ -271,14 +272,14 @@ def generate_study_notes(
         md_content += f"**Вопрос {i}:** {card['q']}\n*Ответ:* {card['a']}\n\n"
 
     file_bytes = md_content.encode("utf-8")
-    filename = f"Konspekt_{translit(topic)}.md"
+    filename = f"Konspekt_{translit(clean_topic)}.md"
 
     # Save to documents table
     doc_id = str(uuid4())
     preview_data = {
         "type": "study_note",
         "title": title,
-        "topic": topic,
+        "topic": clean_topic,
         "subject": subj,
         "task_id": task_id,
         "formulas": formulas,

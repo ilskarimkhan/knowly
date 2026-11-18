@@ -96,6 +96,17 @@ def clean_md(text: str) -> str:
     return cleaned.strip()
 
 
+def truncate_words(text: str, max_chars: int = 380) -> str:
+    """Truncates text cleanly at a word boundary without cutting words in half."""
+    if not text or len(text) <= max_chars:
+        return text or ""
+    trimmed = text[:max_chars]
+    last_space = trimmed.rfind(" ")
+    if last_space > max_chars // 2:
+        trimmed = trimmed[:last_space]
+    return trimmed.rstrip(".,;:- ") + "..."
+
+
 def add_slide_header(
     slide: Any,
     title: str,
@@ -423,7 +434,7 @@ def add_theory_slide(
 
     if len(paragraphs) > 1:
         p_ext = tf_l.add_paragraph()
-        p_ext.text = paragraphs[1][:380]
+        p_ext.text = truncate_words(paragraphs[1], 380)
         p_ext.font.name = "Segoe UI"
         p_ext.font.size = Pt(11)
         p_ext.font.color.rgb = palette["body"]
@@ -476,29 +487,109 @@ def add_formulas_slide(
     formulas: list[str],
     subject: str,
     palette: dict[str, RGBColor],
+    summary: str = "",
+    cards: list[dict[str, str]] | None = None,
 ) -> None:
-    """Builds Slide 4: Mathematical Laws and Formulas."""
+    """Builds Slide 4: Mathematical Laws and Formulas (or Key Principles/Takeaways for non-physics)."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
-    add_slide_header(
-        slide,
-        title="Математический аппарат и законы",
-        subtitle="Ключевые формулы, законы сохранения и единицы величин",
-        subject=subject,
-        palette=palette,
-    )
 
     clean_formulas = [clean_md(f) for f in formulas if f.strip()][:4]
-    if not clean_formulas:
-        clean_formulas = [
-            "v(t) = v_0 + at — уравнение скорости при равноускоренном движении",
-            "s(t) = v_0 t + at^2 / 2 — перемещение тела в проекции на ось OX",
-            "v^2 - v_0^2 = 2as — связь скорости и пути без времени",
-        ]
+    is_physics = any(
+        k in subject.lower() for k in ("физик", "механик", "кинематик", "динамик", "астрон")
+    )
 
-    card_height = Inches(4.7 / len(clean_formulas) - 0.2)
+    if clean_formulas:
+        add_slide_header(
+            slide,
+            title="Математический аппарат и законы",
+            subtitle="Ключевые формулы, законы сохранения и единицы величин",
+            subject=subject,
+            palette=palette,
+        )
+        items = [
+            (
+                f"📐 Формула {i + 1}:  {form_str}",
+                "Применяется для количественного расчета физических параметров и проверки размерностей СИ.",
+            )
+            for i, form_str in enumerate(clean_formulas)
+        ]
+    elif is_physics:
+        add_slide_header(
+            slide,
+            title="Математический аппарат и законы",
+            subtitle="Ключевые формулы, законы сохранения и единицы величин",
+            subject=subject,
+            palette=palette,
+        )
+        items = [
+            (
+                "📐 Формула 1:  v(t) = v_0 + at — уравнение скорости",
+                "Связывает текущую скорость тела с ускорением и временем движения.",
+            ),
+            (
+                "📐 Формула 2:  s(t) = v_0 t + at^2 / 2 — перемещение",
+                "Определяет путь тела при прямолинейном равноускоренном движении.",
+            ),
+            (
+                "📐 Формула 3:  v^2 - v_0^2 = 2as — связь пути и скорости",
+                "Используется для расчёта движения без явного учёта времени.",
+            ),
+        ]
+    else:
+        # Non-physics discipline (History, Biology, Literature, Philosophy, Languages, etc.)
+        add_slide_header(
+            slide,
+            title="Ключевые положения и принципы",
+            subtitle="Главные закономерности, опорные тезисы и понятийный аппарат",
+            subject=subject,
+            palette=palette,
+        )
+        items = []
+        if cards:
+            for idx, c in enumerate(cards[:3], start=1):
+                q_text = clean_md(c.get("q", ""))
+                a_text = clean_md(c.get("a", ""))
+                items.append(
+                    (
+                        f"📌 Положение {idx}: {truncate_words(q_text, 75)}",
+                        truncate_words(a_text, 180),
+                    )
+                )
+
+        if not items and summary:
+            clean_sum = clean_md(summary)
+            paras = [p.strip() for p in clean_sum.split("\n\n") if p.strip()]
+            for idx, p in enumerate(paras[:3], start=1):
+                lines = p.split("\n")
+                first_line = lines[0].lstrip("•-* 0123456789.")
+                rest = " ".join(lines[1:]) if len(lines) > 1 else first_line
+                items.append(
+                    (
+                        f"📌 Тезис {idx}: {truncate_words(first_line, 75)}",
+                        truncate_words(rest, 180),
+                    )
+                )
+
+        if not items:
+            items = [
+                (
+                    "📌 Принцип 1: Историко-культурный контекст",
+                    "Анализ причинно-следственных связей и эволюции изучаемых процессов.",
+                ),
+                (
+                    "📌 Принцип 2: Системность и структура",
+                    "Взаимосвязь ключевых факторов, институтов и понятий дисциплины.",
+                ),
+                (
+                    "📌 Принцип 3: Критический анализ источников",
+                    "Верификация фактологической базы и оценка различных научных интерпретаций.",
+                ),
+            ]
+
+    card_height = Inches(4.7 / len(items) - 0.2)
     start_y = Inches(2.05)
 
-    for i, form_str in enumerate(clean_formulas):
+    for i, (item_title, item_desc) in enumerate(items):
         pos_y = start_y + i * (card_height + Inches(0.2))
 
         card = slide.shapes.add_shape(
@@ -518,16 +609,15 @@ def add_formulas_slide(
         tf.margin_top = Inches(0.18)
         tf.margin_left = Inches(0.4)
 
-        # Formula title & equation
         p_eq = tf.paragraphs[0]
-        p_eq.text = f"📐 Формула {i + 1}:  {form_str}"
+        p_eq.text = item_title
         p_eq.font.name = "Segoe UI"
         p_eq.font.size = Pt(15)
         p_eq.font.bold = True
         p_eq.font.color.rgb = palette["primary_dark"]
 
         p_desc = tf.add_paragraph()
-        p_desc.text = "Применяется для количественного расчета физических параметров и проверки размерностей СИ."
+        p_desc.text = item_desc
         p_desc.font.name = "Segoe UI"
         p_desc.font.size = Pt(11)
         p_desc.font.color.rgb = palette["muted"]
@@ -551,16 +641,32 @@ def add_infographic_slide(
         palette=palette,
     )
 
-    # Left: Embedded Infographic Image
+    # Left: Embedded Infographic Image (proportional scaling within 7.4" x 4.6" bounding box)
     try:
+        from PIL import Image
+
+        pil_img = Image.open(io.BytesIO(infographic_png))
+        img_w, img_h = pil_img.size
+        box_w, box_h = 7.4, 4.6
+        box_left, box_top = 0.9, 2.05
+
+        if img_w > 0 and img_h > 0:
+            scale = min(box_w / img_w, box_h / img_h)
+            w_in = img_w * scale
+            h_in = img_h * scale
+            left_in = box_left + (box_w - w_in) / 2.0
+            top_in = box_top + (box_h - h_in) / 2.0
+        else:
+            w_in, h_in = box_w, box_h
+            left_in, top_in = box_left, box_top
+
         img_stream = io.BytesIO(infographic_png)
-        # 16:9 friendly image dimensions: width 7.4 in, height 4.6 in
         slide.shapes.add_picture(
             img_stream,
-            Inches(0.9),
-            Inches(2.05),
-            width=Inches(7.4),
-            height=Inches(4.6),
+            Inches(left_in),
+            Inches(top_in),
+            width=Inches(w_in),
+            height=Inches(h_in),
         )
     except Exception:
         # Fallback card if image stream fails
@@ -819,8 +925,15 @@ def generate_presentation(
     # 3. Theoretical Foundations
     add_theory_slide(prs, summary_text=summary, subject=subject, palette=palette)
 
-    # 4. Mathematical Laws & Formulas
-    add_formulas_slide(prs, formulas=formulas, subject=subject, palette=palette)
+    # 4. Mathematical Laws & Formulas (or Key Principles/Takeaways for non-physics)
+    add_formulas_slide(
+        prs,
+        formulas=formulas,
+        subject=subject,
+        palette=palette,
+        summary=summary,
+        cards=cards,
+    )
 
     # 5. Visual Schematic / Infographic
     if not infographic_png:

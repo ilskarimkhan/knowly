@@ -7,7 +7,9 @@ import re
 from typing import Any
 
 import docx
+import matplotlib
 from docx.shared import Inches, Pt, RGBColor
+from PIL import Image
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
@@ -25,20 +27,32 @@ from reportlab.platypus import (
     Image as PlatypusImage,
 )
 
-# Register TrueType fonts for Cyrillic support in ReportLab
+# Register TrueType fonts for Cyrillic and Greek support in ReportLab
 _FONT_NORMAL = "Helvetica"
 _FONT_BOLD = "Helvetica-Bold"
+_FONT_MONO = "Courier"
 
-for normal, bold in [
-    ("arial.ttf", "arialbd.ttf"),
-    ("calibri.ttf", "calibrib.ttf"),
-    ("segoeui.ttf", "segoeuib.ttf"),
-    ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"),
+mpl_ttf_dir = os.path.join(matplotlib.get_data_path(), "fonts", "ttf")
+dejavu_normal = os.path.join(mpl_ttf_dir, "DejaVuSans.ttf")
+dejavu_bold = os.path.join(mpl_ttf_dir, "DejaVuSans-Bold.ttf")
+dejavu_mono = os.path.join(mpl_ttf_dir, "DejaVuSansMono.ttf")
+
+font_candidates = [
+    # 1. Matplotlib bundled DejaVu fonts (guaranteed to be present cross-platform)
+    (dejavu_normal, dejavu_bold, dejavu_mono),
+    # 2. Linux system DejaVu
     (
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
     ),
-]:
+    # 3. Windows system fonts
+    ("arial.ttf", "arialbd.ttf", "cour.ttf"),
+    ("calibri.ttf", "calibrib.ttf", "consola.ttf"),
+    ("segoeui.ttf", "segoeuib.ttf", "consola.ttf"),
+]
+
+for normal, bold, mono in font_candidates:
     try:
         if os.path.exists(normal) or not normal.startswith("/"):
             pdfmetrics.registerFont(TTFont("StudyNormal", normal))
@@ -46,23 +60,50 @@ for normal, bold in [
                 pdfmetrics.registerFont(TTFont("StudyBold", bold))
             else:
                 pdfmetrics.registerFont(TTFont("StudyBold", normal))
+            if mono and (os.path.exists(mono) or not mono.startswith("/")):
+                try:
+                    pdfmetrics.registerFont(TTFont("StudyMono", mono))
+                    _FONT_MONO = "StudyMono"
+                except Exception:
+                    _FONT_MONO = "StudyNormal"
+            else:
+                _FONT_MONO = "StudyNormal"
             _FONT_NORMAL = "StudyNormal"
             _FONT_BOLD = "StudyBold"
             break
     except Exception:
         continue
 
+# Ensure _FONT_MONO is a registered Unicode font if StudyNormal is registered
+if _FONT_NORMAL == "StudyNormal" and _FONT_MONO == "Courier":
+    _FONT_MONO = "StudyNormal"
+
+_EMOJI_PATTERN = re.compile(
+    r"[\U0001F300-\U0001FAFF\U0001F600-\U0001F64F\U0001F680-\U0001F6FF\u2600-\u27BF\u2300-\u23FF\uFE0F]"
+)
+
+
+def _strip_emojis(text: str) -> str:
+    """Replaces or strips supplementary-plane colour emojis into clean typographic text."""
+    if not text:
+        return ""
+    cleaned = _EMOJI_PATTERN.sub("", text)
+    cleaned = re.sub(r" {2,}", " ", cleaned)
+    return cleaned.strip()
+
 
 def _md_to_reportlab(text: str) -> str:
-    """Safely convert light markdown (bold, code) to ReportLab XML tags."""
+    """Safely convert light markdown (bold, code) to ReportLab XML tags, stripping emojis and using Unicode mono font."""
+    # Strip emojis first to prevent glyph corruption / crashes in ReportLab
+    text = _strip_emojis(text)
     # Escape XML entities first
     escaped = html.escape(text)
     # Convert bold **text** to <b>text</b>
     escaped = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escaped)
-    # Convert inline code `text` to courier / colored span
+    # Convert inline code `text` to registered Unicode font
     escaped = re.sub(
         r"`(.+?)`",
-        r'<font face="Courier" color="#2563eb"><b>\1</b></font>',
+        rf'<font face="{_FONT_MONO}" color="#2563eb"><b>\1</b></font>',
         escaped,
     )
     return escaped
@@ -153,20 +194,26 @@ def export_pdf(notes: dict[str, Any], infographic_png: bytes | None = None) -> b
     story: list[Any] = []
 
     # Subject badge and title
-    subject_text = f"ПРЕДМЕТ: {notes.get('subject', 'Общее').upper()}"
+    subject_text = f"ПРЕДМЕТ: {_strip_emojis(notes.get('subject', 'Общее')).upper()}"
     story.append(Paragraph(html.escape(subject_text), subject_style))
-    story.append(Paragraph(html.escape(notes.get("title", "Конспект")), title_style))
+    title_text = _strip_emojis(notes.get("title", "Конспект"))
+    story.append(Paragraph(html.escape(title_text), title_style))
     story.append(
         HRFlowable(width="100%", thickness=1.5, color=colors.HexColor("#e2e8f0"), spaceAfter=14)
     )
 
-    # Embedded Infographic (if provided)
+    # Embedded Infographic (if provided) - scaled proportionally
     if infographic_png:
         try:
-            img_stream = io.BytesIO(infographic_png)
-            # Available printable width: 595 - 72 = 523pt; 3:2 aspect ratio -> ~480x300
-            story.append(PlatypusImage(img_stream, width=500, height=312))
-            story.append(Spacer(1, 14))
+            pil_img = Image.open(io.BytesIO(infographic_png))
+            img_w, img_h = pil_img.size
+            if img_w > 0 and img_h > 0:
+                max_w, max_h = 480.0, 320.0
+                scale = min(max_w / img_w, max_h / img_h)
+                w, h = img_w * scale, img_h * scale
+                img_stream = io.BytesIO(infographic_png)
+                story.append(PlatypusImage(img_stream, width=w, height=h))
+                story.append(Spacer(1, 14))
         except Exception:
             pass
 

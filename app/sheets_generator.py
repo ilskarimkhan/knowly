@@ -470,15 +470,26 @@ def build_study_progress_sheet(
         cell.border = THIN_BORDER
     ws.row_dimensions[header_r].height = 28
 
-    modules = [
-        ("1.1", "Понятийный аппарат и базовые законы", 45, 12, 0.95),
-        ("1.2", "Математическая модель и расчетные формулы", 60, 18, 0.88),
-        ("1.3", "Графическое представление и проекции", 50, 14, 0.82),
-        ("2.1", "Решение типовых расчетных задач", 75, 20, 0.78),
-        ("2.2", "Олимпиадные и комбинированные задачи", 90, 24, 0.65),
-        ("2.3", "Лабораторный практикум и погрешности", 40, 10, 0.92),
-        ("3.1", "Интервальное повторение и самопроверка", 35, 16, 0.90),
-    ]
+    if cards:
+        modules = []
+        for idx, card in enumerate(cards, start=1):
+            q_text = _clean_str(card.get("q", ""))
+            a_text = _clean_str(card.get("a", ""))
+            module_name = f"{q_text}: {a_text}" if a_text else q_text
+            study_time = max(20, min(60, 15 + len(module_name) // 4))
+            fsrs_count = max(4, min(20, 6 + idx * 2))
+            score = round(max(0.70, 0.95 - (idx - 1) * 0.05), 2)
+            modules.append((f"1.{idx}", module_name, study_time, fsrs_count, score))
+    else:
+        modules = [
+            ("1.1", "Понятийный аппарат и базовые законы", 45, 12, 0.95),
+            ("1.2", "Математическая модель и расчетные формулы", 60, 18, 0.88),
+            ("1.3", "Графическое представление и проекции", 50, 14, 0.82),
+            ("2.1", "Решение типовых расчетных задач", 75, 20, 0.78),
+            ("2.2", "Олимпиадные и комбинированные задачи", 90, 24, 0.65),
+            ("2.3", "Лабораторный практикум и погрешности", 40, 10, 0.92),
+            ("3.1", "Интервальное повторение и самопроверка", 35, 16, 0.90),
+        ]
 
     data_start = header_r + 1
     for idx, (m_id, m_name, m_time, m_cards, m_score) in enumerate(modules):
@@ -581,16 +592,44 @@ def build_reference_sheet(
         max_col=4,
     )
 
+    is_physics = any(
+        k in f"{title} {subject}".lower()
+        for k in ("физик", "механик", "кинематик", "динамик", "астрон")
+    )
+
+    raw_formulas = notes.get("formulas") or []
+    if raw_formulas:
+        section_title = "КЛЮЧЕВЫЕ ФОРМУЛЫ И ЗАКОНЫ"
+        formulas = raw_formulas
+    elif is_physics:
+        section_title = "КЛЮЧЕВЫЕ ФОРМУЛЫ И ЗАКОНЫ"
+        formulas = [
+            "v(t) = v_0 + at — расчет скорости",
+            "s = v_0 t + at^2 / 2 — перемещение",
+            "E_k = m v^2 / 2 — кинетическая энергия",
+        ]
+    else:
+        section_title = "ОПОРНЫЕ ПОНЯТИЯ И ТЕЗИСЫ"
+        summary_text = notes.get("summary") or ""
+        formulas = []
+        if summary_text:
+            paras = [p.strip() for p in summary_text.split("\n\n") if p.strip()]
+            formulas = [
+                re.sub(r"^[•\-* \d.]+", "", p.split("\n")[0]).strip()
+                for p in paras[:4]
+                if p.strip()
+            ]
+        if not formulas:
+            formulas = [
+                f"Теоретический и исторический контекст темы «{title}»",
+                f"Систематизация понятийного аппарата дисциплины «{subject}»",
+                "Анализ источников и формирование итоговых выводов",
+            ]
+
     # 1. Formulas Reference Block
-    ws[f"A{next_r}"] = "КЛЮЧЕВЫЕ ФОРМУЛЫ И ЗАКОНЫ"
+    ws[f"A{next_r}"] = section_title
     ws[f"A{next_r}"].font = Font(name=FONT_FAMILY, size=11, bold=True, color=COLOR_PRIMARY)
     ws.merge_cells(f"A{next_r}:D{next_r}")
-
-    formulas = notes.get("formulas") or [
-        "v(t) = v_0 + at — расчет скорости",
-        "s = v_0 t + at^2 / 2 — перемещение",
-        "E_k = m v^2 / 2 — кинетическая энергия",
-    ]
 
     r = next_r + 1
     for idx, f_item in enumerate(formulas, start=1):
@@ -611,16 +650,30 @@ def build_reference_sheet(
     ws[f"A{r}"].font = Font(name=FONT_FAMILY, size=11, bold=True, color=COLOR_ACCENT)
     ws.merge_cells(f"A{r}:D{r}")
 
-    cards = notes.get("cards") or [
-        {
-            "q": "В чем физический смысл ускорения?",
-            "a": "Скорость изменения вектора скорости за единицу времени.",
-        },
-        {
-            "q": "Как перевести км/ч в м/с?",
-            "a": "Разделить значение скорости на 3.6 (например, 72 км/ч = 20 м/с).",
-        },
-    ]
+    cards = notes.get("cards") or []
+    if not cards:
+        if is_physics:
+            cards = [
+                {
+                    "q": "В чем физический смысл ускорения?",
+                    "a": "Скорость изменения вектора скорости за единицу времени.",
+                },
+                {
+                    "q": "Как перевести км/ч в м/с?",
+                    "a": "Разделить значение скорости на 3.6 (например, 72 км/ч = 20 м/с).",
+                },
+            ]
+        else:
+            cards = [
+                {
+                    "q": f"В чем основная суть темы «{title}»?",
+                    "a": f"Изучение ключевых понятий, взаимосвязей и явлений в рамках предмета {subject}.",
+                },
+                {
+                    "q": f"Какие главные выводы следует сделать по теме «{title}»?",
+                    "a": "Систематизация теоретических положений и их практическое применение.",
+                },
+            ]
 
     r += 1
     for c_idx, card in enumerate(cards[:4], start=1):
@@ -675,17 +728,28 @@ def generate_spreadsheet(
 
     wb = openpyxl.Workbook()
 
+    cards = notes.get("cards")
+
+    # Explicit kinematics / coulomb only if table_type matches OR title/subject matches physics
+    is_physics = any(
+        k in f"{eff_title} {eff_subj}".lower()
+        for k in ("физик", "механик", "кинематик", "динамик", "астрон")
+    )
+
     # Route to appropriate academic calculation template
-    if table_type == "kinematics" or any(
-        k in low_title
-        for k in (
-            "кинематик",
-            "движени",
-            "скорост",
-            "ускорени",
-            "поезд",
-            "автомоб",
-            "торможен",
+    if table_type == "kinematics" or (
+        is_physics
+        and any(
+            k in low_title
+            for k in (
+                "кинематик",
+                "движени",
+                "скорост",
+                "ускорени",
+                "поезд",
+                "автомоб",
+                "торможен",
+            )
         )
     ):
         build_kinematics_sheet(wb, title=eff_title, subject=eff_subj)
@@ -705,13 +769,13 @@ def generate_spreadsheet(
             "модул",
         )
     ):
-        build_study_progress_sheet(wb, title=eff_title, subject=eff_subj)
+        build_study_progress_sheet(wb, title=eff_title, subject=eff_subj, cards=cards)
     else:
-        # Default smart routing: if biology/general, progress/mastery; if physics/chemistry, kinematics/rates
-        if any(k in eff_subj.lower() for k in ("биолог", "гуманитар", "язык", "истор")):
-            build_study_progress_sheet(wb, title=eff_title, subject=eff_subj)
-        else:
+        # Default smart routing: if explicitly physics, kinematics; otherwise general topic progress/mastery
+        if is_physics:
             build_kinematics_sheet(wb, title=eff_title, subject=eff_subj)
+        else:
+            build_study_progress_sheet(wb, title=eff_title, subject=eff_subj, cards=cards)
 
     auto_fit_columns(wb.active)
 

@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import textwrap
 from typing import Any
 
 import matplotlib
@@ -273,6 +274,43 @@ def clean_mathtext(text: str) -> str:
     cleaned = re.sub(r"\\(?:t|d)frac\{", r"\\frac{", cleaned)
     cleaned = re.sub(r"\\(?:displaystyle|limits)", "", cleaned)
     return cleaned
+
+
+def wrap_callout_description(desc: str, width: int = 38) -> str:
+    """Wraps callout description text cleanly at width, respecting $...$ MathText spans."""
+    if not desc or len(desc) <= width:
+        return desc or ""
+    if "$" not in desc:
+        return textwrap.fill(desc, width=width)
+
+    parts = re.split(r"(\$[^\$]+\$)", desc)
+    wrapped_lines: list[str] = []
+    current_line = ""
+
+    for part in parts:
+        if not part:
+            continue
+        if part.startswith("$") and part.endswith("$"):
+            if current_line and len(current_line) + len(part) > width:
+                wrapped_lines.append(current_line.strip())
+                current_line = part
+            else:
+                current_line += part
+        else:
+            words = part.split(" ")
+            for w in words:
+                if not w:
+                    continue
+                if current_line and len(current_line) + len(w) + 1 > width:
+                    wrapped_lines.append(current_line.strip())
+                    current_line = w
+                else:
+                    current_line = f"{current_line} {w}".strip() if current_line else w
+
+    if current_line:
+        wrapped_lines.append(current_line.strip())
+
+    return "\n".join(wrapped_lines)
 
 
 def create_gradient_fallback(width: int = 1600, height: int = 1000, topic: str = "") -> Image.Image:
@@ -612,11 +650,14 @@ async def plan_vlm_layout(image_input: str | Image.Image | bytes, topic: str) ->
                     base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
                 )
 
-                for model_name in [
-                    "gemini-3.8-flash",
-                    "gemini-2.5-flash",
-                    "gemini-flash-latest",
-                ]:
+                primary_model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+                models_to_try = [primary_model]
+                if "gemini-2.5-flash" not in models_to_try:
+                    models_to_try.append("gemini-2.5-flash")
+                if "gemini-flash-latest" not in models_to_try:
+                    models_to_try.append("gemini-flash-latest")
+
+                for model_name in models_to_try:
                     try:
                         response = await asyncio.wait_for(
                             client.chat.completions.create(
@@ -810,7 +851,8 @@ def render_textbook_infographic(
 
         card_content = f"{c_title}"
         if desc:
-            card_content += f"\n{desc}"
+            wrapped_desc = wrap_callout_description(desc, width=38)
+            card_content += f"\n{wrapped_desc}"
 
         is_left_side = box_pos[0] < 50
         ha_align = "left" if is_left_side else "right"

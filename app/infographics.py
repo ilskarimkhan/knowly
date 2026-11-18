@@ -18,13 +18,25 @@ from PIL import Image, ImageDraw, ImageFont
 
 
 def _get_font(size=20, bold=False):
-    # Try standard system fonts or default fallback
+    # Try standard system fonts, Matplotlib bundled DejaVu, or default fallback
     font_names = (
-        ["arialbd.ttf", "calibrib.ttf", "segoeuib.ttf"]
+        ["arialbd.ttf", "calibrib.ttf", "segoeuib.ttf", "DejaVuSans-Bold.ttf"]
         if bold
-        else ["arial.ttf", "calibri.ttf", "segoeui.ttf"]
+        else ["arial.ttf", "calibri.ttf", "segoeui.ttf", "DejaVuSans.ttf"]
     )
-    for name in font_names:
+    mpl_font = os.path.join(
+        matplotlib.get_data_path(),
+        "fonts",
+        "ttf",
+        "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf",
+    )
+    linux_font = (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+        if bold
+        else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    )
+    candidates = font_names + [mpl_font, linux_font]
+    for name in candidates:
         try:
             return ImageFont.truetype(name, size)
         except OSError:
@@ -666,6 +678,37 @@ def classify_visual_track(user_query: str, recent_context: str = "") -> str:
     ):
         return "web_image"
 
+    # Check explicit raw real-world photo requests first
+    raw_photo_signals = (
+        "реальное фото",
+        "настоящее фото",
+        "фото в жизни",
+        "в реальности",
+        "без формул",
+        "примером применени",
+        "пример применения",
+    )
+    is_raw_photo_request = any(sig in clean_query for sig in raw_photo_signals)
+
+    # Explanatory / educational signals: if present and NOT a raw photo request, route to code/textbook!
+    educational_signals = (
+        "объяснен",
+        "объясни",
+        "кинематик",
+        "динамик",
+        "закон",
+        "строение",
+        "структур",
+        "принцип",
+        "механизм",
+        "фотосинтез",
+        "формул",
+        "вектор",
+        "на примере",
+        "с элементами",
+    )
+    has_educational_signal = any(sig in clean_query for sig in educational_signals)
+
     # 300 DPI Textbook poster signals:
     textbook_signals = (
         "300 dpi",
@@ -680,6 +723,11 @@ def classify_visual_track(user_query: str, recent_context: str = "") -> str:
     )
     if any(sig in clean_query for sig in textbook_signals):
         return "textbook"
+
+    if has_educational_signal and not is_raw_photo_request:
+        if any(sig in clean_query for sig in ("инфографик", "плакат", "конспект", "строение")):
+            return "textbook"
+        return "code"
 
     # Explicit signals for technical code/diagram generation (Track 2 / Variant B):
     code_signals = (
@@ -718,9 +766,11 @@ def classify_visual_track(user_query: str, recent_context: str = "") -> str:
         "3d фото",
         "снимок",
         "фотографи",
-        "фото",
     )
-    if any(sig in clean_query for sig in flux_signals):
+    has_flux_signal = any(sig in clean_query for sig in flux_signals) or bool(
+        re.search(r"\bфото\b", clean_query)
+    )
+    if has_flux_signal:
         return "flux"
 
     # Default to code for educational precision
