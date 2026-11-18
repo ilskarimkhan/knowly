@@ -65,6 +65,7 @@ class TestAdaptiveIntelligence(unittest.IsolatedAsyncioTestCase):
             SocraticProblemAnalysis,
             SocraticStep,
             SocraticStepEvaluation,
+            advance_step_2,
             analyze_problem_with_llm,
             evaluate_socratic_reply_with_llm,
             handle_socratic_turn,
@@ -124,6 +125,30 @@ class TestAdaptiveIntelligence(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(r3["status"], "completed")
                 self.assertIn("88", r3["text"])
                 self.assertEqual(mock_chat.await_count, 3)
+
+            # Verify Step 2 does NOT regress to Step 1 when is_correct_direction=False, next_step=1
+            step2_state = SocraticState(
+                is_active=True,
+                step=int(SocraticStep.REASONING_AND_MATH),
+                problem_text="Вычисли массу 2 моль углекислого газа CO2",
+                subject="Химия",
+                problem_type="llm_adaptive",
+            )
+            with patch(
+                "app.ai_router.FreeAIRouter.chat_structured",
+                new_callable=AsyncMock,
+                return_value=SocraticStepEvaluation(
+                    is_correct_direction=False,
+                    student_succeeded=False,
+                    feedback_and_next_question="Посчитай молярную массу CO2: 12 + 2*16.",
+                    next_step=1,
+                ),
+            ):
+                hint_res = advance_step_2(step2_state, "подскажи")
+                self.assertEqual(hint_res["step"], int(SocraticStep.REASONING_AND_MATH))
+                self.assertEqual(step2_state.step, int(SocraticStep.REASONING_AND_MATH))
+                self.assertEqual(hint_res["status"], "hint")
+                self.assertTrue(hint_res["is_active"])
 
         # Verify offline/missing-key guard returns None without hitting network
         self.assertIsNone(analyze_problem_with_llm("x^2 - 5x + 6 = 0", subject="Математика"))

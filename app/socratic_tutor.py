@@ -580,17 +580,20 @@ def _try_llm_step(state: SocraticState, student_reply: str) -> dict[str, Any] | 
             "reply_markup": inline([button("📝 Сохранить конспект", "sn:save")]),
         }
 
-    next_step = max(
-        int(SocraticStep.GIVEN_AND_LAWS),
-        min(int(SocraticStep.FINAL_AND_SUMMARY), int(eval_res.next_step)),
-    )
-    progressed = next_step > state.step or eval_res.is_correct_direction
-    if (
-        eval_res.is_correct_direction
-        and next_step <= state.step
-        and state.step < int(SocraticStep.FINAL_AND_SUMMARY)
-    ):
-        next_step = state.step + 1
+    if not eval_res.is_correct_direction:
+        next_step = max(
+            int(SocraticStep.GIVEN_AND_LAWS),
+            min(int(SocraticStep.FINAL_AND_SUMMARY), int(state.step)),
+        )
+        progressed = False
+    else:
+        next_step = max(
+            int(state.step),
+            min(int(SocraticStep.FINAL_AND_SUMMARY), int(eval_res.next_step or state.step)),
+        )
+        if next_step <= state.step and state.step < int(SocraticStep.FINAL_AND_SUMMARY):
+            next_step = state.step + 1
+        progressed = True
 
     state.step = next_step
     msg = eval_res.feedback_and_next_question.strip() or "Продолжаем разбор! Напиши следующий шаг."
