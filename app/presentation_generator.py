@@ -23,8 +23,70 @@ from pptx.enum.text import PP_ALIGN
 from pptx.util import Inches, Pt
 
 
-def get_subject_palette(subject: str) -> dict[str, RGBColor]:
-    """Returns elegant academic color palette matching the discipline."""
+def get_subject_palette(subject: str, theme: str | None = None) -> dict[str, Any]:
+    """Returns elegant academic color palette matching the discipline or explicit theme."""
+    if theme == "dark_slate":
+        return {
+            "primary": RGBColor(56, 189, 248),  # Sky-400
+            "primary_dark": RGBColor(14, 165, 233),  # Sky-500
+            "primary_light": RGBColor(12, 74, 110),  # Sky-900
+            "badge_bg": RGBColor(12, 74, 110),  # Sky-900
+            "title": RGBColor(248, 250, 252),  # Slate-50
+            "body": RGBColor(203, 213, 225),  # Slate-300
+            "muted": RGBColor(148, 163, 184),  # Slate-400
+            "card_bg": RGBColor(30, 41, 59),  # Slate-800
+            "card_border": RGBColor(51, 65, 85),  # Slate-700
+            "accent": RGBColor(52, 211, 153),  # Emerald-400
+            "slide_bg": RGBColor(15, 23, 42),  # Slate-900
+            "is_dark": True,
+        }
+    elif theme == "cyber_indigo":
+        return {
+            "primary": RGBColor(129, 140, 248),  # Indigo-400
+            "primary_dark": RGBColor(99, 102, 241),  # Indigo-500
+            "primary_light": RGBColor(49, 46, 129),  # Indigo-950
+            "badge_bg": RGBColor(49, 46, 129),  # Indigo-950
+            "title": RGBColor(250, 250, 250),  # Zinc-50
+            "body": RGBColor(228, 228, 231),  # Zinc-300
+            "muted": RGBColor(161, 161, 170),  # Zinc-400
+            "card_bg": RGBColor(39, 39, 42),  # Zinc-800
+            "card_border": RGBColor(63, 63, 70),  # Zinc-700
+            "accent": RGBColor(192, 132, 252),  # Purple-400
+            "slide_bg": RGBColor(24, 24, 27),  # Zinc-900
+            "is_dark": True,
+        }
+    elif theme == "nature_emerald":
+        return {
+            "primary": RGBColor(5, 150, 105),  # Emerald-600
+            "primary_dark": RGBColor(4, 120, 87),  # Emerald-700
+            "primary_light": RGBColor(236, 253, 245),  # Emerald-50
+            "badge_bg": RGBColor(209, 250, 229),  # Emerald-100
+            "title": RGBColor(6, 78, 59),  # Emerald-900
+            "body": RGBColor(51, 65, 85),  # Slate-700
+            "muted": RGBColor(100, 116, 139),  # Slate-500
+            "card_bg": RGBColor(255, 255, 255),
+            "card_border": RGBColor(167, 243, 208),  # Emerald-200
+            "accent": RGBColor(16, 185, 129),  # Emerald-500
+            "slide_bg": RGBColor(240, 253, 244),  # Emerald-50
+            "is_dark": False,
+        }
+    elif theme == "minimal_light":
+        return {
+            "primary": RGBColor(37, 99, 235),  # Blue-600
+            "primary_dark": RGBColor(29, 78, 216),  # Blue-700
+            "primary_light": RGBColor(239, 246, 255),  # Blue-50
+            "badge_bg": RGBColor(219, 234, 254),  # Blue-100
+            "title": RGBColor(15, 23, 42),  # Slate-900
+            "body": RGBColor(51, 65, 85),  # Slate-700
+            "muted": RGBColor(100, 116, 139),  # Slate-500
+            "card_bg": RGBColor(255, 255, 255),
+            "card_border": RGBColor(226, 232, 240),  # Slate-200
+            "accent": RGBColor(14, 165, 233),  # Sky-500
+            "slide_bg": RGBColor(255, 255, 255),
+            "is_dark": False,
+        }
+
+    # Subject-based dynamic matching
     low = subject.lower()
 
     if any(k in low for k in ("биолог", "эколог", "природ", "ботаник", "медицин")):
@@ -40,6 +102,8 @@ def get_subject_palette(subject: str) -> dict[str, RGBColor]:
             "card_bg": RGBColor(255, 255, 255),
             "card_border": RGBColor(203, 213, 225),  # Slate-300
             "accent": RGBColor(16, 185, 129),  # Emerald-500
+            "slide_bg": RGBColor(255, 255, 255),
+            "is_dark": False,
         }
     elif any(k in low for k in ("хим", "энерг", "термодин", "тепло")):
         # Warm Amber & Crimson
@@ -54,6 +118,8 @@ def get_subject_palette(subject: str) -> dict[str, RGBColor]:
             "card_bg": RGBColor(255, 255, 255),
             "card_border": RGBColor(203, 213, 225),
             "accent": RGBColor(220, 38, 38),  # Red-600
+            "slide_bg": RGBColor(255, 255, 255),
+            "is_dark": False,
         }
     elif any(k in low for k in ("матем", "информ", "алгебр", "геометр", "програм")):
         # Deep Indigo & Violet
@@ -68,6 +134,8 @@ def get_subject_palette(subject: str) -> dict[str, RGBColor]:
             "card_bg": RGBColor(255, 255, 255),
             "card_border": RGBColor(203, 213, 225),
             "accent": RGBColor(124, 58, 237),  # Violet-600
+            "slide_bg": RGBColor(255, 255, 255),
+            "is_dark": False,
         }
     else:
         # Classical Royal Blue (Physics, General Science)
@@ -82,6 +150,8 @@ def get_subject_palette(subject: str) -> dict[str, RGBColor]:
             "card_bg": RGBColor(255, 255, 255),
             "card_border": RGBColor(203, 213, 225),
             "accent": RGBColor(5, 150, 105),  # Emerald-600
+            "slide_bg": RGBColor(255, 255, 255),
+            "is_dark": False,
         }
 
 
@@ -112,9 +182,16 @@ def add_slide_header(
     title: str,
     subtitle: str,
     subject: str,
-    palette: dict[str, RGBColor],
+    palette: dict[str, Any],
 ) -> None:
     """Adds uniform academic header to content slides."""
+    if palette.get("is_dark") or palette.get("slide_bg"):
+        try:
+            slide.background.fill.solid()
+            slide.background.fill.fore_color.rgb = palette["slide_bg"]
+        except Exception:
+            pass
+
     # Top accent bar
     top_bar = slide.shapes.add_shape(
         MSO_SHAPE.RECTANGLE, Inches(0), Inches(0), Inches(13.333), Inches(0.12)
@@ -192,10 +269,17 @@ def add_title_slide(
     title: str,
     subtitle: str,
     subject: str,
-    palette: dict[str, RGBColor],
+    palette: dict[str, Any],
 ) -> None:
     """Builds Slide 1: Elegant Title Slide."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
+
+    if palette.get("is_dark") or palette.get("slide_bg"):
+        try:
+            slide.background.fill.solid()
+            slide.background.fill.fore_color.rgb = palette["slide_bg"]
+        except Exception:
+            pass
 
     # Left color strip
     strip = slide.shapes.add_shape(
@@ -888,17 +972,134 @@ def add_conclusions_slide(
         p_td.space_before = Pt(4)
 
 
+def add_kpi_metrics_slide(
+    prs: pptx.Presentation,
+    title: str,
+    metrics: list[dict[str, str]],
+    subject: str,
+    palette: dict[str, Any],
+) -> None:
+    """Builds a high-impact KPI summary slide with large bold metric cards."""
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    add_slide_header(
+        slide,
+        title=title or "Ключевые показатели и константы",
+        subtitle="Количественные характеристики, физические константы и метрики",
+        subject=subject,
+        palette=palette,
+    )
+
+    cards_data = metrics[:3] if metrics else []
+    if not cards_data:
+        cards_data = [
+            {
+                "val": "100%",
+                "label": "Точность модели",
+                "desc": "Соответствие фундаментальным законам и системе СИ",
+            },
+            {
+                "val": "10⁻¹⁹ Кл",
+                "label": "Квант заряда",
+                "desc": "Элементарный заряд e = 1,602·10⁻¹⁹ Кл",
+            },
+            {
+                "val": "3·10⁸ м/с",
+                "label": "Скорость света",
+                "desc": "Предельная скорость передачи взаимодействий в вакууме",
+            },
+        ]
+
+    n = len(cards_data)
+    total_width = 11.533
+    gap = 0.3
+    card_w = (total_width - (n - 1) * gap) / n
+    start_x = 0.9
+    card_h = 4.7
+    pos_y = 2.05
+
+    for i, item in enumerate(cards_data):
+        cx = start_x + i * (card_w + gap)
+        card = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(cx),
+            Inches(pos_y),
+            Inches(card_w),
+            Inches(card_h),
+        )
+        card.fill.solid()
+        card.fill.fore_color.rgb = palette["card_bg"]
+        card.line.color.rgb = palette["card_border"]
+        card.line.width = Pt(1.5)
+
+        # Accent top strip inside card
+        accent_bar = slide.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE,
+            Inches(cx + 0.05),
+            Inches(pos_y + 0.05),
+            Inches(card_w - 0.1),
+            Inches(0.1),
+        )
+        accent_bar.fill.solid()
+        accent_bar.fill.fore_color.rgb = palette["accent"]
+        accent_bar.line.fill.background()
+
+        tf = card.text_frame
+        tf.word_wrap = True
+        tf.margin_top = Inches(0.4)
+        tf.margin_left = Inches(0.3)
+        tf.margin_right = Inches(0.3)
+
+        # Metric Value
+        p_val = tf.paragraphs[0]
+        p_val.text = item.get("val") or item.get("value") or "—"
+        p_val.font.name = "Segoe UI"
+        p_val.font.size = Pt(28)
+        p_val.font.bold = True
+        p_val.font.color.rgb = palette["primary"]
+        p_val.alignment = PP_ALIGN.CENTER
+
+        # Metric Label / Title
+        p_lbl = tf.add_paragraph()
+        p_lbl.text = item.get("label") or item.get("name") or "Показатель"
+        p_lbl.font.name = "Segoe UI"
+        p_lbl.font.size = Pt(14)
+        p_lbl.font.bold = True
+        p_lbl.font.color.rgb = palette["title"]
+        p_lbl.alignment = PP_ALIGN.CENTER
+        p_lbl.space_before = Pt(8)
+
+        # Dividing separator
+        p_div = tf.add_paragraph()
+        p_div.text = "───────"
+        p_div.font.size = Pt(8)
+        p_div.font.color.rgb = palette["muted"]
+        p_div.alignment = PP_ALIGN.CENTER
+        p_div.space_before = Pt(6)
+
+        # Explanation / Context
+        p_desc = tf.add_paragraph()
+        desc_text = item.get("desc") or item.get("description") or ""
+        p_desc.text = truncate_words(desc_text, 160)
+        p_desc.font.name = "Segoe UI"
+        p_desc.font.size = Pt(11)
+        p_desc.font.color.rgb = palette["body"]
+        p_desc.alignment = PP_ALIGN.CENTER
+        p_desc.space_before = Pt(8)
+
+
 def generate_presentation(
     notes: dict[str, Any],
     infographic_png: bytes | None = None,
     output_path: str | None = None,
+    theme: str | None = None,
 ) -> bytes:
     """Generates an academic 16:9 widescreen PowerPoint presentation from study notes.
 
     Args:
-        notes: Structured study notes dictionary (title, subject, summary, formulas, cards).
+        notes: Structured study notes dictionary (title, subject, summary, formulas, cards, metrics).
         infographic_png: Optional pre-rendered 300 DPI infographic bytes.
         output_path: Optional path to save .pptx file on disk.
+        theme: Optional theme ("dark_slate", "cyber_indigo", "nature_emerald", "minimal_light").
 
     Returns:
         Presentation .pptx file bytes.
@@ -908,8 +1109,10 @@ def generate_presentation(
     summary = notes.get("summary", "")
     formulas = notes.get("formulas") or []
     cards = notes.get("cards") or []
+    metrics = notes.get("metrics") or notes.get("kpi") or []
+    selected_theme = theme or notes.get("theme")
 
-    palette = get_subject_palette(subject)
+    palette = get_subject_palette(subject, theme=selected_theme)
 
     prs = pptx.Presentation()
     # 16:9 Widescreen dimensions
@@ -935,7 +1138,17 @@ def generate_presentation(
         cards=cards,
     )
 
-    # 5. Visual Schematic / Infographic
+    # 5. KPI Metrics Slide (if provided)
+    if metrics:
+        add_kpi_metrics_slide(
+            prs,
+            title="Ключевые показатели и константы",
+            metrics=metrics,
+            subject=subject,
+            palette=palette,
+        )
+
+    # 6. Visual Schematic / Infographic
     if not infographic_png:
         try:
             from app.infographics import generate_infographic_png
@@ -953,11 +1166,11 @@ def generate_presentation(
             palette=palette,
         )
 
-    # 6. Self-Assessment Flashcards
+    # 7. Self-Assessment Flashcards
     if cards:
         add_cards_slide(prs, cards=cards, subject=subject, palette=palette)
 
-    # 7. Conclusions
+    # 8. Conclusions
     add_conclusions_slide(prs, topic=title, subject=subject, palette=palette)
 
     buf = io.BytesIO()

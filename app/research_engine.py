@@ -21,6 +21,7 @@ import logging
 import os
 import re
 from dataclasses import asdict, dataclass, field
+from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -104,6 +105,7 @@ class ResearchReport:
     sources: list[SourceReference] = field(default_factory=list)
     diagrams: list[DiagramAsset] = field(default_factory=list)
     formulas: list[str] = field(default_factory=list)
+    tradeoffs: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -114,6 +116,7 @@ class ResearchReport:
             "sources": [src.to_dict() for src in self.sources],
             "diagrams": [d.to_dict() for d in self.diagrams],
             "formulas": self.formulas,
+            "tradeoffs": self.tradeoffs,
         }
 
     def to_markdown(self) -> str:
@@ -145,6 +148,20 @@ class ResearchReport:
                     lines.append(f"  • {item}")
                 lines.append("")
 
+        # Comparative Tradeoffs Matrix (if available)
+        if self.tradeoffs:
+            lines.append("## ⚖️ Сравнительный анализ и компромиссы")
+            for t_item in self.tradeoffs:
+                opt_name = t_item.get("option") or t_item.get("name") or "Вариант"
+                pros = t_item.get("pros", [])
+                cons = t_item.get("cons", [])
+                lines.append(f"### {opt_name}")
+                if pros:
+                    lines.append("**Преимущества:** " + "; ".join(pros))
+                if cons:
+                    lines.append("**Ограничения:** " + "; ".join(cons))
+                lines.append("")
+
         # Diagrams
         if self.diagrams:
             lines.append("## 🖼 Наглядные схемы и модели")
@@ -162,6 +179,63 @@ class ResearchReport:
                 lines.append(f"    > {src.snippet}")
 
         return "\n".join(lines)
+
+    def export_pdf(self, infographic_png: bytes | None = None) -> bytes:
+        """Exports the structured research report as a publication-ready PDF document."""
+        from app.document_export import export_pdf
+
+        summary_parts = [self.executive_summary]
+        for s in self.sections:
+            summary_parts.append(f"### {s.heading}\n{s.content}")
+            if s.key_takeaways:
+                summary_parts.append("• " + "\n• ".join(s.key_takeaways))
+        notes_dict = {
+            "title": f"Исследование: {self.topic}",
+            "subject": self.subject,
+            "summary": "\n\n".join(summary_parts),
+            "formulas": self.formulas,
+            "cards": [
+                {
+                    "q": s.title,
+                    "a": f"{s.snippet[:120]}... [URL: {s.url}]" if s.snippet else s.url,
+                }
+                for s in self.sources[:4]
+            ],
+        }
+        return export_pdf(notes_dict, infographic_png=infographic_png)
+
+    def export_xlsx(self) -> bytes:
+        """Exports key research takeaways and bibliography into an Excel checklist workbook."""
+        from app.sheets_generator import generate_checklist_workbook
+
+        items = []
+        for i, sec in enumerate(self.sections, start=1):
+            items.append(
+                {
+                    "title": sec.heading,
+                    "status": "Выполнено",
+                    "priority": "Высокий" if i == 1 else "Средний",
+                    "category": "Анализ",
+                    "notes": "; ".join(sec.key_takeaways[:2])
+                    if sec.key_takeaways
+                    else sec.content[:80],
+                }
+            )
+        for src in self.sources:
+            items.append(
+                {
+                    "title": f"Источник: {src.title}",
+                    "status": "Проверено",
+                    "priority": "Средний",
+                    "category": "Библиография",
+                    "notes": f"Достоверность {int(src.reliability_score * 100)}% ({src.domain})",
+                }
+            )
+        return generate_checklist_workbook(
+            title=f"Исследование: {self.topic}",
+            items=items,
+            subject=self.subject,
+        )
 
 
 # Curated high-reliability encyclopedic knowledge bases for offline resilience

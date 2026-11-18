@@ -38,6 +38,43 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Премиальное качество медиа-артефактов (PPTX, PDF, XLSX, Research) и Универсальная архитектура плагинов/MCP
+
+- Ветка `feat/premium-artifacts-and-universal-mcp`:
+  - **Премиальные презентации (`app/presentation_generator.py`)**:
+    - Добавлены 4 современные темы: `dark_slate` (Dark Tech), `cyber_indigo` (AI/Logic), `nature_emerald` (Biology/Medicine) и `minimal_light` (Executive Clean).
+    - Разработан слайд KPI-метрик `add_kpi_metrics_slide` с крупными карточками ключевых чисел (скорость света, кванты, точность) и пояснениями.
+    - Автоматическая заливка фона для темных тем (`slide.background.fill`), защита от переполнения текста и сохранение пропорций схем.
+  - **Издательские PDF-документы (`app/document_export.py`)**:
+    - Внедрен двухпроходный класс `NumberedCanvas` ReportLab для динамического вычисления страниц: `Стр. X из Y`.
+    - Верхний бегущий колонтитул `Knowly AI · Учебные материалы` и разделительные линии.
+    - Поддержка шрифтов DejaVu Sans / Liberation Sans для корректного Unicode-рендера формул и кириллицы.
+  - **Интерактивные таблицы и чек-листы (`app/sheets_generator.py`)**:
+    - Разработана генерация чек-листов и списков дел `generate_checklist_workbook` и `build_checklist_sheet` с бейджами статусов («Выполнено» — soft green, «В процессе» — soft yellow, «Не начато» — soft gray), приоритетов (Высокий/Средний/Низкий) и реальными формулами Excel (`COUNTA`, `COUNTIF`, расчет прогресса в процентах).
+  - **Глубокий ресерч (`app/research_engine.py`)**:
+    - В отчет `ResearchReport` добавлена сравнительная матрица компромиссов `tradeoffs` (плюсы, минусы, альтернативы).
+    - Методы прямой выгрузки отчета: `export_pdf()` и `export_xlsx()`.
+  - **Универсальный клиент Model Context Protocol (`app/mcp_client.py`)**:
+    - Стандартный MCP-клиент (протокол 2024-11-05) с поддержкой транспортов `stdio` (дочерние процессы) и `sse` / `http` (веб-сокеты и REST).
+    - Поддержка хэндшейка `initialize`, автодискавери инструментов `tools/list`, выполнения `tools/call`, чтения ресурсов `resources/list` и `resources/read`, шаблонов `prompts/get`.
+  - **Каталог универсальных плагинов (`app/universal_plugins.py`)**:
+    - `TeamsPlugin`: отправка адаптивных карточек, сообщений и учебных дайджестов в каналы Microsoft Teams.
+    - `UnityPlugin`: инспекция активной сцены Unity, иерархии GameObjects, выполнение команд редактора (`Play`, `Pause`, `RefreshAssets`) и чтение логов консоли.
+    - `YouTubePlugin`: извлечение полных транскриптов, субтитров видеолекций с таймкодами и метаданных.
+    - `DeviceBridgePlugin`: универсальный мост к физическим устройствам и IoT (ESP32, Raspberry Pi, Arduino, отправка команд и чтение телеметрии).
+    - `GitHubPlugin`, `NotionPlugin`, `GoogleWorkspacePlugin`: расширенные адаптеры для работы с кодом, задачами, базами Notion, Google Docs и Gmail.
+    - `PluginRegistry`: централизованный реестр с поддержкой автозагрузки `config/mcp_servers.json`.
+  - **Интеграция в ReAct-агент (`app/agentic_engine.py`)**:
+    - Все инструменты плагинов и MCP подключены напрямую в каталог агента через `UniversalMCPTool` и `PluginAgentTool`.
+  - **Тестирование и контроль качества**:
+    - `tests/test_premium_artifacts.py` — 4/4 тестов OK.
+    - `tests/test_universal_mcp.py` — 8/8 тестов OK.
+    - `tests/test_telegram_format.py` — 4/4 тестов OK.
+    - `ruff check` и `ruff format` — 100% чистый код.
+- **Что делать дальше / Важный контекст**:
+  - Ветка `feat/premium-artifacts-and-universal-mcp` готова к слиянию в `main`.
+  - При необходимости добавления внешних MCP серверов пользователю достаточно добавить их параметры в `config/mcp_servers.json`.
+
 ### `[Gemini]` — Внедрение Telegram HTML-типографики формул, авто-очистки LaTeX и запуск Telegram Bot Runner
 
 - Ветка `feat/premium-artifacts-and-universal-mcp`:

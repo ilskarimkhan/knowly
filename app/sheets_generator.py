@@ -702,6 +702,190 @@ def build_reference_sheet(
     auto_fit_columns(ws)
 
 
+def build_checklist_sheet(
+    wb: openpyxl.Workbook,
+    title: str,
+    subject: str,
+    items: list[dict[str, Any]] | None = None,
+) -> None:
+    """Builds a structured task checklist and study action plan workbook with formulas and status badges."""
+    ws = wb.active
+    ws.title = "Чек-лист задач"
+
+    next_r = apply_card_header(
+        ws,
+        title=title or "Чек-лист учебных задач и дедлайнов",
+        subtitle="Интерактивный список дел с приоритетами, категориями и отслеживанием статуса",
+        subject=subject,
+        max_col=7,
+    )
+
+    # Fallback default items if none provided
+    raw_items = items or [
+        {
+            "title": "Изучить теоретический раздел и формулировки",
+            "priority": "Высокий",
+            "status": "Выполнено",
+            "category": "Теория",
+            "due": "Сегодня",
+            "notes": "Выписать ключевые понятия в конспект",
+        },
+        {
+            "title": "Разобрать типовые примеры решения задач",
+            "priority": "Высокий",
+            "status": "В процессе",
+            "category": "Практика",
+            "due": "Завтра",
+            "notes": "Проверить размерности по СИ",
+        },
+        {
+            "title": "Пройти самопроверку по карточкам FSRS",
+            "priority": "Средний",
+            "status": "Не начато",
+            "category": "Повторение",
+            "due": "Через 2 дня",
+            "notes": "Минимум 5 карточек без ошибок",
+        },
+        {
+            "title": "Подготовить сводный отчет или презентацию",
+            "priority": "Низкий",
+            "status": "Не начато",
+            "category": "Артефакт",
+            "due": "До конца недели",
+            "notes": "Экспорт в PDF или PPTX",
+        },
+    ]
+
+    headers = [
+        "№",
+        "Статус",
+        "Задача / Тема",
+        "Приоритет",
+        "Категория",
+        "Срок",
+        "Заметки",
+    ]
+    header_r = next_r + 1
+
+    for col_idx, h_text in enumerate(headers, start=1):
+        cell = ws.cell(row=header_r, column=col_idx, value=h_text)
+        cell.font = Font(name=FONT_FAMILY, size=10.5, bold=True, color=COLOR_HEADER_TEXT)
+        cell.fill = PatternFill(start_color=COLOR_HEADER_BG, fill_type="solid")
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = THIN_BORDER
+    ws.row_dimensions[header_r].height = 26
+
+    data_start = header_r + 1
+    for idx, it in enumerate(raw_items, start=1):
+        curr_r = data_start + idx - 1
+        bg_col = COLOR_ZEBRA if idx % 2 == 1 else COLOR_WHITE
+        fill_zebra = PatternFill(start_color=bg_col, fill_type="solid")
+
+        task_title = it.get("title") or it.get("task") or it.get("name") or f"Учебная задача {idx}"
+        status_text = it.get("status") or "Не начато"
+        priority_text = it.get("priority") or "Средний"
+        cat_text = it.get("category") or "Общее"
+        due_text = it.get("due") or it.get("deadline") or "—"
+        notes_text = it.get("notes") or it.get("desc") or ""
+
+        # №
+        c_num = ws.cell(row=curr_r, column=1, value=idx)
+        c_num.alignment = Alignment(horizontal="center")
+
+        # Status
+        c_stat = ws.cell(row=curr_r, column=2, value=status_text)
+        c_stat.alignment = Alignment(horizontal="center")
+        if "выполн" in status_text.lower():
+            c_stat.fill = PatternFill(start_color="DCFCE7", fill_type="solid")
+            c_stat.font = Font(name=FONT_FAMILY, size=10, bold=True, color="166534")
+        elif "процесс" in status_text.lower():
+            c_stat.fill = PatternFill(start_color="FEF9C3", fill_type="solid")
+            c_stat.font = Font(name=FONT_FAMILY, size=10, bold=True, color="854D0E")
+        else:
+            c_stat.fill = PatternFill(start_color="F1F5F9", fill_type="solid")
+            c_stat.font = Font(name=FONT_FAMILY, size=10, color="475569")
+
+        # Title
+        ws.cell(row=curr_r, column=3, value=task_title)
+
+        # Priority
+        c_prio = ws.cell(row=curr_r, column=4, value=priority_text)
+        c_prio.alignment = Alignment(horizontal="center")
+        if "высок" in priority_text.lower():
+            c_prio.fill = PatternFill(start_color="FEE2E2", fill_type="solid")
+            c_prio.font = Font(name=FONT_FAMILY, size=10, bold=True, color="991B1B")
+        elif "средн" in priority_text.lower():
+            c_prio.fill = PatternFill(start_color="FEF3C7", fill_type="solid")
+            c_prio.font = Font(name=FONT_FAMILY, size=10, bold=True, color="92400E")
+        else:
+            c_prio.fill = PatternFill(start_color="DBEAFE", fill_type="solid")
+            c_prio.font = Font(name=FONT_FAMILY, size=10, bold=True, color="1E40AF")
+
+        # Category
+        c_cat = ws.cell(row=curr_r, column=5, value=cat_text)
+        c_cat.alignment = Alignment(horizontal="center")
+
+        # Due
+        c_due = ws.cell(row=curr_r, column=6, value=due_text)
+        c_due.alignment = Alignment(horizontal="center")
+
+        # Notes
+        ws.cell(row=curr_r, column=7, value=notes_text)
+
+        for c_idx in (1, 3, 5, 6, 7):
+            cell = ws.cell(row=curr_r, column=c_idx)
+            cell.font = Font(name=FONT_FAMILY, size=10, color=COLOR_TEXT_MAIN)
+            cell.fill = fill_zebra
+            cell.border = THIN_BORDER
+        ws.cell(row=curr_r, column=2).border = THIN_BORDER
+        ws.cell(row=curr_r, column=4).border = THIN_BORDER
+        ws.row_dimensions[curr_r].height = 22
+
+    data_end = data_start + len(raw_items) - 1
+
+    # KPI Summary block at bottom
+    sum_r = data_end + 2
+    ws.merge_cells(f"A{sum_r}:C{sum_r}")
+    ws[f"A{sum_r}"] = "СВОДКА ВЫПОЛНЕНИЯ"
+    ws[f"A{sum_r}"].font = Font(name=FONT_FAMILY, size=11, bold=True, color=COLOR_PRIMARY)
+
+    r_stat = sum_r + 1
+    ws.cell(row=r_stat, column=1, value="Всего задач:")
+    ws.cell(row=r_stat, column=2, value=f"=COUNTA(C{data_start}:C{data_end})")
+    ws.cell(row=r_stat, column=3, value="Выполнено:")
+    ws.cell(row=r_stat, column=4, value=f'=COUNTIF(B{data_start}:B{data_end}, "*Выполн*")')
+    ws.cell(row=r_stat, column=5, value="Прогресс:")
+    ws.cell(row=r_stat, column=6, value=f"=D{r_stat}/B{r_stat}")
+    ws.cell(row=r_stat, column=6).number_format = "0.0%"
+
+    for c_idx in range(1, 7):
+        c = ws.cell(row=r_stat, column=c_idx)
+        c.font = Font(name=FONT_FAMILY, size=10.5, bold=True, color=COLOR_TEXT_MAIN)
+        c.fill = PatternFill(start_color=COLOR_TOTAL_BG, fill_type="solid")
+        c.border = DOUBLE_BOTTOM_BORDER
+        if c_idx in (2, 4, 6):
+            c.alignment = Alignment(horizontal="right")
+
+
+def generate_checklist_workbook(
+    title: str = "Чек-лист задач",
+    items: list[dict[str, Any]] | None = None,
+    subject: str = "Общее",
+    output_path: str | None = None,
+) -> bytes:
+    """Generates an elegant checklist and action plan workbook with formula stats."""
+    wb = openpyxl.Workbook()
+    build_checklist_sheet(wb, title=title, subject=subject, items=items)
+    auto_fit_columns(wb.active)
+    buf = io.BytesIO()
+    wb.save(buf)
+    file_bytes = buf.getvalue()
+    if output_path:
+        with open(output_path, "wb") as f:
+            f.write(file_bytes)
+    return file_bytes
+
+
 def generate_spreadsheet(
     notes: dict[str, Any] | None = None,
     topic: str = "",
@@ -757,6 +941,12 @@ def generate_spreadsheet(
         k in low_title for k in ("кулон", "заряд", "электростат", "напряженност")
     ):
         build_coulomb_sheet(wb, title=eff_title, subject=eff_subj)
+    elif (
+        table_type in ("checklist", "list", "tasks")
+        or any(k in low_title for k in ("чек-лист", "чеклист", "список", "задач"))
+        or "items" in notes
+    ):
+        build_checklist_sheet(wb, title=eff_title, subject=eff_subj, items=notes.get("items"))
     elif table_type == "progress" or any(
         k in low_title
         for k in (

@@ -1201,6 +1201,82 @@ def _extract_action_json(text: str) -> dict[str, Any] | None:
         return None
 
 
+class UniversalMCPTool(AgentTool):
+    """Dynamic gateway tool executing actions on any connected MCP server or plugin."""
+
+    name = "universal_mcp"
+    description = (
+        "Executes tools and actions on connected MCP servers and external plugins "
+        "(Teams, Unity, Notion, GitHub, Gmail, Docs, Devices, YouTube, Instagram)."
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "tool_name": {
+                "type": "string",
+                "description": "Name of the MCP/plugin tool (e.g. teams_send_message, unity_inspect_scene, youtube_get_transcript, github_search_code)",
+            },
+            "arguments": {
+                "type": "object",
+                "description": "Arguments to pass to the MCP tool",
+            },
+        },
+        "required": ["tool_name"],
+    }
+
+    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+        tool_name = args.get("tool_name", "")
+        call_args = args.get("arguments", {})
+        try:
+            from app.universal_plugins import global_plugin_registry
+
+            res = await global_plugin_registry.execute_tool(tool_name, call_args)
+            return ToolResult(
+                name=self.name,
+                output=res.text,
+                metadata={
+                    "tool_name": tool_name,
+                    "is_error": res.is_error,
+                },
+            )
+        except Exception as exc:
+            return ToolResult(
+                name=self.name,
+                output=f"⚠️ Ошибка выполнения MCP инструмента '{tool_name}': {exc}",
+                metadata={"error": str(exc)},
+            )
+
+
+class PluginAgentTool(AgentTool):
+    """Direct ReAct adapter for a specific native plugin tool."""
+
+    def __init__(self, mcp_def: Any):
+        self.name = mcp_def.name
+        self.description = f"[{mcp_def.server_name.upper()}] {mcp_def.description}"
+        self.parameters = mcp_def.input_schema or {"type": "object", "properties": {}}
+        self.server_name = mcp_def.server_name
+
+    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+        try:
+            from app.universal_plugins import global_plugin_registry
+
+            res = await global_plugin_registry.execute_tool(self.name, args)
+            return ToolResult(
+                name=self.name,
+                output=res.text,
+                metadata={
+                    "server": self.server_name,
+                    "is_error": res.is_error,
+                },
+            )
+        except Exception as exc:
+            return ToolResult(
+                name=self.name,
+                output=f"⚠️ Ошибка инструмента {self.name}: {exc}",
+                metadata={"error": str(exc)},
+            )
+
+
 class AgenticEngine:
     """ReAct execution orchestrator running up to max_steps tool-calling cycles."""
 
@@ -1693,7 +1769,7 @@ _DEFAULT_ENGINE: AgenticEngine | None = None
 
 
 def get_default_engine() -> AgenticEngine:
-    """Returns singleton AgenticEngine pre-configured with all 12 standard macro-tools."""
+    """Returns singleton AgenticEngine pre-configured with all standard macro-tools and universal plugins."""
     global _DEFAULT_ENGINE
     if _DEFAULT_ENGINE is None:
         engine = AgenticEngine()
@@ -1709,5 +1785,16 @@ def get_default_engine() -> AgenticEngine:
         engine.register_tool(IntegrationsHubTool())
         engine.register_tool(ProactiveDigestTool())
         engine.register_tool(CuratedNewsDigestTool())
+        engine.register_tool(UniversalMCPTool())
+
+        try:
+            from app.universal_plugins import global_plugin_registry
+
+            for plugin in global_plugin_registry._native_plugins.values():
+                for tool_def in plugin.get_tools():
+                    engine.register_tool(PluginAgentTool(tool_def))
+        except Exception:
+            pass
+
         _DEFAULT_ENGINE = engine
     return _DEFAULT_ENGINE

@@ -15,6 +15,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfgen import canvas
 from reportlab.platypus import (
     HRFlowable,
     Paragraph,
@@ -109,6 +110,50 @@ def _md_to_reportlab(text: str) -> str:
     return escaped
 
 
+class NumberedCanvas(canvas.Canvas):
+    """Two-pass canvas calculating total page count ('Стр. X из Y') and running header/footer."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._saved_page_states = []
+
+    def showPage(self):
+        self._saved_page_states.append(dict(self.__dict__))
+        self._startPage()
+
+    def save(self):
+        num_pages = len(self._saved_page_states)
+        for state in self._saved_page_states:
+            self.__dict__.update(state)
+            self.draw_page_decorations(num_pages)
+            super().showPage()
+        super().save()
+
+    def draw_page_decorations(self, total_pages: int):
+        self.saveState()
+        self.setFont(_FONT_NORMAL, 8.5)
+        self.setFillColor(colors.HexColor("#64748b"))
+
+        page_w, page_h = A4
+
+        # Top running header on multi-page docs
+        if total_pages > 1 and self._pageNumber > 1:
+            self.drawString(36, page_h - 26, "Knowly AI · Учебные материалы")
+            self.setStrokeColor(colors.HexColor("#e2e8f0"))
+            self.setLineWidth(0.5)
+            self.line(36, page_h - 30, page_w - 36, page_h - 30)
+
+        # Bottom running footer
+        self.drawString(36, 22, "Knowly AI")
+        page_str = f"Стр. {self._pageNumber} из {total_pages}"
+        self.drawRightString(page_w - 36, 22, page_str)
+        self.setStrokeColor(colors.HexColor("#e2e8f0"))
+        self.setLineWidth(0.5)
+        self.line(36, 32, page_w - 36, 32)
+
+        self.restoreState()
+
+
 def export_pdf(notes: dict[str, Any], infographic_png: bytes | None = None) -> bytes:
     """Export study notes to publication-quality PDF with embedded infographics."""
     buf = io.BytesIO()
@@ -117,8 +162,8 @@ def export_pdf(notes: dict[str, Any], infographic_png: bytes | None = None) -> b
         pagesize=A4,
         rightMargin=36,
         leftMargin=36,
-        topMargin=36,
-        bottomMargin=36,
+        topMargin=40,
+        bottomMargin=40,
     )
 
     base_styles = getSampleStyleSheet()
@@ -280,7 +325,7 @@ def export_pdf(notes: dict[str, Any], infographic_png: bytes | None = None) -> b
         )
         story.append(t_cards)
 
-    doc.build(story)
+    doc.build(story, canvasmaker=NumberedCanvas)
     buf.seek(0)
     return buf.read()
 

@@ -132,7 +132,9 @@ def _math(text):
     # Bare single digit exponents and subscripts
     text = re.sub(r"\^([0-9])", lambda m: m.group(1).translate(_SUPERS), text)
     text = re.sub(r"(?<=[A-Za-zА-Яа-яα-ωΑ-Ω])\(0\)", "₀", text)
-    text = re.sub(r"(?<=[A-Za-zА-Яа-яα-ωΑ-Ω])_([0-9]+)", lambda m: m.group(1).translate(_SUBS), text)
+    text = re.sub(
+        r"(?<=[A-Za-zА-Яа-яα-ωΑ-Ω])_([0-9]+)", lambda m: m.group(1).translate(_SUBS), text
+    )
 
     # Variable subscripts
     sub_vars = {
