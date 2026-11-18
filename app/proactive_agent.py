@@ -1,6 +1,7 @@
 """Proactive Telegram chat briefings and deadline proximity alerts."""
 
 import json
+import os
 import time
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -254,6 +255,8 @@ def build_deadline_alert(task, timezone_name, now=None):
 
 
 def tick_proactive(c, now=None):
+    if os.getenv("KNOWLY_PROACTIVE", "1") == "0":
+        return 0
     stamp = time.time() if now is None else now
     users = c.execute(
         "SELECT DISTINCT s.user_id "
