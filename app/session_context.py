@@ -77,7 +77,9 @@ class SocraticState:
     known_data: dict[str, str] = field(default_factory=dict)
     target_variable: str = ""
     key_formula: str = ""
+    target_formula: str = ""
     expected_law: str = ""
+    problem_type: str = ""
     last_question: str = ""
     step_history: list[dict[str, Any]] = field(default_factory=list)
     hints_given: int = 0

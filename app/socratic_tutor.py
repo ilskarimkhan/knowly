@@ -10,10 +10,15 @@ Guides students through academic problems without dumping complete solutions up-
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import logging
+import os
 import re
 from enum import IntEnum
 from typing import Any
+
+from pydantic import BaseModel
 
 from app.session_context import (
     SocraticState,
@@ -24,6 +29,126 @@ from app.session_context import (
 from app.telegram_ui import button, inline
 
 _log = logging.getLogger("knowly.socratic_tutor")
+
+
+class SocraticProblemAnalysis(BaseModel):
+    subject: str = "Физика"
+    topic: str = "Общая задача"
+    givens_summary: str = ""
+    core_law: str = ""
+    guiding_question_step1: str = ""
+    target_formula: str = ""
+    final_solution_explanation: str = ""
+
+
+class SocraticStepEvaluation(BaseModel):
+    is_correct_direction: bool = False
+    student_succeeded: bool = False
+    feedback_and_next_question: str = ""
+    next_step: int = 1
+
+
+def _has_llm_api_keys() -> bool:
+    return bool(
+        os.getenv("GEMINI_API_KEY")
+        or os.getenv("GROQ_API_KEY")
+        or os.getenv("CEREBRAS_API_KEY")
+        or os.getenv("OPENROUTER_API_KEY")
+        or os.getenv("KNOWLY_OLLAMA_FALLBACK") == "1"
+    )
+
+
+def _is_llm_enabled() -> bool:
+    return os.getenv("KNOWLY_OFFLINE") != "1" and _has_llm_api_keys()
+
+
+def _run_llm_sync_safe(coro: Any, timeout: float = 5.0) -> Any:
+    """Executes an async LLM coroutine safely from sync or active-loop contexts."""
+    if not _is_llm_enabled():
+        if asyncio.iscoroutine(coro):
+            coro.close()
+        return None
+
+    async def _with_timeout() -> Any:
+        return await asyncio.wait_for(coro, timeout=timeout)
+
+    try:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        if loop and loop.is_running():
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(asyncio.run, _with_timeout())
+                return future.result(timeout=timeout + 1.0)
+        return asyncio.run(_with_timeout())
+    except Exception as exc:
+        if asyncio.iscoroutine(coro):
+            try:
+                coro.close()
+            except Exception:
+                pass
+        _log.debug("Socratic LLM sync call failed/timed out: %s", exc)
+        return None
+
+
+def analyze_problem_with_llm(text: str, subject: str = "Физика") -> SocraticProblemAnalysis | None:
+    """Analyzes an arbitrary academic problem with FreeAIRouter structured outputs."""
+    if not _is_llm_enabled():
+        return None
+    from app.ai_router import FreeAIRouter
+
+    prompt = (
+        f"Предмет: {subject}\n"
+        f"Условие задачи: {text}\n\n"
+        "Проанализируй задачу для сократического разбора (НЕ выдавай готовый ответ в guiding_question_step1). "
+        "Сформулируй тему, краткое дано (givens_summary), ключевой закон/правило (core_law), "
+        "наводящий вопрос для Шага 1 (guiding_question_step1), целевую формулу (target_formula) "
+        "и полное пошаговое решение (final_solution_explanation) для режима полной подсказки."
+    )
+    return _run_llm_sync_safe(
+        FreeAIRouter().chat_structured(
+            SocraticProblemAnalysis,
+            prompt=prompt,
+            system_prompt="Ты опытный преподаватель-наставник Knowly. Веди ученика методом Сократа.",
+            role="reasoning_code",
+        ),
+        timeout=5.0,
+    )
+
+
+def evaluate_socratic_reply_with_llm(
+    state: SocraticState, student_reply: str
+) -> SocraticStepEvaluation | None:
+    """Evaluates a student's Socratic reply and generates tailored next guidance."""
+    if not _is_llm_enabled():
+        return None
+    from app.ai_router import FreeAIRouter
+
+    formula_ref = getattr(state, "target_formula", "") or state.key_formula or state.expected_law
+    prompt = (
+        f"Предмет: {state.subject}\n"
+        f"Тема: {state.topic}\n"
+        f"Условие задачи: {state.problem_text}\n"
+        f"Текущий шаг (1-3): {state.step}\n"
+        f"Ключевая формула/правило: {formula_ref}\n"
+        f"Последний вопрос тьютора: {state.last_question}\n"
+        f"Ответ ученика: {student_reply}\n\n"
+        "Оцени ответ ученика. Если он просит подсказку или ошибся, мягко направь (is_correct_direction=False, "
+        "student_succeeded=False, next_step=текущий шаг). Если шаг пройден, похвали и задай следующий вопрос "
+        "(next_step=min(3, current_step+1)). Если ученик дал верный итоговый ответ, поставь "
+        "student_succeeded=True и next_step=4."
+    )
+    return _run_llm_sync_safe(
+        FreeAIRouter().chat_structured(
+            SocraticStepEvaluation,
+            prompt=prompt,
+            system_prompt="Ты сократический репетитор Knowly. Оценивай ответ точно, доброжелательно и по сути задачи.",
+            role="reasoning_code",
+        ),
+        timeout=5.0,
+    )
 
 
 class SocraticStep(IntEnum):
@@ -302,7 +427,14 @@ def analyze_problem(text: str, subject: str = "Физика") -> dict[str, Any]:
         }
 
     # Archetype 3: Dynamics - Newton's Second Law
-    if any(k in low for k in ("сила", "ньютон", "масс", "второй закон")):
+    is_non_dynamics_domain = subject.lower() in ("химия", "биология", "математика") or any(
+        k in low for k in ("моль", "моляр", "концентрац", "раствор", "реакци", "уравнени")
+    )
+    if not is_non_dynamics_domain and (
+        any(k in low for k in ("ньютон", "второй закон"))
+        or ("сила" in low and any(k in low for k in ("масс", "ускор", "кг", "н")))
+        or ("масс" in low and any(k in low for k in ("сила", "ускор", "ньютон", "второй")))
+    ):
         mass = _extract_number(text, r"(\d+(?:[.,]\d+)?)\s*(?:кг|килограмм)") or 5.0
         force = _extract_number(text, r"(\d+(?:[.,]\d+)?)\s*(?:н|ньютон)") or 20.0
         acc_ans = force / mass
@@ -338,12 +470,45 @@ def analyze_problem(text: str, subject: str = "Физика") -> dict[str, Any]:
             "full_solution": full_sol,
         }
 
-    # General fallback physics/math problem
-    known_data = {"условие": text[:100]}
+    # General problem: try adaptive LLM analysis first when online
+    if _is_llm_enabled():
+        llm_res = analyze_problem_with_llm(text, subject=subject)
+        if llm_res is not None:
+            eff_subject = llm_res.subject or subject
+            eff_topic = llm_res.topic or eff_subject
+            known_data = (
+                {"Дано": llm_res.givens_summary}
+                if llm_res.givens_summary
+                else {"условие": text[:100]}
+            )
+            full_sol = (
+                f"⚡ **Полное оформленное решение задачи:**\n\n"
+                f"{llm_res.final_solution_explanation or text}"
+            )
+            return {
+                "type": "llm_adaptive",
+                "topic": eff_topic,
+                "subject": eff_subject,
+                "known_data": known_data,
+                "target_variable": llm_res.core_law or "искомая величина",
+                "key_formula": llm_res.target_formula,
+                "target_formula": llm_res.target_formula,
+                "expected_law": llm_res.core_law,
+                "guiding_question_step1": llm_res.guiding_question_step1,
+                "target_value": None,
+                "target_display": "Ответ",
+                "full_solution": full_sol,
+            }
+
+    # Offline general fallback physics/math/chemistry/bio problem
+    nums = re.findall(r"-?\d+(?:[.,]\d+)?", text)
+    known_data = {"условие": text[:120]}
+    if nums:
+        known_data["числовые данные"] = ", ".join(nums[:6])
     full_sol = (
         f"⚡ **Полное решение задачи:**\n\n"
         f"Условие: {text}\n"
-        f"Для точного решения определи ключевые формулы раздела «{subject}» и подставь численные значения."
+        f"Для точного решения определи ключевые формулы или правила раздела «{subject}» и подставь заданные значения."
     )
     return {
         "type": "general",
@@ -352,7 +517,9 @@ def analyze_problem(text: str, subject: str = "Физика") -> dict[str, Any]:
         "known_data": known_data,
         "target_variable": "искомая величина",
         "key_formula": "",
+        "target_formula": "",
         "expected_law": "",
+        "guiding_question_step1": "",
         "target_value": None,
         "target_display": "Ответ",
         "full_solution": full_sol,
@@ -371,6 +538,217 @@ def _build_socratic_keyboard() -> dict[str, Any]:
     )
 
 
+def _is_curated_braking(state: SocraticState) -> bool:
+    ptype = getattr(state, "problem_type", "")
+    if ptype == "kinematics_braking":
+        return True
+    if ptype in ("general", "llm_adaptive", "kinematics_acceleration", "dynamics_newton2"):
+        return False
+    low = (state.problem_text or "").lower()
+    return any(k in low for k in ("тормоз", "замедл", "остановк", "остановил"))
+
+
+def _is_curated_physics_archetype(state: SocraticState) -> bool:
+    ptype = getattr(state, "problem_type", "")
+    if ptype in ("kinematics_braking", "kinematics_acceleration", "dynamics_newton2"):
+        return True
+    if ptype in ("general", "llm_adaptive"):
+        return False
+    return _is_curated_braking(state)
+
+
+def _try_llm_step(state: SocraticState, student_reply: str) -> dict[str, Any] | None:
+    """Evaluates non-curated Socratic steps with LLM when online."""
+    if _is_curated_physics_archetype(state) or not _is_llm_enabled():
+        return None
+    eval_res = evaluate_socratic_reply_with_llm(state, student_reply)
+    if eval_res is None:
+        return None
+
+    if is_hint_request(student_reply):
+        state.hints_given += 1
+
+    if eval_res.student_succeeded or eval_res.next_step >= int(SocraticStep.COMPLETED):
+        state.step = int(SocraticStep.COMPLETED)
+        state.is_active = False
+        state.last_question = ""
+        return {
+            "text": eval_res.feedback_and_next_question or "🎉 **Отлично! Задача решена верно.**",
+            "step": int(SocraticStep.COMPLETED),
+            "is_active": False,
+            "status": "completed",
+            "reply_markup": inline([button("📝 Сохранить конспект", "sn:save")]),
+        }
+
+    next_step = max(
+        int(SocraticStep.GIVEN_AND_LAWS),
+        min(int(SocraticStep.FINAL_AND_SUMMARY), int(eval_res.next_step)),
+    )
+    progressed = next_step > state.step or eval_res.is_correct_direction
+    if (
+        eval_res.is_correct_direction
+        and next_step <= state.step
+        and state.step < int(SocraticStep.FINAL_AND_SUMMARY)
+    ):
+        next_step = state.step + 1
+
+    state.step = next_step
+    msg = eval_res.feedback_and_next_question.strip() or "Продолжаем разбор! Напиши следующий шаг."
+    state.last_question = msg
+    return {
+        "text": msg,
+        "step": next_step,
+        "is_active": True,
+        "status": "step_progress" if progressed else "hint",
+        "reply_markup": _build_socratic_keyboard(),
+    }
+
+
+def _advance_general_step(
+    state: SocraticState, student_reply: str, current_step: int
+) -> dict[str, Any]:
+    """Topic-aware deterministic Socratic fallback for non-braking / general problems."""
+    problem_snippet = (state.problem_text or state.topic or "задача").strip()[:160]
+    nums = re.findall(r"-?\d+(?:[.,]\d+)?", state.problem_text or "")
+    nums_label = ", ".join(nums[:6]) if nums else "указанные в условии величины"
+    formula_ref = (
+        getattr(state, "target_formula", "") or state.key_formula or state.expected_law or ""
+    ).strip()
+    formula_clause = (
+        f"Ключевая формула/правило: `{formula_ref}`."
+        if formula_ref
+        else f"Опирайся на базовые правила и определения по теме «{state.topic or state.subject}»."
+    )
+    clean_reply = student_reply.strip()
+
+    if is_hint_request(clean_reply):
+        state.hints_given += 1
+        if current_step == int(SocraticStep.GIVEN_AND_LAWS):
+            text = (
+                f"💡 **Подсказка по Шагу 1 ({state.subject}):**\n"
+                f"• Условие: «{problem_snippet}»\n"
+                f"• Зафиксируй известные значения ({nums_label}) и определи искомую величину.\n"
+                f"• {formula_clause}\n"
+                f"Напиши, какие данные и какую формулу/метод ты выбираешь для старта."
+            )
+        elif current_step == int(SocraticStep.REASONING_AND_MATH):
+            text = (
+                f"💡 **Подсказка по Шагу 2 ({state.subject}):**\n"
+                f"• Для условия «{problem_snippet}» подставь значения ({nums_label}) в выбранное соотношение.\n"
+                f"• {formula_clause}\n"
+                f"Попробуй выполнить промежуточный шаг вычисления или преобразования."
+            )
+        else:
+            text = (
+                f"💡 **Подсказка по Шагу 3 ({state.subject}):**\n"
+                f"• Вернись к выражению из «{problem_snippet}» с числами ({nums_label}).\n"
+                f"• {formula_clause}\n"
+                f"Вычисли итоговое значение и укажи ответ."
+            )
+        return {
+            "text": text,
+            "step": current_step,
+            "is_active": True,
+            "status": "hint",
+            "reply_markup": _build_socratic_keyboard(),
+        }
+
+    has_substance = (
+        bool(re.search(r"[\d=+\-*/^a-zа-яё]{2,}", clean_reply, re.IGNORECASE))
+        and len(clean_reply) >= 2
+    )
+
+    if current_step == int(SocraticStep.GIVEN_AND_LAWS):
+        if has_substance:
+            state.step = int(SocraticStep.REASONING_AND_MATH)
+            step_2_q = (
+                f"Теперь примени выбранный подход ({formula_ref or state.topic or state.subject}) "
+                f"к данным из условия «{problem_snippet}» ({nums_label}). Какой промежуточный результат получается?"
+            )
+            state.last_question = step_2_q
+            return {
+                "text": (
+                    f"👏 **Отлично! Шаг 1 пройден.**\n\n"
+                    f"Зафиксировали условие «{problem_snippet}» и подход (`{clean_reply[:80]}`).\n"
+                    f"{formula_clause}\n\n"
+                    f"**Шаг 2: Преобразование и расчёт** ✍️\n"
+                    f"{step_2_q}"
+                ),
+                "step": int(SocraticStep.REASONING_AND_MATH),
+                "is_active": True,
+                "status": "step_progress",
+                "reply_markup": _build_socratic_keyboard(),
+            }
+        return {
+            "text": (
+                f"Давай разберём условие «{problem_snippet}» по порядку: "
+                f"какие исходные величины ({nums_label}) даны и какую формулу/метод стоит применить?"
+            ),
+            "step": int(SocraticStep.GIVEN_AND_LAWS),
+            "is_active": True,
+            "status": "hint",
+            "reply_markup": _build_socratic_keyboard(),
+        }
+
+    if current_step == int(SocraticStep.REASONING_AND_MATH):
+        if has_substance:
+            state.step = int(SocraticStep.FINAL_AND_SUMMARY)
+            step_3_q = (
+                f"Отличный ход (`{clean_reply[:80]}`)! Осталось довести вычисления до финального ответа "
+                f"для задачи «{problem_snippet}». Что получилось в итоге?"
+            )
+            state.last_question = step_3_q
+            return {
+                "text": (
+                    f"🎯 **Верное рассуждение! Переходим к финалу.**\n\n"
+                    f"{formula_clause}\n\n"
+                    f"**Шаг 3: Финальный ответ и проверка** 🏁\n"
+                    f"{step_3_q}"
+                ),
+                "step": int(SocraticStep.FINAL_AND_SUMMARY),
+                "is_active": True,
+                "status": "step_progress",
+                "reply_markup": _build_socratic_keyboard(),
+            }
+        return {
+            "text": (
+                f"Попробуй подставить числа ({nums_label}) из задачи «{problem_snippet}». "
+                f"{formula_clause}"
+            ),
+            "step": int(SocraticStep.REASONING_AND_MATH),
+            "is_active": True,
+            "status": "hint",
+            "reply_markup": _build_socratic_keyboard(),
+        }
+
+    # Step 3: Final and Summary
+    if has_substance:
+        state.step = int(SocraticStep.COMPLETED)
+        state.is_active = False
+        state.last_question = ""
+        return {
+            "text": (
+                f"🎉 **Отлично! Задача разобрана до конца.**\n\n"
+                f"• **Условие:** {problem_snippet}\n"
+                f"• **Использованный метод/формула:** {formula_ref or state.topic or state.subject}\n"
+                f"• **Твой итоговый ответ:** {clean_reply}\n\n"
+                f"💡 **Итог:** Ты последовательно прошёл все этапы решения. Можно сохранить конспект для повторения!"
+            ),
+            "step": int(SocraticStep.COMPLETED),
+            "is_active": False,
+            "status": "completed",
+            "reply_markup": inline([button("📝 Сохранить конспект", "sn:save")]),
+        }
+
+    return {
+        "text": f"Уточни финальный ответ для задачи «{problem_snippet}» ({formula_clause}).",
+        "step": int(SocraticStep.FINAL_AND_SUMMARY),
+        "is_active": True,
+        "status": "hint",
+        "reply_markup": _build_socratic_keyboard(),
+    }
+
+
 def start_socratic_dialogue(
     user_id: str, problem_text: str, subject: str = "Физика"
 ) -> dict[str, Any]:
@@ -382,21 +760,42 @@ def start_socratic_dialogue(
         known_items.append(f"• ${k} = {v}$")
     known_text = "\n".join(known_items)
 
-    step_1_q = (
-        "Что нам известно из условия задачи (какие величины в СИ) "
-        "и какой закон движения связывает скорость, ускорение и время?"
-    )
+    ptype = analysis.get("type", "general")
+    if analysis.get("guiding_question_step1"):
+        step_1_q = analysis["guiding_question_step1"]
+    elif ptype in ("kinematics_braking", "kinematics_acceleration"):
+        step_1_q = (
+            "Что нам известно из условия задачи (какие величины в СИ) "
+            "и какой закон движения связывает скорость, ускорение и время?"
+        )
+    elif ptype == "dynamics_newton2":
+        step_1_q = (
+            "Какие величины известны из условия (масса, сила) "
+            "и какой закон динамики связывает силу, массу и ускорение?"
+        )
+    else:
+        nums = re.findall(r"-?\d+(?:[.,]\d+)?", problem_text)
+        nums_hint = f" ({', '.join(nums[:5])})" if nums else ""
+        step_1_q = (
+            f"Какие данные{nums_hint} и неизвестные величины выделяются в условии этой задачи, "
+            f"и какое базовое правило или формулу из раздела «{analysis['topic']}» стоит применить?"
+        )
+
+    eff_subject = analysis.get("subject") or subject
+    target_formula = analysis.get("target_formula") or analysis.get("key_formula", "")
 
     state = SocraticState(
         is_active=True,
         step=int(SocraticStep.GIVEN_AND_LAWS),
         problem_text=problem_text,
-        subject=subject,
+        subject=eff_subject,
         topic=analysis["topic"],
         known_data=analysis["known_data"],
         target_variable=analysis["target_variable"],
         key_formula=analysis["key_formula"],
+        target_formula=target_formula,
         expected_law=analysis["expected_law"],
+        problem_type=ptype,
         last_question=step_1_q,
         full_solution=analysis["full_solution"],
         hints_given=0,
@@ -427,6 +826,13 @@ def start_socratic_dialogue(
 
 def advance_step_1(state: SocraticState, student_reply: str) -> dict[str, Any]:
     """Evaluates student answer on Step 1 (Given & Base Laws)."""
+    llm_step = _try_llm_step(state, student_reply)
+    if llm_step is not None:
+        return llm_step
+
+    if not _is_curated_braking(state):
+        return _advance_general_step(state, student_reply, int(SocraticStep.GIVEN_AND_LAWS))
+
     low = student_reply.lower()
 
     # Did student ask for a hint?
@@ -514,6 +920,13 @@ def advance_step_1(state: SocraticState, student_reply: str) -> dict[str, Any]:
 
 def advance_step_2(state: SocraticState, student_reply: str) -> dict[str, Any]:
     """Evaluates student answer on Step 2 (Deduction, projection sign, formula expressing t)."""
+    llm_step = _try_llm_step(state, student_reply)
+    if llm_step is not None:
+        return llm_step
+
+    if not _is_curated_braking(state):
+        return _advance_general_step(state, student_reply, int(SocraticStep.REASONING_AND_MATH))
+
     low = student_reply.lower()
 
     if is_hint_request(student_reply):
@@ -630,6 +1043,13 @@ def advance_step_2(state: SocraticState, student_reply: str) -> dict[str, Any]:
 
 def advance_step_3(state: SocraticState, student_reply: str) -> dict[str, Any]:
     """Evaluates student answer on Step 3 (Final numerical computation and units)."""
+    llm_step = _try_llm_step(state, student_reply)
+    if llm_step is not None:
+        return llm_step
+
+    if not _is_curated_braking(state):
+        return _advance_general_step(state, student_reply, int(SocraticStep.FINAL_AND_SUMMARY))
+
     low = student_reply.lower()
 
     if is_hint_request(student_reply):

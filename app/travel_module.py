@@ -10,9 +10,12 @@ for travel, student accommodations, transportation, study co-workings, and tech 
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import io
 import json
 import logging
+import os
 import re
 import time
 from dataclasses import asdict, dataclass, field
@@ -23,6 +26,8 @@ from uuid import uuid4
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
+from pydantic import BaseModel
+from pydantic import Field as PydanticField
 
 from app.telegram_ui import button, inline
 
@@ -650,12 +655,21 @@ def export_comparison_xlsx(matrix: SmartChoiceMatrix, output_path: str | None = 
             c_val.border = THIN_BORDER
             c_val.fill = fill
 
-        # Weighted total formula:
+        # Weighted total formula (normalized by total_weight when non-unit):
         score_parts = []
         for crit_idx, crit in enumerate(matrix.criteria):
             col_letter = get_column_letter(5 + crit_idx)
             score_parts.append(f"{col_letter}{curr_r}*{crit.weight}")
-        formula_total = f"={'+'.join(score_parts)}"
+        weighted_sum_expr = "+".join(score_parts) if score_parts else "0"
+        total_weight = sum(c.weight for c in matrix.criteria)
+        if total_weight > 0:
+            norm_weight = round(total_weight, 4)
+            if abs(norm_weight - 1.0) < 1e-6:
+                formula_total = f"={weighted_sum_expr}"
+            else:
+                formula_total = f"=({weighted_sum_expr})/{norm_weight}"
+        else:
+            formula_total = f"={weighted_sum_expr}"
 
         c_tot = ws.cell(row=curr_r, column=len(headers), value=formula_total)
         c_tot.font = Font(
@@ -697,6 +711,284 @@ def export_comparison_xlsx(matrix: SmartChoiceMatrix, output_path: str | None = 
     return data
 
 
+class LLMCriterionSchema(BaseModel):
+    key: str
+    label: str
+    weight: float = 0.25
+    unit: str = ""
+    higher_is_better: bool = True
+
+
+class LLMOptionSchema(BaseModel):
+    id: str
+    name: str
+    price_val: float = 0.0
+    price_label: str = "По запросу"
+    rating: float = 4.5
+    scores: dict[str, float] = PydanticField(default_factory=dict)
+    pros: list[str] = PydanticField(default_factory=list)
+    cons: list[str] = PydanticField(default_factory=list)
+    badge: str = ""
+
+
+class LLMSmartChoiceSchema(BaseModel):
+    title: str
+    category: str = "general"
+    criteria: list[LLMCriterionSchema] = PydanticField(default_factory=list)
+    options: list[LLMOptionSchema] = PydanticField(default_factory=list)
+    verdict: str = ""
+    winner_id: str = ""
+
+
+def _has_llm_api_keys() -> bool:
+    return bool(
+        os.getenv("GEMINI_API_KEY")
+        or os.getenv("GROQ_API_KEY")
+        or os.getenv("CEREBRAS_API_KEY")
+        or os.getenv("OPENROUTER_API_KEY")
+        or os.getenv("KNOWLY_OLLAMA_FALLBACK") == "1"
+    )
+
+
+def _is_llm_enabled() -> bool:
+    return os.getenv("KNOWLY_OFFLINE") != "1" and _has_llm_api_keys()
+
+
+def _run_llm_sync_safe(coro: Any, timeout: float = 6.0) -> Any:
+    if not _is_llm_enabled():
+        if asyncio.iscoroutine(coro):
+            coro.close()
+        return None
+
+    async def _with_timeout() -> Any:
+        return await asyncio.wait_for(coro, timeout=timeout)
+
+    try:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        if loop and loop.is_running():
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(asyncio.run, _with_timeout())
+                return future.result(timeout=timeout + 1.0)
+        return asyncio.run(_with_timeout())
+    except Exception as exc:
+        if asyncio.iscoroutine(coro):
+            try:
+                coro.close()
+            except Exception:
+                pass
+        _log.debug("MCDA LLM call skipped/failed: %s", exc)
+        return None
+
+
+def generate_llm_choice_matrix(query: str, category: str = "auto") -> SmartChoiceMatrix | None:
+    """Generates a tailored 4-criterion, 3-option MCDA matrix via FreeAIRouter.chat_structured."""
+    if not _is_llm_enabled():
+        return None
+
+    from app.ai_router import FreeAIRouter
+
+    prompt = (
+        f"Запрос пользователя: «{query}» (категория: {category}).\n\n"
+        "Построй многокритериальную матрицу сравнения (MCDA):\n"
+        "- Ровно 4 релевантных критерия (criteria) с весами (weight), сумма весов = 1.0.\n"
+        "- Ровно 3 реалистичных варианта (options) с id ('opt_1', 'opt_2', 'opt_3'), "
+        "релевантной стоимостью и валютой (price_val, price_label), рейтингом 0..5, "
+        "оценками 0..10 по каждому ключу критерия (scores), плюсами (pros), минусами (cons) и бейджем (badge).\n"
+        "- Чёткий итоговый вердикт (verdict) и winner_id."
+    )
+
+    res = _run_llm_sync_safe(
+        FreeAIRouter().chat_structured(
+            LLMSmartChoiceSchema,
+            prompt=prompt,
+            system_prompt="Ты эксперт по принятию решений Knowly. Строй точные, предметные матрицы сравнения.",
+            role="reasoning_code",
+        ),
+        timeout=6.0,
+    )
+    if res is None or not res.criteria or not res.options:
+        return None
+
+    raw_weights = [max(0.01, float(c.weight)) for c in res.criteria]
+    total_w = sum(raw_weights) or 1.0
+    criteria = [
+        Criterion(
+            key=c.key.strip() or f"crit_{idx}",
+            label=c.label.strip() or f"Критерий {idx}",
+            weight=round(w / total_w, 4),
+            unit=c.unit,
+            higher_is_better=c.higher_is_better,
+        )
+        for idx, (c, w) in enumerate(zip(res.criteria, raw_weights, strict=False), start=1)
+    ]
+
+    options: list[OptionItem] = []
+    for idx, opt in enumerate(res.options, start=1):
+        opt_id = opt.id.strip() or f"opt_{idx}"
+        cleaned_scores = {
+            crit.key: round(max(0.0, min(10.0, float(opt.scores.get(crit.key, 7.0)))), 2)
+            for crit in criteria
+        }
+        options.append(
+            OptionItem(
+                id=opt_id,
+                name=opt.name.strip() or f"Вариант {idx}",
+                price_val=float(opt.price_val or 0.0),
+                price_label=opt.price_label.strip() or "По запросу",
+                rating=round(max(0.0, min(5.0, float(opt.rating or 4.5))), 1),
+                scores=cleaned_scores,
+                pros=list(opt.pros),
+                cons=list(opt.cons),
+                badge=opt.badge.strip(),
+            )
+        )
+
+    eff_cat = res.category.strip().lower() if res.category else category
+    if eff_cat in ("auto", ""):
+        eff_cat = "general"
+
+    matrix = SmartChoiceMatrix(
+        matrix_id=str(uuid4())[:8],
+        title=res.title.strip() or f"Сравнение: {query[:80]}",
+        category=eff_cat,
+        criteria=criteria,
+        options=options,
+        verdict=res.verdict.strip(),
+        winner_id=res.winner_id.strip(),
+    )
+    valid_ids = {o.id for o in options}
+    if matrix.winner_id not in valid_ids:
+        best = max(options, key=matrix.calculate_total_score)
+        matrix.winner_id = best.id
+    if not matrix.verdict:
+        winner = next(o for o in options if o.id == matrix.winner_id)
+        matrix.verdict = f"По взвешенной оценке лидирует **{winner.name}**."
+    return matrix
+
+
+def _extract_named_options(query: str) -> list[str]:
+    """Extracts explicitly named candidate options from a comparison query."""
+    clean = re.sub(
+        r"^(?:(?:а|и|пожалуйста)\s+)*(?:можешь\s+(?:ли\s+)?)?"
+        r"(?:сравни(?:те)?|сравнить|подбери(?:те)?|помоги(?:те)?\s+выбрать|"
+        r"что\s+лучше(?:\s+выбрать)?|выбери(?:те)?|матрица\s+сравнения|сравнение)\s*[:\-—]?\s*",
+        "",
+        query.strip(),
+        flags=re.IGNORECASE,
+    ).strip(" .?!;:")
+
+    if ":" in clean:
+        after_colon = clean.split(":", 1)[1].strip()
+        if any(sep in after_colon.lower() for sep in (",", " и ", " или ", " vs ", "/")):
+            clean = after_colon
+
+    parts = re.split(
+        r"\s*(?:,|;|\bvs\.?\b|\bпротив\b|/|\s+и\s+|\s+или\s+)\s*",
+        clean,
+        flags=re.IGNORECASE,
+    )
+    options: list[str] = []
+    seen: set[str] = set()
+    for raw in parts:
+        item = re.sub(r"\s+(?:для|по|на|в|с)\s+.*$", "", raw, flags=re.IGNORECASE).strip(
+            " .,:;!?«»\"'()[]"
+        )
+        item = re.sub(
+            r"^(?:варианты|языки|фреймворки|университеты|вузы|провайдеры|курсы)\s+(?:по\s+)?",
+            "",
+            item,
+            flags=re.IGNORECASE,
+        ).strip()
+        if len(item) >= 2 and item.lower() not in seen:
+            seen.add(item.lower())
+            options.append(item)
+    return options[:5]
+
+
+def generate_general_comparison(
+    query: str, user_id: str = "", connection=None
+) -> SmartChoiceMatrix:
+    """Builds a topic-neutral offline comparison matrix from options named in the query."""
+    named = _extract_named_options(query)
+    clean_topic = re.sub(
+        r"^(?:сравни(?:те)?|подбери(?:те)?|помоги\s+выбрать|что\s+лучше(?:\s+выбрать)?)\s*[:\-—]?\s*",
+        "",
+        query.strip(),
+        flags=re.IGNORECASE,
+    ).strip(" .?!;:")
+
+    if len(named) >= 2:
+        option_names = named
+        title = f"Сравнение: {' vs '.join(option_names[:4])}"
+    else:
+        label = clean_topic or "Варианты"
+        option_names = [
+            f"Базовый вариант ({label})",
+            f"Сбалансированный вариант ({label})",
+            f"Продвинутый вариант ({label})",
+        ]
+        title = f"Сравнение вариантов ({label})"
+
+    criteria = [
+        Criterion(key="capability", label="Функциональность", weight=0.30),
+        Criterion(key="usability", label="Удобство и порог входа", weight=0.25),
+        Criterion(key="efficiency", label="Эффективность / Затраты", weight=0.25),
+        Criterion(key="ecosystem", label="Экосистема и поддержка", weight=0.20),
+    ]
+
+    score_profiles = [
+        {"capability": 9.1, "usability": 9.0, "efficiency": 8.8, "ecosystem": 8.7},
+        {"capability": 8.9, "usability": 8.0, "efficiency": 8.2, "ecosystem": 9.0},
+        {"capability": 8.0, "usability": 8.8, "efficiency": 8.6, "ecosystem": 8.1},
+        {"capability": 7.8, "usability": 8.2, "efficiency": 8.4, "ecosystem": 7.9},
+        {"capability": 7.6, "usability": 8.0, "efficiency": 8.1, "ecosystem": 7.7},
+    ]
+    badges = ["Лидер баланса", "Зрелая экосистема", "Лёгкий старт", "Альтернатива", "Нишевый"]
+    ratings = [4.8, 4.6, 4.4, 4.2, 4.1]
+
+    options: list[OptionItem] = []
+    for idx, name in enumerate(option_names):
+        profile = score_profiles[idx % len(score_profiles)]
+        options.append(
+            OptionItem(
+                id=f"opt_{idx + 1}",
+                name=name,
+                price_val=0.0,
+                price_label="По условиям",
+                rating=ratings[idx % len(ratings)],
+                scores=dict(profile),
+                pros=[
+                    f"Сильные показатели по ключевым критериям для «{name}»",
+                    "Гибкость применения под учебные и проектные задачи",
+                ],
+                cons=[f"Требует оценки под конкретные требования ({name})"],
+                badge=badges[idx % len(badges)],
+            )
+        )
+
+    matrix = SmartChoiceMatrix(
+        matrix_id=str(uuid4())[:8],
+        title=title,
+        category="general",
+        criteria=criteria,
+        options=options,
+        verdict="",
+        winner_id="",
+    )
+    winner = max(options, key=matrix.calculate_total_score)
+    matrix.winner_id = winner.id
+    matrix.verdict = (
+        f"По совокупности критериев лидирует **{winner.name}** "
+        f"(итоговый балл {matrix.calculate_total_score(winner):.2f}/10)."
+    )
+    save_matrix(matrix, user_id=user_id, connection=connection)
+    return matrix
+
+
 def generate_smart_choice_matrix(
     query: str, category: str = "auto", user_id: str = "", connection=None
 ) -> SmartChoiceMatrix:
@@ -721,8 +1013,11 @@ def generate_smart_choice_matrix(
     ):
         return generate_device_comparison(query, user_id=user_id, connection=connection)
     else:
-        # Default smart travel fallback
-        return generate_hotel_comparison(query, user_id=user_id, connection=connection)
+        llm_matrix = generate_llm_choice_matrix(query, category="general")
+        if llm_matrix is not None:
+            save_matrix(llm_matrix, user_id=user_id, connection=connection)
+            return llm_matrix
+        return generate_general_comparison(query, user_id=user_id, connection=connection)
 
 
 def format_comparison_telegram_response(matrix: SmartChoiceMatrix) -> tuple[str, dict]:
