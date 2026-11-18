@@ -167,6 +167,52 @@ def fetch_page_content(
                 f.write(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01")
         return extracted_text, raw_html, screenshot_path
 
+    # If explicit http_client is provided (e.g. tests or custom transport), use it directly
+    if http_client is not None:
+        client = http_client
+        try:
+            current_url = url
+            resp = None
+            for _ in range(4):
+                resp = client.get(
+                    current_url,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 KnowlyBot/1.0"
+                    },
+                    follow_redirects=False,
+                )
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    location = resp.headers.get("location") or resp.headers.get("Location")
+                    if not location:
+                        raise ValueError("Redirect missing location header")
+                    current_url = validate_public_http_url(urljoin(current_url, location))
+                    continue
+                break
+            else:
+                raise ValueError("Too many redirects while fetching target")
+
+            if resp is None or resp.status_code >= 400:
+                code = resp.status_code if resp is not None else "no_response"
+                raise RuntimeError(f"HTTP fetch returned error status {code}")
+
+            raw_html = resp.text
+            if selector and raw_html:
+                try:
+                    from bs4 import BeautifulSoup
+
+                    soup = BeautifulSoup(raw_html, "html.parser")
+                    el = soup.select_one(selector)
+                    extracted_text = normalize_text(el.get_text() if el else soup.get_text())
+                except Exception:
+                    extracted_text = normalize_text(raw_html)
+            else:
+                extracted_text = normalize_text(raw_html)
+            return extracted_text, raw_html, screenshot_path
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise RuntimeError(f"Fetch failed for {url}: {exc}") from exc
+
     # Live HTTP fetch with Playwright fallback for dynamic pages
     try:
         in_loop = False
@@ -436,6 +482,8 @@ def check_target_for_changes(
 
 def poll_due_watch_targets(c, now_ts: float | None = None) -> list[dict[str, Any]]:
     """Polls up to 5 due active web observation targets and notifies users on detected changes."""
+    if os.getenv("KNOWLY_WEB_WATCHER_POLL", "1") == "0":
+        return []
     stamp = time.time() if now_ts is None else now_ts
     rows = c.execute(
         "SELECT * FROM web_watcher_targets WHERE status='active' ORDER BY last_checked_at ASC NULLS FIRST"

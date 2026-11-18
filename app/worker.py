@@ -205,7 +205,10 @@ def claim(lane=None, exclude_users=()):
             + cohort("j")
             + ")"
         )
-        arguments = (now, now, now)
+        # Allow 50ms tolerance so microsecond monotonic increments on Windows (15.6ms clock)
+        # remain immediately eligible for same-tick claims.
+        claim_pending_at = now + 0.05
+        arguments = (claim_pending_at, now, now)
         if exclude_users:
             eligible += " AND j.user_id NOT IN (" + ",".join("?" for _ in exclude_users) + ")"
             arguments += tuple(exclude_users)

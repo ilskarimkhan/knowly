@@ -38,25 +38,45 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
-### `[Gemini]` — Генеральный план качества и безопасности (`docs/MASTER_QUALITY_PLAN.md`) + реализация Волны 1 (Security P0) и Волны 2 (Callbacks & SQL Persistence P0) через SDD
+### `[Gemini]` — Полная реализация Генерального плана качества, безопасности и надежности воркера (Волны 1–6) через SDD (`docs/MASTER_QUALITY_PLAN.md`)
 
 - Ветка `feat/master-quality-hardening`:
-  - **Глубокий 3-потоковый аудит и Генеральный план (`docs/MASTER_QUALITY_PLAN.md`, `docs/superpowers/plans/2026-11-17-master-quality-security-catalog.md`)**:
-    - Сформированы 6 приоритетных волн по закрытию всех дыр безопасности, починки живых колбэков и БД-памяти, расширению каталога агента до 12 макро-инструментов, переводу учебных движков с шаблонов на LLM и стабилизации воркера.
-  - **Волна 1 (P0 — Завершена и принята ревьюером, коммиты `4657756..7c7ecb9`)**:
-    - Обязательная аутентификация `Depends(owner)` добавлена на все роуты `app/api_web_watcher.py` и защищённые роуты `app/api_auth_hub.py` (ликвидирован IDOR через `user_id`), обновлён `docs/openapi.json`.
-    - Создан единый SSRF-фильтр `app/ssrf_guard.py` (`validate_public_http_url` и неблокирующий `async_validate_public_http_url`) с проверкой IPv4/IPv6/integer/hex IP, DNS-резолвингом вне event loop и перехватчиком `page.route("**/*")` в `playwright_capture.py` и `web_watcher.py`; убран опасный откат `or url` в `smart_reader.py`.
+  - **Волна 1 (Security & Boundary Hardening P0, коммиты `4657756..7c7ecb9`)**:
+    - Обязательная аутентификация `Depends(owner)` на всех роутах `app/api_web_watcher.py` и `app/api_auth_hub.py` (ликвидация IDOR через `user_id`), актуализация `docs/openapi.json`.
+    - Единый SSRF-фильтр `app/ssrf_guard.py` (`validate_public_http_url` и неблокирующий `async_validate_public_http_url`) с проверкой IPv4/IPv6/integer/hex IP, DNS-резолвингом вне event loop и перехватчиком `page.route("**/*")` в `playwright_capture.py` и `web_watcher.py`; убран опасный откат `or url` в `smart_reader.py`.
     - В `app/auth_hub.py` закрыты XSS (`html.escape`), Open Redirect (`_validate_redirect_uri`), State Replay (атомарное погашение сессии до внешнего запроса) и выдача mock-токенов без `KNOWLY_OAUTH_ALLOW_MOCK=1`.
     - В `app/diagram_runner.py` и `app/infographics.py` внедрена строгая AST-валидация (запрет `_`-атрибутов, запрещённых импортов и встроенных функций, лимиты DPI/figsize) и очистка переменных окружения подпроцесса от секретов.
     - В `app/google_connector.py` и `app/notion_github_connector.py` добавлена защита от CRLF-инъекций и path traversal (`tests/test_security_hardening.py`).
-  - **Волна 2 (P0 — Завершена и принята ревьюером, коммиты `fa7d2ec..94aaf62`)**:
+  - **Волна 2 (Telegram `k:` Callbacks & Durable Persistence P0, коммиты `fa7d2ec..94aaf62`)**:
     - Исправлен префикс `"k:"` через `telegram_ui.button()` в `app/agentic_engine.py` и подключены обработчики `soc:hint/escape/cancel`, `sn:save`, `rn:notes/pptx/xlsx`, `app:integrations*` и `taskhelp` в `app/telegram_task_actions.py`.
     - Создана схема `app/brain_schema.py` и PostgreSQL-миграция `supabase/migrations/20261117000000_brain_and_connectors.sql` с RLS и `ERASURE_TABLES` для 7 таблиц (`user_session_contexts`, `smart_choice_matrices`, `brain_proposals`, `auth_hub_*`, `web_watcher_*`); убран `ORDER BY rowid`.
     - Контекст сессии (`app/session_context.py`) и матрицы MCDA (`app/travel_module.py`, с проверкой владельца `_MATRIX_OWNERS` на тёплом кэше) сохраняются и восстанавливаются из БД между процессами (`tests/test_callbacks_and_persistence.py`).
-- **Что делать дальше / Важный контекст (точка продолжения на завтра)**:
-  - Рабочая ветка: `feat/master-quality-hardening` (оба P0-блока полностью зелёные и чистые по `ruff` и `openapi.json`).
-  - Продолжить выполнение плана `docs/MASTER_QUALITY_PLAN.md` по методологии `subagent-driven-development` строго с **Волны 3 (Task 3: Расширение каталога единого мозга и ReAct до всех 12 макро-инструментов + умный выход из Сократического режима)**, далее **Волна 4 (LLM-интеллект в Socratic/Research/MCDA)**, **Волна 5 (Визуальный роутинг и Unicode PDF)** и **Волна 6 (Монотонная FIFO-очередь и фоновый тик Web Watcher)**. Готовые ТЗ для субагентов лежат в `.superpowers/sdd/master-quality/task-3-brief.md` .. `task-6-brief.md`.
-  - Не запускать живой Telegram-демон без команды пользователя.
+  - **Волна 3 (Каталог 12 макро-инструментов ReAct и умный выход из Сократики, коммиты `9a8ecd6..2ed2ac6`)**:
+    - Расширен каталог ReAct в `app/agentic_engine.py` до 12 макро-инструментов: `research_topic`, `render_textbook_infographic`, `web_watch_target`, `compare_options_mcda`, `stage_task_proposal`, `study_notes`, `solve_socratic`, `voice_tutor_generate`, `external_export` (Google Docs/Sheets/Calendar, Notion, GitHub), `read_document_rag`, `proactive_digest`, `interactive_quiz`.
+    - Добавлен умный выход из Сократического диалога (`soc:escape`, `soc:cancel`) с фиксацией итоговой сводки и сбросом состояния в `app/session_context.py`.
+  - **Волна 4 (Адаптивный LLM-интеллект в Socratic, Research & MCDA, коммиты `f125f3f..e8e8e31`)**:
+    - `app/socratic_tutor.py`: переход со статических шаблонов на живую LLM-генерацию шагов, адаптивные подсказки и диагностику ошибок с защитой от регрессии шагов при подсказках.
+    - `app/research_engine.py`: синтез глубокого отчета (executive summary, ключевые находки, методология, источники) через LLM вместо сырых выдержек.
+    - `app/travel_module.py`: автоматическая генерация критериев, весов и нормализованных оценок в матрице MCDA с сохранением в БД и проверкой прав владельца.
+  - **Волна 5 (Визуальный роутинг, Unicode PDF & экспорт артефактов, коммит `fad96cf`)**:
+    - Точный regex-роутинг: разграничение `\bфото\b` / `рисунок` / `схема` для физики/химии/биологии без ложных срабатываний на общие слова ("ом", "с рисунком").
+    - `app/document_export.py`: гарантированная регистрация шрифтов DejaVu Sans / Liberation Sans для Unicode Cyrillic в ReportLab PDF; авто-перенос длинных заголовков.
+    - Сохранение пропорций изображений (aspect ratio) в PowerPoint (`presentation_generator.py`) и PDF (`document_export.py`) без сплющивания.
+    - Динамическая раскраска и форматирование таблиц `.xlsx` в `sheets_generator.py` под тему учебного материала.
+  - **Волна 6 (Надежность воркера, монотонный FIFO, фоновый тик Web Watcher и изоляция тестов, коммиты `7fc6c86..b1d2c7e` + `fix(worker)`)**:
+    - Монотонная строгая FIFO-очередь в `app/service.py` через `_LAST_ENQUEUE_TS` с защитой от дрейфа часов (clock skew) при mock-тестах.
+    - 50ms tolerance в `app/worker.py` (`claim`) и `app/queue_wake.py` (`ready`) для стабильности под Windows (квант таймера 15.6ms).
+    - Асинхронный вынос тяжелых генераций PDF/PPTX/XLSX в threadpool (`asyncio.to_thread`) без блокировки event loop воркера.
+    - Фоновый периодический опрос целевых страниц `poll_due_watch_targets()` в `app/web_watcher.py` и `app/watch.py` с изоляцией через `KNOWLY_WEB_WATCHER_POLL` и `KNOWLY_PROACTIVE`.
+  - **Тесты и контроль качества (Quality Gates 100% Passed)**:
+    - `python -m tools.check_backend` — **2 003 теста OK (0 failed, 319 skipped)** за 815 секунд! Backend check: OK!
+    - `ruff check app/ tests/ tools/` — All checks passed!
+    - `ruff format --check app/ tests/ tools/` — 466 files already formatted.
+    - `python -m tools.check_backend --refresh-contract` — OpenAPI контракт полностью синхронизирован.
+    - `tools/load_probe.py --accounts 2 --rounds 1` — "passed": true (все 19 синтетических задач выполнены без гонок и дедлоков).
+- **Что делать дальше / Важный контекст**:
+  - Ветка `feat/master-quality-hardening` полностью завершена, протестирована и готова к слиянию (merge / PR) в `main`.
+  - В Telegram ничего не запускать до явной команды пользователя. Когда пользователь скажет — провести боевой пилот на реальном устройстве (запуск бота через `python run_server_and_worker.py` и туннель к Telegram Mini App).
 
 ### `[Gemini]` — полная реализация двухуровневого гибридного мозга (Tiered Orchestrator Brain), ReAct макро-инструментов и Security Hardening
 

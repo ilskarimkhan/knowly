@@ -42,7 +42,7 @@ def ready(lanes=None):
             + ")))) AS "
             + lane
         )
-        args.extend((now, now, now, now))
+        args.extend((now, now + 0.05, now, now))
     with db(read_only=True) as c:
         row = c.execute("SELECT " + ",".join(queries), tuple(args)).fetchone()
     return {lane for lane in filters if row[lane]}

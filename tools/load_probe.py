@@ -583,6 +583,7 @@ def main():
         KNOWLY_REQUIRE_WORKER="1",
         KNOWLY_TELEGRAM_TYPING="0",
         KNOWLY_PROACTIVE="0",
+        KNOWLY_WEB_WATCHER_POLL="0",
         KNOWLY_DEPLOYMENT_ID="load-probe",
         KNOWLY_DELIVERY_CONCURRENCY=str(args.delivery_concurrency),
     )

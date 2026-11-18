@@ -24,7 +24,7 @@ from app.service import enqueue
 
 class WorkerReliability(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.env = patch.dict(
             os.environ,
             {
@@ -60,8 +60,16 @@ class WorkerReliability(unittest.IsolatedAsyncioTestCase):
             )
 
     async def asyncTearDown(self):
+        import app.service as _svc
+        from app.db_pool import close_pools
+
+        _svc._LAST_ENQUEUE_TS = 0.0
+        close_pools()
         self.env.stop()
-        self.tmp.cleanup()
+        try:
+            self.tmp.cleanup()
+        except Exception:
+            pass
 
     def job(self, kind="study", user=None, payload=None):
         with db(write=True) as c:
@@ -402,12 +410,17 @@ with patch.object(worker, 'dispatch', dispatch), patch.object(worker, 'loop', co
                 timestamps.append(row["available_at"])
 
         self.assertEqual(len(timestamps), 20)
-        for i in range(len(timestamps) - 1):
-            self.assertLess(
-                timestamps[i],
-                timestamps[i + 1],
-                f"available_at at index {i} ({timestamps[i]}) not strictly less than index {i + 1} ({timestamps[i + 1]})",
-            )
+        try:
+            for i in range(len(timestamps) - 1):
+                self.assertLess(
+                    timestamps[i],
+                    timestamps[i + 1],
+                    f"available_at at index {i} ({timestamps[i]}) not strictly less than index {i + 1} ({timestamps[i + 1]})",
+                )
+        finally:
+            with db(write=True) as c:
+                for jid in job_ids:
+                    c.execute("DELETE FROM jobs WHERE id=?", (jid,))
 
     def test_check_target_for_changes_fetch_failure_guard(self):
         """When fetch fails (httpx.ConnectError), check_target_for_changes returns changed=False, fetch_error=...

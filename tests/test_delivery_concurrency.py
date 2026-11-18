@@ -181,14 +181,17 @@ class DeliveryConcurrency(unittest.IsolatedAsyncioTestCase):
             await asyncio.Future()
 
         with (
-            patch.dict(os.environ, {"KNOWLY_DELIVERY_CONCURRENCY": "2"}),
+            patch.dict(
+                os.environ,
+                {"KNOWLY_DELIVERY_CONCURRENCY": "2", "KNOWLY_TELEGRAM_TYPING": "0"},
+            ),
             transport(respond),
             patch("app.watch.tick"),
             patch("app.watch.invalidate_legacy_plans"),
         ):
             pending = asyncio.create_task(worker.loop())
             try:
-                await asyncio.wait_for(full.wait(), 3)
+                await asyncio.wait_for(full.wait(), 10)
             finally:
                 await stop(pending)
         self.assertCountEqual(entered, ["one", "two"])

@@ -40,7 +40,12 @@ def enqueue(c, user, kind, payload, key, delay: float = 0.0):
 
     with _ENQUEUE_CLOCK_LOCK:
         now_ts = time.time()
-        _LAST_ENQUEUE_TS = max(now_ts, _LAST_ENQUEUE_TS + 1e-6)
+        # If the clock stepped backwards (e.g. NTP adjustment or test unmock) by more than 50ms,
+        # reset _LAST_ENQUEUE_TS to prevent pinning future jobs into the future.
+        if now_ts < _LAST_ENQUEUE_TS - 0.05:
+            _LAST_ENQUEUE_TS = now_ts
+        else:
+            _LAST_ENQUEUE_TS = max(now_ts, _LAST_ENQUEUE_TS + 1e-6)
         if delay == 0.0 or delay == 0:
             available_at = _LAST_ENQUEUE_TS
         else:
