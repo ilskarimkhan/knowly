@@ -111,7 +111,11 @@ def analyze_problem_with_llm(text: str, subject: str = "Физика") -> Socrat
         FreeAIRouter().chat_structured(
             SocraticProblemAnalysis,
             prompt=prompt,
-            system_prompt="Ты опытный преподаватель-наставник Knowly. Веди ученика методом Сократа.",
+            system_prompt=(
+                "Ты опытный преподаватель-наставник Knowly. Веди ученика методом Сократа. "
+                "Пиши формулы красиво с использованием символов Unicode (√, ², ³, ·, ≈, Δ, π, α, β, t = √(2h/g), v₀ = 10 м/с). "
+                "Никогда не пиши сырой LaTeX-код вида \\sqrt, \\frac, $$, $."
+            ),
             role="reasoning_code",
         ),
         timeout=5.0,
@@ -144,7 +148,11 @@ def evaluate_socratic_reply_with_llm(
         FreeAIRouter().chat_structured(
             SocraticStepEvaluation,
             prompt=prompt,
-            system_prompt="Ты сократический репетитор Knowly. Оценивай ответ точно, доброжелательно и по сути задачи.",
+            system_prompt=(
+                "Ты сократический репетитор Knowly. Оценивай ответ точно, доброжелательно и по сути задачи. "
+                "Форматируй формулы красиво с понятными символами Unicode (√, ², ³, ·, ≈, Δ, π, t = √(2h/g)). "
+                "Никогда не пиши сырой LaTeX-код (\\sqrt, \\frac, $$, $)."
+            ),
             role="reasoning_code",
         ),
         timeout=5.0,

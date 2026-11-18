@@ -22,3 +22,19 @@ class TelegramFormat(unittest.TestCase):
         value, entities = format_reply("😀 **Важно**: `q_1` и ```\\frac{x}{y}```")
         self.assertEqual(value, "😀 Важно: `q_1` и ```\\frac{x}{y}```")
         self.assertEqual(entities, [{"type": "bold", "offset": 3, "length": 5}])
+
+    def test_physics_kinematics_and_russian_decimal_commas(self):
+        raw = (
+            "v^(2)=v(0)^(2)-2g h, v=0 на вершине.\n"
+            "h=\\frac{v(0)^(2)}{2g}= \\frac{20^(2)}{2·9{,}8}\\approx\\frac{400}{19{,}6}\\approx20{,}4\\ м.\n"
+            "При приближённом значении g\\approx 10\\ м/c^(2) получаем h\\approx 20\\ м."
+        )
+        val, _ = format_reply(raw)
+        self.assertNotIn(r"\frac", val)
+        self.assertNotIn(r"\approx", val)
+        self.assertNotIn("{,}", val)
+        self.assertNotIn(r"\ ", val)
+        self.assertIn("v²=v₀²-2g h", val)
+        self.assertIn("h=(v₀²)/(2g)", val)
+        self.assertIn("20,4 м", val)
+        self.assertIn("g≈ 10 м/c² получаем h≈ 20 м", val)

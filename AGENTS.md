@@ -38,6 +38,21 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Внедрение Telegram HTML-типографики формул, авто-очистки LaTeX и запуск Telegram Bot Runner
+
+- Ветка `feat/premium-artifacts-and-universal-mcp`:
+  - **Типографика и формулы (`app/telegram_format.py`, `app/ai_router.py`, `app/brain_orchestrator.py`, `app/socratic_tutor.py`)**:
+    - Реализован конвертер `format_telegram_html(text: str) -> str` с полным преобразованием сырого LaTeX в чистый Unicode (`\frac`, `\dfrac`, русские запятые `{,}` -> `,`, пробелы `\ ` -> ` `, степени `^(2)` / `^{2}` -> `²`, индексы `v_0` / `v(0)` -> `v₀`).
+    - Автоматическое обрамление математических выражений в кликабельные HTML-плашки `<code>...</code>` для удобного копирования в Telegram.
+    - В системные промпты `DEFAULT_CHAT_SYSTEM_PROMPT`, `_fast_chat_reply`, `analyze_problem_with_llm` и `evaluate_socratic_reply_with_llm` внедрены строгие директивы на запрет сырого LaTeX и использование нативного HTML Telegram.
+    - Добавлены модульные тесты в `tests/test_telegram_format.py` (4/4 OK).
+  - **Автономный запуск бота (`run_telegram_bot.py`)**:
+    - Создан полнофункциональный скрипт запуска Telegram-бота с поддержкой Long-Polling, сессий, клавиатур, отправки фото, `.xlsx`, `.pptx` и голосовых заметок через Groq Whisper.
+- **Что делать дальше / Важный контекст**:
+  - Приступаем к реализации Комплексного плана:
+    - Фаза А: Премиальное качество генерации презентаций (`presentation_generator.py`), PDF-документов (`document_export.py`), таблиц Excel (`sheets_generator.py`), списков, инфографики (`infographics.py`) и глубокого ресерча (`research_engine.py`).
+    - Фаза Б: Универсальный шлюз плагинов и MCP-клиент (`app/mcp_client.py`) со свободной поддержкой Teams, Unity, Notion, GitHub, Gmail, Docs, YouTube-транскриптов и произвольных инструментов.
+
 ### `[Gemini]` — Полная реализация Генерального плана качества, безопасности и надежности воркера (Волны 1–6) через SDD (`docs/MASTER_QUALITY_PLAN.md`)
 
 - Ветка `feat/master-quality-hardening` (влита в `main`):

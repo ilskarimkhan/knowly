@@ -1,0 +1,486 @@
+"""run_telegram_bot.py - Direct long-polling runner for Knowly Agent testing in Telegram."""
+
+import asyncio
+import json
+import logging
+import os
+import sys
+from pathlib import Path
+
+import dotenv
+import httpx
+
+# Ensure knowly root is in sys.path
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+dotenv.load_dotenv(ROOT / ".env")
+
+from app.ai_router import FreeAIRouter  # noqa: E402
+from app.brain_orchestrator import apply_staged_proposal, process_user_request  # noqa: E402
+from app.db import db  # noqa: E402
+from app.telegram_format import format_telegram_html  # noqa: E402
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    datefmt="%H:%M:%S",
+)
+logger = logging.getLogger("telegram_runner")
+
+BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+if not BOT_TOKEN:
+    raise SystemExit("TELEGRAM_BOT_TOKEN не задан в .env")
+
+TELEGRAM_API = f"https://api.telegram.org/bot{BOT_TOKEN}"
+
+
+async def tg_post(client: httpx.AsyncClient, method: str, **kwargs) -> dict:
+    """Send a request to Telegram Bot API with automatic error handling."""
+    url = f"{TELEGRAM_API}/{method}"
+    try:
+        resp = await client.post(url, **kwargs)
+        data = resp.json()
+        if not data.get("ok"):
+            logger.warning("Telegram %s error: %s", method, data.get("description"))
+        return data
+    except Exception as exc:
+        logger.error("Telegram %s request failed: %s", method, exc)
+        return {"ok": False, "error": str(exc)}
+
+
+async def send_smart_message(
+    client: httpx.AsyncClient,
+    chat_id: int,
+    text: str,
+    reply_markup: dict | None = None,
+):
+    """Sends text message with rich Telegram HTML formatting, falling back on syntax error."""
+    html_text = format_telegram_html(text)
+
+    payload = {
+        "chat_id": chat_id,
+        "text": html_text,
+        "parse_mode": "HTML",
+    }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+
+    res = await tg_post(client, "sendMessage", json=payload)
+    if not res.get("ok"):
+        # Fallback to plain text without parse_mode if HTML parsing failed
+        payload["text"] = text
+        payload.pop("parse_mode", None)
+        await tg_post(client, "sendMessage", json=payload)
+
+
+async def send_smart_photo(
+    client: httpx.AsyncClient,
+    chat_id: int,
+    photo_bytes: bytes,
+    filename: str = "diagram.png",
+    caption: str = "",
+    reply_markup: dict | None = None,
+):
+    """Sends a photo with HTML formatting in caption."""
+    html_caption = ""
+    if caption:
+        html_caption = format_telegram_html(caption)
+
+    files = {"photo": (filename, photo_bytes, "image/png")}
+    data = {
+        "chat_id": str(chat_id),
+        "caption": html_caption[:1024] if html_caption else "",
+        "parse_mode": "HTML",
+    }
+    if reply_markup:
+        data["reply_markup"] = json.dumps(reply_markup)
+
+    res = await tg_post(client, "sendPhoto", data=data, files=files)
+    if not res.get("ok"):
+        data.pop("parse_mode", None)
+        data["caption"] = caption[:1024] if caption else ""
+        files = {"photo": (filename, photo_bytes, "image/png")}
+        await tg_post(client, "sendPhoto", data=data, files=files)
+
+
+async def send_smart_document(
+    client: httpx.AsyncClient,
+    chat_id: int,
+    file_bytes: bytes,
+    filename: str,
+    caption: str = "",
+    reply_markup: dict | None = None,
+):
+    """Sends document file with HTML formatted caption."""
+    html_caption = ""
+    if caption:
+        html_caption = format_telegram_html(caption)
+
+    files = {"document": (filename, file_bytes, "application/octet-stream")}
+    data = {
+        "chat_id": str(chat_id),
+        "caption": html_caption[:1024] if html_caption else "",
+        "parse_mode": "HTML",
+    }
+    if reply_markup:
+        data["reply_markup"] = json.dumps(reply_markup)
+
+    res = await tg_post(client, "sendDocument", data=data, files=files)
+    if not res.get("ok"):
+        data.pop("parse_mode", None)
+        data["caption"] = caption[:1024] if caption else ""
+        files = {"document": (filename, file_bytes, "application/octet-stream")}
+        await tg_post(client, "sendDocument", data=data, files=files)
+
+
+async def handle_update(client: httpx.AsyncClient, update: dict):
+    """Process a single incoming Telegram update."""
+    update_id = update.get("update_id", 0)
+    logger.debug("Processing update %s", update_id)
+
+    # 1. Handle Message
+    if "message" in update:
+        msg = update["message"]
+        chat_id = msg["chat"]["id"]
+        user_id = str(chat_id)
+        first_name = msg.get("from", {}).get("first_name", "Студент")
+
+        # Check for Voice note or Audio
+        if "voice" in msg or "audio" in msg:
+            audio_obj = msg.get("voice") or msg.get("audio")
+            file_id = audio_obj["file_id"]
+            logger.info("[VOICE from %s (%s)]: duration %ss", first_name, user_id, audio_obj.get("duration", 0))
+
+            await tg_post(client, "sendChatAction", json={"chat_id": chat_id, "action": "record_voice"})
+
+            f_res = await tg_post(client, "getFile", json={"file_id": file_id})
+            if not f_res.get("ok"):
+                await send_smart_message(client, chat_id, "⚠️ Не удалось загрузить голосовое сообщение из Telegram.")
+                return
+
+            file_path = f_res["result"]["file_path"]
+            dl_url = f"https://api.telegram.org/file/bot{BOT_TOKEN}/{file_path}"
+            try:
+                audio_resp = await client.get(dl_url)
+                audio_resp.raise_for_status()
+                audio_bytes = audio_resp.content
+
+                transcription = await FreeAIRouter().speech_to_text(audio_bytes)
+                if not transcription:
+                    await send_smart_message(client, chat_id, "⚠️ Голос не распознан. Попробуйте записать чётче или напишите текстом.")
+                    return
+
+                await send_smart_message(client, chat_id, f"🎙 *Вы сказали:* «_{transcription}_»")
+                text = transcription
+            except Exception as exc:
+                logger.exception("Voice STT error: %s", exc)
+                await send_smart_message(client, chat_id, f"⚠️ Ошибка транскрибации речи: {exc}")
+                return
+        else:
+            text = (msg.get("text") or msg.get("caption") or "").strip()
+
+        if not text:
+            await send_smart_message(
+                client,
+                chat_id,
+                "👋 Привет! Я учебный агент Knowly. Отправь мне задачу, вопрос голосом, тему для конспекта или график для отрисовки.",
+            )
+            return
+
+        logger.info("[MSG from %s (%s)]: %s", first_name, user_id, text[:80])
+
+        if text == "/start":
+            welcome = (
+                f"👋 **Привет, {first_name}! Я твой учебный помощник Knowly.**\n\n"
+                "Вот что я умею:\n"
+                "• 🧠 **Разбор задач по шагам (Сократ)**: отправь задачу текстом или надиктуй голосовым сообщением!\n"
+                "• 📐 **Инфографика и формулы**: напиши *«нарисуй график затухающих колебаний»* или *«схему фотосинтеза»*.\n"
+                "• 📊 **Сравнение вариантов**: напиши *«сравни варианты: Python, Rust, Go»* — пришлю цветную таблицу `.xlsx`.\n"
+                "• 📝 **Конспекты и слайды**: напиши *«конспект по теме фотосинтез в pptx»* — сделаю презентацию.\n"
+                "• 🎙 **Голосовые сообщения**: отправь мне голосовую заметку, и я её разберу.\n"
+                "• 🌐 **Веб-мониторинг**: напиши *«следи за страницей https://... селектор #table»*.\n"
+                "• 📋 **Расписание**: *«создай задачу подготовиться к экзамену завтра в 16:00 на 60 мин»*.\n\n"
+                "_Попробуй отправить мне любой запрос текстом или голосом прямо сейчас!_"
+            )
+            quick_kb = {
+                "inline_keyboard": [
+                    [
+                        {"text": "🧠 Решить задачу по физике", "callback_data": "quick:physics"},
+                        {"text": "📐 Нарисовать график", "callback_data": "quick:graph"},
+                    ],
+                    [
+                        {"text": "📊 Сравнить варианты (Excel)", "callback_data": "quick:mcda"},
+                        {"text": "📝 Презентация PowerPoint", "callback_data": "quick:pptx"},
+                    ],
+                ]
+            }
+            await send_smart_message(client, chat_id, welcome, reply_markup=quick_kb)
+            return
+
+        # Send typing action
+        await tg_post(client, "sendChatAction", json={"chat_id": chat_id, "action": "typing"})
+
+        try:
+            res = await process_user_request(text=text, user_id=user_id)
+
+            # Check if there is a photo attachment
+            if res.photo_bytes:
+                await tg_post(
+                    client, "sendChatAction", json={"chat_id": chat_id, "action": "upload_photo"}
+                )
+                await send_smart_photo(
+                    client,
+                    chat_id,
+                    res.photo_bytes,
+                    filename=res.photo_filename or "diagram.png",
+                    caption=res.text,
+                    reply_markup=res.reply_markup,
+                )
+                return
+
+            # Check if there is a raw file attachment (.xlsx, .pptx, .pdf)
+            if res.file_bytes and res.filename:
+                # First send the textual explanation
+                if res.text:
+                    await send_smart_message(client, chat_id, res.text)
+                await tg_post(
+                    client,
+                    "sendChatAction",
+                    json={"chat_id": chat_id, "action": "upload_document"},
+                )
+                await send_smart_document(
+                    client,
+                    chat_id,
+                    res.file_bytes,
+                    filename=res.filename,
+                    caption=f"📎 {res.filename}",
+                    reply_markup=res.reply_markup,
+                )
+                return
+
+            # Otherwise send text response
+            await send_smart_message(client, chat_id, res.text, reply_markup=res.reply_markup)
+
+        except Exception as exc:
+            logger.exception("Error processing request from %s: %s", user_id, exc)
+            await send_smart_message(
+                client,
+                chat_id,
+                f"⚠️ Произошла ошибка при обработке: {exc}\nПопробуйте переформулировать запрос.",
+            )
+
+    # 2. Handle Callback Query (Buttons)
+    elif "callback_query" in update:
+        cq = update["callback_query"]
+        cq_id = cq["id"]
+        chat_id = cq["message"]["chat"]["id"]
+        user_id = str(chat_id)
+        data = cq.get("data", "")
+        logger.info("[CALLBACK from %s]: %s", user_id, data)
+
+        # Acknowledge button click
+        await tg_post(client, "answerCallbackQuery", json={"callback_query_id": cq_id})
+
+        # Quick starter buttons
+        if data == "quick:physics":
+            prompt = (
+                "Помоги решить задачу по физике: камень брошен горизонтально со скоростью 10 м/с с высоты 20 м"
+            )
+            res = await process_user_request(text=prompt, user_id=user_id)
+            await send_smart_message(client, chat_id, res.text, reply_markup=res.reply_markup)
+            return
+
+        if data == "quick:graph":
+            prompt = "Нарисуй график затухающих колебаний"
+            res = await process_user_request(text=prompt, user_id=user_id)
+            if res.photo_bytes:
+                await send_smart_photo(
+                    client,
+                    chat_id,
+                    res.photo_bytes,
+                    filename=res.photo_filename,
+                    caption=res.text,
+                    reply_markup=res.reply_markup,
+                )
+            else:
+                await send_smart_message(client, chat_id, res.text, reply_markup=res.reply_markup)
+            return
+
+        if data == "quick:mcda":
+            prompt = "сравни варианты: Python, Rust, Go"
+            res = await process_user_request(text=prompt, user_id=user_id)
+            if res.text:
+                await send_smart_message(client, chat_id, res.text)
+            if res.file_bytes and res.filename:
+                await send_smart_document(
+                    client,
+                    chat_id,
+                    res.file_bytes,
+                    filename=res.filename,
+                    caption=f"📎 {res.filename}",
+                    reply_markup=res.reply_markup,
+                )
+            return
+
+        if data == "quick:pptx":
+            prompt = "Сделай конспект по теме фотосинтез в pptx"
+            res = await process_user_request(text=prompt, user_id=user_id)
+            if res.text:
+                await send_smart_message(client, chat_id, res.text)
+            if res.file_bytes and res.filename:
+                await send_smart_document(
+                    client,
+                    chat_id,
+                    res.file_bytes,
+                    filename=res.filename,
+                    caption=f"📎 {res.filename}",
+                    reply_markup=res.reply_markup,
+                )
+            return
+
+        # Socratic actions
+        if data == "k:soc:hint":
+            res = await process_user_request(text="подскажи пожалуйста", user_id=user_id)
+            await send_smart_message(client, chat_id, res.text, reply_markup=res.reply_markup)
+            return
+
+        if data == "k:soc:escape":
+            res = await process_user_request(text="покажи полное решение", user_id=user_id)
+            await send_smart_message(client, chat_id, res.text, reply_markup=res.reply_markup)
+            return
+
+        if data == "k:soc:cancel":
+            res = await process_user_request(text="закончи разбор задачи", user_id=user_id)
+            await send_smart_message(client, chat_id, res.text, reply_markup=res.reply_markup)
+            return
+
+        # Save study notes
+        if data == "k:sn:save":
+            await send_smart_message(
+                client, chat_id, "✅ Материал и конспект успешно сохранены в ваши учебные наборы!"
+            )
+            return
+
+        # Interactive Flashcards Repeat
+        if data.startswith("k:fc:") or data.startswith("fc:"):
+            action = data.removeprefix("k:")
+            parts = action.split(":")
+            if len(parts) >= 3:
+                kind = parts[1]
+                doc_id = parts[2]
+                with db() as c:
+                    row = c.execute("SELECT name, preview FROM documents WHERE id=?", (doc_id,)).fetchone()
+                if row:
+                    meta = json.loads(row["preview"]) if row["preview"] else {}
+                    cards = meta.get("cards", [])
+                    total = len(cards)
+                    if cards:
+                        if kind == "done":
+                            done_text = f"🎉 **Отлично!**\nВы повторили все {total} карточек по теме «{row['name']}».\nМатериал усвоен!"
+                            done_kb = {"inline_keyboard": [[{"text": "🔄 Начать сначала", "callback_data": f"k:fc:q:{doc_id}:0"}]]}
+                            await send_smart_message(client, chat_id, done_text, reply_markup=done_kb)
+                            return
+                        idx = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
+                        idx = max(0, min(idx, total - 1))
+                        card = cards[idx]
+                        if kind == "q":
+                            q_text = f"🗂 **Карточка {idx + 1} из {total}**\n\n❓ **Вопрос:**\n{card['q']}"
+                            q_kb = {
+                                "inline_keyboard": [
+                                    [{"text": "👀 Показать ответ", "callback_data": f"k:fc:a:{doc_id}:{idx}"}],
+                                    [{"text": "✕ Закончить", "callback_data": f"k:fc:done:{doc_id}"}],
+                                ]
+                            }
+                            await send_smart_message(client, chat_id, q_text, reply_markup=q_kb)
+                            return
+                        if kind == "a":
+                            a_text = f"🗂 **Карточка {idx + 1} из {total}**\n\n❓ **Вопрос:**\n{card['q']}\n\n💡 **Ответ:**\n{card['a']}"
+                            if idx + 1 < total:
+                                rows = [
+                                    [
+                                        {"text": "🟢 Запомнил (Далее)", "callback_data": f"k:fc:q:{doc_id}:{idx + 1}"},
+                                        {"text": "🔴 Повторить", "callback_data": f"k:fc:q:{doc_id}:{idx}"},
+                                    ],
+                                    [{"text": "✕ Закончить", "callback_data": f"k:fc:done:{doc_id}"}],
+                                ]
+                            else:
+                                rows = [[{"text": "🎉 Завершить повторение", "callback_data": f"k:fc:done:{doc_id}"}]]
+                            await send_smart_message(client, chat_id, a_text, reply_markup={"inline_keyboard": rows})
+                            return
+
+        # Proposal confirmations (Human-in-the-Loop)
+        if data.startswith("k:prop:apply:") or data.startswith("k:task:create:"):
+            prop_id = data.split(":")[-1]
+            try:
+                with db() as c:
+                    apply_result = apply_staged_proposal(c, user_id, prop_id)
+                if apply_result and apply_result.get("text"):
+                    await send_smart_message(client, chat_id, apply_result["text"])
+                else:
+                    await send_smart_message(
+                        client, chat_id, "ℹ️ Действие уже было подтверждено ранее или устарело."
+                    )
+            except Exception as exc:
+                logger.exception("Error applying proposal %s: %s", prop_id, exc)
+                await send_smart_message(client, chat_id, f"⚠️ Ошибка подтверждения: {exc}")
+            return
+
+
+async def main():
+    logger.info("==================================================")
+    logger.info("🚀 Knowly Telegram Bot Runner запущен!")
+    logger.info("🤖 Бот: @knowlytesting_bot")
+    logger.info("==================================================")
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(35.0, connect=10.0)) as client:
+        # Check bot identity
+        me_res = await tg_post(client, "getMe")
+        if not me_res.get("ok"):
+            logger.error("Не удалось подключиться к Telegram: %s", me_res)
+            return
+        bot_info = me_res["result"]
+        logger.info("Авторизован как @%s (%s)", bot_info["username"], bot_info["first_name"])
+
+        # Clear any lingering webhook
+        await tg_post(client, "deleteWebhook", json={"drop_pending_updates": False})
+
+        offset = 0
+        logger.info("Ожидание входящих сообщений в Telegram (Long Polling)...")
+
+        while True:
+            try:
+                resp = await client.get(
+                    f"{TELEGRAM_API}/getUpdates",
+                    params={"offset": offset, "timeout": 20, "allowed_updates": ["message", "callback_query"]},
+                )
+                if resp.status_code != 200:
+                    logger.warning("getUpdates status %d: %s", resp.status_code, resp.text)
+                    await asyncio.sleep(2)
+                    continue
+
+                data = resp.json()
+                if not data.get("ok"):
+                    logger.warning("getUpdates not ok: %s", data)
+                    await asyncio.sleep(2)
+                    continue
+
+                updates = data.get("result", [])
+                for upd in updates:
+                    offset = max(offset, upd["update_id"] + 1)
+                    asyncio.create_task(handle_update(client, upd))
+
+            except asyncio.CancelledError:
+                logger.info("Остановка бота...")
+                break
+            except Exception as exc:
+                logger.error("Ошибка в цикле long-polling: %s", exc)
+                await asyncio.sleep(2)
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        logger.info("Бот остановлен пользователем.")

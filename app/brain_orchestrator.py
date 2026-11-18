@@ -156,11 +156,19 @@ async def _fast_chat_reply(text: str, recent_context: str = "") -> str:
     """Generates a concise, helpful Russian academic reply via fast NLU provider with safe fallback."""
     try:
         from app.ai_router import FreeAIRouter
+        from app.telegram_format import format_reply
 
         router = FreeAIRouter()
         sys_prompt = (
-            "Ты — Knowly, доброжелательный и точный учебный ИИ-помощник. "
-            "Отвечай лаконично, грамотно, на русском языке, без лишней воды."
+            "Ты — Knowly, доброжелательный и точный учебный ИИ-помощник.\n"
+            "Отвечай на грамотном русском языке без лишней воды и англицизмов.\n"
+            "ПРАВИЛА ОФОРМЛЕНИЯ ТЕКСТА И ФОРМУЛ ДЛЯ TELEGRAM:\n"
+            "• **Жирный шрифт** для названий законов, определений и акцентов.\n"
+            "• _Курсив_ для физического смысла, условий и пояснений (например: _где v = 0 на вершине_).\n"
+            "• Моноширинный шрифт (обратные кавычки `...`) для всех формул: `v² = v₀² - 2gh`, `h = v₀² / (2g) ≈ 20,4 м`.\n"
+            "• Итоговый результат выделяй: **🎯 Ответ:** `h ≈ 20,4 м`.\n"
+            "• Используй символы: ², ³, √, ≈, ·, ±, °, ₀, ₁, ₂, ½, Δ, π, α, β.\n"
+            "• Категорически запрещено писать сырой LaTeX-код (\\frac, \\sqrt, \\approx, $, $$, {, }, \\)."
         )
         if recent_context:
             sys_prompt += f"\n\n{recent_context}"
@@ -169,7 +177,8 @@ async def _fast_chat_reply(text: str, recent_context: str = "") -> str:
             timeout=3.5,
         )
         if reply and reply.strip():
-            return reply.strip()
+            cleaned, _ = format_reply(reply.strip())
+            return cleaned
     except Exception as exc:
         _log.debug("Fast chat LLM fallback triggered: %s", exc)
 
