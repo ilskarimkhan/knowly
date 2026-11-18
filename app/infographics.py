@@ -1183,8 +1183,11 @@ async def generate_dynamic_diagram(
         print(f"[GenerateDynamicDiagram Exception] {exc}")
 
     # High-quality parametric fallback preserving the user's specific entity and parameters
-    fallback_png = render_parametric_scene(
-        effective_topic, entity=base_entity, user_query=user_query
+    fallback_png = await asyncio.to_thread(
+        render_parametric_scene,
+        effective_topic,
+        entity=base_entity,
+        user_query=user_query,
     )
     return fallback_png, caption, ""
 
@@ -1333,7 +1336,10 @@ async def generate_educational_image(
         return code_bytes, caption, "code", executed_code
 
     # Absolute fallback
-    fallback_png = render_parametric_scene(
-        effective_topic, entity=base_entity, user_query=user_query
+    fallback_png = await asyncio.to_thread(
+        render_parametric_scene,
+        effective_topic,
+        entity=base_entity,
+        user_query=user_query,
     )
     return fallback_png, caption, "code", ""

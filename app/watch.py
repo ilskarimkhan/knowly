@@ -194,3 +194,11 @@ def tick():
         enqueue_due(c)
         schedule_due(c)
         tick_proactive(c)
+        try:
+            c.execute("SAVEPOINT web_watcher_tick")
+            from app.web_watcher import poll_due_watch_targets
+
+            poll_due_watch_targets(c)
+            c.execute("RELEASE SAVEPOINT web_watcher_tick")
+        except Exception:
+            c.execute("ROLLBACK TO SAVEPOINT web_watcher_tick")

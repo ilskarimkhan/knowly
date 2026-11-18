@@ -252,7 +252,9 @@ class RenderTextbookInfographicTool(AgentTool):
             _log.warning("RenderTextbookInfographicTool error: %s", exc)
             from app.infographics import render_parametric_scene
 
-            png_bytes = render_parametric_scene(topic, entity=entity, user_query=query_hint)
+            png_bytes = await asyncio.to_thread(
+                render_parametric_scene, topic, entity=entity, user_query=query_hint
+            )
             return ToolResult(
                 name=self.name,
                 output=f"2D-схема по теме «{topic}» подготовлена.",
@@ -351,7 +353,7 @@ class CompareOptionsMCDATool(AgentTool):
 
             matrix = generate_smart_choice_matrix(query, category=cat, user_id=user_id)
             reply_text, markup = format_comparison_telegram_response(matrix)
-            xlsx_bytes = export_comparison_xlsx(matrix)
+            xlsx_bytes = await asyncio.to_thread(export_comparison_xlsx, matrix)
             winner_name = next(
                 (o.name for o in matrix.options if o.id == matrix.winner_id),
                 matrix.winner_id,

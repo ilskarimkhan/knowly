@@ -1527,20 +1527,28 @@ async def dispatch(job):
                 clean_name = translit(doc_row["name"])
 
                 if fmt == "pdf":
-                    png_img = generate_infographic_png(doc_row["name"], subject)
-                    file_bytes = export_pdf(meta, infographic_png=png_img)
+                    png_img = await asyncio.to_thread(
+                        generate_infographic_png, doc_row["name"], subject
+                    )
+                    file_bytes = await asyncio.to_thread(export_pdf, meta, infographic_png=png_img)
                     filename = f"Konspekt_{clean_name}.pdf"
                     caption = f"📄 Файл конспекта (PDF): {doc_row['name']}"
                 elif fmt == "docx":
-                    png_img = generate_infographic_png(doc_row["name"], subject)
-                    file_bytes = export_docx(meta, infographic_png=png_img)
+                    png_img = await asyncio.to_thread(
+                        generate_infographic_png, doc_row["name"], subject
+                    )
+                    file_bytes = await asyncio.to_thread(export_docx, meta, infographic_png=png_img)
                     filename = f"Konspekt_{clean_name}.docx"
                     caption = f"📝 Файл конспекта (Word): {doc_row['name']}"
                 elif fmt in ("pptx", "presentation"):
                     from app.presentation_generator import generate_presentation
 
-                    png_img = generate_infographic_png(doc_row["name"], subject)
-                    file_bytes = generate_presentation(meta, infographic_png=png_img)
+                    png_img = await asyncio.to_thread(
+                        generate_infographic_png, doc_row["name"], subject
+                    )
+                    file_bytes = await asyncio.to_thread(
+                        generate_presentation, meta, infographic_png=png_img
+                    )
                     filename = f"Prezentatsiya_{clean_name}.pptx"
                     caption = f"📊 Презентация PowerPoint: {doc_row['name']}"
                 elif fmt in ("xlsx", "excel", "sheets"):
@@ -1555,18 +1563,21 @@ async def dispatch(job):
                             mat = get_saved_matrix(c_mat, meta["matrix_id"], user_id=user)
                         if not mat:
                             mat = generate_smart_choice_matrix(doc_row["name"], user_id=user)
-                        file_bytes = export_comparison_xlsx(mat)
+                        file_bytes = await asyncio.to_thread(export_comparison_xlsx, mat)
                         filename = f"Sravnenie_{clean_name}.xlsx"
                         caption = f"📈 Матрица сравнения Excel: {doc_row['name']}"
                     else:
                         from app.sheets_generator import export_xlsx
 
-                        file_bytes = export_xlsx(meta)
+                        file_bytes = await asyncio.to_thread(export_xlsx, meta)
                         filename = f"Tablitsa_{clean_name}.xlsx"
                         caption = f"📈 Таблица Excel: {doc_row['name']}"
                 elif fmt == "html":
-                    svg_img = generate_infographic_svg(doc_row["name"], subject)
-                    file_bytes = export_html(meta, infographic_svg=svg_img).encode("utf-8")
+                    svg_img = await asyncio.to_thread(
+                        generate_infographic_svg, doc_row["name"], subject
+                    )
+                    html_str = await asyncio.to_thread(export_html, meta, infographic_svg=svg_img)
+                    file_bytes = html_str.encode("utf-8")
                     filename = f"Konspekt_{clean_name}.html"
                     caption = f"🌐 Интерактивный конспект (HTML): {doc_row['name']}"
                 else:  # md

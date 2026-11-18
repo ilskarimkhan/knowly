@@ -9,9 +9,11 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
+import httpx
 from cryptography.fernet import Fernet
 
 from app import worker
@@ -384,6 +386,185 @@ with patch.object(worker, 'dispatch', dispatch), patch.object(worker, 'loop', co
             self.assertEqual(
                 c.execute("SELECT count(*) AS n FROM jobs WHERE kind='renew'").fetchone()["n"], 3
             )
+
+    def test_enqueue_monotonic_available_at_under_rapid_calls(self):
+        """20 rapid back-to-back enqueue calls receive strictly increasing available_at values."""
+        job_ids = []
+        with db(write=True) as c:
+            for i in range(20):
+                jid = enqueue(c, self.user, "reply", {"index": i}, f"mono-test:{i}")
+                job_ids.append(jid)
+
+        timestamps = []
+        with db(read_only=True) as c:
+            for jid in job_ids:
+                row = c.execute("SELECT available_at FROM jobs WHERE id=?", (jid,)).fetchone()
+                timestamps.append(row["available_at"])
+
+        self.assertEqual(len(timestamps), 20)
+        for i in range(len(timestamps) - 1):
+            self.assertLess(
+                timestamps[i],
+                timestamps[i + 1],
+                f"available_at at index {i} ({timestamps[i]}) not strictly less than index {i + 1} ({timestamps[i + 1]})",
+            )
+
+    def test_check_target_for_changes_fetch_failure_guard(self):
+        """When fetch fails (httpx.ConnectError), check_target_for_changes returns changed=False, fetch_error=...
+
+        and does NOT overwrite last_hash or insert a false diff.
+        """
+        from app.web_watcher import (
+            check_target_for_changes,
+            create_watch_target,
+        )
+
+        with db(write=True) as c:
+            target = create_watch_target(
+                c, self.user, "https://example.com/schedule", title="Расписание"
+            )
+            target_id = target["id"]
+            init_res = check_target_for_changes(
+                c, self.user, target_id, mock_html="<html><body>Initial schedule</body></html>"
+            )
+            self.assertFalse(init_res.get("changed", False))
+            baseline_row = c.execute(
+                "SELECT last_hash FROM web_watcher_targets WHERE id=?", (target_id,)
+            ).fetchone()
+            baseline_hash = baseline_row["last_hash"]
+            self.assertTrue(bool(baseline_hash))
+
+            def _fail_handler(request):
+                raise httpx.ConnectError("Connection refused by test mock", request=request)
+
+            mock_transport = httpx.MockTransport(_fail_handler)
+            failing_client = httpx.Client(transport=mock_transport)
+
+            res = check_target_for_changes(c, self.user, target_id, http_client=failing_client)
+            self.assertFalse(res.get("changed", True))
+            self.assertIn("fetch_error", res)
+
+            after_row = c.execute(
+                "SELECT last_hash FROM web_watcher_targets WHERE id=?", (target_id,)
+            ).fetchone()
+            self.assertEqual(after_row["last_hash"], baseline_hash)
+
+            changes_count = c.execute(
+                "SELECT count(*) AS cnt FROM web_watcher_changes WHERE target_id=?", (target_id,)
+            ).fetchone()["cnt"]
+            self.assertEqual(changes_count, 0)
+
+    def test_poll_due_watch_targets_selection(self):
+        """poll_due_watch_targets selects due and uninitialized targets, and skips fresh ones."""
+        from app.web_watcher import create_watch_target, poll_due_watch_targets
+
+        with db(write=True) as c:
+            t1 = create_watch_target(c, self.user, "https://example.com/site1", interval_hours=1)
+            t2 = create_watch_target(c, self.user, "https://example.com/site2", interval_hours=1)
+            c.execute(
+                "UPDATE web_watcher_targets SET last_checked_at=?, last_hash='hash2' WHERE id=?",
+                ("2026-11-18T10:00:00+00:00", t2["id"]),
+            )
+            t3 = create_watch_target(c, self.user, "https://example.com/site3", interval_hours=1)
+            c.execute(
+                "UPDATE web_watcher_targets SET last_checked_at=?, last_hash='hash3' WHERE id=?",
+                ("2026-11-18T11:50:00+00:00", t3["id"]),
+            )
+            t4 = create_watch_target(c, self.user, "https://example.com/site4", interval_hours=1)
+            c.execute(
+                "UPDATE web_watcher_targets SET status='paused' WHERE id=?",
+                (t4["id"],),
+            )
+
+            now_dt = datetime(2026, 11, 18, 12, 0, 0, tzinfo=timezone.utc)
+            now_ts = now_dt.timestamp()
+
+            with patch(
+                "app.web_watcher.fetch_page_content",
+                return_value=("Sample text", "<html></html>", None),
+            ):
+                polled = poll_due_watch_targets(c, now_ts=now_ts)
+
+            polled_ids = [p["target_id"] for p in polled]
+            self.assertIn(t1["id"], polled_ids)
+            self.assertIn(t2["id"], polled_ids)
+            self.assertNotIn(t3["id"], polled_ids)
+            self.assertNotIn(t4["id"], polled_ids)
+
+    def test_followup_engine_timezone_boundary_across_utc_midnight(self):
+        """followup_engine dedupe key uses local timezone date across UTC midnight boundary."""
+        from app.followup_engine import followup_alerts_due, tick_followups
+
+        with db(write=True) as c:
+            c.execute(
+                "INSERT OR REPLACE INTO runtime_preferences VALUES(?,?,?,?)",
+                (self.user, "cloud", "adult", "Asia/Almaty"),
+            )
+            task_id = str(uuid4())
+            dl_iso = "2026-11-18T20:00:00+00:00"
+            c.execute(
+                "INSERT INTO tasks (id, user_id, title, deadline, minutes) "
+                "VALUES (?, ?, 'Ночной дедлайн', ?, 30)",
+                (task_id, self.user, dl_iso),
+            )
+            c.execute(
+                "INSERT INTO task_details (task_id, user_id, subject, status) "
+                "VALUES (?, ?, 'Физика', 'scheduled')",
+                (task_id, self.user),
+            )
+
+            now_ts = datetime(2026, 11, 18, 20, 30, 0, tzinfo=timezone.utc).timestamp()
+
+            with patch("app.followup_engine.in_quiet", return_value=False):
+                due_tasks = followup_alerts_due(c, self.user, now=now_ts)
+                self.assertEqual(len(due_tasks), 1)
+
+                enqueued = tick_followups(c, now=now_ts)
+                self.assertGreaterEqual(enqueued, 1)
+
+                job_row = c.execute(
+                    "SELECT dedupe_key, payload FROM jobs WHERE user_id=? AND dedupe_key LIKE 'proactive-followup:%'",
+                    (self.user,),
+                ).fetchone()
+                self.assertIsNotNone(job_row)
+                self.assertIn("2026-11-19", job_row["dedupe_key"])
+
+                due_again = followup_alerts_due(c, self.user, now=now_ts)
+                self.assertEqual(len(due_again), 0)
+
+    async def test_send_reply_entity_clamping_at_4000_chars(self):
+        """Entities beyond 4000 chars are dropped and entities spanning across 4000 are clamped."""
+        from app.connectors import send_reply
+
+        long_text = "A" * 4500
+        entities = [
+            {"type": "bold", "offset": 100, "length": 10},
+            {"type": "italic", "offset": 3995, "length": 20},
+            {"type": "code", "offset": 4100, "length": 15},
+        ]
+
+        sent_payloads = []
+
+        async def mock_request_json(method, url, _outbound=False, json=None):
+            sent_payloads.append(json)
+            return {"ok": True, "result": {"message_id": 1}}
+
+        with patch("app.connectors.request_json", mock_request_json):
+            source_dict = {"platform": "telegram", "user_id": self.user}
+            creds = {"bot_token": "mock_token"}
+            await send_reply(source_dict, creds, "12345", long_text, entities=entities)
+
+        self.assertEqual(len(sent_payloads), 1)
+        payload = sent_payloads[0]
+        self.assertEqual(len(payload["text"]), 4000)
+        sent_entities = payload.get("entities", [])
+        self.assertEqual(len(sent_entities), 2)
+        self.assertEqual(sent_entities[0]["offset"], 100)
+        self.assertEqual(sent_entities[0]["length"], 10)
+        self.assertEqual(sent_entities[1]["offset"], 3995)
+        self.assertEqual(sent_entities[1]["length"], 5)
+        for ent in sent_entities:
+            self.assertLessEqual(ent["offset"] + ent["length"], 4000)
 
 
 @unittest.skipUnless(

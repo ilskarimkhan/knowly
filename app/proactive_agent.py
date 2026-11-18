@@ -193,6 +193,8 @@ def deadline_alerts_due(c, user, now=None, horizon_hours=2):
             dl_dt = datetime.fromisoformat(r["deadline"])
             if dl_dt.tzinfo is None:
                 dl_dt = dl_dt.replace(tzinfo=tz)
+            else:
+                dl_dt = dl_dt.astimezone(tz)
             dl_stamp = dl_dt.timestamp()
             if stamp < dl_stamp <= horizon_stamp:
                 key = f"proactive-deadline:{r['id']}:{dl_dt.date().isoformat()}"
@@ -261,53 +263,74 @@ def tick_proactive(c, now=None):
     ).fetchall()
 
     enqueued = 0
+    from app.telegram_format import format_reply
+
     for row in users:
         user = row["user_id"]
-        source_id, channel_id = primary_destination(c, user)
-        if not source_id or not channel_id:
-            continue
+        sp_name = f"proactive_user_{user.replace('-', '_')}"
+        c.execute(f"SAVEPOINT {sp_name}")
+        try:
+            source_id, channel_id = primary_destination(c, user)
+            if not source_id or not channel_id:
+                c.execute(f"RELEASE SAVEPOINT {sp_name}")
+                continue
 
-        tz = user_timezone(c, user)
-        local_dt = datetime.fromtimestamp(stamp, tz=timezone.utc).astimezone(tz)
+            tz = user_timezone(c, user)
+            local_dt = datetime.fromtimestamp(stamp, tz=timezone.utc).astimezone(tz)
 
-        # 1. Check Morning Briefing
-        if morning_briefing_due(c, user, now=stamp):
-            briefing = build_morning_briefing(c, user, now=stamp)
-            day_str = local_dt.date().isoformat()
-            key = f"proactive-briefing:{day_str}"
-            enqueue(
-                c,
-                user,
-                "reply",
-                {
-                    "source_id": source_id,
-                    "channel_id": channel_id,
-                    "text": briefing["text"],
-                    "reply_markup": briefing["reply_markup"],
-                },
-                key,
-            )
-            enqueued += 1
+            # 1. Check Morning Briefing
+            if morning_briefing_due(c, user, now=stamp):
+                briefing = build_morning_briefing(c, user, now=stamp)
+                day_str = local_dt.date().isoformat()
+                key = f"proactive-briefing:{day_str}"
+                formatted_text, entities = format_reply(briefing["text"])
+                enqueue(
+                    c,
+                    user,
+                    "reply",
+                    {
+                        "source_id": source_id,
+                        "channel_id": channel_id,
+                        "text": formatted_text,
+                        "entities": entities,
+                        "reply_markup": briefing["reply_markup"],
+                    },
+                    key,
+                )
+                enqueued += 1
 
-        # 2. Check Deadline Proximity Alerts
-        alerts = deadline_alerts_due(c, user, now=stamp, horizon_hours=2)
-        for task in alerts:
-            alert = build_deadline_alert(task, tz, now=stamp)
-            dl_dt = datetime.fromisoformat(task["deadline"])
-            key = f"proactive-deadline:{task['id']}:{dl_dt.date().isoformat()}"
-            enqueue(
-                c,
-                user,
-                "reply",
-                {
-                    "source_id": source_id,
-                    "channel_id": channel_id,
-                    "text": alert["text"],
-                    "reply_markup": alert["reply_markup"],
-                },
-                key,
-            )
-            enqueued += 1
+            # 2. Check Deadline Proximity Alerts
+            alerts = deadline_alerts_due(c, user, now=stamp, horizon_hours=2)
+            for task in alerts:
+                alert = build_deadline_alert(task, tz, now=stamp)
+                dl_dt = datetime.fromisoformat(task["deadline"])
+                if dl_dt.tzinfo is None:
+                    dl_dt = dl_dt.replace(tzinfo=tz)
+                else:
+                    dl_dt = dl_dt.astimezone(tz)
+                key = f"proactive-deadline:{task['id']}:{dl_dt.date().isoformat()}"
+                formatted_text, entities = format_reply(alert["text"])
+                enqueue(
+                    c,
+                    user,
+                    "reply",
+                    {
+                        "source_id": source_id,
+                        "channel_id": channel_id,
+                        "text": formatted_text,
+                        "entities": entities,
+                        "reply_markup": alert["reply_markup"],
+                    },
+                    key,
+                )
+                enqueued += 1
+
+            c.execute(f"RELEASE SAVEPOINT {sp_name}")
+        except Exception as exc:
+            c.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+            import logging
+
+            logging.getLogger(__name__).warning("tick_proactive failed for user %s: %s", user, exc)
 
     # 3. Check Goal Follow-ups and Evening Digest (Phase 3.1 & 3.2)
     try:

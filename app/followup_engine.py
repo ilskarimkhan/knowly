@@ -441,52 +441,73 @@ def tick_followups(c, now: float | None = None) -> int:
     ).fetchall()
 
     enqueued = 0
+    from app.telegram_format import format_reply
+
     for row in users:
         user = row["user_id"]
-        source_id, channel_id = primary_destination(c, user)
-        if not source_id or not channel_id:
-            continue
+        sp_name = f"followup_user_{user.replace('-', '_')}"
+        c.execute(f"SAVEPOINT {sp_name}")
+        try:
+            source_id, channel_id = primary_destination(c, user)
+            if not source_id or not channel_id:
+                c.execute(f"RELEASE SAVEPOINT {sp_name}")
+                continue
 
-        tz = user_timezone(c, user)
-        local_dt = datetime.fromtimestamp(stamp, tz=timezone.utc).astimezone(tz)
+            tz = user_timezone(c, user)
+            local_dt = datetime.fromtimestamp(stamp, tz=timezone.utc).astimezone(tz)
 
-        # 1. Check Goal & Task Follow-ups (Phase 3.1)
-        followups = followup_alerts_due(c, user, now=stamp)
-        for task in followups:
-            msg = build_followup_message(task, tz, now=stamp)
-            dl_dt = datetime.fromisoformat(task["deadline"])
-            key = f"proactive-followup:{task['id']}:{dl_dt.date().isoformat()}"
-            enqueue(
-                c,
-                user,
-                "reply",
-                {
-                    "source_id": source_id,
-                    "channel_id": channel_id,
-                    "text": msg["text"],
-                    "reply_markup": msg["reply_markup"],
-                },
-                key,
-            )
-            enqueued += 1
+            # 1. Check Goal & Task Follow-ups (Phase 3.1)
+            followups = followup_alerts_due(c, user, now=stamp)
+            for task in followups:
+                msg = build_followup_message(task, tz, now=stamp)
+                dl_dt = datetime.fromisoformat(task["deadline"])
+                if dl_dt.tzinfo is None:
+                    dl_dt = dl_dt.replace(tzinfo=tz)
+                else:
+                    dl_dt = dl_dt.astimezone(tz)
+                key = f"proactive-followup:{task['id']}:{dl_dt.date().isoformat()}"
+                formatted_text, entities = format_reply(msg["text"])
+                enqueue(
+                    c,
+                    user,
+                    "reply",
+                    {
+                        "source_id": source_id,
+                        "channel_id": channel_id,
+                        "text": formatted_text,
+                        "entities": entities,
+                        "reply_markup": msg["reply_markup"],
+                    },
+                    key,
+                )
+                enqueued += 1
 
-        # 2. Check Evening Reflection Digest (Phase 3.2)
-        if evening_digest_due(c, user, now=stamp):
-            digest = build_evening_digest(c, user, now=stamp)
-            day_str = local_dt.date().isoformat()
-            key = f"proactive-evening:{day_str}"
-            enqueue(
-                c,
-                user,
-                "reply",
-                {
-                    "source_id": source_id,
-                    "channel_id": channel_id,
-                    "text": digest["text"],
-                    "reply_markup": digest["reply_markup"],
-                },
-                key,
-            )
-            enqueued += 1
+            # 2. Check Evening Reflection Digest (Phase 3.2)
+            if evening_digest_due(c, user, now=stamp):
+                digest = build_evening_digest(c, user, now=stamp)
+                day_str = local_dt.date().isoformat()
+                key = f"proactive-evening:{day_str}"
+                formatted_text, entities = format_reply(digest["text"])
+                enqueue(
+                    c,
+                    user,
+                    "reply",
+                    {
+                        "source_id": source_id,
+                        "channel_id": channel_id,
+                        "text": formatted_text,
+                        "entities": entities,
+                        "reply_markup": digest["reply_markup"],
+                    },
+                    key,
+                )
+                enqueued += 1
+
+            c.execute(f"RELEASE SAVEPOINT {sp_name}")
+        except Exception as exc:
+            c.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+            import logging
+
+            logging.getLogger(__name__).warning("tick_followups failed for user %s: %s", user, exc)
 
     return enqueued

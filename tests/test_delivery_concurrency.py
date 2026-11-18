@@ -148,6 +148,8 @@ class DeliveryConcurrency(unittest.IsolatedAsyncioTestCase):
         with (
             patch.dict(os.environ, {"KNOWLY_DELIVERY_CONCURRENCY": "2"}),
             patch.object(worker, "dispatch", dispatch),
+            patch("app.watch.tick"),
+            patch("app.watch.invalidate_legacy_plans"),
         ):
             pending = asyncio.create_task(worker.loop())
             try:
@@ -178,7 +180,12 @@ class DeliveryConcurrency(unittest.IsolatedAsyncioTestCase):
                 full.set()
             await asyncio.Future()
 
-        with patch.dict(os.environ, {"KNOWLY_DELIVERY_CONCURRENCY": "2"}), transport(respond):
+        with (
+            patch.dict(os.environ, {"KNOWLY_DELIVERY_CONCURRENCY": "2"}),
+            transport(respond),
+            patch("app.watch.tick"),
+            patch("app.watch.invalidate_legacy_plans"),
+        ):
             pending = asyncio.create_task(worker.loop())
             try:
                 await asyncio.wait_for(full.wait(), 3)

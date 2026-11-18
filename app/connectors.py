@@ -577,14 +577,32 @@ async def send_reply(
                     "reply_markup": {"remove_keyboard": True},
                 },
             )
+        sliced_text = text[:4000]
+        eff_entities = None
+        if entities:
+            utf16_limit = len(sliced_text.encode("utf-16-le")) // 2
+            clamped = []
+            for ent in entities:
+                offset = ent.get("offset", 0)
+                length = ent.get("length", 0)
+                if offset >= utf16_limit:
+                    continue
+                item = dict(ent)
+                if offset + length > utf16_limit:
+                    item["length"] = utf16_limit - offset
+                if item["length"] > 0:
+                    clamped.append(item)
+            if clamped:
+                eff_entities = clamped
+
         await request_json(
             "POST",
             f"https://api.telegram.org/bot{credentials['bot_token']}/sendMessage",
             _outbound=True,
             json={
                 "chat_id": channel,
-                "text": text[:4000],
-                **({"entities": entities} if entities else {}),
+                "text": sliced_text,
+                **({"entities": eff_entities} if eff_entities else {}),
                 **(
                     {"reply_markup": reply_markup}
                     if reply_markup is not None

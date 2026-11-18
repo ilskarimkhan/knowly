@@ -1,5 +1,6 @@
 import json
 import os
+import threading
 import time
 from uuid import uuid4
 
@@ -12,8 +13,12 @@ from app.models import Extraction, StudyPack, Task
 from app.planner import load_schedule, plan_period
 from app.security import scrub
 
+_ENQUEUE_CLOCK_LOCK = threading.Lock()
+_LAST_ENQUEUE_TS = 0.0
 
-def enqueue(c, user, kind, payload, key):
+
+def enqueue(c, user, kind, payload, key, delay: float = 0.0):
+    global _LAST_ENQUEUE_TS
     from app.privacy import active
 
     active(c, user)
@@ -32,10 +37,19 @@ def enqueue(c, user, kind, payload, key):
         if kind == "telegram_typing" and is_capacity_error(error):
             return None  # A cosmetic pulse must not roll back a real message.
         raise
+
+    with _ENQUEUE_CLOCK_LOCK:
+        now_ts = time.time()
+        _LAST_ENQUEUE_TS = max(now_ts, _LAST_ENQUEUE_TS + 1e-6)
+        if delay == 0.0 or delay == 0:
+            available_at = _LAST_ENQUEUE_TS
+        else:
+            available_at = now_ts + delay
+
     ident = str(uuid4())
     c.execute(
         "INSERT INTO jobs(id,user_id,kind,payload,status,available_at,dedupe_key) VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,dedupe_key) DO NOTHING",
-        (ident, user, kind, json.dumps(payload), "pending", time.time(), key),
+        (ident, user, kind, json.dumps(payload), "pending", available_at, key),
     )
     return c.execute(
         "SELECT id FROM jobs WHERE user_id=? AND dedupe_key=?", (user, key)

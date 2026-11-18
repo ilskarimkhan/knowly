@@ -15,6 +15,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -93,6 +94,53 @@ def compute_diff(old_text: str, new_text: str) -> tuple[str, list[str], list[str
     return "\n".join(summary_parts), additions, deletions
 
 
+def _run_playwright_sync(
+    url: str, selector: str, capture_screenshot: bool
+) -> tuple[str, str, str | None]:
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-gpu"])
+        try:
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+
+            def _guard_route(route):
+                try:
+                    validate_public_http_url(route.request.url)
+                    route.continue_()
+                except ValueError:
+                    route.abort()
+
+            page.route("**/*", _guard_route)
+            page.goto(url, timeout=15000, wait_until="domcontentloaded")
+            validate_public_http_url(page.url)
+
+            screenshot_path = None
+            if selector:
+                try:
+                    locator = page.locator(selector).first
+                    extracted_text = locator.inner_text(timeout=3000)
+                    raw_html = locator.inner_html(timeout=3000)
+                    if capture_screenshot:
+                        screenshot_path = os.path.join(
+                            SCREENSHOTS_DIR, f"shot_{uuid4().hex[:8]}.png"
+                        )
+                        locator.screenshot(path=screenshot_path)
+                except Exception:
+                    extracted_text = page.inner_text("body")
+                    raw_html = page.content()
+            else:
+                extracted_text = page.inner_text("body")
+                raw_html = page.content()
+                if capture_screenshot:
+                    screenshot_path = os.path.join(SCREENSHOTS_DIR, f"shot_{uuid4().hex[:8]}.png")
+                    page.screenshot(path=screenshot_path)
+
+            return normalize_text(extracted_text), raw_html, screenshot_path
+        finally:
+            browser.close()
+
+
 def fetch_page_content(
     url: str,
     selector: str = "",
@@ -121,49 +169,23 @@ def fetch_page_content(
 
     # Live HTTP fetch with Playwright fallback for dynamic pages
     try:
-        from playwright.sync_api import sync_playwright
+        in_loop = False
+        try:
+            import asyncio
 
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-gpu"])
-            try:
-                page = browser.new_page(viewport={"width": 1280, "height": 800})
+            asyncio.get_running_loop()
+            in_loop = True
+        except RuntimeError:
+            in_loop = False
 
-                def _guard_route(route):
-                    try:
-                        validate_public_http_url(route.request.url)
-                        route.continue_()
-                    except ValueError:
-                        route.abort()
+        if in_loop:
+            from concurrent.futures import ThreadPoolExecutor
 
-                page.route("**/*", _guard_route)
-                page.goto(url, timeout=15000, wait_until="domcontentloaded")
-                validate_public_http_url(page.url)
-
-                if selector:
-                    try:
-                        locator = page.locator(selector).first
-                        extracted_text = locator.inner_text(timeout=3000)
-                        raw_html = locator.inner_html(timeout=3000)
-                        if capture_screenshot:
-                            screenshot_path = os.path.join(
-                                SCREENSHOTS_DIR, f"shot_{uuid4().hex[:8]}.png"
-                            )
-                            locator.screenshot(path=screenshot_path)
-                    except Exception:
-                        extracted_text = page.inner_text("body")
-                        raw_html = page.content()
-                else:
-                    extracted_text = page.inner_text("body")
-                    raw_html = page.content()
-                    if capture_screenshot:
-                        screenshot_path = os.path.join(
-                            SCREENSHOTS_DIR, f"shot_{uuid4().hex[:8]}.png"
-                        )
-                        page.screenshot(path=screenshot_path)
-
-                return normalize_text(extracted_text), raw_html, screenshot_path
-            finally:
-                browser.close()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                fut = pool.submit(_run_playwright_sync, url, selector, capture_screenshot)
+                return fut.result(timeout=20)
+        else:
+            return _run_playwright_sync(url, selector, capture_screenshot)
     except ValueError:
         raise
     except Exception:
@@ -190,12 +212,26 @@ def fetch_page_content(
             else:
                 raise ValueError("Too many redirects while fetching target")
 
-            raw_html = resp.text if resp is not None else ""
-            extracted_text = normalize_text(raw_html)
+            if resp is None or resp.status_code >= 400:
+                code = resp.status_code if resp is not None else "no_response"
+                raise RuntimeError(f"HTTP fetch returned error status {code}")
+
+            raw_html = resp.text
+            if selector and raw_html:
+                try:
+                    from bs4 import BeautifulSoup
+
+                    soup = BeautifulSoup(raw_html, "html.parser")
+                    el = soup.select_one(selector)
+                    extracted_text = normalize_text(el.get_text() if el else soup.get_text())
+                except Exception:
+                    extracted_text = normalize_text(raw_html)
+            else:
+                extracted_text = normalize_text(raw_html)
         except ValueError:
             raise
         except Exception as exc:
-            extracted_text = f"Error fetching {url}: {exc}"
+            raise RuntimeError(f"Fetch failed for {url}: {exc}") from exc
         finally:
             if not http_client:
                 client.close()
@@ -301,13 +337,23 @@ def check_target_for_changes(
     selector = target["selector"]
     now_iso = datetime.now(timezone.utc).isoformat()
 
-    new_text, new_html, screenshot_path = fetch_page_content(
-        url=url,
-        selector=selector,
-        capture_screenshot=True,
-        mock_html=mock_html,
-        http_client=http_client,
-    )
+    try:
+        new_text, new_html, screenshot_path = fetch_page_content(
+            url=url,
+            selector=selector,
+            capture_screenshot=True,
+            mock_html=mock_html,
+            http_client=http_client,
+        )
+    except Exception as exc:
+        return {
+            "status": "error",
+            "target_id": target_id,
+            "title": target["title"],
+            "changed": False,
+            "fetch_error": str(exc),
+        }
+
     new_hash = compute_content_hash(new_text)
     last_hash = target["last_hash"]
 
@@ -323,6 +369,7 @@ def check_target_for_changes(
             "target_id": target_id,
             "title": target["title"],
             "hash": new_hash,
+            "changed": False,
             "message": "Базовый снимок страницы успешно сохранён. При обнаружении изменений Knowly сразу уведомит вас!",
         }
 
@@ -337,6 +384,7 @@ def check_target_for_changes(
             "target_id": target_id,
             "title": target["title"],
             "hash": new_hash,
+            "changed": False,
             "message": "Изменений не обнаружено. Содержимое идентично последнему снимку.",
         }
 
@@ -382,7 +430,97 @@ def check_target_for_changes(
         "deletions": deletions,
         "screenshot_path": screenshot_path,
         "detected_at": now_iso,
+        "changed": True,
     }
+
+
+def poll_due_watch_targets(c, now_ts: float | None = None) -> list[dict[str, Any]]:
+    """Polls up to 5 due active web observation targets and notifies users on detected changes."""
+    stamp = time.time() if now_ts is None else now_ts
+    rows = c.execute(
+        "SELECT * FROM web_watcher_targets WHERE status='active' ORDER BY last_checked_at ASC NULLS FIRST"
+        if getattr(c, "postgres", False)
+        else "SELECT * FROM web_watcher_targets WHERE status='active' ORDER BY CASE WHEN last_checked_at IS NULL THEN 0 ELSE 1 END, last_checked_at ASC"
+    ).fetchall()
+
+    due_targets = []
+    for row in rows:
+        target = dict(row)
+        last_checked = target.get("last_checked_at")
+        interval_h = target.get("interval_hours") or 24
+        if not last_checked:
+            due_targets.append(target)
+        else:
+            try:
+                last_dt = datetime.fromisoformat(last_checked)
+                last_t = last_dt.timestamp()
+            except (ValueError, TypeError):
+                try:
+                    last_t = float(last_checked)
+                except (ValueError, TypeError):
+                    last_t = 0.0
+            if (stamp - last_t) >= (interval_h * 3600):
+                due_targets.append(target)
+
+        if len(due_targets) >= 5:
+            break
+
+    results = []
+    from app.service import enqueue
+
+    for target in due_targets:
+        t_id = target["id"]
+        u_id = target["user_id"]
+        try:
+            res = check_target_for_changes(c, u_id, t_id)
+            results.append(res)
+
+            if res.get("changed") and res.get("change_id"):
+                source_row = c.execute(
+                    "SELECT s.id, s.channels FROM sources s "
+                    "JOIN source_options o ON o.source_id=s.id AND o.user_id=s.user_id "
+                    "WHERE s.user_id=? AND s.platform='telegram' AND o.enabled=1",
+                    (u_id,),
+                ).fetchone()
+                if source_row:
+                    channels = json.loads(source_row["channels"]) if source_row["channels"] else []
+                    channel_id = channels[0] if channels else None
+                    if channel_id:
+                        notif_text, markup = format_change_notification(
+                            title=target["title"],
+                            url=target["url"],
+                            change_id=res["change_id"],
+                            target_id=t_id,
+                            diff_summary=res["diff_summary"],
+                        )
+                        from app.telegram_format import format_reply
+
+                        formatted_text, entities = format_reply(notif_text)
+                        key = f"web-watcher-alert:{res['change_id']}"
+                        enqueue(
+                            c,
+                            u_id,
+                            "reply",
+                            {
+                                "source_id": source_row["id"],
+                                "channel_id": channel_id,
+                                "text": formatted_text,
+                                "entities": entities,
+                                "reply_markup": markup,
+                            },
+                            key,
+                        )
+        except Exception as exc:
+            results.append(
+                {
+                    "target_id": t_id,
+                    "status": "error",
+                    "changed": False,
+                    "error": str(exc),
+                }
+            )
+
+    return results
 
 
 def format_change_notification(
