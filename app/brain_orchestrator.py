@@ -19,18 +19,30 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.agentic_engine import (
     CompareOptionsMCDATool,
+    CuratedNewsDigestTool,
+    FsrsReviewTool,
+    GenerateStudyArtifactTool,
+    IntegrationsHubTool,
+    ManageTasksTool,
+    ProactiveDigestTool,
     ResearchTopicTool,
     StageTaskProposalTool,
     WebWatchTargetTool,
     consume_staged_proposal,
     get_default_engine,
 )
-from app.reflex_gate import IntentType, StructuredIntent, classify_intent_fast
+from app.reflex_gate import (
+    IntentType,
+    StructuredIntent,
+    classify_intent_fast,
+    extract_deterministic_intent,
+)
 from app.session_context import (
     get_active_visual,
     get_session_summary_for_llm,
     get_socratic_state,
     record_visual_artifact,
+    reset_socratic_state,
 )
 
 _log = logging.getLogger("knowly.brain_orchestrator")
@@ -77,6 +89,9 @@ def _active_visual_to_dict(user_id: str) -> dict[str, Any] | None:
 
 
 def _is_explicit_escape_from_socratic(text: str) -> bool:
+    det = extract_deterministic_intent(text)
+    if det.intent not in (IntentType.CHAT, IntentType.SOCRATIC_STEP):
+        return True
     low = text.lower()
     return any(
         kw in low
@@ -180,31 +195,29 @@ async def process_user_request(
             action_type="chat",
         )
 
-    # 0. Active Socratic Tutoring Fast-Path (<50ms)
+    # 0. Active Socratic Tutoring Fast-Path (<50ms) with Smart Escape
     soc_state = get_socratic_state(user_id)
-    if (
-        preclassified is None
-        and soc_state
-        and soc_state.is_active
-        and not _is_explicit_escape_from_socratic(clean_text)
-    ):
-        from app.socratic_tutor import handle_socratic_turn
+    if soc_state and soc_state.is_active:
+        if _is_explicit_escape_from_socratic(clean_text):
+            reset_socratic_state(user_id)
+        elif preclassified is None:
+            from app.socratic_tutor import handle_socratic_turn
 
-        socr = handle_socratic_turn(
-            user_id=user_id,
-            user_text=clean_text,
-            subject=soc_state.subject or "Физика",
-        )
-        return OrchestratorResult(
-            text=socr["text"],
-            reply_markup=socr.get("reply_markup"),
-            action_type="socratic_step",
-            metadata={
-                "step": socr.get("step"),
-                "status": socr.get("status"),
-                "channel": channel,
-            },
-        )
+            socr = handle_socratic_turn(
+                user_id=user_id,
+                user_text=clean_text,
+                subject=soc_state.subject or "Физика",
+            )
+            return OrchestratorResult(
+                text=socr["text"],
+                reply_markup=socr.get("reply_markup"),
+                action_type="socratic_step",
+                metadata={
+                    "step": socr.get("step"),
+                    "status": socr.get("status"),
+                    "channel": channel,
+                },
+            )
 
     active_vis_dict = _active_visual_to_dict(user_id)
     recent_summary = get_session_summary_for_llm(user_id)
@@ -387,6 +400,89 @@ async def process_user_request(
             metadata=res.metadata,
         )
 
+    if intent == IntentType.STUDY_ARTIFACT:
+        fmt = structured.attributes.get("format", "pdf")
+        res = await GenerateStudyArtifactTool().execute(
+            {
+                "topic": structured.attributes.get("topic") or clean_text,
+                "format": fmt,
+                "subject": structured.attributes.get("subject", "Общее"),
+            },
+            user_id=user_id,
+        )
+        return OrchestratorResult(
+            text=res.output,
+            reply_markup=res.reply_markup,
+            file_bytes=res.file_bytes,
+            filename=res.filename,
+            format=res.metadata.get("format") or fmt,
+            action_type="study_artifact",
+            metadata=res.metadata,
+        )
+
+    if intent == IntentType.MANAGE_TASKS:
+        res = await ManageTasksTool().execute(
+            {
+                "operation": structured.attributes.get("operation", "list"),
+                "query": structured.attributes.get("query", ""),
+            },
+            user_id=user_id,
+        )
+        return OrchestratorResult(
+            text=res.output,
+            reply_markup=res.reply_markup,
+            action_type="manage_tasks",
+            metadata=res.metadata,
+        )
+
+    if intent == IntentType.FSRS_REVIEW:
+        res = await FsrsReviewTool().execute({}, user_id=user_id)
+        return OrchestratorResult(
+            text=res.output,
+            reply_markup=res.reply_markup,
+            action_type="fsrs_review",
+            metadata=res.metadata,
+        )
+
+    if intent == IntentType.INTEGRATIONS:
+        res = await IntegrationsHubTool().execute(
+            {
+                "target": structured.attributes.get("target", "hub"),
+                "action": structured.attributes.get("action", "status"),
+            },
+            user_id=user_id,
+        )
+        return OrchestratorResult(
+            text=res.output,
+            reply_markup=res.reply_markup,
+            action_type="integrations",
+            metadata=res.metadata,
+        )
+
+    if intent == IntentType.PROACTIVE_DIGEST:
+        res = await ProactiveDigestTool().execute(
+            {"digest_type": structured.attributes.get("digest_type", "morning")},
+            user_id=user_id,
+        )
+        return OrchestratorResult(
+            text=res.output,
+            reply_markup=res.reply_markup,
+            action_type="proactive_digest",
+            metadata=res.metadata,
+        )
+
+    if intent == IntentType.NEWS_DIGEST:
+        res = await CuratedNewsDigestTool().execute(
+            {"topic": structured.attributes.get("topic", "")},
+            user_id=user_id,
+        )
+        return OrchestratorResult(
+            text=res.output,
+            reply_markup=res.reply_markup,
+            action_type="news_digest",
+            metadata=res.metadata,
+        )
+
     reply_text = structured.direct_reply or await _fast_chat_reply(
         clean_text, recent_context=recent_summary
     )
@@ -430,6 +526,63 @@ def apply_staged_proposal(
             "text": f"✅ Задача «{prop['title']}» подтверждена и добавлена в расписание!",
         }
 
+    if kind == "complete_task":
+        from app.db import changed, revision
+
+        task_id = str(prop.get("task_id") or "")
+        row = c.execute(
+            "SELECT t.title FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id "
+            "WHERE t.id=? AND t.user_id=?",
+            (task_id, user_id),
+        ).fetchone()
+        if not row:
+            return None
+        c.execute(
+            "INSERT INTO user_state (user_id, revision) VALUES (?, 0) ON CONFLICT(user_id) DO NOTHING",
+            (user_id,),
+        )
+        c.execute(
+            "UPDATE task_details SET status='completed' WHERE user_id=? AND task_id=?",
+            (user_id, task_id),
+        )
+        revision(c, user_id)
+        changed(c, user_id, "task.completed", task_id)
+        return {
+            "applied": True,
+            "kind": "complete_task",
+            "task_id": task_id,
+            "text": f"✅ Задача «{row['title']}» отмечена выполненной!",
+        }
+
+    if kind == "postpone_task":
+        from app.db import changed, revision
+
+        task_id = str(prop.get("task_id") or "")
+        row = c.execute(
+            "SELECT t.title, t.deadline FROM tasks t WHERE t.id=? AND t.user_id=?",
+            (task_id, user_id),
+        ).fetchone()
+        if not row:
+            return None
+        cur_dl = _parse_deadline_str(str(row["deadline"] or ""), timezone_name)
+        new_dl = cur_dl + timedelta(days=1)
+        c.execute(
+            "INSERT INTO user_state (user_id, revision) VALUES (?, 0) ON CONFLICT(user_id) DO NOTHING",
+            (user_id,),
+        )
+        c.execute(
+            "UPDATE tasks SET deadline=? WHERE user_id=? AND id=?",
+            (new_dl.isoformat(), user_id, task_id),
+        )
+        revision(c, user_id)
+        changed(c, user_id, "task.updated", task_id)
+        return {
+            "applied": True,
+            "kind": "postpone_task",
+            "task_id": task_id,
+            "text": f"📅 Задача «{row['title']}» перенесена на завтра ({new_dl.strftime('%d.%m %H:%M')})!",
+        }
+
     if kind == "web_watch":
         from app.web_watcher import check_target_for_changes, create_watch_target
 
@@ -447,6 +600,37 @@ def apply_staged_proposal(
             "kind": "web_watch",
             "target_id": target["id"],
             "text": f"✅ Мониторинг страницы {prop['url']} подтверждён и активирован!",
+        }
+
+    if kind == "external_export":
+        from app.google_connector import create_google_doc
+        from app.notion_github_connector import export_notes_to_notion
+        from app.provenance import allowed as origins_allowed
+        from app.provenance import document_origin
+
+        doc_id = str(prop.get("doc_id") or "")
+        if doc_id and not origins_allowed(c, user_id, [document_origin(doc_id)]):
+            return None
+
+        target = str(prop.get("target") or "google").lower()
+        title = str(prop.get("title") or "Конспект Knowly")
+        content = str(prop.get("content") or "")
+        if target == "notion":
+            res = export_notes_to_notion(c, user_id, title, content)
+            return {
+                "applied": True,
+                "kind": "external_export",
+                "target": "notion",
+                "url": res.get("url", ""),
+                "text": f"✅ Материал «{title}» экспортирован в Notion!\n🔗 {res.get('url', '')}",
+            }
+        res = create_google_doc(c, user_id, title, content)
+        return {
+            "applied": True,
+            "kind": "external_export",
+            "target": "google",
+            "url": res.get("url", ""),
+            "text": f"✅ Материал «{title}» экспортирован в Google Docs!\n🔗 {res.get('url', '')}",
         }
 
     return None
@@ -535,11 +719,14 @@ async def orchestrate_telegram_turn(
     ):
         return None
 
-    # 2. Active Socratic fast-path BEFORE NLU call
+    # 2. Active Socratic fast-path BEFORE NLU call (with Smart Escape)
     soc_state = get_socratic_state(user_id)
-    if soc_state and soc_state.is_active and not _is_explicit_escape_from_socratic(clean):
-        res = await process_user_request(clean, user_id=user_id, channel="telegram")
-        return _pack_telegram_envelope(res, clean)
+    if soc_state and soc_state.is_active:
+        if _is_explicit_escape_from_socratic(clean):
+            reset_socratic_state(user_id)
+        else:
+            res = await process_user_request(clean, user_id=user_id, channel="telegram")
+            return _pack_telegram_envelope(res, clean)
 
     active_vis_dict = _active_visual_to_dict(user_id)
     recent_summary = get_session_summary_for_llm(user_id)

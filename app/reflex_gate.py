@@ -28,6 +28,12 @@ class IntentType(str, Enum):
     RESEARCH = "research"
     WATCH_WEB = "watch_web"
     TRAVEL_CHOICE = "travel_choice"
+    STUDY_ARTIFACT = "study_artifact"
+    MANAGE_TASKS = "manage_tasks"
+    FSRS_REVIEW = "fsrs_review"
+    INTEGRATIONS = "integrations"
+    PROACTIVE_DIGEST = "proactive_digest"
+    NEWS_DIGEST = "news_digest"
     COMPLEX_AGENTIC = "complex_agentic"
 
 
@@ -111,6 +117,70 @@ def _extract_schedule_attrs(clean: str) -> dict[str, Any]:
     }
 
 
+def _detect_subject(low: str) -> str:
+    for prefix, label in (
+        ("математик", "Математика"),
+        ("алгебр", "Математика"),
+        ("геометр", "Математика"),
+        ("физик", "Физика"),
+        ("кулон", "Физика"),
+        ("кинематик", "Физика"),
+        ("ньютон", "Физика"),
+        ("ом", "Физика"),
+        ("биолог", "Биология"),
+        ("хим", "Химия"),
+        ("информатик", "Информатика"),
+        ("истор", "История"),
+        ("язык", "Языки"),
+        ("англ", "Языки"),
+    ):
+        if prefix in low:
+            return label
+    return "Общее"
+
+
+def _extract_study_artifact_attrs(clean: str) -> dict[str, Any]:
+    low = clean.lower()
+    if any(k in low for k in ("pptx", "презентац", "слайд", "powerpoint")):
+        fmt = "pptx"
+    elif any(k in low for k in ("xlsx", "excel", "эксель", "расчетн", "расчётн", "таблиц")):
+        fmt = "xlsx"
+    elif any(k in low for k in ("docx", "ворд", "word")):
+        fmt = "docx"
+    elif any(k in low for k in ("html", "веб-конспект", "веб конспект")):
+        fmt = "html"
+    elif any(k in low for k in ("аудио", "mp3", "мп3", "озвуч", "подкаст", "голосов")):
+        fmt = "audio"
+    else:
+        fmt = "pdf"
+
+    topic = re.sub(
+        r"^(?:пожалуйста\s+)?(?:сделай|создай|составь|подготовь|напиши|сгенерируй|озвучь)\s+",
+        "",
+        clean,
+        flags=re.IGNORECASE,
+    )
+    topic = re.sub(
+        r"\b(?:презентаци[юя]|конспект[а-я]*|шпаргалк[уа]|памятк[уа]|интерактивн[а-я]*|"
+        r"расчетн[а-я]*|расчётн[а-я]*|таблиц[уа]|аудио[- ]?урок[а-я]*|аудиоконспект[а-я]*|"
+        r"в\s+формате|в|pptx|powerpoint|pdf|пдф|docx|word|ворд|xlsx|excel|эксель|html|mp3|мп3)\b",
+        " ",
+        topic,
+        flags=re.IGNORECASE,
+    )
+    topic = re.sub(r"^\s*(?:по\s+теме|по|про|о|об|на\s+тему)\s+", "", topic, flags=re.IGNORECASE)
+    topic = re.sub(r"\s+", " ", topic).strip(" :.,;!?")
+    if not topic:
+        topic = clean[:100]
+
+    return {
+        "format": fmt,
+        "topic": topic[:120],
+        "subject": _detect_subject(low),
+        "raw_query": clean,
+    }
+
+
 def _count_distinct_action_buckets(low: str, has_url: bool) -> int:
     """Counts distinct macro-tool action categories present in a single user utterance."""
     buckets = 0
@@ -137,6 +207,21 @@ def _count_distinct_action_buckets(low: str, has_url: bool) -> int:
             "добавь задачу",
             "поставь занятие",
             "спланируй",
+            "добавь подготовк",
+        )
+    ):
+        buckets += 1
+    if any(
+        kw in low
+        for kw in (
+            "нарисуй",
+            "изобрази",
+            "сделай инфографик",
+            "иллюстрац",
+            "2д-схем",
+            "2д схем",
+            "схему",
+            "сделай фото",
         )
     ):
         buckets += 1
@@ -144,16 +229,100 @@ def _count_distinct_action_buckets(low: str, has_url: bool) -> int:
         kw in low
         for kw in (
             "составь конспект",
-            "нарисуй",
-            "сделай инфографик",
-            "иллюстрац",
-            "2д-схем",
+            "сделай конспект",
+            "создай конспект",
+            "презентаци",
+            "pptx",
+            "docx",
+            "pdf",
+            "пдф",
+            "xlsx",
+            "excel",
+            "эксель",
+            "html",
+            "аудио-урок",
+            "аудиоурок",
+            "аудио конспект",
+            "аудиоконспект",
         )
     ):
         buckets += 1
     if any(
         kw in low
         for kw in ("сравни отели", "сравни билеты", "сравни варианты", "матрица сравнения")
+    ):
+        buckets += 1
+    if any(
+        kw in low
+        for kw in (
+            "покажи мои задачи",
+            "мои задачи",
+            "список задач",
+            "активные задачи",
+            "я сделал ",
+            "выполнил ",
+            "завершил задачу",
+            "перенеси ",
+        )
+    ):
+        buckets += 1
+    if any(
+        kw in low
+        for kw in (
+            "что повторить",
+            "карточки к повторению",
+            "интервальное повторение",
+            "повторить по карточкам",
+            "сессия повторения",
+        )
+    ):
+        buckets += 1
+    if any(
+        kw in low
+        for kw in (
+            "помоги решить",
+            "разбери задачу",
+            "начни разбор задачи",
+            "разбор задачи по шагам",
+        )
+    ):
+        buckets += 1
+    if any(
+        kw in low
+        for kw in (
+            "покажи интеграции",
+            "подключенные сервисы",
+            "подключи google",
+            "подключи notion",
+            "подключи github",
+            "репозитории github",
+            "экспортируй в notion",
+            "экспортируй в google",
+            "экспорт в notion",
+            "экспорт в google",
+        )
+    ):
+        buckets += 1
+    if any(
+        kw in low
+        for kw in (
+            "утренний дайджест",
+            "утренний брифинг",
+            "вечерний разбор",
+            "вечерний дайджест",
+            "итоги дня",
+            "перенеси невыполненное",
+        )
+    ):
+        buckets += 1
+    if any(
+        kw in low
+        for kw in (
+            "учебные новости",
+            "дайджест новостей",
+            "новости по науке",
+            "новости образования",
+        )
     ):
         buckets += 1
     return buckets
@@ -183,9 +352,12 @@ def extract_deterministic_intent(
             "если изменилось",
             "если обновилось",
             "и составь конспект",
+            "и сделай презентаци",
             "и добавь в календарь",
             "и запланируй",
             "и спланируй",
+            "и что повторить",
+            "и начни разбор",
             "а потом ",
             "а затем ",
             "сначала ",
@@ -273,7 +445,203 @@ def extract_deterministic_intent(
             requires_agentic_loop=False,
         )
 
-    # 5. Visual generation (diagram / 2D / photo / scheme)
+    # 5. Integrations Hub (Google, Notion, GitHub)
+    if any(
+        kw in low
+        for kw in (
+            "интеграц",
+            "подключенные сервисы",
+            "подключи google",
+            "подключи гугл",
+            "подключи notion",
+            "подключи github",
+            "репозитори",
+            "экспортируй в notion",
+            "экспортируй в google",
+            "экспорт в notion",
+            "экспорт в google",
+            "выгрузи в notion",
+            "выгрузи в google",
+        )
+    ):
+        target = "hub"
+        if any(w in low for w in ("google", "гугл", "docs", "докс", "calendar", "drive")):
+            target = "google"
+        elif any(w in low for w in ("notion", "ноушен", "ноушн")):
+            target = "notion"
+        elif any(w in low for w in ("github", "гитхаб", "репозитор")):
+            target = "github"
+
+        if any(w in low for w in ("экспорт", "выгрузи", "синхрониз")):
+            action = "export_doc"
+        elif (
+            "репозитор" in low
+            or target == "github"
+            and "подключи" not in low
+            and "статус" not in low
+        ):
+            action = "list_repos" if "репозитор" in low else "status"
+        else:
+            action = "status"
+
+        return StructuredIntent(
+            intent=IntentType.INTEGRATIONS,
+            confidence=0.93,
+            attributes={"target": target, "action": action, "raw_query": clean},
+            requires_agentic_loop=False,
+        )
+
+    # 6. Proactive Digest (morning briefing / evening review)
+    if any(
+        kw in low
+        for kw in (
+            "утренний дайджест",
+            "утренний брифинг",
+            "вечерний разбор",
+            "вечерний дайджест",
+            "итоги дня",
+            "перенеси невыполненное",
+        )
+    ):
+        digest_type = (
+            "evening"
+            if any(w in low for w in ("вечер", "итог", "перенеси невыполненное"))
+            else "morning"
+        )
+        return StructuredIntent(
+            intent=IntentType.PROACTIVE_DIGEST,
+            confidence=0.93,
+            attributes={"digest_type": digest_type, "raw_query": clean},
+            requires_agentic_loop=False,
+        )
+
+    # 7. Curated Educational News Digest
+    if any(
+        kw in low
+        for kw in (
+            "учебные новости",
+            "дайджест новостей",
+            "новости по науке",
+            "новости науки",
+            "новости образования",
+            "свежие новости",
+        )
+    ):
+        m_topic = re.search(r"новост[а-я]*\s+(?:по|про|о)\s+(.+)$", clean, re.IGNORECASE)
+        topic = m_topic.group(1).strip(" :.,;!?") if m_topic else ""
+        return StructuredIntent(
+            intent=IntentType.NEWS_DIGEST,
+            confidence=0.92,
+            attributes={"topic": topic, "raw_query": clean},
+            requires_agentic_loop=False,
+        )
+
+    # 8. FSRS Spaced Repetition Review
+    if any(
+        kw in low
+        for kw in (
+            "что повторить",
+            "карточки к повторению",
+            "интервальное повторение",
+            "повторить по карточкам",
+            "сессия повторения",
+            "какие карточки повторить",
+        )
+    ):
+        return StructuredIntent(
+            intent=IntentType.FSRS_REVIEW,
+            confidence=0.93,
+            attributes={"query": clean},
+            requires_agentic_loop=False,
+        )
+
+    # 9. Manage Tasks (list / complete / postpone)
+    if any(
+        kw in low
+        for kw in (
+            "покажи мои задачи",
+            "мои задачи",
+            "список задач",
+            "какие у меня задачи",
+            "активные задачи",
+        )
+    ):
+        return StructuredIntent(
+            intent=IntentType.MANAGE_TASKS,
+            confidence=0.93,
+            attributes={"operation": "list", "query": ""},
+            requires_agentic_loop=False,
+        )
+
+    m_comp = re.match(
+        r"^(?:я\s+)?(?:сделал[а-я]?|выполнил[а-я]?|завершил[а-я]?|закончил[а-я]?)\s+(.+)$",
+        clean,
+        re.IGNORECASE,
+    )
+    if m_comp and not clean.endswith("?"):
+        return StructuredIntent(
+            intent=IntentType.MANAGE_TASKS,
+            confidence=0.91,
+            attributes={"operation": "complete", "query": m_comp.group(1).strip(" :.,;!")},
+            requires_agentic_loop=False,
+        )
+
+    m_post = re.match(
+        r"^(?:перенеси|отложи)(?:\s+задачу)?\s+(.+)$",
+        clean,
+        re.IGNORECASE,
+    )
+    if m_post and not clean.endswith("?"):
+        post_query = re.sub(
+            r"\s+на\s+(?:завтра|послезавтра|сегодня|час).*$",
+            "",
+            m_post.group(1),
+            flags=re.IGNORECASE,
+        ).strip(" :.,;!")
+        return StructuredIntent(
+            intent=IntentType.MANAGE_TASKS,
+            confidence=0.9,
+            attributes={"operation": "postpone", "query": post_query or m_post.group(1).strip()},
+            requires_agentic_loop=False,
+        )
+
+    # 10. Study Artifacts (PPTX, PDF, DOCX, HTML, XLSX, MP3 Audio)
+    if any(
+        kw in low
+        for kw in (
+            "презентац",
+            "pptx",
+            "powerpoint",
+            "конспект",
+            "шпаргалк",
+            "памятк",
+            "docx",
+            "ворд",
+            "word",
+            "pdf",
+            "пдф",
+            "xlsx",
+            "excel",
+            "эксель",
+            "расчетную таблицу",
+            "расчётную таблицу",
+            "html",
+            "аудио-урок",
+            "аудиоурок",
+            "аудио конспект",
+            "аудиоконспект",
+            "озвучь",
+        )
+    ):
+        return StructuredIntent(
+            intent=IntentType.STUDY_ARTIFACT,
+            confidence=0.92,
+            entity=entity,
+            attributes=_extract_study_artifact_attrs(clean),
+            requires_agentic_loop=False,
+        )
+
+    # 11. Visual generation (diagram / 2D / photo / scheme)
     if any(
         kw in low
         for kw in (
@@ -305,7 +673,7 @@ def extract_deterministic_intent(
             requires_agentic_loop=False,
         )
 
-    # 6. Socratic tutoring / problem solving
+    # 12. Socratic tutoring / problem solving
     if any(
         kw in low
         for kw in (
@@ -323,11 +691,11 @@ def extract_deterministic_intent(
             intent=IntentType.SOCRATIC_STEP,
             confidence=0.91,
             entity=entity,
-            attributes={"query": clean},
+            attributes={"query": clean, "subject": _detect_subject(low)},
             requires_agentic_loop=False,
         )
 
-    # 7. Task scheduling
+    # 13. Task scheduling
     if any(
         kw in low
         for kw in (
@@ -347,13 +715,14 @@ def extract_deterministic_intent(
             requires_agentic_loop=False,
         )
 
-    # 8. Deep research
+    # 14. Deep research
     if any(
         kw in low
         for kw in (
             "найди информацию",
             "проведи исследование",
             "исследуй тему",
+            "исследуй ",
             "deep research",
             "сделай ресерч",
         )
@@ -361,7 +730,7 @@ def extract_deterministic_intent(
         return StructuredIntent(
             intent=IntentType.RESEARCH,
             confidence=0.88,
-            attributes={"query": clean},
+            attributes={"query": clean, "subject": _detect_subject(low)},
             requires_agentic_loop=False,
         )
 

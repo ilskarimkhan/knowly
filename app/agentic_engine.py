@@ -440,6 +440,713 @@ class StageTaskProposalTool(AgentTool):
         )
 
 
+def _infer_file_format(filename: str, fallback: str = "xlsx") -> str:
+    low = (filename or "").lower()
+    if low.endswith(".pptx"):
+        return "pptx"
+    if low.endswith(".pdf"):
+        return "pdf"
+    if low.endswith(".docx"):
+        return "docx"
+    if low.endswith(".html"):
+        return "html"
+    if low.endswith(".mp3"):
+        return "audio"
+    if low.endswith(".xlsx"):
+        return "xlsx"
+    return fallback
+
+
+class GenerateStudyArtifactTool(AgentTool):
+    name = "generate_study_artifact"
+    description = (
+        "Generates downloadable study artifacts (PDF, DOCX, HTML, PPTX presentation, "
+        "XLSX spreadsheet, or MP3 audio lesson) and records them in session context."
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "topic": {"type": "string", "description": "Study topic or title"},
+            "format": {
+                "type": "string",
+                "enum": ["pdf", "docx", "html", "pptx", "xlsx", "audio"],
+                "description": "Target artifact format",
+            },
+            "subject": {"type": "string", "description": "Academic subject e.g. Физика, Биология"},
+        },
+        "required": ["topic", "format"],
+    }
+
+    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+        from app.db import db
+        from app.document_export import export_docx, export_html, export_pdf
+        from app.infographics import generate_infographic_png, generate_infographic_svg
+        from app.presentation_generator import generate_presentation
+        from app.session_context import record_audio_artifact, record_document_artifact
+        from app.sheets_generator import export_xlsx
+        from app.study_notes import generate_deep_study_notes, generate_study_notes, translit
+        from app.telegram_ui import button, inline
+
+        eff_user = user_id or "default_user"
+        topic = str(args.get("topic") or "Учебная тема").strip()[:120]
+        subject = str(args.get("subject") or "Общее").strip()[:60]
+        fmt = str(args.get("format") or "pdf").strip().lower()
+        if fmt not in ("pdf", "docx", "html", "pptx", "xlsx", "audio"):
+            fmt = "pdf"
+
+        import os
+
+        structured_data = (
+            None
+            if os.getenv("KNOWLY_OFFLINE") == "1"
+            else await generate_deep_study_notes(topic, subject=subject, timeout=8.0)
+        )
+
+        def _persist_notes() -> tuple[dict[str, Any], dict[str, Any]]:
+            with db(write=True) as c:
+                c.execute(
+                    "INSERT INTO user_state (user_id, revision) VALUES (?, 0) ON CONFLICT(user_id) DO NOTHING",
+                    (eff_user,),
+                )
+                notes = generate_study_notes(
+                    c,
+                    eff_user,
+                    topic,
+                    subject=subject,
+                    structured_data=structured_data,
+                )
+                c.execute(
+                    "INSERT INTO document_policy (user_id, document_id, ai_allowed) VALUES (?, ?, 1) "
+                    "ON CONFLICT(document_id) DO NOTHING",
+                    (eff_user, notes["document_id"]),
+                )
+                row = c.execute(
+                    "SELECT preview FROM documents WHERE id=? AND user_id=?",
+                    (notes["document_id"], eff_user),
+                ).fetchone()
+                meta = json.loads(row["preview"]) if row and row["preview"] else {}
+                if not meta.get("title"):
+                    meta["title"] = notes["title"]
+                if not meta.get("subject"):
+                    meta["subject"] = notes["subject"]
+                if not meta.get("summary"):
+                    meta["summary"] = notes["summary_text"]
+                if not meta.get("cards"):
+                    meta["cards"] = notes.get("flashcards", [])
+                return notes, meta
+
+        notes, meta = await asyncio.to_thread(_persist_notes)
+        clean_name = translit(notes["title"])
+        eff_subject = meta.get("subject", subject)
+
+        async def _safe_png() -> bytes | None:
+            try:
+                return await asyncio.to_thread(generate_infographic_png, meta["title"], eff_subject)
+            except Exception:
+                return None
+
+        async def _safe_svg() -> str | None:
+            try:
+                return await asyncio.to_thread(generate_infographic_svg, meta["title"], eff_subject)
+            except Exception:
+                return None
+
+        file_bytes: bytes = b""
+        filename = f"Konspekt_{clean_name}.{fmt}"
+        if fmt == "pdf":
+            png_img = await _safe_png()
+            file_bytes = await asyncio.to_thread(export_pdf, meta, png_img)
+            filename = f"Konspekt_{clean_name}.pdf"
+            label = f"📄 **PDF-конспект: {notes['title']}**"
+        elif fmt == "docx":
+            png_img = await _safe_png()
+            file_bytes = await asyncio.to_thread(export_docx, meta, png_img)
+            filename = f"Konspekt_{clean_name}.docx"
+            label = f"📝 **Конспект Word (.docx): {notes['title']}**"
+        elif fmt == "pptx":
+            png_img = await _safe_png()
+            file_bytes = await asyncio.to_thread(generate_presentation, meta, png_img)
+            filename = f"Prezentatsiya_{clean_name}.pptx"
+            label = f"📊 **Презентация PowerPoint (.pptx): {notes['title']}**"
+        elif fmt == "xlsx":
+            file_bytes = await asyncio.to_thread(export_xlsx, meta)
+            filename = f"Tablitsa_{clean_name}.xlsx"
+            label = f"📈 **Расчётная таблица Excel (.xlsx): {notes['title']}**"
+        elif fmt == "html":
+            svg_img = await _safe_svg()
+            html_str = await asyncio.to_thread(export_html, meta, svg_img)
+            file_bytes = html_str.encode("utf-8")
+            filename = f"Konspekt_{clean_name}.html"
+            label = f"🌐 **Интерактивный конспект (HTML): {notes['title']}**"
+        else:  # audio
+            from app import voice_tts
+
+            filename = f"Audio_Konspekt_{clean_name}.mp3"
+            label = f"🎧 **Аудио-урок (MP3): {notes['title']}**"
+            try:
+                raw_formulas = meta.get("formulas") or []
+                norm_formulas = [
+                    {"name": "", "formula": str(f), "notes": ""} if not isinstance(f, dict) else f
+                    for f in raw_formulas
+                ]
+                file_bytes = await voice_tts.generate_study_note_audio(
+                    meta["title"],
+                    meta.get("summary", ""),
+                    formulas=norm_formulas or None,
+                )
+            except Exception as exc:
+                _log.warning("Audio TTS generation failed (%s); returning text summary", exc)
+                file_bytes = b""
+
+        if fmt == "audio":
+            record_audio_artifact(eff_user, notes["document_id"], notes["title"], topic)
+            markup = inline([button("📎 Документы", "documents")])
+        else:
+            record_document_artifact(
+                user_id=eff_user,
+                doc_id=notes["document_id"],
+                title=notes["title"],
+                topic=topic,
+                subject=eff_subject,
+                summary=notes.get("summary_text", ""),
+                format=fmt,
+            )
+            markup = (
+                inline(
+                    [button("🗂 Карточки (тест)", f"fc:q:{notes['document_id']}:0")],
+                    [button("📎 Документы", "documents")],
+                )
+                if notes.get("flashcards")
+                else inline([button("📎 Документы", "documents")])
+            )
+
+        output = f"{label}\n\n{notes['summary_text']}\n\n📎 Файл: `{filename}`"
+        return ToolResult(
+            name=self.name,
+            output=output,
+            file_bytes=file_bytes or None,
+            filename=filename,
+            reply_markup=markup,
+            metadata={
+                "document_id": notes["document_id"],
+                "format": fmt,
+                "title": notes["title"],
+                "subject": eff_subject,
+            },
+        )
+
+
+class ManageTasksTool(AgentTool):
+    name = "manage_tasks"
+    description = (
+        "Lists active scheduled tasks for the student or stages a Human-in-the-Loop "
+        "confirmation proposal to complete or postpone a matching task."
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "operation": {
+                "type": "string",
+                "enum": ["list", "complete", "postpone"],
+                "description": "Operation to perform on user tasks",
+            },
+            "query": {"type": "string", "description": "Task title or subject query"},
+        },
+        "required": ["operation"],
+    }
+
+    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+        from app.chat_actions import task_matches
+        from app.db import db
+        from app.telegram_ui import button, inline
+
+        eff_user = user_id or "default_user"
+        operation = str(args.get("operation") or "list").strip().lower()
+        query = str(args.get("query") or "").strip()
+
+        def _fetch_tasks() -> list[dict[str, Any]]:
+            with db(read_only=True) as c:
+                rows = c.execute(
+                    "SELECT t.id, t.title, t.minutes, t.deadline, d.subject "
+                    "FROM tasks t "
+                    "JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id "
+                    "WHERE t.user_id=? AND d.status='scheduled' "
+                    "ORDER BY t.deadline ASC LIMIT 15",
+                    (eff_user,),
+                ).fetchall()
+                return [dict(r) for r in rows]
+
+        rows = await asyncio.to_thread(_fetch_tasks)
+
+        if operation == "list":
+            if not rows:
+                return ToolResult(
+                    name=self.name,
+                    output="📋 У вас пока нет активных запланированных задач.",
+                    reply_markup=inline([button("📋 Все задачи", "tasks")]),
+                    metadata={"operation": "list", "count": 0},
+                )
+            lines = [f"📋 **Ваши активные задачи ({len(rows)}):**\n"]
+            for idx, r in enumerate(rows, 1):
+                subj = f"[{r['subject']}] " if r.get("subject") and r["subject"] != "Общее" else ""
+                dl = str(r.get("deadline") or "")[:16].replace("T", " ")
+                lines.append(f"{idx}. {subj}**{r['title']}** — {r['minutes']} мин (до {dl})")
+            return ToolResult(
+                name=self.name,
+                output="\n".join(lines),
+                reply_markup=inline([button("📋 Все задачи", "tasks")]),
+                metadata={"operation": "list", "count": len(rows)},
+            )
+
+        matched = None
+        if query:
+            for r in rows:
+                if task_matches(r["title"], r.get("subject") or "Общее", query):
+                    matched = r
+                    break
+        elif len(rows) == 1:
+            matched = rows[0]
+
+        if not matched:
+            return ToolResult(
+                name=self.name,
+                output=f"⚠️ Не удалось найти активную задачу по запросу «{query or 'без фильтра'}».",
+                reply_markup=inline([button("📋 Все задачи", "tasks")]),
+                metadata={"operation": operation, "matched": False},
+            )
+
+        kind = "postpone_task" if operation == "postpone" else "complete_task"
+        action_verb = "перенести на завтра" if kind == "postpone_task" else "отметить выполненной"
+        proposal_id = secrets.token_hex(5)
+        _save_staged_proposal(
+            proposal_id,
+            {
+                "kind": kind,
+                "user_id": eff_user,
+                "task_id": matched["id"],
+                "title": matched["title"],
+                "subject": matched.get("subject") or "Общее",
+                "created_at": time.time(),
+            },
+        )
+        markup = inline(
+            [
+                button("✅ Подтвердить", f"prop:apply:{proposal_id}"),
+                button("📋 Все задачи", "tasks"),
+            ]
+        )
+        output = (
+            f"📌 **Подтвердите действие:** {action_verb} задачу «{matched['title']}».\n"
+            "Нажмите «✅ Подтвердить», чтобы обновить расписание."
+        )
+        return ToolResult(
+            name=self.name,
+            output=output,
+            reply_markup=markup,
+            metadata={
+                "operation": operation,
+                "proposal_id": proposal_id,
+                "task_id": matched["id"],
+                "staged": True,
+            },
+        )
+
+
+class FsrsReviewTool(AgentTool):
+    name = "fsrs_review"
+    description = (
+        "Checks due FSRS spaced-repetition flashcards for the user and returns a review summary."
+    )
+    parameters = {"type": "object", "properties": {}}
+
+    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+        from app.db import db
+        from app.learning import due_fsrs_review_summary
+        from app.telegram_ui import button, inline
+
+        eff_user = user_id or "default_user"
+
+        def _query_due() -> dict[str, Any] | None:
+            with db(read_only=True) as c:
+                return due_fsrs_review_summary(c, eff_user)
+
+        summary = await asyncio.to_thread(_query_due)
+        if summary and summary.get("due_count", 0) > 0:
+            msg = (
+                f"🧠 **Интервальное повторение FSRS:**\n\n"
+                f"К повторению готово: **{summary['due_count']} карточек**.\n"
+                f"• Основной фокус: **{summary['subject']}** ({summary['topic']})\n"
+                f"• Рекомендуемое время: ~{summary['recommended_minutes']} минут"
+            )
+            markup = inline(
+                [button("📖 Начать повторение", "review")],
+                [button("📊 Статистика", "rs")],
+            )
+            return ToolResult(
+                name=self.name,
+                output=msg,
+                reply_markup=markup,
+                metadata=summary,
+            )
+
+        msg = (
+            "🎉 **Все карточки повторены!**\n\n"
+            "Сейчас нет карточек, требующих срочного повторения по FSRS."
+        )
+        markup = inline(
+            [button("📖 Начать повторение", "review")],
+            [button("📊 Статистика", "rs")],
+        )
+        return ToolResult(
+            name=self.name,
+            output=msg,
+            reply_markup=markup,
+            metadata={"due_count": 0},
+        )
+
+
+class SocraticTutorTool(AgentTool):
+    name = "socratic_tutor_step"
+    description = (
+        "Starts or advances a step-by-step Socratic tutoring dialogue for a student's problem."
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "problem_text": {"type": "string", "description": "The academic problem statement"},
+            "subject": {"type": "string", "description": "Subject e.g. Физика, Математика"},
+        },
+        "required": ["problem_text"],
+    }
+
+    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+        from app.socratic_tutor import handle_socratic_turn
+
+        eff_user = user_id or "default_user"
+        problem_text = str(args.get("problem_text") or "").strip() or "Разбор задачи"
+        subject = str(args.get("subject") or "Физика").strip() or "Физика"
+        res = handle_socratic_turn(
+            user_id=eff_user,
+            user_text=problem_text,
+            subject=subject,
+            problem_text=problem_text,
+        )
+        return ToolResult(
+            name=self.name,
+            output=res["text"],
+            reply_markup=res.get("reply_markup"),
+            metadata={
+                "step": res.get("step"),
+                "status": res.get("status"),
+                "is_active": res.get("is_active"),
+            },
+        )
+
+
+class IntegrationsHubTool(AgentTool):
+    name = "integrations_hub"
+    description = (
+        "Checks connected OAuth integrations (Google, Notion, GitHub), lists GitHub repositories, "
+        "or stages a policy-checked Human-in-the-Loop external export to Google Docs or Notion."
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "target": {
+                "type": "string",
+                "enum": ["hub", "google", "notion", "github"],
+                "description": "Integration target",
+            },
+            "action": {
+                "type": "string",
+                "enum": ["status", "list_repos", "export_doc"],
+                "description": "Action to execute",
+            },
+            "doc_id": {"type": "string", "description": "Optional document ID to export"},
+        },
+    }
+
+    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+        from app.auth_hub import list_user_integrations
+        from app.db import db
+        from app.google_connector import is_google_connected
+        from app.notion_github_connector import (
+            is_github_connected,
+            is_notion_connected,
+            list_github_repositories,
+        )
+        from app.provenance import allowed as origins_allowed
+        from app.provenance import document_origin
+        from app.session_context import get_active_document
+        from app.telegram_ui import button, inline
+
+        eff_user = user_id or "default_user"
+        target = str(args.get("target") or "hub").strip().lower()
+        action = str(args.get("action") or "status").strip().lower()
+        req_doc_id = str(args.get("doc_id") or "").strip()
+
+        def _inspect() -> dict[str, Any]:
+            with db(read_only=True) as c:
+                items = list_user_integrations(c, eff_user)
+                if action == "list_repos" or (target == "github" and action != "export_doc"):
+                    if not is_github_connected(c, eff_user):
+                        return {"mode": "github_unconnected", "items": items}
+                    repos = list_github_repositories(c, eff_user)
+                    return {"mode": "github_repos", "repos": repos}
+
+                if action == "export_doc" and target in ("google", "notion"):
+                    connected = (
+                        is_google_connected(c, eff_user)
+                        if target == "google"
+                        else is_notion_connected(c, eff_user)
+                    )
+                    if not connected:
+                        return {"mode": f"{target}_unconnected"}
+
+                    active_doc = get_active_document(eff_user)
+                    cand_id = req_doc_id or (active_doc.doc_id if active_doc else "")
+                    row = None
+                    if cand_id:
+                        row = c.execute(
+                            "SELECT id, name, text FROM documents WHERE id=? AND user_id=?",
+                            (cand_id, eff_user),
+                        ).fetchone()
+                    if not row:
+                        row = c.execute(
+                            "SELECT id, name, text FROM documents WHERE user_id=? ORDER BY id DESC LIMIT 1",
+                            (eff_user,),
+                        ).fetchone()
+                    if not row:
+                        return {"mode": "no_document"}
+
+                    doc_id = row["id"]
+                    if not origins_allowed(c, eff_user, [document_origin(doc_id)]):
+                        return {"mode": "forbidden_document", "doc_id": doc_id}
+                    return {
+                        "mode": "stage_export",
+                        "doc_id": doc_id,
+                        "title": row["name"],
+                        "text": row["text"],
+                    }
+
+                return {"mode": "status", "items": items}
+
+        info = await asyncio.to_thread(_inspect)
+        mode = info["mode"]
+
+        if mode == "github_unconnected":
+            return ToolResult(
+                name=self.name,
+                output=(
+                    "🔒 **GitHub не подключен.**\n\n"
+                    "Подключите GitHub через защищённый OAuth 2.0 PKCE Hub."
+                ),
+                reply_markup=inline(
+                    [button("🔗 Подключить GitHub", "app:integrations:github")],
+                    [button("⚙️ Все интеграции", "app:integrations")],
+                ),
+                metadata={"target": "github", "connected": False},
+            )
+
+        if mode == "github_repos":
+            repos = info["repos"]
+            repo_lines = [
+                f"• **{r['name']}** ({r['language']}) — {r['description'] or 'Без описания'}"
+                for r in repos[:5]
+            ]
+            return ToolResult(
+                name=self.name,
+                output="🐙 **Ваши репозитории на GitHub:**\n\n" + "\n".join(repo_lines),
+                reply_markup=inline([button("⚙️ Интеграции", "app:integrations")]),
+                metadata={"target": "github", "repos_count": len(repos)},
+            )
+
+        if mode in ("google_unconnected", "notion_unconnected"):
+            prov = "google" if mode == "google_unconnected" else "notion"
+            prov_label = "Google Workspace" if prov == "google" else "Notion"
+            return ToolResult(
+                name=self.name,
+                output=f"🔒 **Аккаунт {prov_label} не подключен.**\nПодключите его через OAuth 2.0 PKCE Hub.",
+                reply_markup=inline(
+                    [button(f"🔗 Подключить {prov_label}", f"app:integrations:{prov}")],
+                    [button("⚙️ Все интеграции", "app:integrations")],
+                ),
+                metadata={"target": prov, "connected": False},
+            )
+
+        if mode == "no_document":
+            return ToolResult(
+                name=self.name,
+                output="📄 У вас пока нет сохранённых конспектов для экспорта. Сначала создайте конспект!",
+                reply_markup=inline([button("📎 Документы", "documents")]),
+                metadata={"target": target, "error": "no_document"},
+            )
+
+        if mode == "forbidden_document":
+            return ToolResult(
+                name=self.name,
+                output=(
+                    "🚫 **Экспорт запрещён политикой доступа документа.**\n"
+                    "Разрешите AI-доступ к документу в настройках перед экспортом."
+                ),
+                reply_markup=inline([button("📎 Документы", "documents")]),
+                metadata={"target": target, "error": "document_policy_denied"},
+            )
+
+        if mode == "stage_export":
+            proposal_id = secrets.token_hex(5)
+            _save_staged_proposal(
+                proposal_id,
+                {
+                    "kind": "external_export",
+                    "user_id": eff_user,
+                    "target": target,
+                    "doc_id": info["doc_id"],
+                    "title": info["title"],
+                    "content": info["text"][:8000],
+                    "created_at": time.time(),
+                },
+            )
+            dest_label = "Google Docs" if target == "google" else "Notion"
+            markup = inline(
+                [button("✅ Подтвердить экспорт", f"prop:apply:{proposal_id}")],
+                [button("⚙️ Интеграции", "app:integrations")],
+            )
+            output = (
+                f"📤 **Предложение экспорта в {dest_label}:** «{info['title']}»\n"
+                "Нажмите «✅ Подтвердить экспорт», чтобы выполнить выгрузку."
+            )
+            return ToolResult(
+                name=self.name,
+                output=output,
+                reply_markup=markup,
+                metadata={
+                    "proposal_id": proposal_id,
+                    "target": target,
+                    "doc_id": info["doc_id"],
+                    "staged": True,
+                },
+            )
+
+        items = info["items"]
+        status_lines = []
+        for it in items:
+            st = (
+                f"✅ Подключено ({it['account_label']})"
+                if it["status"] == "connected"
+                else "⚪ Не подключено"
+            )
+            status_lines.append(f"{it['icon']} **{it['name']}**: {st}")
+        output = (
+            "🔐 **Центр интеграций Knowly (Auth Hub):**\n\n"
+            + "\n".join(status_lines)
+            + "\n\nВсе интеграции защищены OAuth 2.0 PKCE и шифрованием AES-GCM."
+        )
+        markup = inline(
+            [button("📅 Google Workspace", "app:integrations:google")],
+            [
+                button("📑 Notion", "app:integrations:notion"),
+                button("🐙 GitHub", "app:integrations:github"),
+            ],
+        )
+        return ToolResult(
+            name=self.name,
+            output=output,
+            reply_markup=markup,
+            metadata={"target": target, "integrations_count": len(items)},
+        )
+
+
+class ProactiveDigestTool(AgentTool):
+    name = "proactive_digest"
+    description = (
+        "Builds an on-demand morning study briefing or evening reflection digest for the user."
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "digest_type": {
+                "type": "string",
+                "enum": ["morning", "evening"],
+                "description": "Morning briefing or evening review",
+            },
+        },
+    }
+
+    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+        from app.db import db
+        from app.followup_engine import build_evening_digest
+        from app.proactive_agent import build_morning_briefing
+
+        eff_user = user_id or "default_user"
+        digest_type = str(args.get("digest_type") or "morning").strip().lower()
+
+        def _build() -> dict[str, Any]:
+            with db(read_only=True) as c:
+                if digest_type == "evening":
+                    return build_evening_digest(c, eff_user)
+                return build_morning_briefing(c, eff_user)
+
+        res = await asyncio.to_thread(_build)
+        return ToolResult(
+            name=self.name,
+            output=res["text"],
+            reply_markup=res.get("reply_markup"),
+            metadata={"digest_type": digest_type},
+        )
+
+
+class CuratedNewsDigestTool(AgentTool):
+    name = "curated_news_digest"
+    description = "Fetches ranked educational news articles personalized to the student's subjects."
+    parameters = {
+        "type": "object",
+        "properties": {
+            "topic": {"type": "string", "description": "Optional subject or topic filter"},
+        },
+    }
+
+    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+        from app.db import db
+        from app.news import CuratedNewsStore, rank_news_for_user
+        from app.telegram_ui import button, inline
+
+        eff_user = user_id or "default_user"
+        topic = str(args.get("topic") or "").strip()
+
+        def _fetch_news() -> tuple[list[Any], int]:
+            store = CuratedNewsStore.get_instance()
+            articles = store.list_articles()
+            with db(read_only=True) as c:
+                tag_filter = topic if topic and topic.lower() not in ("науке", "наука") else None
+                feed = rank_news_for_user(c, eff_user, articles, tag=tag_filter, limit=5)
+                if not feed.items and tag_filter:
+                    feed = rank_news_for_user(c, eff_user, articles, limit=5)
+                return feed.items, feed.total
+
+        items, total = await asyncio.to_thread(_fetch_news)
+        if not items:
+            return ToolResult(
+                name=self.name,
+                output="📰 Пока нет новых учебных новостей в подборке.",
+                reply_markup=inline([button("📋 Задачи", "tasks")]),
+                metadata={"total": 0},
+            )
+
+        lines = [f"📰 **Учебный дайджест новостей ({len(items)} из {total}):**\n"]
+        for idx, art in enumerate(items[:5], 1):
+            reason = f" — *{art.match_reasons[0]}*" if art.match_reasons else ""
+            lines.append(
+                f"{idx}. **{art.title}** ({art.source_name}){reason}\n   🔗 {art.canonical_url}"
+            )
+        return ToolResult(
+            name=self.name,
+            output="\n".join(lines),
+            reply_markup=inline([button("📋 Задачи", "tasks")]),
+            metadata={"total": total, "returned": len(items)},
+        )
+
+
 # =====================================================================
 # ReAct Agentic Engine Core (Native Tool Calling + Structured Fallback)
 # =====================================================================
@@ -449,6 +1156,11 @@ async def _call_reasoning_llm(
     messages: list[dict[str, str]], tools_schema: list[dict[str, Any]]
 ) -> str | dict[str, Any]:
     """Calls reasoning LLM via native OpenAI/Gemini Tool Calling (`chat_with_tools`)."""
+    import os
+
+    if os.getenv("KNOWLY_OFFLINE") == "1":
+        raise RuntimeError("Offline mode enabled; using deterministic fallback")
+
     from app.ai_router import FreeAIRouter
 
     router = FreeAIRouter()
@@ -517,6 +1229,8 @@ class AgenticEngine:
         user_id: str,
     ) -> AgenticResult:
         """Executes a safe deterministic macro-tool plan if external LLMs are unreachable."""
+        from app.reflex_gate import _detect_subject, _extract_study_artifact_attrs
+
         low = user_query.lower()
         outputs: list[str] = []
         photo_bytes: bytes | None = None
@@ -527,17 +1241,32 @@ class AgenticEngine:
         meta: dict[str, Any] = {"fallback": True, "proposal_ids": []}
         steps = 0
 
+        def _collect(res: ToolResult) -> None:
+            nonlocal photo_bytes, photo_filename, file_bytes, file_filename, markup
+            outputs.append(res.output)
+            if res.media_bytes:
+                photo_bytes = res.media_bytes
+                photo_filename = res.filename
+            if res.file_bytes:
+                file_bytes = res.file_bytes
+                file_filename = res.filename
+            if res.reply_markup:
+                markup = _merge_inline_keyboards(markup, res.reply_markup)
+            if res.metadata:
+                if res.metadata.get("proposal_id"):
+                    meta["proposal_ids"].append(res.metadata["proposal_id"])
+                for k, v in res.metadata.items():
+                    if k != "proposal_ids":
+                        meta[k] = v
+
         m_url = re.search(r"https?://[^\s,;)»\"]+", user_query)
         if m_url and self.get_tool("web_watch_target") and steps < 3:
             steps += 1
-            res = await self._tools["web_watch_target"].execute(
-                {"url": m_url.group(0), "title": "Мониторинг страницы"}, user_id=user_id
+            _collect(
+                await self._tools["web_watch_target"].execute(
+                    {"url": m_url.group(0), "title": "Мониторинг страницы"}, user_id=user_id
+                )
             )
-            outputs.append(res.output)
-            markup = _merge_inline_keyboards(markup, res.reply_markup)
-            if res.metadata.get("proposal_id"):
-                meta["proposal_ids"].append(res.metadata["proposal_id"])
-            meta.update(res.metadata)
 
         if (
             any(k in low for k in ("исслед", "ресерч", "найди информ"))
@@ -545,43 +1274,182 @@ class AgenticEngine:
             and steps < 3
         ):
             steps += 1
-            res = await self._tools["research_topic"].execute(
-                {"topic": user_query[:80]}, user_id=user_id
+            _collect(
+                await self._tools["research_topic"].execute(
+                    {"topic": user_query[:80], "subject": _detect_subject(low)},
+                    user_id=user_id,
+                )
             )
-            outputs.append(res.output)
 
-        if (
-            any(k in low for k in ("конспект", "схем", "инфографик", "иллюстрац"))
+        has_artifact_req = any(
+            k in low
+            for k in (
+                "презентац",
+                "pptx",
+                "powerpoint",
+                "pdf",
+                "пдф",
+                "docx",
+                "ворд",
+                "word",
+                "xlsx",
+                "excel",
+                "эксель",
+                "html",
+                "аудио-урок",
+                "аудиоурок",
+                "аудио конспект",
+                "аудиоконспект",
+            )
+        )
+        has_visual_req = any(
+            k in low for k in ("схем", "инфографик", "иллюстрац", "нарисуй", "изобрази", "2д", "2d")
+        )
+
+        if has_artifact_req and self.get_tool("generate_study_artifact") and steps < 3:
+            steps += 1
+            art_attrs = _extract_study_artifact_attrs(user_query)
+            _collect(
+                await self._tools["generate_study_artifact"].execute(
+                    {
+                        "topic": art_attrs["topic"],
+                        "format": art_attrs["format"],
+                        "subject": art_attrs["subject"],
+                    },
+                    user_id=user_id,
+                )
+            )
+        elif (
+            (has_visual_req or "конспект" in low)
             and self.get_tool("render_textbook_infographic")
             and steps < 3
         ):
             steps += 1
-            res = await self._tools["render_textbook_infographic"].execute(
-                {"topic": user_query[:80]}, user_id=user_id
+            _collect(
+                await self._tools["render_textbook_infographic"].execute(
+                    {"topic": user_query[:80], "subject": _detect_subject(low)},
+                    user_id=user_id,
+                )
             )
-            outputs.append(res.output)
-            if res.media_bytes:
-                photo_bytes = res.media_bytes
-                photo_filename = res.filename
 
         if (
-            any(k in low for k in ("календар", "запланир", "спланир", "добавь подготовк", "задач"))
+            any(k in low for k in ("сравни отели", "сравни билеты", "сравни варианты", "матрица"))
+            and self.get_tool("compare_options_mcda")
+            and steps < 3
+        ):
+            steps += 1
+            _collect(
+                await self._tools["compare_options_mcda"].execute(
+                    {"query": user_query[:100]}, user_id=user_id
+                )
+            )
+
+        if (
+            any(
+                k in low
+                for k in (
+                    "покажи мои задачи",
+                    "мои задачи",
+                    "список задач",
+                    "активные задачи",
+                )
+            )
+            and self.get_tool("manage_tasks")
+            and steps < 3
+        ):
+            steps += 1
+            _collect(
+                await self._tools["manage_tasks"].execute({"operation": "list"}, user_id=user_id)
+            )
+
+        if (
+            any(
+                k in low
+                for k in (
+                    "что повторить",
+                    "карточки к повторению",
+                    "интервальное повторение",
+                    "повторить по карточкам",
+                )
+            )
+            and self.get_tool("fsrs_review")
+            and steps < 3
+        ):
+            steps += 1
+            _collect(await self._tools["fsrs_review"].execute({}, user_id=user_id))
+
+        if (
+            any(k in low for k in ("разбор задачи", "помоги решить", "начни разбор"))
+            and self.get_tool("socratic_tutor_step")
+            and steps < 3
+        ):
+            steps += 1
+            _collect(
+                await self._tools["socratic_tutor_step"].execute(
+                    {"problem_text": user_query, "subject": _detect_subject(low)},
+                    user_id=user_id,
+                )
+            )
+
+        if (
+            any(k in low for k in ("интеграц", "репозитор", "экспорт в notion", "экспорт в google"))
+            and self.get_tool("integrations_hub")
+            and steps < 3
+        ):
+            steps += 1
+            _collect(await self._tools["integrations_hub"].execute({}, user_id=user_id))
+
+        if (
+            any(k in low for k in ("утренний дайджест", "вечерний разбор", "итоги дня"))
+            and self.get_tool("proactive_digest")
+            and steps < 3
+        ):
+            steps += 1
+            dt = "evening" if ("вечер" in low or "итог" in low) else "morning"
+            _collect(
+                await self._tools["proactive_digest"].execute({"digest_type": dt}, user_id=user_id)
+            )
+
+        if (
+            any(k in low for k in ("учебные новости", "дайджест новостей", "новости по науке"))
+            and self.get_tool("curated_news_digest")
+            and steps < 3
+        ):
+            steps += 1
+            _collect(await self._tools["curated_news_digest"].execute({}, user_id=user_id))
+
+        if (
+            any(
+                k in low
+                for k in (
+                    "календар",
+                    "запланир",
+                    "спланир",
+                    "добавь подготовк",
+                    "добавь задачу",
+                    "поставь занятие",
+                )
+            )
             and self.get_tool("stage_task_proposal")
             and steps < 3
         ):
             steps += 1
-            res = await self._tools["stage_task_proposal"].execute(
-                {"title": user_query[:80], "subject": "Физика", "duration_minutes": 45},
-                user_id=user_id,
+            _collect(
+                await self._tools["stage_task_proposal"].execute(
+                    {
+                        "title": user_query[:80],
+                        "subject": _detect_subject(low) or "Физика",
+                        "duration_minutes": 45,
+                    },
+                    user_id=user_id,
+                )
             )
-            outputs.append(res.output)
-            markup = _merge_inline_keyboards(markup, res.reply_markup)
-            if res.metadata.get("proposal_id"):
-                meta["proposal_ids"].append(res.metadata["proposal_id"])
-            meta.update(res.metadata)
 
         text = "\n\n".join(outputs) if outputs else "Комплексный запрос обработан."
         primary_filename = file_filename or photo_filename
+        fmt = (
+            _infer_file_format(file_filename) if file_bytes else ("img" if photo_bytes else "text")
+        )
         return AgenticResult(
             text=text,
             reply_markup=markup,
@@ -589,7 +1457,7 @@ class AgenticEngine:
             photo_filename=photo_filename,
             file_bytes=file_bytes,
             filename=primary_filename,
-            format="xlsx" if file_bytes else ("img" if photo_bytes else "text"),
+            format=fmt,
             steps_taken=max(1, steps),
             metadata=meta,
         )
@@ -707,7 +1575,11 @@ class AgenticEngine:
             )
 
         primary_filename = accumulated_file_filename or accumulated_photo_filename
-        fmt = "xlsx" if accumulated_file else ("img" if accumulated_photo else "text")
+        fmt = (
+            _infer_file_format(accumulated_file_filename)
+            if accumulated_file
+            else ("img" if accumulated_photo else "text")
+        )
         return AgenticResult(
             text=final_text,
             reply_markup=accumulated_markup,
@@ -725,7 +1597,7 @@ _DEFAULT_ENGINE: AgenticEngine | None = None
 
 
 def get_default_engine() -> AgenticEngine:
-    """Returns singleton AgenticEngine pre-configured with all standard macro-tools."""
+    """Returns singleton AgenticEngine pre-configured with all 12 standard macro-tools."""
     global _DEFAULT_ENGINE
     if _DEFAULT_ENGINE is None:
         engine = AgenticEngine()
@@ -734,5 +1606,12 @@ def get_default_engine() -> AgenticEngine:
         engine.register_tool(WebWatchTargetTool())
         engine.register_tool(CompareOptionsMCDATool())
         engine.register_tool(StageTaskProposalTool())
+        engine.register_tool(GenerateStudyArtifactTool())
+        engine.register_tool(ManageTasksTool())
+        engine.register_tool(FsrsReviewTool())
+        engine.register_tool(SocraticTutorTool())
+        engine.register_tool(IntegrationsHubTool())
+        engine.register_tool(ProactiveDigestTool())
+        engine.register_tool(CuratedNewsDigestTool())
         _DEFAULT_ENGINE = engine
     return _DEFAULT_ENGINE
