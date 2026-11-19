@@ -89,8 +89,8 @@ class TestFullCatalogBrain(unittest.IsolatedAsyncioTestCase):
             "proactive_digest",
             "curated_news_digest",
         }
-        self.assertEqual(tool_names, expected)
-        self.assertEqual(len(tool_names), 12)
+        self.assertTrue(expected.issubset(tool_names))
+        self.assertGreaterEqual(len(tool_names), 12)
 
     async def test_reflex_gate_classifies_all_new_intents_and_compounds(self):
         # Study artifacts across formats

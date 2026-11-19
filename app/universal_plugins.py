@@ -985,6 +985,160 @@ class InstagramPlugin(BaseUniversalPlugin):
         )
 
 
+class GenericAPIPlugin(BaseUniversalPlugin):
+    """Universal HTTP/REST API and Webhook integration plugin."""
+
+    name = "api"
+    description = (
+        "Универсальный шлюз к любым внешним REST API и Webhook-сервисам "
+        "(Slack, Discord, Trello, Jira, Home Assistant, IoT и сторонние веб-сервисы)."
+    )
+
+    def get_tools(self) -> list[MCPToolDefinition]:
+        return [
+            MCPToolDefinition(
+                name="api_request",
+                description="Выполняет HTTP-запрос (GET, POST, PUT, DELETE) к любому внешнему REST API с заголовками и параметрами.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "url": {
+                            "type": "string",
+                            "description": "Полный URL эндпоинта (https://...)",
+                        },
+                        "method": {
+                            "type": "string",
+                            "enum": ["GET", "POST", "PUT", "DELETE"],
+                            "default": "GET",
+                        },
+                        "headers": {"type": "object", "description": "Заголовки запроса"},
+                        "json_body": {
+                            "type": "object",
+                            "description": "Тело запроса в формате JSON",
+                        },
+                        "params": {"type": "object", "description": "Query параметры URL"},
+                        "timeout_seconds": {"type": "number", "default": 10.0},
+                    },
+                    "required": ["url"],
+                },
+                server_name=self.name,
+            ),
+            MCPToolDefinition(
+                name="api_quick_webhook",
+                description="Мгновенно отправляет уведомление или данные на любой Webhook URL (Slack, Discord, Teams, Custom).",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "webhook_url": {"type": "string", "description": "URL входящего вебхука"},
+                        "text": {
+                            "type": "string",
+                            "description": "Текст сообщения или уведомления",
+                        },
+                        "extra_payload": {
+                            "type": "object",
+                            "description": "Дополнительные данные JSON",
+                        },
+                    },
+                    "required": ["webhook_url"],
+                },
+                server_name=self.name,
+            ),
+        ]
+
+    async def execute_tool(self, tool_name: str, arguments: dict[str, Any]) -> MCPCallResult:
+        if tool_name == "api_request":
+            url = str(arguments.get("url") or "").strip()
+            if not url or not (url.startswith("http://") or url.startswith("https://")):
+                return MCPCallResult(
+                    content=[
+                        {
+                            "type": "text",
+                            "text": "⚠️ Ошибка: URL должен начинаться с http:// или https://",
+                        }
+                    ],
+                    is_error=True,
+                )
+
+            method = str(arguments.get("method") or "GET").upper()
+            headers = arguments.get("headers") or {}
+            json_body = arguments.get("json_body")
+            params = arguments.get("params")
+            timeout_sec = min(max(float(arguments.get("timeout_seconds") or 10.0), 1.0), 30.0)
+
+            try:
+                async with httpx.AsyncClient(timeout=timeout_sec, follow_redirects=True) as client:
+                    resp = await client.request(
+                        method=method,
+                        url=url,
+                        headers=headers,
+                        json=json_body,
+                        params=params,
+                    )
+                    content_type = resp.headers.get("content-type", "")
+                    if "json" in content_type:
+                        try:
+                            body_display = json.dumps(resp.json(), indent=2, ensure_ascii=False)
+                        except Exception:
+                            body_display = resp.text[:2000]
+                    else:
+                        body_display = resp.text[:2000]
+
+                    res_text = (
+                        f"🌐 [API Response {resp.status_code}]\n"
+                        f"URL: {method} {url}\n\n"
+                        f"{body_display}"
+                    )
+                    return MCPCallResult(
+                        content=[{"type": "text", "text": res_text}],
+                        is_error=resp.status_code >= 400,
+                    )
+            except Exception as e:
+                return MCPCallResult(
+                    content=[
+                        {
+                            "type": "text",
+                            "text": f"⚠️ Ошибка выполнения сетевого запроса к {url}: {e}",
+                        }
+                    ],
+                    is_error=True,
+                )
+
+        elif tool_name == "api_quick_webhook":
+            webhook_url = str(arguments.get("webhook_url") or "").strip()
+            if not webhook_url or not webhook_url.startswith("http"):
+                return MCPCallResult(
+                    content=[{"type": "text", "text": "⚠️ Ошибка: некорректный webhook_url."}],
+                    is_error=True,
+                )
+
+            text_msg = arguments.get("text", "")
+            extra = arguments.get("extra_payload") or {}
+            payload = {"text": text_msg, **extra}
+
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    resp = await client.post(webhook_url, json=payload)
+                    return MCPCallResult(
+                        content=[
+                            {
+                                "type": "text",
+                                "text": f"🚀 Webhook успешно отправлен! Статус ответа: {resp.status_code}",
+                            }
+                        ],
+                        is_error=resp.status_code >= 400,
+                    )
+            except Exception as e:
+                return MCPCallResult(
+                    content=[{"type": "text", "text": f"⚠️ Ошибка доставки вебхука: {e}"}],
+                    is_error=True,
+                )
+
+        return MCPCallResult(
+            content=[{"type": "text", "text": f"Неизвестный инструмент API: {tool_name}"}],
+            is_error=True,
+        )
+
+
 class PluginRegistry:
     """Central singleton registry managing all native plugins and external MCP servers."""
 
@@ -1005,6 +1159,7 @@ class PluginRegistry:
             NotionPlugin,
             GoogleWorkspacePlugin,
             InstagramPlugin,
+            GenericAPIPlugin,
         ):
             inst = plugin_cls()
             self._native_plugins[inst.name] = inst
@@ -1026,6 +1181,38 @@ class PluginRegistry:
             self._mcp_clients[name] = client
             _log.info("Registered external MCP server '%s'", name)
             return client
+
+    async def add_remote_sse_mcp(
+        self,
+        name: str,
+        url: str,
+        headers: dict[str, str] | None = None,
+        persist: bool = True,
+    ) -> MCPClient:
+        """Dynamically registers and connects a remote SSE/HTTP MCP server."""
+        transport = SseHttpMCPTransport(endpoint_url=url, headers=headers)
+        client = await self.register_mcp_server(name, transport)
+
+        if persist:
+            config_path = "config/mcp_servers.json"
+            try:
+                os.makedirs(os.path.dirname(config_path), exist_ok=True)
+                data = {"mcpServers": {}}
+                if os.path.exists(config_path):
+                    with open(config_path, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                data.setdefault("mcpServers", {})[name] = {
+                    "transport": "sse",
+                    "url": url,
+                    "headers": headers or {},
+                }
+                with open(config_path, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2, ensure_ascii=False)
+                _log.info("Persisted MCP server '%s' to %s", name, config_path)
+            except Exception as e:
+                _log.warning("Could not persist MCP server config: %s", e)
+
+        return client
 
     async def load_config_servers(self, config_path: str = "config/mcp_servers.json") -> int:
         """Loads external MCP servers from JSON configuration file."""

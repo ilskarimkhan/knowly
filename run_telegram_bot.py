@@ -233,11 +233,91 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                         {"text": "📝 Презентация PowerPoint", "callback_data": "quick:pptx"},
                     ],
                     [
+                        {"text": "📦 Учебный набор (ZIP)", "callback_data": "quick:pack"},
                         {"text": "🔌 Плагины и MCP-серверы", "callback_data": "quick:plugins"},
                     ],
                 ]
             }
             await send_smart_message(client, chat_id, welcome, reply_markup=quick_kb)
+            return
+
+        if text.startswith(("/pack", "/bundle")):
+            parts = text.split(maxsplit=1)
+            topic = parts[1].strip() if len(parts) > 1 else "Закон сохранения энергии"
+            await tg_post(
+                client, "sendChatAction", json={"chat_id": chat_id, "action": "upload_document"}
+            )
+            await send_smart_message(
+                client,
+                chat_id,
+                f"📦 <i>Генерирую полный учебный набор по теме «{topic}» (PPTX, PDF, HTML, XLSX, 300 DPI постер)...</i>",
+            )
+            from app.study_pack import build_study_pack_bundle
+
+            pack_res = await build_study_pack_bundle(topic=topic, user_id=user_id)
+            await send_smart_document(
+                client,
+                chat_id,
+                pack_res.zip_bytes,
+                filename=pack_res.zip_filename,
+                caption=pack_res.summary_text,
+            )
+            return
+
+        if text.startswith("/add_mcp"):
+            parts = text.split()
+            if len(parts) < 3:
+                await send_smart_message(
+                    client,
+                    chat_id,
+                    "⚠️ Формат команды: <code>/add_mcp &lt;name&gt; &lt;url&gt;</code>\n"
+                    "Например: <code>/add_mcp weather http://localhost:8000/sse</code>",
+                )
+                return
+            m_name, m_url = parts[1].strip(), parts[2].strip()
+            from app.universal_plugins import global_plugin_registry
+
+            try:
+                await global_plugin_registry.add_remote_sse_mcp(m_name, m_url)
+                await send_smart_message(
+                    client,
+                    chat_id,
+                    f"✅ <b>MCP-сервер «{m_name}» успешно подключен!</b>\n"
+                    f"URL: <code>{m_url}</code>\n"
+                    f"Все его инструменты добавлены в каталог агента ReAct.",
+                )
+            except Exception as e:
+                await send_smart_message(
+                    client, chat_id, f"⚠️ Не удалось подключиться к MCP-серверу: {e}"
+                )
+            return
+
+        if text.startswith("/tool"):
+            parts = text.split(maxsplit=2)
+            if len(parts) < 2:
+                await send_smart_message(
+                    client,
+                    chat_id,
+                    "⚠️ Формат команды: <code>/tool &lt;tool_name&gt; [json_args]</code>\n"
+                    "Список инструментов доступен в команде <code>/plugins</code>.",
+                )
+                return
+            t_name = parts[1].strip()
+            args_raw = parts[2].strip() if len(parts) > 2 else "{}"
+            try:
+                args_dict = json.loads(args_raw) if args_raw else {}
+            except Exception:
+                args_dict = {"query": args_raw}
+            from app.universal_plugins import global_plugin_registry
+
+            call_res = await global_plugin_registry.execute_tool(t_name, args_dict)
+            out_text = "".join(c.get("text", "") for c in call_res.content)
+            status_emoji = "⚠️" if call_res.is_error else "✅"
+            await send_smart_message(
+                client,
+                chat_id,
+                f"{status_emoji} <b>Результат выполнения {t_name}:</b>\n\n{out_text}",
+            )
             return
 
         if text in ("/plugins", "/mcp"):
@@ -253,7 +333,8 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                 + "\n".join(p_list)
                 + "\n\n"
                 "⚙️ <i>Конфигурация внешних серверов:</i> <code>config/mcp_servers.json</code>\n"
-                "Все инструменты автоматически доступны агенту ReAct через запросы на естественном языке!"
+                "Все инструменты автоматически доступны агенту ReAct через запросы на естественном языке!\n\n"
+                "💡 <i>Команды:</i> <code>/add_mcp &lt;name&gt; &lt;url&gt;</code>, <code>/tool &lt;name&gt;</code>"
             )
             await send_smart_message(client, chat_id, plugins_text)
             return
@@ -375,6 +456,28 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                     caption=f"📎 {res.filename}",
                     reply_markup=res.reply_markup,
                 )
+            return
+
+        if data == "quick:pack":
+            topic = "Закон сохранения энергии"
+            await tg_post(
+                client, "sendChatAction", json={"chat_id": chat_id, "action": "upload_document"}
+            )
+            await send_smart_message(
+                client,
+                chat_id,
+                f"📦 <i>Генерирую полный учебный комплект по теме «{topic}» (PPTX, PDF, HTML, XLSX, 300 DPI постер)...</i>",
+            )
+            from app.study_pack import build_study_pack_bundle
+
+            pack_res = await build_study_pack_bundle(topic=topic, user_id=user_id)
+            await send_smart_document(
+                client,
+                chat_id,
+                pack_res.zip_bytes,
+                filename=pack_res.zip_filename,
+                caption=pack_res.summary_text,
+            )
             return
 
         if data == "quick:plugins":

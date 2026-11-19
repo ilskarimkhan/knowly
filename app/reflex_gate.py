@@ -162,7 +162,28 @@ def _is_external_export_phrase(low: str) -> bool:
 def _extract_study_artifact_attrs(clean: str) -> dict[str, Any]:
     low = clean.lower()
     table_type = "auto"
-    if any(k in low for k in ("чек-лист", "чеклист", "список дел")):
+    if any(
+        k in low
+        for k in (
+            "учебный комплект",
+            "учебный набор",
+            "полный набор",
+            "набор материалов",
+            "стади-пак",
+            "стади пак",
+            "study pack",
+            "все материалы",
+            "пак материалов",
+            "комплект материалов",
+            "полный набор",
+            "набор материалов",
+            "все форматы",
+            "zip",
+            "архив материалов",
+        )
+    ):
+        fmt = "bundle"
+    elif any(k in low for k in ("чек-лист", "чеклист", "список дел")):
         fmt = "xlsx"
         table_type = "checklist"
     elif any(k in low for k in ("pptx", "презентац", "слайд", "powerpoint")):
@@ -682,10 +703,21 @@ def extract_deterministic_intent(
             requires_agentic_loop=False,
         )
 
-    # 10. Study Artifacts (PPTX, PDF, DOCX, HTML, XLSX, MP3 Audio)
+    # 10. Study Artifacts (PPTX, PDF, DOCX, HTML, XLSX, MP3 Audio, Study Pack ZIP)
     if any(
         kw in low
         for kw in (
+            "учебный комплект",
+            "учебный набор",
+            "стади-пак",
+            "стади пак",
+            "study pack",
+            "все материалы",
+            "пак материалов",
+            "комплект материалов",
+            "полный набор",
+            "набор материалов",
+            "все форматы",
             "презентац",
             "pptx",
             "powerpoint",

@@ -471,7 +471,7 @@ class GenerateStudyArtifactTool(AgentTool):
             "topic": {"type": "string", "description": "Study topic or title"},
             "format": {
                 "type": "string",
-                "enum": ["pdf", "docx", "html", "pptx", "xlsx", "audio"],
+                "enum": ["pdf", "docx", "html", "pptx", "xlsx", "audio", "bundle", "pack", "zip"],
                 "description": "Target artifact format",
             },
             "subject": {"type": "string", "description": "Academic subject e.g. Физика, Биология"},
@@ -493,6 +493,28 @@ class GenerateStudyArtifactTool(AgentTool):
         topic = str(args.get("topic") or "Учебная тема").strip()[:120]
         subject = str(args.get("subject") or "Общее").strip()[:60]
         fmt = str(args.get("format") or "pdf").strip().lower()
+
+        if fmt in ("bundle", "pack", "zip"):
+            from app.study_pack import build_study_pack_bundle
+
+            res_pack = await build_study_pack_bundle(topic=topic, subject=subject, user_id=eff_user)
+            record_document_artifact(
+                user_id=eff_user,
+                doc_id=res_pack.zip_filename,
+                title=f"Учебный комплект: {topic}",
+                topic=topic,
+                subject=subject,
+                summary=res_pack.summary_text[:140],
+                format="zip",
+            )
+            return ToolResult(
+                name=self.name,
+                output=res_pack.summary_text,
+                file_bytes=res_pack.zip_bytes,
+                filename=res_pack.zip_filename,
+                metadata={"topic": topic, "format": "zip", "items_count": len(res_pack.items)},
+            )
+
         if fmt not in ("pdf", "docx", "html", "pptx", "xlsx", "audio"):
             fmt = "pdf"
 
