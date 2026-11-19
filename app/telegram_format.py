@@ -270,7 +270,7 @@ def format_telegram_html(text: str) -> str:
             else f"<pre><code>{code_content}</code></pre>"
         )
         placeholders.append(tag)
-        return f"___PL_CODE_{idx}___"
+        return f"§§PLCODE{idx}§§"
 
     text = re.sub(r"```([a-zA-Z0-9]*)\n?([\s\S]*?)```", repl_pre, text)
 
@@ -278,7 +278,7 @@ def format_telegram_html(text: str) -> str:
         idx = len(placeholders)
         code_content = html.escape(m.group(1))
         placeholders.append(f"<code>{code_content}</code>")
-        return f"___PL_CODE_{idx}___"
+        return f"§§PLCODE{idx}§§"
 
     text = re.sub(r"`([^`\n]+)`", repl_code, text)
 
@@ -317,9 +317,7 @@ def format_telegram_html(text: str) -> str:
             and any(
                 op in stripped for op in ("=", "≈", "⇒", "→", "√", "²", "³", "·", "≤", "≥", "≠")
             )
-            and not stripped.startswith(
-                ("#", "-", "•", "*", "___PL_CODE_", "<blockquote>", "<pre>")
-            )
+            and not stripped.startswith(("#", "-", "•", "*", "§§PLCODE", "<blockquote>", "<pre>"))
             and word_count <= 4
         )
         if is_formula_line:
@@ -343,7 +341,7 @@ def format_telegram_html(text: str) -> str:
 
     # 10. Restore placeholders
     for idx, tag in enumerate(placeholders):
-        text = text.replace(f"___PL_CODE_{idx}___", tag)
+        text = text.replace(f"§§PLCODE{idx}§§", tag)
 
     return text
 
