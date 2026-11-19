@@ -81,9 +81,9 @@ COLOR_NAME_MAP = {
 
 def _extract_color(text: str) -> str:
     low = text.lower()
-    for prefix, name in COLOR_NAME_MAP.items():
-        if prefix in low:
-            return name
+    for prefix, hex_val in COLOR_HEX_MAP.items():
+        if re.search(rf"\b{re.escape(prefix)}[а-яa-z]*\b", low):
+            return hex_val
     return ""
 
 
@@ -203,7 +203,10 @@ def _extract_study_artifact_attrs(clean: str) -> dict[str, Any]:
         fmt = "xlsx"
         table_type = "checklist"
     elif any(k in low for k in ("pptx", "презентац", "слайд", "powerpoint")):
-        fmt = "pptx"
+        if any(k in low for k in ("pdf", "пдф")):
+            fmt = "presentation_pdf"
+        else:
+            fmt = "pptx"
     elif any(k in low for k in ("xlsx", "excel", "эксель", "расчетн", "расчётн", "таблиц")):
         fmt = "xlsx"
     elif any(k in low for k in ("docx", "ворд", "word")):
@@ -582,12 +585,17 @@ def extract_deterministic_intent(
         attrs: dict[str, Any] = {"raw_query": clean}
         if color_val:
             attrs["color"] = color_val
-            attrs["color_hex"] = COLOR_HEX_MAP.get(color_val, "#DC2626")
-        detected_ent = (
-            entity or (active_visual.get("entity") if active_visual else "") or "график"
-            if "график" in low
-            else "тело m"
-        )
+            attrs["color_hex"] = color_val
+
+        if "график" in low:
+            detected_ent = "график"
+        elif entity:
+            detected_ent = entity
+        elif active_visual and isinstance(active_visual, dict) and active_visual.get("entity"):
+            detected_ent = active_visual["entity"]
+        else:
+            detected_ent = "тело m"
+
         return StructuredIntent(
             intent=IntentType.MODIFY_VISUAL,
             confidence=0.94,

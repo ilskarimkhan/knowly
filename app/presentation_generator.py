@@ -12,7 +12,10 @@ Creates publication-quality .pptx slide decks based on study notes and 300 DPI i
 
 from __future__ import annotations
 
+import asyncio
 import io
+import logging
+import os
 import re
 from typing import Any
 
@@ -21,6 +24,9 @@ from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import PP_ALIGN
 from pptx.util import Inches, Pt
+from pydantic import BaseModel, Field
+
+_log = logging.getLogger("knowly.presentation")
 
 
 def get_subject_palette(subject: str, theme: str | None = None) -> dict[str, Any]:
@@ -85,6 +91,66 @@ def get_subject_palette(subject: str, theme: str | None = None) -> dict[str, Any
             "slide_bg": RGBColor(255, 255, 255),
             "is_dark": False,
         }
+    elif theme == "royal_navy":
+        return {
+            "primary": RGBColor(30, 58, 138),  # Blue-900
+            "primary_dark": RGBColor(15, 23, 42),  # Slate-900
+            "primary_light": RGBColor(239, 246, 255),  # Blue-50
+            "badge_bg": RGBColor(219, 234, 254),  # Blue-100
+            "title": RGBColor(15, 23, 42),
+            "body": RGBColor(51, 65, 85),
+            "muted": RGBColor(100, 116, 139),
+            "card_bg": RGBColor(255, 255, 255),
+            "card_border": RGBColor(191, 219, 254),  # Blue-200
+            "accent": RGBColor(2, 132, 199),  # Sky-600
+            "slide_bg": RGBColor(248, 250, 252),  # Slate-50
+            "is_dark": False,
+        }
+    elif theme == "crimson_amber":
+        return {
+            "primary": RGBColor(217, 119, 6),  # Amber-600
+            "primary_dark": RGBColor(180, 83, 9),  # Amber-700
+            "primary_light": RGBColor(254, 243, 199),  # Amber-50
+            "badge_bg": RGBColor(254, 243, 199),
+            "title": RGBColor(24, 24, 27),  # Zinc-900
+            "body": RGBColor(63, 63, 70),  # Zinc-700
+            "muted": RGBColor(113, 113, 122),  # Zinc-500
+            "card_bg": RGBColor(255, 255, 255),
+            "card_border": RGBColor(253, 230, 138),  # Amber-200
+            "accent": RGBColor(220, 38, 38),  # Red-600
+            "slide_bg": RGBColor(255, 251, 235),  # Amber-50 / warm ivory
+            "is_dark": False,
+        }
+    elif theme == "sunset_terracotta":
+        return {
+            "primary": RGBColor(234, 88, 12),  # Orange-600 / Terracotta
+            "primary_dark": RGBColor(194, 65, 12),  # Orange-700
+            "primary_light": RGBColor(255, 247, 237),  # Orange-50
+            "badge_bg": RGBColor(254, 215, 170),  # Orange-200
+            "title": RGBColor(28, 25, 23),  # Stone-900
+            "body": RGBColor(68, 64, 60),  # Stone-700
+            "muted": RGBColor(120, 113, 108),  # Stone-500
+            "card_bg": RGBColor(255, 255, 255),
+            "card_border": RGBColor(254, 215, 170),  # Orange-200
+            "accent": RGBColor(249, 115, 22),  # Orange-500
+            "slide_bg": RGBColor(255, 250, 245),
+            "is_dark": False,
+        }
+    elif theme == "electric_purple":
+        return {
+            "primary": RGBColor(124, 58, 237),  # Violet-600
+            "primary_dark": RGBColor(109, 40, 217),  # Violet-700
+            "primary_light": RGBColor(245, 243, 255),  # Violet-50
+            "badge_bg": RGBColor(237, 233, 254),  # Violet-100
+            "title": RGBColor(15, 23, 42),
+            "body": RGBColor(51, 65, 85),
+            "muted": RGBColor(100, 116, 139),
+            "card_bg": RGBColor(255, 255, 255),
+            "card_border": RGBColor(221, 214, 254),  # Violet-200
+            "accent": RGBColor(168, 85, 247),  # Purple-500
+            "slide_bg": RGBColor(250, 245, 255),
+            "is_dark": False,
+        }
 
     # Subject-based dynamic matching
     low = subject.lower()
@@ -121,7 +187,7 @@ def get_subject_palette(subject: str, theme: str | None = None) -> dict[str, Any
             "slide_bg": RGBColor(255, 255, 255),
             "is_dark": False,
         }
-    elif any(k in low for k in ("матем", "информ", "алгебр", "геометр", "програм")):
+    elif any(k in low for k in ("матем", "информ", "алгебр", "геометр", "програм", "ai", "ии")):
         # Deep Indigo & Violet
         return {
             "primary": RGBColor(79, 70, 229),  # Indigo-600
@@ -135,6 +201,54 @@ def get_subject_palette(subject: str, theme: str | None = None) -> dict[str, Any
             "card_border": RGBColor(203, 213, 225),
             "accent": RGBColor(124, 58, 237),  # Violet-600
             "slide_bg": RGBColor(255, 255, 255),
+            "is_dark": False,
+        }
+    elif any(k in low for k in ("истор", "философ", "литератур", "общество", "право", "культура")):
+        # Crimson Amber & Warm Ivory
+        return {
+            "primary": RGBColor(217, 119, 6),  # Amber-600
+            "primary_dark": RGBColor(180, 83, 9),  # Amber-700
+            "primary_light": RGBColor(254, 243, 199),  # Amber-50
+            "badge_bg": RGBColor(254, 243, 199),
+            "title": RGBColor(24, 24, 27),
+            "body": RGBColor(63, 63, 70),
+            "muted": RGBColor(113, 113, 122),
+            "card_bg": RGBColor(255, 255, 255),
+            "card_border": RGBColor(253, 230, 138),
+            "accent": RGBColor(220, 38, 38),
+            "slide_bg": RGBColor(255, 251, 235),
+            "is_dark": False,
+        }
+    elif any(k in low for k in ("эконом", "бизнес", "финанс", "маркетинг", "менеджмент")):
+        # Royal Navy & Sky
+        return {
+            "primary": RGBColor(30, 58, 138),  # Blue-900
+            "primary_dark": RGBColor(15, 23, 42),
+            "primary_light": RGBColor(239, 246, 255),
+            "badge_bg": RGBColor(219, 234, 254),
+            "title": RGBColor(15, 23, 42),
+            "body": RGBColor(51, 65, 85),
+            "muted": RGBColor(100, 116, 139),
+            "card_bg": RGBColor(255, 255, 255),
+            "card_border": RGBColor(191, 219, 254),
+            "accent": RGBColor(2, 132, 199),
+            "slide_bg": RGBColor(248, 250, 252),
+            "is_dark": False,
+        }
+    elif any(k in low for k in ("квант", "астроном", "космос", "нейро")):
+        # Electric Purple
+        return {
+            "primary": RGBColor(124, 58, 237),
+            "primary_dark": RGBColor(109, 40, 217),
+            "primary_light": RGBColor(245, 243, 255),
+            "badge_bg": RGBColor(237, 233, 254),
+            "title": RGBColor(15, 23, 42),
+            "body": RGBColor(51, 65, 85),
+            "muted": RGBColor(100, 116, 139),
+            "card_bg": RGBColor(255, 255, 255),
+            "card_border": RGBColor(221, 214, 254),
+            "accent": RGBColor(168, 85, 247),
+            "slide_bg": RGBColor(250, 245, 255),
             "is_dark": False,
         }
     else:
@@ -373,39 +487,474 @@ def add_title_slide(
     p_meta2.space_before = Pt(4)
 
 
+def _get_domain_objectives(topic: str, subject: str) -> list[tuple[str, str, str]]:
+    """Returns domain-accurate, non-boilerplate objectives cards for a given subject."""
+    clean_topic = clean_md(topic)
+    low_s = (subject or "").lower()
+
+    if any(k in low_s for k in ("биолог", "эколог", "ботаник", "медицин")):
+        return [
+            (
+                "1. Клеточно-молекулярный базис",
+                f"Локализация процесса «{clean_topic}», строение органелл и молекулярные комплексы.",
+                "• Органеллы и структуры клетки\n• Молекулярный механизм\n• Ферменты и мембраны",
+            ),
+            (
+                "2. Биохимическая динамика",
+                "Фазы протекания, энергетический баланс АТФ и ключевые превращения веществ.",
+                "• Преобразование энергии\n• Реакции синтеза и распада\n• Баланс веществ",
+            ),
+            (
+                "3. Экология и биосфера",
+                "Значение в трофических цепях, эволюции и биосферном круговороте веществ.",
+                "• Биосферный баланс\n• Приспособительные адаптации\n• Практическое значение",
+            ),
+        ]
+    elif any(k in low_s for k in ("истор", "философ", "культура", "общество", "право")):
+        return [
+            (
+                "1. Исторический контекст",
+                f"Причины, геополитические предпосылки и истоки событий темы «{clean_topic}».",
+                "• Предпосылки и хронология\n• Расстановка сил и акторы\n• Социально-экономический фон",
+            ),
+            (
+                "2. Ход ключевых процессов",
+                "Развитие событий, переломные моменты, решения руководства и сражения.",
+                "• Хронологические рубежи\n• Стратегические решения\n• Факторы перелома",
+            ),
+            (
+                "3. Историческое наследие",
+                "Влияние на государственность, культуру, международные отношения и современность.",
+                "• Итоги и последствия\n• Геополитический баланс\n• Историческая память",
+            ),
+        ]
+    elif any(k in low_s for k in ("информ", "програм", "ai", "ии", "алгоритм")):
+        return [
+            (
+                "1. Архитектура и структуры",
+                f"Фундаментальные концепции, структуры данных и логика алгоритма «{clean_topic}».",
+                "• Входные и выходные данные\n• Парадигма вычислений\n• Структура компонентов",
+            ),
+            (
+                "2. Вычислительная эффективность",
+                "Анализ временной сложности O(n) и потребления оперативной памяти.",
+                "• Временная сложность\n• Затраты по памяти\n• Анализ узких мест",
+            ),
+            (
+                "3. Инженерия и продакшен",
+                "Паттерны проектирования, обработка исключений и масштабирование решения.",
+                "• Паттерны применения\n• Профилирование и надежность\n• Масштабируемость решений",
+            ),
+        ]
+    elif any(k in low_s for k in ("хим", "энерг")):
+        return [
+            (
+                "1. Строение и свойства",
+                f"Электронная конфигурация, типы связей и реакционная способность в теме «{clean_topic}».",
+                "• Степени окисления\n• Химическая связь\n• Физико-химические свойства",
+            ),
+            (
+                "2. Механизмы реакций",
+                "Уравнения превращений, катализаторы, условия равновесия и кинетика.",
+                "• Стехиометрия и баланс\n• Энергия активации\n• Смещение равновесия",
+            ),
+            (
+                "3. Практический синтез",
+                "Промышленное получение, применение в материаловедении и экологии.",
+                "• Технологические процессы\n• Лабораторный синтез\n• Безопасность и экология",
+            ),
+        ]
+    elif any(k in low_s for k in ("эконом", "бизнес", "финанс", "маркетинг")):
+        return [
+            (
+                "1. Рыночный анализ",
+                f"Сущность концепции «{clean_topic}», сегментация рынка и анализ спроса.",
+                "• Определение потребности\n• Целевая аудитория\n• Рыночная конъюнктура",
+            ),
+            (
+                "2. Финансовая модель",
+                "Структура затрат, маржинальность, unit-экономика и метрики эффективности.",
+                "• Unit-экономика и маржа\n• Окупаемость и ROI\n• Точка безубыточности",
+            ),
+            (
+                "3. Стратегия масштабирования",
+                "Каналы роста (GTM), конкурентные преимущества и управление рисками.",
+                "• Каналы привлечения\n• Конкурентный ров\n• Снижение рисков",
+            ),
+        ]
+    else:
+        # Physics and General Science
+        return [
+            (
+                "1. Физическая сущность",
+                f"Определения величин, законы взаимодействия и границы применимости темы «{clean_topic}».",
+                "• Базовые термины и величины\n• Качественная картина явлений\n• Границы модели",
+            ),
+            (
+                "2. Математическая модель",
+                "Уравнения динамики, законы сохранения и функциональные зависимости.",
+                "• Аналитические формулы\n• Графики зависимостей\n• Проекции и векторы",
+            ),
+            (
+                "3. Практические расчеты",
+                "Алгоритмы решения прикладных задач и применение в современной технике.",
+                "• Алгоритмы расчета\n• Типовые ловушки на экзаменах\n• Инженерные решения",
+            ),
+        ]
+
+
+def _get_domain_conclusions(topic: str, subject: str) -> list[tuple[str, str]]:
+    """Returns domain-accurate, non-boilerplate conclusions for a given subject."""
+    clean_topic = clean_md(topic)
+    low_s = (subject or "").lower()
+
+    if any(k in low_s for k in ("биолог", "эколог", "ботаник", "медицин")):
+        return [
+            (
+                "1. Фундаментальность клеточных механизмов",
+                f"Процесс «{clean_topic}» является ключевым звеном метаболизма и жизнедеятельности клеток.",
+            ),
+            (
+                "2. Энергетическая сопряженность",
+                "Синтез органических молекул и аккумуляция энергии обеспечивают трофическую базу биосферы.",
+            ),
+            (
+                "3. Планетарное значение",
+                "Сохранение природного баланса критически зависит от стабильности данных биохимических циклов.",
+            ),
+        ]
+    elif any(k in low_s for k in ("истор", "философ", "культура", "общество")):
+        return [
+            (
+                "1. Причинно-следственная обусловленность",
+                f"События эпохи «{clean_topic}» стали закономерным следствием накопленных исторических вызовов.",
+            ),
+            (
+                "2. Долговременный исторический масштаб",
+                "Принятые в этот период решения определили вектор развития институтов и общества на десятилетия.",
+            ),
+            (
+                "3. Уроки для современности",
+                "Осмысление исторического опыта формирует критический взгляд на актуальные социально-политические процессы.",
+            ),
+        ]
+    elif any(k in low_s for k in ("информ", "програм", "ai", "ии")):
+        return [
+            (
+                "1. Архитектурная надежность",
+                f"Корректное применение паттернов в теме «{clean_topic}» гарантирует отказоустойчивость системы.",
+            ),
+            (
+                "2. Контроль вычислительной сложности",
+                "Оптимизация по времени O(n) и памяти является залогом эффективной работы под высокой нагрузкой.",
+            ),
+            (
+                "3. Масштабируемость решений",
+                "Модульность и слабая связанность компонентов упрощают развитие и тестирование кодовой базы.",
+            ),
+        ]
+    elif any(k in low_s for k in ("эконом", "бизнес", "финанс")):
+        return [
+            (
+                "1. Ценностное предложение",
+                f"Успех реализации инициативы «{clean_topic}» базируется на точном попадании в клиентскую потребность.",
+            ),
+            (
+                "2. Устойчивость unit-экономики",
+                "Положительная юнит-экономика и контроль CAC/LTV служат фундаментом прибыльного масштабирования.",
+            ),
+            (
+                "3. Гибкость и скорость проверки гипотез",
+                "Быстрая адаптация к обратной связи рынка обеспечивает устойчивое конкурентное преимущество.",
+            ),
+        ]
+    elif any(k in low_s for k in ("хим", "энерг")):
+        return [
+            (
+                "1. Взаимосвязь строения и реакционной способности",
+                f"Свойства реагентов в теме «{clean_topic}» прямо обусловлены их электронным и пространственным строением.",
+            ),
+            (
+                "2. Термодинамика и кинетический барьер",
+                "Смещение равновесия и скорость реакций регулируются температурой, давлением и катализом.",
+            ),
+            (
+                "3. Практический и экологический выход",
+                "Современная химическая технология нацелена на безотходный синтез и максимальный выход продукта.",
+            ),
+        ]
+    else:
+        return [
+            (
+                "1. Фундаментальные законы сохранения",
+                f"Явления темы «{clean_topic}» строго подчиняются законам сохранения энергии и импульса.",
+            ),
+            (
+                "2. Точность математического описания",
+                "Все расчеты требуют строгого учета проекций векторов, граничных условий и размерностей СИ.",
+            ),
+            (
+                "3. Прикладная инженерия",
+                "Рассмотренные закономерности лежат в основе современных машин, приборов и энергосистем.",
+            ),
+        ]
+
+
+def _get_domain_metrics(topic: str, subject: str) -> list[dict[str, str]]:
+    """Returns domain-accurate KPI metrics for a given subject."""
+    low_s = (subject or "").lower()
+
+    if any(k in low_s for k in ("биолог", "эколог", "ботаник", "медицин")):
+        return [
+            {
+                "val": "1–3 %",
+                "label": "КПД биосферы",
+                "desc": "Эффективность аккумуляции солнечной энергии в биомассу",
+            },
+            {
+                "val": "100 млрд т",
+                "label": "Биомасса в год",
+                "desc": "Ежегодный глобальный планетарный синтез органики",
+            },
+            {
+                "val": "38 АТФ",
+                "label": "Энергетический выход",
+                "desc": "Максимальный теоретический выход АТФ на молекулу глюкозы",
+            },
+        ]
+    elif any(k in low_s for k in ("истор", "философ", "культура", "общество")):
+        return [
+            {
+                "val": "№ 1",
+                "label": "Исторический масштаб",
+                "desc": "Определяющее событие эпохи с долгосрочным геополитическим эффектом",
+            },
+            {
+                "val": "100+",
+                "label": "Архивных источников",
+                "desc": "Свидетельства, дипломатические ноты и первоисточники событий",
+            },
+            {
+                "val": "XX в.",
+                "label": "Эпоха трансформаций",
+                "desc": "Ключевой период модернизации и пересмотра институтов",
+            },
+        ]
+    elif any(k in low_s for k in ("информ", "програм", "ai", "ии")):
+        return [
+            {
+                "val": "O(log n)",
+                "label": "Временная сложность",
+                "desc": "Асимптотика оптимальных алгоритмов поиска и балансировки",
+            },
+            {
+                "val": "99.99 %",
+                "label": "Надежность (SLA)",
+                "desc": "Целевой показатель доступности высоконагруженных сервисов",
+            },
+            {
+                "val": "< 50 мс",
+                "label": "Задержка (Latency)",
+                "desc": "Оптимальное время отклика на запросы пользователей",
+            },
+        ]
+    elif any(k in low_s for k in ("эконом", "бизнес", "финанс")):
+        return [
+            {
+                "val": "> 3x",
+                "label": "LTV / CAC",
+                "desc": "Здоровое соотношение пожизненной ценности к стоимости привлечения",
+            },
+            {
+                "val": "12 мес",
+                "label": "Срок окупаемости",
+                "desc": "Период полного возврата вложений в ключевой актив",
+            },
+            {
+                "val": "85 %",
+                "label": "Net Retention",
+                "desc": "Коэффициент удержания чистой выручки постоянных клиентов",
+            },
+        ]
+    elif any(k in low_s for k in ("хим", "энерг")):
+        return [
+            {
+                "val": "8.314",
+                "label": "Газовая константа R",
+                "desc": "Дж/(моль·К) — фундаментальная константа термодинамики",
+            },
+            {
+                "val": "6.02·10²³",
+                "label": "Число Авогадро N_A",
+                "desc": "Количество молекул в одном моле любого вещества",
+            },
+            {
+                "val": "96 485",
+                "label": "Константа Фарадея F",
+                "desc": "Кл/моль — заряд одного моля электронов в электрохимии",
+            },
+        ]
+    else:
+        return [
+            {
+                "val": "3·10⁸ м/с",
+                "label": "Скорость света c",
+                "desc": "Предельная скорость распространения взаимодействий в вакууме",
+            },
+            {
+                "val": "1.6·10⁻¹⁹ Кл",
+                "label": "Квант заряда e",
+                "desc": "Элементарный электрический заряд в международной системе СИ",
+            },
+            {
+                "val": "100 %",
+                "label": "Баланс сохранения",
+                "desc": "Строгое выполнение фундаментального закона сохранения энергии",
+            },
+        ]
+
+
+def _get_domain_steps(topic: str, subject: str) -> list[dict[str, str]]:
+    """Returns domain-accurate process/timeline steps for a given subject."""
+    low_s = (subject or "").lower()
+
+    if any(k in low_s for k in ("биолог", "эколог", "ботаник", "медицин")):
+        return [
+            {
+                "step": "01",
+                "title": "Поглощение и рецепция",
+                "desc": "Взаимодействие внешнего стимула или субстрата с мембранными рецепторами клетки.",
+            },
+            {
+                "step": "02",
+                "title": "Каскадный транспорт",
+                "desc": "Перенос протонов, электронов или сигнальных молекул через белковые комплексы.",
+            },
+            {
+                "step": "03",
+                "title": "Биохимический синтез",
+                "desc": "Ферментативное превращение мономеров в функциональные биополимеры.",
+            },
+            {
+                "step": "04",
+                "title": "Физиологический ответ",
+                "desc": "Выход готовых метаболитов и адаптация клетки к условиям среды.",
+            },
+        ]
+    elif any(k in low_s for k in ("истор", "философ", "культура", "общество")):
+        return [
+            {
+                "step": "01",
+                "title": "Зарождение предпосылок",
+                "desc": "Формирование социально-экономических противоречий и поводов к изменению.",
+            },
+            {
+                "step": "02",
+                "title": "Начало преобразований",
+                "desc": "Развертывание событий, первые решения и переход кризиса в активную фазу.",
+            },
+            {
+                "step": "03",
+                "title": "Кульминация и перелом",
+                "desc": "Решающие столкновения, реформы или сражения, определившие исход.",
+            },
+            {
+                "step": "04",
+                "title": "Установление порядка",
+                "desc": "Формирование новых институтов, мирные договоры и долговременные итоги.",
+            },
+        ]
+    elif any(k in low_s for k in ("информ", "програм", "ai", "ии")):
+        return [
+            {
+                "step": "01",
+                "title": "Инициализация и парсинг",
+                "desc": "Валидация входных данных, подготовка структур в памяти и буферизация.",
+            },
+            {
+                "step": "02",
+                "title": "Алгоритмическая обработка",
+                "desc": "Выполнение основного вычислительного цикла, фильтрация и трансформация.",
+            },
+            {
+                "step": "03",
+                "title": "Валидация инвариантов",
+                "desc": "Контроль целостности, обработка исключений и сверка контрольных сумм.",
+            },
+            {
+                "step": "04",
+                "title": "Сериализация и вывод",
+                "desc": "Формирование итогового ответа, сохранение состояния и отправка клиенту.",
+            },
+        ]
+    else:
+        return [
+            {
+                "step": "01",
+                "title": "Постановка и условия",
+                "desc": "Определение исходных параметров, выбор системы отсчета и граничных допущений.",
+            },
+            {
+                "step": "02",
+                "title": "Теоретическая модель",
+                "desc": "Формулировка фундаментальных законов сохранения и уравнений взаимодействия.",
+            },
+            {
+                "step": "03",
+                "title": "Аналитический расчет",
+                "desc": "Подстановка численных величин и строгое решение системы уравнений.",
+            },
+            {
+                "step": "04",
+                "title": "Верификация и вывод",
+                "desc": "Проверка физического смысла, исследование предельных случаев и результат.",
+            },
+        ]
+
+
 def add_objectives_slide(
     prs: pptx.Presentation,
     topic: str,
     subject: str,
     palette: dict[str, RGBColor],
+    cards_data: list[tuple[str, str, str]] | list[dict[str, str]] | None = None,
+    title: str = "Цели и задачи изучения",
+    subtitle: str | None = None,
 ) -> None:
-    """Builds Slide 2: Objectives & Agenda."""
+    """Builds Slide 2: Objectives & Agenda with caller cards or domain-adaptive fallbacks."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
+    sub_title = (
+        subtitle
+        if subtitle
+        else f"Ориентиры и ожидаемые результаты освоения темы «{clean_md(topic)}»"
+    )
     add_slide_header(
         slide,
-        title="Цели и задачи изучения",
-        subtitle=f"Ориентиры и ожидаемые результаты освоения темы «{clean_md(topic)}»",
+        title=title,
+        subtitle=sub_title,
         subject=subject,
         palette=palette,
     )
 
-    cards_data = [
-        (
-            "1. Понятийный аппарат",
-            "Освоение ключевых определений, терминологии и физической/биологической сущности изучаемых явлений.",
-            "• Понимание базовых терминов\n• Связь с предыдущими темами\n• Научная картина мира",
-        ),
-        (
-            "2. Математическая модель",
-            "Анализ фундаментальных законов, математических зависимостей, графиков и размерностей величин в СИ.",
-            "• Ключевые расчетные формулы\n• Графики функций и проекции\n• Единицы измерения в СИ",
-        ),
-        (
-            "3. Практика и применение",
-            "Развитие навыка применения знаний в решении расчетных задач и понимание практических технологий.",
-            "• Алгоритмы решения задач\n• Типовые ошибки и их анализ\n• Примеры в технике и природе",
-        ),
-    ]
+    norm_cards: list[tuple[str, str, str]] = []
+    if cards_data:
+        for idx, item in enumerate(cards_data[:3]):
+            if isinstance(item, (tuple, list)) and len(item) >= 3:
+                norm_cards.append((str(item[0]), str(item[1]), str(item[2])))
+            elif isinstance(item, dict):
+                c_t = item.get("title") or f"{idx + 1}. Ключевой блок"
+                c_d = (
+                    item.get("desc") or item.get("subtitle") or "Анализ ключевых взаимосвязей темы."
+                )
+                c_b = item.get("bullets") or "\n".join(
+                    f"• {p}" for p in item.get("points", ["Освоение понятий"])
+                )
+                norm_cards.append((c_t, c_d, c_b))
+            elif isinstance(item, str):
+                norm_cards.append((f"{idx + 1}. Приоритет", item, "• Практическое освоение"))
+
+    if not norm_cards:
+        norm_cards = _get_domain_objectives(topic, subject)
 
     card_width = Inches(3.64)
     card_height = Inches(4.7)
@@ -413,7 +962,7 @@ def add_objectives_slide(
     gap_x = Inches(0.3)
     pos_y = Inches(2.05)
 
-    for i, (c_title, c_desc, c_bullets) in enumerate(cards_data):
+    for i, (c_title, c_desc, c_bullets) in enumerate(norm_cards[:3]):
         pos_x = start_x + i * (card_width + gap_x)
 
         card = slide.shapes.add_shape(
@@ -448,7 +997,6 @@ def add_objectives_slide(
         p_d.font.color.rgb = palette["body"]
         p_d.space_before = Pt(8)
 
-        # Bullets divider
         p_div = tf.add_paragraph()
         p_div.text = "──────────────"
         p_div.font.size = Pt(8)
@@ -907,37 +1455,49 @@ def add_conclusions_slide(
     prs: pptx.Presentation,
     topic: str,
     subject: str,
-    palette: dict[str, RGBColor],
+    palette: dict[str, Any],
+    takeaways: list[tuple[str, str]] | list[dict[str, str]] | list[str] | None = None,
+    title: str = "Ключевые выводы и итоги",
+    subtitle: str | None = None,
+    summary_text: str = "",
 ) -> None:
-    """Builds Slide 7: Key Takeaways & Conclusions."""
+    """Builds Slide: Key Takeaways & Conclusions with caller items or domain fallbacks."""
     slide = prs.slides.add_slide(prs.slide_layouts[6])
+    sub_title = subtitle if subtitle else f"Главные тезисы для закрепления темы «{clean_md(topic)}»"
     add_slide_header(
         slide,
-        title="Ключевые выводы и итоги",
-        subtitle=f"Главные тезисы для закрепления темы «{clean_md(topic)}»",
+        title=title,
+        subtitle=sub_title,
         subject=subject,
         palette=palette,
     )
 
-    takeaways = [
-        (
-            "1. Понятийная целостность",
-            "Изученный материал формирует фундамент для понимания последующих разделов дисциплины и прикладных технологий.",
-        ),
-        (
-            "2. Точность математического описания",
-            "Все математические модели требуют строгого учёта граничных условий, системы координат и размерностей СИ.",
-        ),
-        (
-            "3. Практическая ценность",
-            "Рассмотренные закономерности напрямую применяются в современной инженерии, технологиях и решении олимпиадных задач.",
-        ),
-    ]
+    if not takeaways and summary_text:
+        sentences = [
+            s.strip() for s in summary_text.replace("\n", ". ").split(".") if len(s.strip()) > 10
+        ]
+        if sentences:
+            takeaways = sentences[:3]
+
+    norm_takeaways: list[tuple[str, str]] = []
+    if takeaways:
+        for idx, item in enumerate(takeaways[:3]):
+            if isinstance(item, (tuple, list)) and len(item) >= 2:
+                norm_takeaways.append((str(item[0]), str(item[1])))
+            elif isinstance(item, dict):
+                t_title = item.get("title") or f"{idx + 1}. Ключевой итог"
+                t_desc = item.get("desc") or item.get("summary") or item.get("text") or ""
+                norm_takeaways.append((t_title, t_desc))
+            elif isinstance(item, str):
+                norm_takeaways.append((f"{idx + 1}. Итог темы", item))
+
+    if not norm_takeaways:
+        norm_takeaways = _get_domain_conclusions(topic, subject)
 
     card_height = Inches(1.3)
     start_y = Inches(2.05)
 
-    for i, (t_title, t_desc) in enumerate(takeaways):
+    for i, (t_title, t_desc) in enumerate(norm_takeaways[:3]):
         pos_y = start_y + i * (card_height + Inches(0.25))
 
         card = slide.shapes.add_shape(
@@ -974,40 +1534,25 @@ def add_conclusions_slide(
 
 def add_kpi_metrics_slide(
     prs: pptx.Presentation,
-    title: str,
-    metrics: list[dict[str, str]],
-    subject: str,
-    palette: dict[str, Any],
+    title: str = "Ключевые показатели и метрики",
+    metrics: list[dict[str, str]] | None = None,
+    subject: str = "Общее",
+    palette: dict[str, Any] | None = None,
 ) -> None:
     """Builds a high-impact KPI summary slide with large bold metric cards."""
+    palette = palette or get_subject_palette(subject)
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     add_slide_header(
         slide,
-        title=title or "Ключевые показатели и константы",
-        subtitle="Количественные характеристики, физические константы и метрики",
+        title=title or "Ключевые показатели и метрики",
+        subtitle="Количественные характеристики, базовые константы и метрики темы",
         subject=subject,
         palette=palette,
     )
 
     cards_data = metrics[:3] if metrics else []
     if not cards_data:
-        cards_data = [
-            {
-                "val": "100%",
-                "label": "Точность модели",
-                "desc": "Соответствие фундаментальным законам и системе СИ",
-            },
-            {
-                "val": "10⁻¹⁹ Кл",
-                "label": "Квант заряда",
-                "desc": "Элементарный заряд e = 1,602·10⁻¹⁹ Кл",
-            },
-            {
-                "val": "3·10⁸ м/с",
-                "label": "Скорость света",
-                "desc": "Предельная скорость передачи взаимодействий в вакууме",
-            },
-        ]
+        cards_data = _get_domain_metrics(title, subject)
 
     n = len(cards_data)
     total_width = 11.533
@@ -1087,6 +1632,115 @@ def add_kpi_metrics_slide(
         p_desc.space_before = Pt(8)
 
 
+def add_qa_interactive_slide(
+    prs: pptx.Presentation,
+    title: str = "Интерактивная самопроверка и вопросы",
+    questions: list[dict[str, str]] | None = None,
+    subject: str = "Общее",
+    palette: dict[str, Any] | None = None,
+) -> None:
+    """Builds an interactive Q&A slide with discussion cards for seminar or self-check."""
+    palette = palette or get_subject_palette(subject)
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    if palette.get("is_dark"):
+        bg = slide.background
+        fill = bg.fill
+        fill.solid()
+        fill.fore_color.rgb = palette["slide_bg"]
+
+    add_slide_header(
+        slide,
+        title=title,
+        subtitle="Контрольные вопросы для закрепления материала и дискуссии в аудитории",
+        subject=subject,
+        palette=palette,
+    )
+
+    q_list = (
+        questions[:3]
+        if questions
+        else [
+            {
+                "q": f"В чем заключается ключевая сущность темы «{clean_md(subject)}»?",
+                "a": "В понимании фундаментальных закономерностей и их практического значения.",
+            },
+            {
+                "q": "Какие ключевые параметры и критерии определяют протекание процесса?",
+                "a": "Граничные условия, факторы среды и количественные соотношения компонентов.",
+            },
+            {
+                "q": "Где рассмотренные принципы находят прикладное применение?",
+                "a": "В современных технологиях, исследовательской практике и решении типовых задач.",
+            },
+        ]
+    )
+
+    card_height = Inches(1.35)
+    start_y = Inches(2.05)
+    gap_y = Inches(0.2)
+
+    for i, item in enumerate(q_list):
+        pos_y = start_y + i * (card_height + gap_y)
+
+        # Main question card
+        card = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(0.9),
+            pos_y,
+            Inches(11.533),
+            card_height,
+        )
+        card.fill.solid()
+        card.fill.fore_color.rgb = palette["card_bg"]
+        card.line.color.rgb = palette["card_border"]
+        card.line.width = Pt(1.5)
+
+        # Question Badge Pill on left
+        q_badge = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(1.1),
+            pos_y + Inches(0.2),
+            Inches(1.8),
+            Inches(0.35),
+        )
+        q_badge.fill.solid()
+        q_badge.fill.fore_color.rgb = palette["badge_bg"]
+        q_badge.line.color.rgb = palette["primary"]
+        q_badge.line.width = Pt(1.0)
+        p_b = q_badge.text_frame.paragraphs[0]
+        p_b.text = f"❓ ВОПРОС 0{i + 1}"
+        p_b.font.name = "Segoe UI"
+        p_b.font.size = Pt(10)
+        p_b.font.bold = True
+        p_b.font.color.rgb = palette["primary"]
+        p_b.alignment = PP_ALIGN.CENTER
+
+        # Question and Answer text box
+        tf_box = slide.shapes.add_textbox(
+            Inches(3.1),
+            pos_y + Inches(0.12),
+            Inches(9.1),
+            card_height - Inches(0.24),
+        )
+        tf = tf_box.text_frame
+        tf.word_wrap = True
+
+        p_q = tf.paragraphs[0]
+        p_q.text = item.get("q") or item.get("question") or f"Вопрос по теме {subject}"
+        p_q.font.name = "Segoe UI"
+        p_q.font.size = Pt(13)
+        p_q.font.bold = True
+        p_q.font.color.rgb = palette["title"]
+
+        p_a = tf.add_paragraph()
+        ans_text = item.get("a") or item.get("answer") or ""
+        p_a.text = f"💡 Ответ / Ориентир: {ans_text}"
+        p_a.font.name = "Segoe UI"
+        p_a.font.size = Pt(11)
+        p_a.font.color.rgb = palette["body"]
+        p_a.space_before = Pt(4)
+
+
 def add_process_flow_slide(
     prs: pptx.Presentation,
     title: str = "Пошаговый процесс и алгоритм",
@@ -1107,28 +1761,7 @@ def add_process_flow_slide(
 
     steps_data = steps[:4] if steps else []
     if not steps_data:
-        steps_data = [
-            {
-                "step": "01",
-                "title": "Постановка и условия",
-                "desc": "Определение исходных параметров, выбор системы отсчета и граничных допущений.",
-            },
-            {
-                "step": "02",
-                "title": "Физическая модель",
-                "desc": "Формулировка фундаментальных законов сохранения и уравнений взаимодействия.",
-            },
-            {
-                "step": "03",
-                "title": "Аналитический расчет",
-                "desc": "Подстановка численных величин в системе СИ и строгое решение уравнений.",
-            },
-            {
-                "step": "04",
-                "title": "Верификация и вывод",
-                "desc": "Проверка размерностей, физического смысла и исследование предельных случаев.",
-            },
-        ]
+        steps_data = _get_domain_steps(title, subject)
 
     n = len(steps_data)
     total_w = 11.533
@@ -1459,14 +2092,31 @@ def add_split_web_image_slide(
         palette=palette,
     )
 
-    # Left: Web image container
+    # Left: Web image container (proportional scaling within 5.5" x 4.6" box)
     try:
-        img_stream = io.BytesIO(image_bytes)
+        from PIL import Image
+
+        pil_img = Image.open(io.BytesIO(image_bytes))
+        img_w, img_h = pil_img.size
+        box_w, box_h = 5.5, 4.6
+        box_left, box_top = 0.9, 2.0
+
+        if img_w > 0 and img_h > 0:
+            scale = min(box_w / img_w, box_h / img_h)
+            w_in = img_w * scale
+            h_in = img_h * scale
+            left_in = box_left + (box_w - w_in) / 2.0
+            top_in = box_top + (box_h - h_in) / 2.0
+        else:
+            w_in, h_in = box_w, box_h
+            left_in, top_in = box_left, box_top
+
         slide.shapes.add_picture(
-            img_stream,
-            Inches(0.9),
-            Inches(2.0),
-            width=Inches(5.5),
+            io.BytesIO(image_bytes),
+            Inches(left_in),
+            Inches(top_in),
+            width=Inches(w_in),
+            height=Inches(h_in),
         )
     except Exception:
         fb = slide.shapes.add_shape(
@@ -1589,8 +2239,51 @@ def add_modern_table_slide(
                 p.font.bold = True
 
 
-def analyze_presentation_prompt(prompt: str, subject: str = "") -> dict[str, Any]:
-    """Tier-1 Fast Prompt Analyzer: evaluates topic, subject, layout strategy, and synthesizes rich slide data."""
+class SlidePlanSchema(BaseModel):
+    slide_type: str = Field(
+        default="content",
+        description="Type: cover, hero_quote, objectives, split_image, table, timeline, metrics, qa, conclusions, cards",
+    )
+    title: str = Field(default="Слайд", description="Slide title")
+    subtitle: str = Field(default="", description="Subtitle or focus")
+    badge: str = Field(default="", description="Short pill tag e.g. ФАЗА 1, KPI, ИТОГ")
+    quote: str = Field(default="", description="Quote text for hero_quote slide")
+    author: str = Field(default="", description="Author or context for quote")
+    points: list[str] = Field(default_factory=list, description="Bullet points or key takeaways")
+    table_headers: list[str] = Field(
+        default_factory=list, description="Column headers for comparison table"
+    )
+    table_rows: list[list[str]] = Field(
+        default_factory=list, description="Rows for comparison table"
+    )
+    steps: list[dict[str, str]] = Field(
+        default_factory=list, description="Steps [{'step': '01', 'title': '...', 'desc': '...'}]"
+    )
+    metrics: list[dict[str, str]] = Field(
+        default_factory=list, description="Metrics [{'val': '...', 'label': '...', 'desc': '...'}]"
+    )
+    cards: list[dict[str, Any]] = Field(default_factory=list, description="Card items")
+    questions: list[dict[str, str]] = Field(
+        default_factory=list, description="Interactive questions [{'q': '...', 'a': '...'}]"
+    )
+    takeaways: list[dict[str, str]] = Field(
+        default_factory=list, description="Takeaways [{'title': '...', 'desc': '...'}]"
+    )
+    image_query: str = Field(default="", description="Query for web image search")
+    caption: str = Field(default="", description="Image caption")
+
+
+class PresentationDeckSchema(BaseModel):
+    title: str = Field(description="Presentation title")
+    subtitle: str = Field(default="", description="Deck subtitle")
+    subject: str = Field(default="Общее", description="Discipline")
+    theme: str = Field(default="minimal_light", description="Theme name")
+    audience: str = Field(default="Студенты и специалисты", description="Target audience")
+    slides: list[SlidePlanSchema] = Field(default_factory=list, description="Array of slides")
+
+
+def analyze_presentation_intent_fast(prompt: str, subject: str = "") -> dict[str, Any]:
+    """Tier-1 Fast Prompt Analyzer: evaluates topic, subject, audience, tone, and theme."""
     from app.study_notes import detect_subject_from_topic
 
     clean_p = (prompt or "Учебный доклад").strip()
@@ -1603,6 +2296,7 @@ def analyze_presentation_prompt(prompt: str, subject: str = "") -> dict[str, Any
         "создай презентацию",
         "сделай презентацию",
         "презентация по",
+        "презентация на тему",
         "презентация",
     ):
         if pref in clean_p.lower():
@@ -1612,172 +2306,401 @@ def analyze_presentation_prompt(prompt: str, subject: str = "") -> dict[str, Any
                 topic = extracted
                 break
 
+    # Strip format mentions if any
+    topic = re.sub(
+        r"\s+в\s+(?:pptx|pdf|слайдах|формате\s+pdf|формате\s+pptx)\b",
+        "",
+        topic,
+        flags=re.IGNORECASE,
+    ).strip()
     eff_subj = subject if subject and subject != "Общее" else detect_subject_from_topic(topic)
-    low_topic = topic.lower()
+    low_s = eff_subj.lower()
+    low_p = clean_p.lower()
 
     # Determine theme
-    if eff_subj == "Биология":
+    if any(k in low_s for k in ("биолог", "эколог", "ботаник", "медицин")):
         theme = "nature_emerald"
-    elif eff_subj == "Физика":
-        theme = "cyber_indigo"
-    elif eff_subj == "Химия":
+    elif any(k in low_s for k in ("истор", "философ", "культура", "право")):
         theme = "crimson_amber"
-    elif eff_subj == "Информатика":
-        theme = "dark_slate"
+    elif any(k in low_s for k in ("информ", "програм", "ai", "ии", "робот")):
+        theme = "cyber_indigo"
+    elif any(k in low_s for k in ("эконом", "бизнес", "финанс", "маркетинг")):
+        theme = "royal_navy"
+    elif any(k in low_s for k in ("квант", "астроном", "нейро")):
+        theme = "electric_purple"
+    elif any(k in low_s for k in ("хим", "энерг")):
+        theme = "crimson_amber"
+    elif any(k in low_s for k in ("физик",)):
+        theme = "cyber_indigo"
     else:
         theme = "minimal_light"
 
-    # Pre-built rich educational structures for popular academic topics
-    if "фотосинтез" in low_topic:
+    # Audience & Tone detection
+    if any(k in low_p for k in ("школьн", "класс", "дет", "прост")):
+        audience = "Школьники и начинающие изучать тему"
+        tone = "Наглядный, увлекательный, доступный"
+    elif any(k in low_p for k in ("стартап", "питч", "бизнес", "инвестор")):
+        audience = "Инвесторы, предприниматели и клиенты"
+        tone = "Динамичный, убедительный, с акцентом на ценность и цифры"
+    elif any(k in low_p for k in ("студент", "вуз", "университет", "курс")):
+        audience = "Студенты профильных вузов"
+        tone = "Академический, доказательный, строгий"
+    else:
+        audience = "Студенты и специалисты"
+        tone = "Современный научно-популярный и практический"
+
+    return {
+        "topic": topic,
+        "clean_title": topic[0].upper() + topic[1:] if topic else "Учебный доклад",
+        "subject": eff_subj,
+        "theme": theme,
+        "audience": audience,
+        "tone": tone,
+    }
+
+
+def build_domain_adaptive_deck_offline(
+    prompt: str, subject: str = "", analysis: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Generates a complete, bespoke multi-archetype presentation deck offline across 10+ academic domains."""
+    analysis = analysis or analyze_presentation_intent_fast(prompt, subject=subject)
+    topic = analysis["topic"]
+    eff_subj = analysis["subject"]
+    theme = analysis["theme"]
+    audience = analysis["audience"]
+    low_s = eff_subj.lower()
+    low_t = topic.lower()
+
+    title = analysis["clean_title"]
+    subtitle = f"Систематизация теоретических основ, моделей и практических приложений · {eff_subj}"
+
+    objectives_cards = _get_domain_objectives(topic, eff_subj)
+    conclusions_items = _get_domain_conclusions(topic, eff_subj)
+    kpi_metrics = _get_domain_metrics(topic, eff_subj)
+    steps_data = _get_domain_steps(topic, eff_subj)
+
+    # Domain-specific hero quote
+    if any(k in low_s for k in ("биолог", "эколог", "ботаник")):
         hero_quote = (
             "«Зелёный лист — это связующее звено между животворящим Солнцем и жизнью на Земле»"
         )
         hero_author = "К.А. Тимирязев, основоположник фотобиологии"
-        table_data = {
-            "title": "Световая фаза vs Темновая фаза (Цикл Кальвина)",
-            "headers": [
-                "Параметр",
-                "Световая фаза (Мембраны тилакоидов)",
-                "Темновая фаза (Строма хлоропласта)",
-            ],
-            "rows": [
-                [
-                    "Источник энергии",
-                    "Энергия квантов света (фотонов hν)",
-                    "Энергия АТФ и восстановитель НАДФ·Н₂",
-                ],
-                [
-                    "Исходные вещества",
-                    "Вода H₂O, хлорофилл, АДФ, НАДФ⁺",
-                    "Углекислый газ CO₂, рибулозобисфосфат, АТФ",
-                ],
-                [
-                    "Ключевые ферменты",
-                    "Фотосистемы I и II, АТФ-синтаза",
-                    "Рубиско (рибулозобисфосфаткарбоксилаза)",
-                ],
-                [
-                    "Конечные продукты",
-                    "Кислород O₂ (побочный), АТФ, НАДФ·Н₂",
-                    "Глюкоза C₆H₁₂O₆, мономеры углеводов, АДФ",
-                ],
-            ],
-        }
-        steps = [
-            {
-                "step": "01",
-                "title": "Улавливание квантов света",
-                "desc": "Пигменты хлорофилла в антенных комплексах тилакоидов поглощают фотоны и переходят в возбужденное состояние.",
-            },
-            {
-                "step": "02",
-                "title": "Фотолиз воды и транспорт e⁻",
-                "desc": "Расщепление воды: 2H₂O → 4H⁺ + 4e⁻ + O₂↑. Выделение молекулярного кислорода и генерация протонного градиента.",
-            },
-            {
-                "step": "03",
-                "title": "Цикл Кальвина и синтез сахаров",
-                "desc": "В строме хлоропласта CO₂ связывается с акцептором, восстанавливается и превращается в молекулы глюкозы.",
-            },
+    elif any(k in low_s for k in ("истор", "культура")):
+        hero_quote = (
+            "«История — это свидетель веков, факел истины, жизнь памяти и наставница жизни»"
+        )
+        hero_author = "Марк Туллий Цицерон"
+    elif any(k in low_s for k in ("информ", "програм", "ai", "ии")):
+        hero_quote = (
+            "«Простота — необходимое условие надежности и масштабируемости программных систем»"
+        )
+        hero_author = "Эдсгер Дейкстра, первопроходец Computer Science"
+    elif any(k in low_s for k in ("эконом", "бизнес")):
+        hero_quote = (
+            "«Инновации отличают лидера от догоняющего: ценность создается решением реальных задач»"
+        )
+        hero_author = "Принцип стратегического менеджмента"
+    elif any(k in low_s for k in ("хим",)):
+        hero_quote = "«Широко распростирает химия руки свои в дела человеческие...»"
+        hero_author = "М.В. Ломоносов, ученый-энциклопедист"
+    else:
+        hero_quote = f"«Изучение законов дисциплины {eff_subj} открывает фундаментальные принципы устройства мира»"
+        hero_author = f"Академический курс · {eff_subj}"
+
+    # Domain-specific comparison table
+    if "фотосинтез" in low_t:
+        table_title = "Световая фаза vs Темновая фаза (Цикл Кальвина)"
+        table_headers = ["Параметр", "Световая фаза (Тилакоиды)", "Темновая фаза (Строма)"]
+        table_rows = [
+            ["Источник энергии", "Энергия квантов света (hν)", "Энергия АТФ и НАДФ·Н₂"],
+            ["Исходные вещества", "Вода H₂O, АДФ, НАДФ⁺", "Углекислый газ CO₂, АТФ, НАДФ·Н₂"],
+            ["Ключевые ферменты", "Фотосистемы I и II, АТФ-синтаза", "Рубиско (карбоксилаза)"],
+            ["Итоговый выход", "Кислород O₂ (побочный), АТФ", "Глюкоза C₆H₁₂O₆, мономеры сахаров"],
         ]
-        kpi = [
-            {
-                "value": "1–3 %",
-                "label": "Средний КПД биосферы",
-                "sub": "до 8% у сахарного тростника",
-            },
-            {
-                "value": "100 млрд т",
-                "label": "Фиксация углерода",
-                "sub": "в органику ежегодно на планете",
-            },
-            {
-                "value": "70 %",
-                "label": "Кислорода планеты",
-                "sub": "продуцируется фитопланктоном океанов",
-            },
+    elif any(k in low_s for k in ("биолог", "ботаник", "медицин")):
+        table_title = f"Сравнительная характеристика уровней организации: {topic}"
+        table_headers = ["Критерий", "Клеточный уровень", "Организменный уровень"]
+        table_rows = [
+            [
+                "Локализация",
+                "Мембранные органеллы и цитоплазма",
+                "Ткани, органы и физиологические системы",
+            ],
+            [
+                "Регуляция",
+                "Ферментативный катализ и сигнальные каскады",
+                "Нейрогуморальная и гормональная регуляция",
+            ],
+            [
+                "Итоговый эффект",
+                "Синтез метаболитов и клеточный гомеостаз",
+                "Адаптация организма к факторам среды",
+            ],
         ]
-        cards = [
-            {
-                "title": "Фактор освещенности",
-                "badge": "Экология",
-                "points": [
-                    "Спектр поглощения: синий (430 нм) и красный (660 нм)",
-                    "При насыщении светом скорость лимитируется CO₂",
-                    "Теневыносливые vs светолюбивые адаптации",
-                ],
-            },
-            {
-                "title": "Биосферное значение",
-                "badge": "Планетарная роль",
-                "points": [
-                    "Создание первичного органического вещества",
-                    "Формирование озонового экрана (O₃)",
-                    "Регуляция парникового эффекта и климата",
-                ],
-            },
+    elif any(k in low_s for k in ("истор", "культура")):
+        table_title = f"Хронология и переломные этапы темы «{topic}»"
+        table_headers = ["Этап / Период", "Ключевые события и решения", "Исторический итог"]
+        table_rows = [
+            [
+                "Предпосылки и истоки",
+                "Накопление противоречий, дипломатические маневры",
+                "Оформление расстановки противоборствующих сил",
+            ],
+            [
+                "Кульминация событий",
+                "Развертывание основных процессов, ключевые сражения",
+                "Перелом стратегической инициативы в пользу реформ",
+            ],
+            [
+                "Итоги и наследие",
+                "Мирные договоры, трансформация институтов власти",
+                "Формирование долгосрочной системы отношений",
+            ],
+        ]
+    elif any(k in low_s for k in ("информ", "програм", "ai", "ии")):
+        table_title = f"Архитектурный анализ подходов: {topic}"
+        table_headers = ["Критерий", "Традиционный подход", "Современный паттерн"]
+        table_rows = [
+            ["Сложность алгоритма", "Линейный перебор O(n)", "Логарифмический O(log n) или O(1)"],
+            [
+                "Использование ресурсов",
+                "Блокирующий синхронный ввод/вывод",
+                "Асинхронный event loop и воркеры",
+            ],
+            [
+                "Отказоустойчивость",
+                "Единая точка отказа (SPOF)",
+                "Репликация, circuit breaker и изоляция сбоев",
+            ],
+        ]
+    elif any(k in low_s for k in ("эконом", "бизнес")):
+        table_title = f"Сравнительный анализ рыночных стратегий: {topic}"
+        table_headers = ["Параметр", "Базовый сценарий", "Масштабирование (Growth)"]
+        table_rows = [
+            [
+                "Фокус аудитории",
+                "Ранние последователи (Early Adopters)",
+                "Массовый рынок (Mainstream Market)",
+            ],
+            [
+                "Unit-экономика",
+                "Поиск product-market fit, низкий LTV",
+                "Оптимизация CAC, LTV/CAC > 3x",
+            ],
+            [
+                "Каналы продаж",
+                "Прямые продажи и ручной онбординг",
+                "Автоматизированные воронки и партнерские сети",
+            ],
+        ]
+    elif any(k in low_s for k in ("хим",)):
+        table_title = f"Условия протекания реакций темы «{topic}»"
+        table_headers = ["Параметр", "Лабораторные условия", "Промышленный синтез"]
+        table_rows = [
+            [
+                "Температура и давление",
+                "Стандартные условия (298 К, 1 атм)",
+                "Повышенные T и P для смещения равновесия",
+            ],
+            [
+                "Катализатор",
+                "Гомогенный кислотно-основной",
+                "Гетерогенный металлический на подложке",
+            ],
+            [
+                "Выход продукта",
+                "Высокая чистота, малый объем",
+                "Непрерывный цикл, рециркуляция реагентов",
+            ],
         ]
     else:
-        hero_quote = f"«Изучение явлений дисциплины {eff_subj} открывает фундаментальные законы устройства окружающего мира»"
-        hero_author = f"Академический курс · {eff_subj}"
-        table_data = {
-            "title": f"Систематизация ключевых моделей темы «{topic}»",
-            "headers": ["Критерий", "Теоретическая модель", "Практическое применение"],
-            "rows": [
-                [
-                    "Сущность",
-                    "Математическое и понятийное описание",
-                    "Технологические расчеты и эксперимент",
-                ],
-                [
-                    "Граничные условия",
-                    "Идеализированные параметры",
-                    "Реальные физические/биологические среды",
-                ],
-                [
-                    "Результат",
-                    "Аналитические формулы и законы",
-                    "Инженерные и практические решения",
-                ],
+        table_title = f"Теоретическая модель vs Практика: {topic}"
+        table_headers = ["Критерий", "Идеализированная модель", "Реальная система"]
+        table_rows = [
+            [
+                "Граничные условия",
+                "Отсутствие сопротивления и трения",
+                "Учет диссипативных сил и теплопотерь",
             ],
-        }
-        steps = [
-            {
-                "step": "01",
-                "title": "Анализ базовых понятий",
-                "desc": "Определение ключевых терминов, законов и взаимосвязей величин.",
-            },
-            {
-                "step": "02",
-                "title": "Построение модели",
-                "desc": "Формулирование функциональных зависимостей и условий применения.",
-            },
-            {
-                "step": "03",
-                "title": "Применение на практике",
-                "desc": "Решение типовых задач, проведение расчетов и выводы.",
-            },
+            [
+                "Математический аппарат",
+                "Линейные аналитические уравнения",
+                "Численное интегрирование и аппроксимация",
+            ],
+            [
+                "Практический результат",
+                "Теоретический предел эффективности",
+                "Инженерные решения с коэффициентом запаса",
+            ],
         ]
-        kpi = [
-            {"value": "100 %", "label": "Точность описания", "sub": "строгая научная методология"},
-            {"value": "СИ", "label": "Единицы измерения", "sub": "международный стандарт"},
-            {"value": "№ 1", "label": "Приоритет освоения", "sub": "базовый фундамент темы"},
-        ]
-        cards = []
+
+    # Q&A questions
+    qa_questions = [
+        {
+            "q": f"В чем заключается ключевая биологическая/научная сущность темы «{topic}»?",
+            "a": "В понимании фундаментальных механизмов, причинно-следственных связей и практического значения явления.",
+        },
+        {
+            "q": "Какие ключевые параметры и граничные условия определяют протекание процессов?",
+            "a": "Факторы внешней среды, количественные соотношения компонентов и внутренние регуляторные барьеры.",
+        },
+        {
+            "q": "Где рассмотренные принципы находят прикладное применение в современной практике?",
+            "a": "В инновационных технологиях, исследовательской работе и решении комплексных олимпиадных задач.",
+        },
+    ]
+
+    slides = [
+        {
+            "slide_type": "cover",
+            "title": title,
+            "subtitle": subtitle,
+            "subject": eff_subj,
+        },
+        {
+            "slide_type": "hero_quote",
+            "quote": hero_quote,
+            "author": hero_author,
+            "badge": "КЛЮЧЕВОЙ ТЕЗИС",
+        },
+        {
+            "slide_type": "objectives",
+            "title": "Цели и задачи изучения",
+            "cards": objectives_cards,
+        },
+        {
+            "slide_type": "split_image",
+            "title": f"Структурная модель и схема: {topic}",
+            "image_query": f"{topic} схема структура иллюстрация",
+            "points": [
+                f"Наглядная анатомическая / физическая модель темы «{topic}»",
+                "Взаимосвязь функциональных компонентов и узлов",
+                "Практическое проявление в природе, обществе и технологиях",
+            ],
+            "caption": "Научно-образовательный архив / Wikimedia Commons",
+        },
+        {
+            "slide_type": "table",
+            "title": table_title,
+            "table_headers": table_headers,
+            "table_rows": table_rows,
+        },
+        {
+            "slide_type": "timeline",
+            "title": "Пошаговый процесс и этапы",
+            "steps": steps_data,
+        },
+        {
+            "slide_type": "metrics",
+            "title": "Ключевые показатели и параметры",
+            "metrics": kpi_metrics,
+        },
+        {
+            "slide_type": "qa",
+            "title": "Вопросы для аудитории и самопроверки",
+            "questions": qa_questions,
+        },
+        {
+            "slide_type": "conclusions",
+            "title": "Ключевые выводы и итоги",
+            "takeaways": conclusions_items,
+        },
+    ]
 
     return {
-        "title": topic[0].upper() + topic[1:],
+        "title": title,
         "topic": topic,
         "subject": eff_subj,
         "theme": theme,
+        "audience": audience,
         "hero_quote": hero_quote,
         "hero_author": hero_author,
-        "table_data": table_data,
-        "steps": steps,
-        "metrics": kpi,
-        "cards": cards,
-        "search_image_query": f"{topic} научная иллюстрация",
+        "table_data": {
+            "title": table_title,
+            "headers": table_headers,
+            "rows": table_rows,
+        },
+        "steps": steps_data,
+        "metrics": kpi_metrics,
+        "cards": qa_questions,
+        "search_image_query": f"{topic} схема структура иллюстрация",
+        "slides": slides,
     }
+
+
+async def architect_presentation_deck(
+    prompt: str, subject: str = "", timeout: float = 12.0
+) -> dict[str, Any]:
+    """Two-tier prompt-adaptive presentation engine:
+    Tier 1: Analyzes prompt intent, audience, tone, theme, and layout archetypes.
+    Tier 2: Strong AI model architects a bespoke multi-slide deck with deep domain content.
+    Resilient Fallback: Domain-adaptive generative engine covering 10+ subjects without boilerplate.
+    """
+    analysis = analyze_presentation_intent_fast(prompt, subject=subject)
+    topic = analysis["topic"]
+    eff_subj = analysis["subject"]
+    theme = analysis["theme"]
+    audience = analysis["audience"]
+    tone = analysis["tone"]
+
+    if os.getenv("KNOWLY_OFFLINE") != "1":
+        try:
+            from app.ai_router import FreeAIRouter
+
+            router = FreeAIRouter()
+            if router.get_providers():
+                sys_prompt = (
+                    "Ты ведущий методист и спикер мирового уровня. Создай глубокую, профессиональную, "
+                    "полностью готовую презентацию без общих фраз и шаблонов.\n"
+                    "ТРЕБОВАНИЯ К КАЧЕСТВУ:\n"
+                    f"1. Тема презентации: «{topic}». Предмет: {eff_subj}. Аудитория: {audience}. Тон: {tone}.\n"
+                    "2. НИКАКОГО шаблонного текста! Каждый слайд должен быть наполнен конкретными фактами, "
+                    "терминами, процессами, цифрами и формулами строго по указанной теме.\n"
+                    "3. Если предмет НЕ физика — категорически запрещено упоминать систему СИ, проекции векторов "
+                    "или скорость света!\n"
+                    "4. Создай от 7 до 9 разнообразных слайдов со следующими типами (slide_type):\n"
+                    "   - cover: обложка (title, subtitle, subject)\n"
+                    "   - hero_quote: яркий тезис или цитата (quote, author, badge)\n"
+                    "   - objectives: цели изучения с 3 смысловыми блоками (cards)\n"
+                    "   - split_image: визуальный слайд с точным поисковым запросом для иллюстрации (image_query, points, caption)\n"
+                    "   - table: сравнительная таблица с 3 колонками и 3-4 строками (title, table_headers, table_rows)\n"
+                    "   - timeline: 4 последовательных этапа процесса (steps с step, title, desc)\n"
+                    "   - metrics: 3 ключевых числовых показателя темы (metrics с val, label, desc)\n"
+                    "   - qa: 2-3 интерактивных вопроса для аудитории с ответами (questions с q, a)\n"
+                    "   - conclusions: 3 главных содержательных вывода темы (takeaways)\n"
+                )
+                deck_res = await asyncio.wait_for(
+                    router.chat_structured(
+                        schema=PresentationDeckSchema,
+                        prompt=f"Создай презентацию по теме: «{topic}» (предмет: {eff_subj}). Тема стиля: {theme}.",
+                        system_prompt=sys_prompt,
+                    ),
+                    timeout=timeout,
+                )
+                if deck_res and deck_res.slides:
+                    slides_dict = []
+                    for s in deck_res.slides:
+                        slides_dict.append(s.model_dump())
+                    return {
+                        "title": deck_res.title or analysis["clean_title"],
+                        "topic": topic,
+                        "subject": deck_res.subject or eff_subj,
+                        "theme": deck_res.theme or theme,
+                        "audience": deck_res.audience or audience,
+                        "slides": slides_dict,
+                    }
+        except Exception as exc:
+            _log.warning("Tier 2 LLM presentation generation fallback to domain synthesis: %s", exc)
+
+    return build_domain_adaptive_deck_offline(prompt, subject=eff_subj, analysis=analysis)
+
+
+def analyze_presentation_prompt(prompt: str, subject: str = "") -> dict[str, Any]:
+    """Synchronous adapter returning the rich domain-adaptive presentation dictionary."""
+    analysis = analyze_presentation_intent_fast(prompt, subject=subject)
+    return build_domain_adaptive_deck_offline(
+        prompt, subject=analysis["subject"], analysis=analysis
+    )
 
 
 def generate_presentation(
@@ -1786,13 +2709,13 @@ def generate_presentation(
     output_path: str | None = None,
     theme: str | None = None,
 ) -> bytes:
-    """Generates an academic 16:9 widescreen PowerPoint presentation from study notes.
+    """Generates an academic 16:9 widescreen PowerPoint presentation from study notes or structured deck.
 
     Args:
-        notes: Structured study notes dictionary (title, subject, summary, formulas, cards, metrics).
+        notes: Structured study notes dictionary or deck with polymorphic slides array.
         infographic_png: Optional pre-rendered 300 DPI infographic bytes.
         output_path: Optional path to save .pptx file on disk.
-        theme: Optional theme ("dark_slate", "cyber_indigo", "nature_emerald", "minimal_light").
+        theme: Optional theme ("nature_emerald", "cyber_indigo", "crimson_amber", "royal_navy", "sunset_terracotta", "electric_purple", "dark_slate", "minimal_light").
 
     Returns:
         Presentation .pptx file bytes.
@@ -1804,181 +2727,279 @@ def generate_presentation(
 
         subject = detect_subject_from_topic(title)
 
-    summary = notes.get("summary", "")
-    formulas = notes.get("formulas") or []
-    cards = notes.get("cards") or []
-    metrics = notes.get("metrics") or notes.get("kpi") or []
     selected_theme = theme or notes.get("theme")
-
-    # If missing diverse slide archetypes, auto-enrich from prompt analyzer
-    if not notes.get("table_data") and not notes.get("comparison"):
-        analysis = analyze_presentation_prompt(title, subject=subject)
-        if analysis.get("table_data"):
-            notes.setdefault("table_data", analysis["table_data"])
-        if analysis.get("hero_quote"):
-            notes.setdefault("hero_quote", analysis["hero_quote"])
-            notes.setdefault("hero_author", analysis.get("hero_author", ""))
-        if not metrics and analysis.get("metrics"):
-            metrics = analysis["metrics"]
-        if not selected_theme and analysis.get("theme"):
-            selected_theme = analysis["theme"]
-
     palette = get_subject_palette(subject, theme=selected_theme)
 
+    slides = notes.get("slides")
     prs = pptx.Presentation()
     # 16:9 Widescreen dimensions
     prs.slide_width = Inches(13.333)
     prs.slide_height = Inches(7.5)
 
-    # 1. Title Slide
-    add_title_slide(prs, title=title, subtitle="", subject=subject, palette=palette)
+    if slides and isinstance(slides, list):
+        for s in slides:
+            stype = s.get("slide_type") or s.get("type") or "content"
 
-    # 1.1 Hero Quote / Core Statement Slide (Canva-style impact slide)
-    if notes.get("hero_quote"):
-        add_hero_quote_slide(
-            prs,
-            statement=notes["hero_quote"],
-            author_or_context=notes.get("hero_author", ""),
-            subject=subject,
-            palette=palette,
-        )
+            if stype == "cover":
+                add_title_slide(
+                    prs,
+                    title=s.get("title") or title,
+                    subtitle=s.get("subtitle", ""),
+                    subject=subject,
+                    palette=palette,
+                )
+            elif stype == "hero_quote":
+                quote_text = s.get("quote") or s.get("title", "")
+                if quote_text:
+                    add_hero_quote_slide(
+                        prs,
+                        statement=quote_text,
+                        author_or_context=s.get("author", ""),
+                        subject=subject,
+                        palette=palette,
+                        badge=s.get("badge") or "КЛЮЧЕВОЙ ТЕЗИС",
+                    )
+            elif stype == "objectives":
+                add_objectives_slide(
+                    prs,
+                    topic=title,
+                    subject=subject,
+                    palette=palette,
+                    cards_data=s.get("cards") or s.get("points"),
+                    title=s.get("title", "Цели и задачи изучения"),
+                    subtitle=s.get("subtitle"),
+                )
+            elif stype == "split_image":
+                img_b = s.get("image_bytes") or notes.get("web_image_bytes") or infographic_png
+                add_split_web_image_slide(
+                    prs,
+                    title=s.get("title", f"Иллюстрация: {title}"),
+                    image_bytes=img_b or b"",
+                    points=s.get("points", [f"Структурная модель: {title}"]),
+                    image_caption=s.get("caption", "Открытый научно-образовательный архив"),
+                    subject=subject,
+                    palette=palette,
+                )
+            elif stype == "table":
+                t_headers = (
+                    s.get("table_headers")
+                    or s.get("headers")
+                    or ["Критерий", "Параметр А", "Параметр Б"]
+                )
+                t_rows = s.get("table_rows") or s.get("rows") or []
+                if t_rows:
+                    add_modern_table_slide(
+                        prs,
+                        title=s.get("title", "Сравнительный анализ"),
+                        headers=t_headers,
+                        rows=t_rows,
+                        subject=subject,
+                        palette=palette,
+                        subtitle=s.get(
+                            "subtitle", "Сравнительная систематизация ключевых параметров"
+                        ),
+                    )
+            elif stype in ("timeline", "process"):
+                add_process_flow_slide(
+                    prs,
+                    title=s.get("title", "Пошаговый процесс и этапы"),
+                    steps=s.get("steps"),
+                    subject=subject,
+                    palette=palette,
+                )
+            elif stype in ("metrics", "kpi"):
+                add_kpi_metrics_slide(
+                    prs,
+                    title=s.get("title", "Ключевые показатели и метрики"),
+                    metrics=s.get("metrics"),
+                    subject=subject,
+                    palette=palette,
+                )
+            elif stype == "qa":
+                add_qa_interactive_slide(
+                    prs,
+                    title=s.get("title", "Вопросы для аудитории и самопроверки"),
+                    questions=s.get("questions"),
+                    subject=subject,
+                    palette=palette,
+                )
+            elif stype in ("conclusions", "summary"):
+                add_conclusions_slide(
+                    prs,
+                    topic=title,
+                    subject=subject,
+                    palette=palette,
+                    takeaways=s.get("takeaways") or s.get("points"),
+                    title=s.get("title", "Ключевые выводы и итоги"),
+                    subtitle=s.get("subtitle"),
+                )
+            elif stype == "infographic":
+                if infographic_png:
+                    add_infographic_slide(
+                        prs,
+                        topic=title,
+                        subject=subject,
+                        infographic_png=infographic_png,
+                        palette=palette,
+                    )
+            elif stype == "cards":
+                add_cards_slide(
+                    prs,
+                    cards=s.get("cards", []),
+                    subject=subject,
+                    palette=palette,
+                )
+    else:
+        # Structured presentation from study notes dictionary
+        summary = notes.get("summary", "")
+        formulas = notes.get("formulas") or []
+        cards = notes.get("cards") or []
+        metrics = notes.get("metrics") or notes.get("kpi") or []
 
-    # 2. Objectives & Agenda
-    add_objectives_slide(prs, topic=title, subject=subject, palette=palette)
+        # 1. Title Slide
+        add_title_slide(prs, title=title, subtitle="", subject=subject, palette=palette)
 
-    # 3. Theoretical Foundations
-    add_theory_slide(prs, summary_text=summary, subject=subject, palette=palette)
-
-    # 4. Mathematical Laws & Formulas (or Key Principles/Takeaways for non-physics)
-    if formulas or subject in ("Физика", "Математика"):
-        add_formulas_slide(
-            prs,
-            formulas=formulas,
-            subject=subject,
-            palette=palette,
-            summary=summary,
-            cards=cards,
-        )
-
-    # 4.1 Modern Styled Comparison Table Slide
-    table_data = notes.get("table_data")
-    if (
-        table_data
-        and isinstance(table_data, dict)
-        and "headers" in table_data
-        and "rows" in table_data
-    ):
-        add_modern_table_slide(
-            prs,
-            title=table_data.get("title", f"Сравнительный анализ: {title}"),
-            headers=table_data["headers"],
-            rows=table_data["rows"],
-            subject=subject,
-            palette=palette,
-        )
-
-    # 4.2 Split Web Image Slide (Real web / open science illustration)
-    web_image_bytes = notes.get("web_image_bytes")
-    if web_image_bytes:
-        add_split_web_image_slide(
-            prs,
-            title=notes.get("web_image_title", f"Иллюстрация: {title}"),
-            image_bytes=web_image_bytes,
-            points=notes.get(
-                "web_image_points",
-                [
-                    f"Наглядная биологическая/физическая структура: {title}",
-                    "Ключевые функциональные связи компонентов",
-                    "Практическое значение в природе и технологиях",
-                ],
-            ),
-            image_caption=notes.get("web_image_caption", "Открытый научный архив / Wikimedia"),
-            subject=subject,
-            palette=palette,
-        )
-
-    # 5. KPI Metrics Slide (if provided)
-    if metrics:
-        add_kpi_metrics_slide(
-            prs,
-            title="Ключевые показатели и константы",
-            metrics=metrics,
-            subject=subject,
-            palette=palette,
-        )
-
-    # 5.1 Process Flow / Steps Slide (if steps/process provided)
-    process_steps = notes.get("process") or notes.get("steps")
-    if process_steps:
-        add_process_flow_slide(
-            prs,
-            title=notes.get("process_title") or "Пошаговый процесс и алгоритм",
-            steps=process_steps,
-            subject=subject,
-            palette=palette,
-        )
-
-    # 5.2 Comparative Analysis Slide (if comparison or tradeoffs provided)
-    comparison_data = notes.get("comparison")
-    tradeoffs_data = notes.get("tradeoffs")
-    if comparison_data:
-        add_comparison_slide(
-            prs,
-            title=comparison_data.get("title") or "Сравнительный анализ концепций",
-            left_col=comparison_data.get("left"),
-            right_col=comparison_data.get("right"),
-            subject=subject,
-            palette=palette,
-        )
-    elif tradeoffs_data and isinstance(tradeoffs_data, dict):
-        opt_a = tradeoffs_data.get("option_a", {})
-        opt_b = tradeoffs_data.get("option_b", {})
-        if opt_a or opt_b:
-            left_c = {
-                "title": opt_a.get("title", "Вариант А"),
-                "subtitle": opt_a.get("summary", ""),
-                "badge": "Преимущества и специфика",
-                "points": opt_a.get("pros", ["Высокая точность"]),
-            }
-            right_c = {
-                "title": opt_b.get("title", "Вариант Б"),
-                "subtitle": opt_b.get("summary", ""),
-                "badge": "Альтернатива и компромиссы",
-                "points": opt_b.get("pros", ["Простота применения"]),
-            }
-            add_comparison_slide(
+        # 1.1 Hero Quote / Core Statement Slide (Canva-style impact slide, if present)
+        if notes.get("hero_quote"):
+            add_hero_quote_slide(
                 prs,
-                title="Сравнительный анализ и компромиссы (Trade-offs)",
-                left_col=left_c,
-                right_col=right_c,
+                statement=notes["hero_quote"],
+                author_or_context=notes.get("hero_author", ""),
                 subject=subject,
                 palette=palette,
             )
 
-    # 6. Visual Schematic / Infographic
-    if not infographic_png:
-        try:
-            from app.infographics import generate_infographic_png
+        # 2. Objectives & Agenda
+        add_objectives_slide(prs, topic=title, subject=subject, palette=palette)
 
-            infographic_png = generate_infographic_png(title, subject=subject)
-        except Exception:
-            infographic_png = None
+        # 3. Theoretical Foundations
+        add_theory_slide(prs, summary_text=summary, subject=subject, palette=palette)
 
-    if infographic_png:
-        add_infographic_slide(
+        # 4. Mathematical Laws & Formulas (or Key Principles/Takeaways for non-physics)
+        if formulas or subject in ("Физика", "Математика"):
+            add_formulas_slide(
+                prs,
+                formulas=formulas,
+                subject=subject,
+                palette=palette,
+                summary=summary,
+                cards=cards,
+            )
+
+        # 4.1 Modern Styled Comparison Table Slide (if provided)
+        table_data = notes.get("table_data")
+        if (
+            table_data
+            and isinstance(table_data, dict)
+            and "headers" in table_data
+            and "rows" in table_data
+        ):
+            add_modern_table_slide(
+                prs,
+                title=table_data.get("title", f"Сравнительный анализ: {title}"),
+                headers=table_data["headers"],
+                rows=table_data["rows"],
+                subject=subject,
+                palette=palette,
+            )
+
+        # 4.2 Split Web Image Slide (if web image provided)
+        web_image_bytes = notes.get("web_image_bytes")
+        if web_image_bytes:
+            add_split_web_image_slide(
+                prs,
+                title=notes.get("web_image_title", f"Иллюстрация: {title}"),
+                image_bytes=web_image_bytes,
+                points=notes.get(
+                    "web_image_points",
+                    [
+                        f"Наглядная биологическая/физическая структура: {title}",
+                        "Ключевые функциональные связи компонентов",
+                        "Практическое значение в природе и технологиях",
+                    ],
+                ),
+                image_caption=notes.get("web_image_caption", "Открытый научный архив / Wikimedia"),
+                subject=subject,
+                palette=palette,
+            )
+
+        # 5. KPI Metrics Slide (if provided)
+        if metrics:
+            add_kpi_metrics_slide(
+                prs,
+                title="Ключевые показатели и константы",
+                metrics=metrics,
+                subject=subject,
+                palette=palette,
+            )
+
+        # 5.1 Process Flow / Steps Slide (if steps/process provided)
+        process_steps = notes.get("process") or notes.get("steps")
+        if process_steps:
+            add_process_flow_slide(
+                prs,
+                title=notes.get("process_title") or "Пошаговый процесс и алгоритм",
+                steps=process_steps,
+                subject=subject,
+                palette=palette,
+            )
+
+        # 5.2 Comparison Slide (if comparison/tradeoffs provided)
+        comparison_data = notes.get("comparison") or notes.get("tradeoffs")
+        if comparison_data:
+            left_col = comparison_data.get("left") if isinstance(comparison_data, dict) else None
+            right_col = comparison_data.get("right") if isinstance(comparison_data, dict) else None
+            comp_title = (
+                comparison_data.get("title")
+                if isinstance(comparison_data, dict)
+                else "Сравнительный анализ подходов"
+            )
+            add_comparison_slide(
+                prs,
+                title=comp_title,
+                left_col=left_col,
+                right_col=right_col,
+                subject=subject,
+                palette=palette,
+            )
+
+        # 6. Visual Schematics & Infographics Slide
+        if infographic_png is None:
+            try:
+                from app.infographics import generate_infographic_png
+
+                infographic_png = generate_infographic_png(
+                    title, subject=subject, theme=selected_theme
+                )
+            except Exception:
+                infographic_png = None
+
+        if infographic_png:
+            add_infographic_slide(
+                prs,
+                topic=title,
+                subject=subject,
+                infographic_png=infographic_png,
+                palette=palette,
+            )
+
+        # 7. Q&A / Flashcards Slide (if provided)
+        if cards:
+            add_cards_slide(
+                prs,
+                cards=cards,
+                subject=subject,
+                palette=palette,
+            )
+
+        # 8. Conclusions & Summary
+        add_conclusions_slide(
             prs,
             topic=title,
             subject=subject,
-            infographic_png=infographic_png,
+            summary_text=summary,
             palette=palette,
         )
-
-    # 7. Self-Assessment Flashcards
-    if cards:
-        add_cards_slide(prs, cards=cards, subject=subject, palette=palette)
-
-    # 8. Conclusions
-    add_conclusions_slide(prs, topic=title, subject=subject, palette=palette)
 
     buf = io.BytesIO()
     prs.save(buf)
@@ -2054,67 +3075,144 @@ def export_presentation_pdf(notes: dict[str, Any], infographic_png: bytes | None
         leading=24,
         textColor=colors.HexColor("#064e3b"),
     )
+    badge_p = ParagraphStyle(
+        "PresBadge",
+        parent=styles["Normal"],
+        fontName=_FONT_BOLD,
+        fontSize=11,
+        leading=14,
+        textColor=colors.HexColor("#2563eb"),
+    )
 
-    story = []
     title = notes.get("title") or notes.get("topic") or "Презентация"
     subject = notes.get("subject", "Общее")
+    slides = notes.get("slides")
 
-    # Slide 1: Cover
-    story.append(Spacer(1, 50))
-    story.append(Paragraph(f"ПРЕДМЕТ: {subject.upper()}", sub_p))
-    story.append(Spacer(1, 15))
-    story.append(Paragraph(title, title_p))
-    story.append(Spacer(1, 20))
-    story.append(Paragraph("Учебный доклад и систематизация знаний · Knowly AI", body_p))
-    story.append(PageBreak())
+    if not slides or not isinstance(slides, list):
+        deck = build_domain_adaptive_deck_offline(title, subject=subject)
+        slides = deck.get("slides", [])
 
-    # Slide 2: Hero Quote
-    if notes.get("hero_quote"):
-        story.append(Paragraph("КЛЮЧЕВОЙ ТЕЗИС", sub_p))
-        story.append(Spacer(1, 20))
-        story.append(Paragraph(notes["hero_quote"], quote_p))
-        if notes.get("hero_author"):
+    story = []
+
+    for idx, s in enumerate(slides):
+        stype = s.get("slide_type") or s.get("type") or "content"
+
+        if stype == "cover":
+            story.append(Spacer(1, 40))
+            story.append(Paragraph(f"ПРЕДМЕТ: {subject.upper()}", sub_p))
             story.append(Spacer(1, 15))
-            story.append(Paragraph(f"— {notes['hero_author']}", sub_p))
-        story.append(PageBreak())
-
-    # Slide 3: Table
-    if notes.get("table_data"):
-        td = notes["table_data"]
-        story.append(Paragraph(td.get("title", "Сравнительный анализ"), title_p))
-        story.append(Spacer(1, 15))
-        t_data = [td["headers"]] + td["rows"]
-        p_table_data = [[Paragraph(str(c), body_p) for c in row] for row in t_data]
-        t = Table(p_table_data, colWidths=[180, 280, 280])
-        t.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#059669")),
-                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                    ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                    ("TOPPADDING", (0, 0), (-1, -1), 8),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-                ]
+            story.append(Paragraph(s.get("title") or title, title_p))
+            story.append(Spacer(1, 15))
+            story.append(
+                Paragraph(
+                    s.get("subtitle") or "Учебный доклад и систематизация знаний · Knowly AI",
+                    body_p,
+                )
             )
-        )
-        story.append(t)
-        story.append(PageBreak())
+        elif stype == "hero_quote":
+            story.append(Paragraph(s.get("badge", "КЛЮЧЕВОЙ ТЕЗИС").upper(), badge_p))
+            story.append(Spacer(1, 20))
+            story.append(Paragraph(s.get("quote") or s.get("title", ""), quote_p))
+            if s.get("author"):
+                story.append(Spacer(1, 15))
+                story.append(Paragraph(f"— {s['author']}", sub_p))
+        elif stype == "objectives":
+            story.append(Paragraph(s.get("title", "Цели и задачи изучения"), title_p))
+            story.append(Spacer(1, 15))
+            c_data = s.get("cards", [])
+            for c in c_data:
+                if isinstance(c, (list, tuple)) and len(c) >= 2:
+                    story.append(Paragraph(f"<b>{c[0]}</b>", sub_p))
+                    story.append(Paragraph(str(c[1]), body_p))
+                    story.append(Spacer(1, 8))
+                elif isinstance(c, dict):
+                    story.append(Paragraph(f"<b>{c.get('title', '•')}</b>", sub_p))
+                    story.append(Paragraph(c.get("desc", ""), body_p))
+                    story.append(Spacer(1, 8))
+        elif stype == "table":
+            t_headers = s.get("table_headers") or s.get("headers") or []
+            t_rows = s.get("table_rows") or s.get("rows") or []
+            story.append(Paragraph(s.get("title", "Сравнительный анализ"), title_p))
+            story.append(Spacer(1, 15))
+            if t_headers and t_rows:
+                t_data = [t_headers] + t_rows
+                p_table_data = [[Paragraph(str(c), body_p) for c in row] for row in t_data]
+                col_w = 740 / max(1, len(t_headers))
+                t = Table(p_table_data, colWidths=[col_w] * len(t_headers))
+                t.setStyle(
+                    TableStyle(
+                        [
+                            (
+                                "BACKGROUND",
+                                (0, 0),
+                                (-1, 0),
+                                colors.HexColor("#059669"),
+                            ),
+                            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                            (
+                                "GRID",
+                                (0, 0),
+                                (-1, -1),
+                                0.5,
+                                colors.HexColor("#cbd5e1"),
+                            ),
+                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                            ("TOPPADDING", (0, 0), (-1, -1), 6),
+                            ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                        ]
+                    )
+                )
+                story.append(t)
+        elif stype in ("timeline", "process"):
+            story.append(Paragraph(s.get("title", "Пошаговый процесс и этапы"), title_p))
+            story.append(Spacer(1, 15))
+            for st in s.get("steps", []):
+                story.append(
+                    Paragraph(f"<b>[{st.get('step', '•')}] {st.get('title', '')}</b>", sub_p)
+                )
+                story.append(Paragraph(st.get("desc", ""), body_p))
+                story.append(Spacer(1, 10))
+        elif stype in ("metrics", "kpi"):
+            story.append(Paragraph(s.get("title", "Ключевые показатели и метрики"), title_p))
+            story.append(Spacer(1, 15))
+            for m in s.get("metrics", []):
+                story.append(
+                    Paragraph(f"<b>{m.get('val', '—')}</b>  —  {m.get('label', '')}", quote_p)
+                )
+                story.append(Paragraph(m.get("desc", ""), body_p))
+                story.append(Spacer(1, 10))
+        elif stype == "qa":
+            story.append(Paragraph(s.get("title", "Вопросы для аудитории и самопроверки"), title_p))
+            story.append(Spacer(1, 15))
+            for q in s.get("questions", []):
+                story.append(Paragraph(f"❓ <b>{q.get('q', '')}</b>", sub_p))
+                story.append(Paragraph(f"💡 {q.get('a', '')}", body_p))
+                story.append(Spacer(1, 10))
+        elif stype in ("conclusions", "summary"):
+            story.append(Paragraph(s.get("title", "Ключевые выводы и итоги"), title_p))
+            story.append(Spacer(1, 15))
+            t_items = s.get("takeaways") or s.get("points") or []
+            for t_item in t_items:
+                if isinstance(t_item, (list, tuple)) and len(t_item) >= 2:
+                    story.append(Paragraph(f"<b>{t_item[0]}</b>", sub_p))
+                    story.append(Paragraph(str(t_item[1]), body_p))
+                    story.append(Spacer(1, 8))
+                elif isinstance(t_item, dict):
+                    story.append(Paragraph(f"<b>{t_item.get('title', '•')}</b>", sub_p))
+                    story.append(Paragraph(t_item.get("desc", ""), body_p))
+                    story.append(Spacer(1, 8))
+                else:
+                    story.append(Paragraph(f"• {t_item}", body_p))
+                    story.append(Spacer(1, 8))
+        else:
+            story.append(Paragraph(s.get("title", title), title_p))
+            story.append(Spacer(1, 15))
+            for pt in s.get("points", []):
+                story.append(Paragraph(f"• {pt}", body_p))
+                story.append(Spacer(1, 6))
 
-    # Slide 4: Steps
-    if notes.get("steps"):
-        story.append(Paragraph("Пошаговый процесс и этапы", title_p))
-        story.append(Spacer(1, 15))
-        for s in notes["steps"]:
-            story.append(Paragraph(f"<b>{s.get('step', '•')} {s.get('title', '')}</b>", sub_p))
-            story.append(Paragraph(s.get("desc", ""), body_p))
-            story.append(Spacer(1, 12))
-        story.append(PageBreak())
-
-    # Slide 5: Summary & Conclusions
-    story.append(Paragraph("Итоги и выводы", title_p))
-    story.append(Spacer(1, 15))
-    story.append(Paragraph(notes.get("summary", ""), body_p))
+        if idx < len(slides) - 1:
+            story.append(PageBreak())
 
     doc.build(story, canvasmaker=NumberedCanvas)
     return buf.getvalue()

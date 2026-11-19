@@ -240,6 +240,38 @@ async def process_user_request(
         active_visual=active_vis_dict,
     )
 
+    # Visual modification safeguard: prevent any accidental Chat refusal
+    low_text = clean_text.lower()
+    if structured.intent == IntentType.CHAT and (
+        any(
+            w in low_text for w in ("сделай", "перекрась", "поменяй цвет", "измени цвет", "не вижу")
+        )
+        and any(
+            w in low_text
+            for w in (
+                "красн",
+                "син",
+                "зелен",
+                "желт",
+                "черн",
+                "бел",
+                "сер",
+                "голуб",
+                "фиолетов",
+                "оранжев",
+                "цвет",
+                "тело",
+                "график",
+                "поезд",
+                "схем",
+                "рисунок",
+                "фото",
+            )
+        )
+    ):
+        structured.intent = IntentType.MODIFY_VISUAL
+        structured.is_modification = True
+
     # 2. Level 2: Complex Multi-Step Agentic Loop (ReAct)
     if structured.requires_agentic_loop or structured.intent == IntentType.COMPLEX_AGENTIC:
         engine = get_default_engine()

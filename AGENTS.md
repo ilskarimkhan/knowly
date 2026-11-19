@@ -38,6 +38,31 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Двухуровневая адаптивная архитектура презентаций (PPTX/PDF), Pollinations Flux AI-генерация и безопасное редактирование графики в чате
+
+- Ветка `feat/deep-prompt-adaptive-presentations-and-flux-art`:
+  - **Двухуровневая prompt-adaptive архитектура генерации презентаций (`app/presentation_generator.py`, `app/agentic_engine.py`)**:
+    - **Tier-1 Fast Intent Analyzer (`analyze_presentation_intent_fast`)**: моментальный семантический анализ пользовательского запроса: извлечение целевой аудитории (`school`, `university`, `business`, `general`), тональности (`academic`, `inspirational`, `minimalist`), цветовой палитры и академического предмета.
+    - **Tier-2 Deep Presentation Architect (`architect_presentation_deck`)**: глубокая генерация колоды слайдов через сильную модель `chat_structured` (Pydantic `PresentationDeckSchema` и `SlidePlanSchema`), с автономным переходом на `build_domain_adaptive_deck_offline` при отсутствии сети или исчерпании лимитов.
+    - **Полиморфные макеты слайдов (Slide Archetypes)**: динамическое построение слайдов `cover`, `hero_quote`, `objectives`, `split_image` (с пропорциональным вписыванием 5.5"x4.6" без искажения), `table` (современная зебра-таблица), `timeline` (пошаговый пайплайн со стрелками), `metrics` (KPI карточки), `qa` (интерактивные карточки самопроверки аудитории) и `conclusions`.
+    - **Поддержка PPTX и PDF**: единая колода рендерится как в широкоформатный PowerPoint 16:9 (`.pptx`), так и в альбомный PDF (`export_presentation_pdf`) через ReportLab NumberedCanvas со сквозной нумерацией «Стр. X из Y».
+    - **Предметные палитры без физического boilerplate**: добавлены палитры `royal_navy`, `sunset_terracotta`, `electric_purple`, расширена библиотека предметных шаблонов в `_get_domain_objectives`, `_get_domain_conclusions`, `_get_domain_metrics`, `_get_domain_steps` для биологии, истории, информатики, экономики, химии и физики.
+  - **Интеграция фотореалистичной нейросети Pollinations Flux (`app/ai_router.py`, `app/infographics.py`)**:
+    - В `FreeAIRouter.generate_image` добавлен надёжный фоллбэк на генерацию изображений через Pollinations Flux (`https://image.pollinations.ai/prompt/{encoded}?width=1024&height=1024&nologo=true&model=flux`), гарантирующий получение качественных 1024x1024 артов даже при отсутствии или лимитах Cloudflare Workers AI.
+    - В `classify_visual_track` явные запросы на арт и нейросетевую графику маршрутизируются в трек `flux`.
+  - **Защита от отказов и исправление анафоры/цвета в чате (`app/reflex_gate.py`, `app/brain_orchestrator.py`)**:
+    - Устранена ошибка приоритета операторов при определении активной сущности (`entity`) в `app/reflex_gate.py`, из-за чего анафора («сделай его красным») подменяла поезд или график на «тело m».
+    - `_extract_color` переведён на точные границы слов (`\bсин[а-яa-z]*\b`) и возврат HEX-кодов (`#DC2626`, `#2563EB`), предотвращая ложные срабатывания на слова вроде «фотосинтез» или «апельсин».
+    - В `app/brain_orchestrator.py` добавлен превентивный перехватчик: запросы на изменение цвета и жалобы на отсутствующие элементы на фото принудительно перенаправляются в `IntentType.MODIFY_VISUAL` с `is_modification=True`, исключая любые текстовые отписки бота («откройте в Photoshop/Paint»).
+  - **Тестирование и контроль качества**:
+    - `tests/test_prompt_adaptive_presentations_and_flux.py` — 10/10 тестов OK.
+    - `tests/test_reflex_gate.py`, `tests/test_presentation_generator.py`, `tests/test_visual_and_export_quality.py`, `tests/test_brain_orchestrator.py` — 45/45 тестов OK.
+    - `tests/test_adaptive_engine.py` — 8/8 тестов OK.
+    - `ruff check` и `ruff format` — 100% чистый код.
+- **Что делать дальше / Важный контекст**:
+  - Ветка `feat/deep-prompt-adaptive-presentations-and-flux-art` готова к слиянию в `main`.
+  - Перезапустить процесс бота `run_telegram_bot.py` для тестирования в Telegram.
+
 ### `[Gemini]` — Двухуровневая генерация Canva-презентаций (PPTX/PDF), веб-иллюстрации, интерактивное редактирование графики и ликвидация шаблонного boilerplate
 
 - Ветка `feat/presentation-variety-and-visual-editing`:

@@ -1194,8 +1194,14 @@ def classify_visual_track(user_query: str, recent_context: str = "") -> str:
     ):
         return "code"
 
-    # Explicit signals for real-world photorealism (Track 1 / Flux):
+    # Explicit signals for real-world photorealism & AI generation (Track 1 / Flux):
     flux_signals = (
+        "сгенерируй",
+        "сгенерировать",
+        "генерация фото",
+        "нейронк",
+        "искусственный интеллект",
+        "арт",
         "реалистичн",
         "в жизни",
         "в реальности",
@@ -1206,7 +1212,7 @@ def classify_visual_track(user_query: str, recent_context: str = "") -> str:
         "фотографи",
     )
     has_flux_signal = any(sig in clean_query for sig in flux_signals) or bool(
-        re.search(r"\bфото\b", clean_query)
+        re.search(r"\b(?:фото|картинк[уа]|изображени[ея])\b", clean_query)
     )
     if has_flux_signal:
         return "flux"
@@ -1794,13 +1800,31 @@ async def generate_educational_image(
         except Exception:
             pass
 
-    # Track 1: Direct Web Image Search & Download
+    # Track 1: Photorealistic AI generation (Flux 1 Schnell via Cloudflare or Pollinations)
+    if track == "flux":
+        try:
+            flux_prompt, caption = await generate_contextual_image_prompt(
+                user_query=user_query,
+                recent_context=recent_context,
+                topic=effective_topic,
+                subject=subject,
+            )
+            from app.ai_router import FreeAIRouter
+
+            router = FreeAIRouter()
+            photo_bytes = await router.generate_image(flux_prompt)
+            if photo_bytes:
+                return photo_bytes, caption, "flux", flux_prompt
+        except Exception:
+            pass
+
+    # Track 2: Direct Web Image Search & Download (or Flux fallback)
     if track in ("web_image", "flux"):
         try:
             from app.web_image_search import download_verified_image, search_web_image
 
             clean_q = re.sub(
-                r"^(?:скинь|найди|покажи|отправь|скачай)?\s*(?:пожалуйста)?\s*(?:реальное)?\s*(?:фото|картинку|изображение)?\s*(?:с|на тему|про|о)?\s*",
+                r"^(?:скинь|найди|покажи|отправь|скачай|сгенерируй)?\s*(?:пожалуйста)?\s*(?:реальное)?\s*(?:фото|картинку|изображение)?\s*(?:с|на тему|про|о)?\s*",
                 "",
                 user_query,
                 flags=re.IGNORECASE,
@@ -1830,8 +1854,8 @@ async def generate_educational_image(
         except Exception:
             pass
 
-    # Track 1 fallback: Cloudflare Flux
-    if track == "flux" and os.getenv("CF_ACCOUNT_ID") and os.getenv("CF_API_TOKEN"):
+    # Track 1 secondary fallback: if web image failed and track was web_image, try Flux
+    if track == "web_image":
         try:
             flux_prompt, caption = await generate_contextual_image_prompt(
                 user_query=user_query,
@@ -1844,7 +1868,7 @@ async def generate_educational_image(
             router = FreeAIRouter()
             photo_bytes = await router.generate_image(flux_prompt)
             if photo_bytes:
-                return photo_bytes, caption, "flux", ""
+                return photo_bytes, caption, "flux", flux_prompt
         except Exception:
             pass
 

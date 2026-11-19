@@ -471,7 +471,18 @@ class GenerateStudyArtifactTool(AgentTool):
             "topic": {"type": "string", "description": "Study topic or title"},
             "format": {
                 "type": "string",
-                "enum": ["pdf", "docx", "html", "pptx", "xlsx", "audio", "bundle", "pack", "zip"],
+                "enum": [
+                    "pdf",
+                    "docx",
+                    "html",
+                    "pptx",
+                    "xlsx",
+                    "audio",
+                    "bundle",
+                    "pack",
+                    "zip",
+                    "presentation_pdf",
+                ],
                 "description": "Target artifact format",
             },
             "subject": {"type": "string", "description": "Academic subject e.g. Физика, Биология"},
@@ -519,7 +530,7 @@ class GenerateStudyArtifactTool(AgentTool):
                 metadata={"topic": topic, "format": "zip", "items_count": len(res_pack.items)},
             )
 
-        if fmt not in ("pdf", "docx", "html", "pptx", "xlsx", "audio"):
+        if fmt not in ("pdf", "docx", "html", "pptx", "xlsx", "audio", "presentation_pdf"):
             fmt = "pdf"
 
         import os
@@ -591,21 +602,30 @@ class GenerateStudyArtifactTool(AgentTool):
             file_bytes = await asyncio.to_thread(export_docx, meta, png_img)
             filename = f"Konspekt_{clean_name}.docx"
             label = f"📝 **Конспект Word (.docx): {notes['title']}**"
-        elif fmt == "pptx":
-            from app.presentation_generator import analyze_presentation_prompt
+        elif fmt in ("pptx", "presentation_pdf"):
+            from app.presentation_generator import (
+                architect_presentation_deck,
+                export_presentation_pdf,
+                generate_presentation,
+            )
 
-            deck_analysis = analyze_presentation_prompt(topic, subject=subject)
+            deck_analysis = await architect_presentation_deck(topic, subject=subject)
             meta.update({k: v for k, v in deck_analysis.items() if k not in meta or not meta[k]})
             if not meta.get("web_image_bytes") and subject in (
                 "Биология",
                 "Химия",
                 "История",
                 "География",
+                "Информатика",
+                "Искусство",
             ):
                 try:
                     from app.web_image_search import download_verified_image, search_web_image
 
-                    imgs = await search_web_image(f"{topic} научная иллюстрация", count=1)
+                    search_q = (
+                        meta.get("search_image_query") or f"{topic} схема структура иллюстрация"
+                    )
+                    imgs = await search_web_image(search_q, count=1)
                     if imgs:
                         img_b, _, _ = await download_verified_image(
                             imgs[0]["url"], timeout_seconds=4.0
@@ -616,9 +636,14 @@ class GenerateStudyArtifactTool(AgentTool):
                 except Exception:
                     pass
             png_img = await _safe_png()
-            file_bytes = await asyncio.to_thread(generate_presentation, meta, png_img)
-            filename = f"Prezentatsiya_{clean_name}.pptx"
-            label = f"📊 **Презентация PowerPoint (.pptx): {notes['title']}**"
+            if fmt == "presentation_pdf":
+                file_bytes = await asyncio.to_thread(export_presentation_pdf, meta, png_img)
+                filename = f"Prezentatsiya_{clean_name}.pdf"
+                label = f"📊 **Слайд-дек в PDF (16:9): {notes['title']}**"
+            else:
+                file_bytes = await asyncio.to_thread(generate_presentation, meta, png_img)
+                filename = f"Prezentatsiya_{clean_name}.pptx"
+                label = f"📊 **Презентация PowerPoint (.pptx): {notes['title']}**"
         elif fmt == "xlsx":
             table_type = str(args.get("table_type") or meta.get("table_type") or "auto")
             file_bytes = await asyncio.to_thread(export_xlsx, meta, table_type=table_type)

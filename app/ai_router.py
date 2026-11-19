@@ -436,27 +436,50 @@ class FreeAIRouter:
                     pass
 
     async def generate_image(self, prompt: str) -> bytes:
-        """Image generation via Cloudflare Workers AI (Flux 1 Schnell)."""
+        """High-resolution photorealistic image generation via Cloudflare AI (Flux 1 Schnell)
+        with automatic fallback to Pollinations Flux (1024x1024, no key needed)."""
+        import urllib.parse
+
+        # 1. Primary: Cloudflare Workers AI Flux
         account_id = os.getenv("CF_ACCOUNT_ID")
         api_token = os.getenv("CF_API_TOKEN")
 
-        if not account_id or not api_token:
-            raise ValueError(
-                "Не заданы CF_ACCOUNT_ID или CF_API_TOKEN для генерации изображений Flux."
+        if account_id and api_token:
+            try:
+                url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-1-schnell"
+                headers = {"Authorization": f"Bearer {api_token}"}
+                async with httpx.AsyncClient(
+                    transport=self.transport, timeout=httpx.Timeout(45.0)
+                ) as client:
+                    resp = await client.post(url, headers=headers, json={"prompt": prompt})
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        if data.get("result", {}).get("image"):
+                            return base64.b64decode(data["result"]["image"])
+            except Exception as cf_err:
+                _log.warning(
+                    "Cloudflare Flux generation failed, trying Pollinations fallback: %s", cf_err
+                )
+
+        # 2. Resilient Fallback: Pollinations Flux (high-quality open endpoint)
+        try:
+            encoded_prompt = urllib.parse.quote(prompt[:400])
+            pollinations_url = (
+                f"https://image.pollinations.ai/prompt/{encoded_prompt}"
+                f"?width=1024&height=1024&nologo=true&model=flux"
             )
+            async with httpx.AsyncClient(
+                transport=self.transport, timeout=httpx.Timeout(30.0)
+            ) as client:
+                resp = await client.get(pollinations_url)
+                if resp.status_code == 200 and len(resp.content) > 1000:
+                    return resp.content
+        except Exception as pol_err:
+            _log.error("Pollinations Flux generation failed: %s", pol_err)
 
-        url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-1-schnell"
-        headers = {"Authorization": f"Bearer {api_token}"}
-
-        async with httpx.AsyncClient(
-            transport=self.transport, timeout=httpx.Timeout(60.0)
-        ) as client:
-            resp = await client.post(url, headers=headers, json={"prompt": prompt})
-            resp.raise_for_status()
-            data = resp.json()
-
-        image_base64 = data["result"]["image"]
-        return base64.b64decode(image_base64)
+        raise RuntimeError(
+            "Не удалось сгенерировать изображение ни через Cloudflare Flux, ни через Pollinations."
+        )
 
 
 ai_router = FreeAIRouter()
