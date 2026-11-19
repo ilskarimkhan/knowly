@@ -38,6 +38,33 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Научные 300 DPI мульти-постеры, Instagram-плагин, NLU-роутинг MCP и типографика формул в Telegram
+
+- Ветка `feat/advanced-infographics-and-mcp-routing`:
+  - **300 DPI 4-панельные научные постеры (`app/infographics.py`)**:
+    - Реализована функция `render_multipanel_scientific_poster(topic, subject, theme, dpi=300)` с 4 аналитическими панелями: математическая кривая с заливкой (Кулон, гармонические колебания, равноускоренное движение), 2D векторная схема сил с цветовой дифференциацией, энергетический/фазовый баланс и карточка законов, констант СИ и экзаменационных чек-листов.
+    - Автоматическая поддержка светлой (`minimal_light`) и тёмной (`dark_slate`) тем без предупреждений шрифта (замена эмодзи на строгие Unicode-символы `◆`, `•`).
+  - **Медиа-плагин Instagram (`app/universal_plugins.py`)**:
+    - Создан класс `InstagramPlugin` с инструментами публикации одиночных постов (`instagram_publish_photo`), каруселей слайдов конспектов (`instagram_publish_carousel`) и сбора аналитики вовлеченности (`instagram_get_insights`).
+  - **Шаблон конфигурации MCP-серверов (`config/mcp_servers.json`)**:
+    - Добавлен готовый файл конфигурации со стандартными подключениями Unity Bridge, локальной файловой системы, SQLite базы знаний и IoT-моста ESP32/Arduino.
+  - **Естественно-языковой роутинг плагинов и чек-листов (`app/reflex_gate.py`, `app/agentic_engine.py`)**:
+    - В `_count_distinct_action_buckets` и `extract_deterministic_intent` добавлен учет внешних запросов к YouTube (транскрипты), Unity Editor, Microsoft Teams, Instagram и физическим датчикам IoT с автоматическим переходом в `IntentType.COMPLEX_AGENTIC`.
+    - Распознавание запросов на чек-листы и списки дел («составь чек-лист») с маршрутизацией в `.xlsx` (`table_type="checklist"`).
+    - В `_deterministic_plan_fallback` реализовано прямое выполнение инструментов подключенных плагинов.
+  - **Улучшение типографики и ликвидация сырого LaTeX (`app/telegram_format.py`, `app/brain_orchestrator.py`, `run_telegram_bot.py`)**:
+    - `_fast_chat_reply` возвращает `_math(reply)` без сброса разметки, сохраняя `**жирный**`, `_курсив_` и формулы `` `...` ``.
+    - В `format_reply` добавлена поддержка Telegram italic entities (`_..._`).
+    - Все формулы в боте рендерятся в кликабельные плашки `<code>...</code>` и чистый Unicode.
+  - **Тестирование и контроль качества**:
+    - `tests/test_advanced_features.py` — 5/5 тестов OK.
+    - `tests/test_premium_artifacts.py` и `tests/test_universal_mcp.py` — 12/12 тестов OK.
+    - `ruff check` и `ruff format` — 100% чистый код.
+    - Обновлен и перезапущен фоновый демон Telegram-бота `@knowlytesting_bot`.
+- **Что делать дальше / Важный контекст**:
+  - Ветка `feat/advanced-infographics-and-mcp-routing` готова к слиянию в `main`.
+  - Пользователь может прямо сейчас тестировать любые задачи (включая формулы, чек-листы, презентации и запросы к внешним интеграциям) в Telegram-боте.
+
 ### `[Gemini]` — Премиальное качество медиа-артефактов (PPTX, PDF, XLSX, Research) и Универсальная архитектура плагинов/MCP
 
 - Ветка `feat/premium-artifacts-and-universal-mcp`:

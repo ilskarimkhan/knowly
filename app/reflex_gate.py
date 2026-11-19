@@ -161,7 +161,11 @@ def _is_external_export_phrase(low: str) -> bool:
 
 def _extract_study_artifact_attrs(clean: str) -> dict[str, Any]:
     low = clean.lower()
-    if any(k in low for k in ("pptx", "презентац", "слайд", "powerpoint")):
+    table_type = "auto"
+    if any(k in low for k in ("чек-лист", "чеклист", "список дел")):
+        fmt = "xlsx"
+        table_type = "checklist"
+    elif any(k in low for k in ("pptx", "презентац", "слайд", "powerpoint")):
         fmt = "pptx"
     elif any(k in low for k in ("xlsx", "excel", "эксель", "расчетн", "расчётн", "таблиц")):
         fmt = "xlsx"
@@ -182,7 +186,8 @@ def _extract_study_artifact_attrs(clean: str) -> dict[str, Any]:
     )
     topic = re.sub(
         r"\b(?:презентаци[юя]|конспект[а-я]*|шпаргалк[уа]|памятк[уа]|интерактивн[а-я]*|"
-        r"расчетн[а-я]*|расчётн[а-я]*|таблиц[уа]|аудио[- ]?урок[а-я]*|аудиоконспект[а-я]*|"
+        r"расчетн[а-я]*|расчётн[а-я]*|таблиц[уа]|чек[- ]?лист[а-я]*|список\s+дел|"
+        r"аудио[- ]?урок[а-я]*|аудиоконспект[а-я]*|"
         r"в\s+формате|в|pptx|powerpoint|pdf|пдф|docx|word|ворд|xlsx|excel|эксель|html|mp3|мп3)\b",
         " ",
         topic,
@@ -195,6 +200,7 @@ def _extract_study_artifact_attrs(clean: str) -> dict[str, Any]:
 
     return {
         "format": fmt,
+        "table_type": table_type,
         "topic": topic[:120],
         "subject": _detect_subject(low),
         "raw_query": clean,
@@ -346,6 +352,27 @@ def _count_distinct_action_buckets(low: str, has_url: bool) -> int:
         )
     ):
         buckets += 1
+    if any(
+        kw in low
+        for kw in (
+            "youtube",
+            "youtu.be",
+            "ютуб",
+            "транскрипт",
+            "unity",
+            "юнити",
+            "teams",
+            "тимс",
+            "инстаграм",
+            "instagram",
+            "esp32",
+            "arduino",
+            "датчик",
+            "сенсор",
+            "телеметри",
+        )
+    ):
+        buckets += 1
     return buckets
 
 
@@ -403,6 +430,37 @@ def extract_deterministic_intent(
             confidence=0.95,
             attributes={"url": m_url.group(0) if m_url else ""},
             requires_agentic_loop=False,
+        )
+
+    # 2.1. External integrations & plugins intent (YouTube, Unity, Teams, Instagram, IoT devices)
+    if any(
+        kw in low
+        for kw in (
+            "youtube.com",
+            "youtu.be",
+            "ютуб",
+            "транскрипт видео",
+            "сцену в unity",
+            "в unity",
+            "в юнити",
+            "в teams",
+            "в тимс",
+            "канал teams",
+            "в instagram",
+            "в инстаграм",
+            "пост в инстаграм",
+            "esp32",
+            "arduino",
+            "телеметрия с устройства",
+            "датчик температуры",
+        )
+    ):
+        return StructuredIntent(
+            intent=IntentType.COMPLEX_AGENTIC,
+            confidence=0.95,
+            entity=entity,
+            attributes={"url": m_url.group(0) if m_url else "", "raw_query": clean},
+            requires_agentic_loop=True,
         )
 
     # 3. Travel & MCDA smart choice intent
@@ -644,6 +702,9 @@ def extract_deterministic_intent(
             "эксель",
             "расчетную таблицу",
             "расчётную таблицу",
+            "чек-лист",
+            "чеклист",
+            "список дел",
             "html",
             "аудио-урок",
             "аудиоурок",

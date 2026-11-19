@@ -571,9 +571,14 @@ class GenerateStudyArtifactTool(AgentTool):
             filename = f"Prezentatsiya_{clean_name}.pptx"
             label = f"📊 **Презентация PowerPoint (.pptx): {notes['title']}**"
         elif fmt == "xlsx":
-            file_bytes = await asyncio.to_thread(export_xlsx, meta)
-            filename = f"Tablitsa_{clean_name}.xlsx"
-            label = f"📈 **Расчётная таблица Excel (.xlsx): {notes['title']}**"
+            table_type = str(args.get("table_type") or meta.get("table_type") or "auto")
+            file_bytes = await asyncio.to_thread(export_xlsx, meta, table_type=table_type)
+            if table_type == "checklist" or "чек" in clean_name.lower():
+                filename = f"Cheklist_{clean_name}.xlsx"
+                label = f"📋 **Интерактивный чек-лист Excel (.xlsx): {notes['title']}**"
+            else:
+                filename = f"Tablitsa_{clean_name}.xlsx"
+                label = f"📈 **Расчётная таблица Excel (.xlsx): {notes['title']}**"
         elif fmt == "html":
             svg_img = await _safe_svg()
             html_str = await asyncio.to_thread(export_html, meta, svg_img)
@@ -1616,6 +1621,87 @@ class AgenticEngine:
                     user_id=user_id,
                 )
             )
+
+        # External Plugin fallbacks (YouTube, Unity, Teams, Instagram, IoT devices)
+        if any(k in low for k in ("youtube.com", "youtu.be", "ютуб", "транскрипт")) and steps < 3:
+            yt_tool = self.get_tool("youtube_get_transcript")
+            if yt_tool:
+                steps += 1
+                yt_url = m_url.group(0) if m_url else user_query
+                _collect(await yt_tool.execute({"video_url": yt_url}, user_id=user_id))
+
+        if any(k in low for k in ("unity", "юнити")) and steps < 3:
+            if any(k in low for k in ("лог", "консол", "ошибк")) and self.get_tool(
+                "unity_get_console_logs"
+            ):
+                steps += 1
+                _collect(await self._tools["unity_get_console_logs"].execute({}, user_id=user_id))
+            elif any(k in low for k in ("команд", "play", "pause", "запусти")) and self.get_tool(
+                "unity_execute_command"
+            ):
+                steps += 1
+                cmd = "Play" if ("play" in low or "запусти" in low) else "RefreshAssets"
+                _collect(
+                    await self._tools["unity_execute_command"].execute(
+                        {"command": cmd}, user_id=user_id
+                    )
+                )
+            elif self.get_tool("unity_inspect_scene"):
+                steps += 1
+                _collect(await self._tools["unity_inspect_scene"].execute({}, user_id=user_id))
+
+        if any(k in low for k in ("teams", "тимс")) and steps < 3:
+            teams_tool = self.get_tool("teams_post_study_digest") or self.get_tool(
+                "teams_send_message"
+            )
+            if teams_tool:
+                steps += 1
+                _collect(
+                    await teams_tool.execute(
+                        {"topic": user_query[:80], "subject": _detect_subject(low)}, user_id=user_id
+                    )
+                )
+
+        if any(k in low for k in ("instagram", "инстаграм", "инста")) and steps < 3:
+            if any(
+                k in low for k in ("аналитик", "охват", "статистик", "insight")
+            ) and self.get_tool("instagram_get_insights"):
+                steps += 1
+                _collect(
+                    await self._tools["instagram_get_insights"].execute(
+                        {"period": "week"}, user_id=user_id
+                    )
+                )
+            elif any(k in low for k in ("карусел", "слайд")) and self.get_tool(
+                "instagram_publish_carousel"
+            ):
+                steps += 1
+                _collect(
+                    await self._tools["instagram_publish_carousel"].execute(
+                        {"image_urls": [], "caption": user_query[:100]}, user_id=user_id
+                    )
+                )
+            elif self.get_tool("instagram_publish_photo"):
+                steps += 1
+                _collect(
+                    await self._tools["instagram_publish_photo"].execute(
+                        {"image_url": "https://knowly.ai/diagram.png", "caption": user_query[:100]},
+                        user_id=user_id,
+                    )
+                )
+
+        if (
+            any(k in low for k in ("esp32", "arduino", "датчик", "сенсор", "телеметри"))
+            and steps < 3
+        ):
+            dev_tool = self.get_tool("device_read_sensor")
+            if dev_tool:
+                steps += 1
+                _collect(
+                    await dev_tool.execute(
+                        {"device_id": "esp32_lab_01", "sensor_name": "temperature"}, user_id=user_id
+                    )
+                )
 
         text = "\n\n".join(outputs) if outputs else "Комплексный запрос обработан."
         primary_filename = file_filename or photo_filename

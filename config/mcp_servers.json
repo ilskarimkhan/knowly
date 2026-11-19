@@ -1,0 +1,26 @@
+{
+  "mcpServers": {
+    "unity_bridge": {
+      "transport": "sse",
+      "url": "http://localhost:8080/mcp",
+      "description": "Unity Editor local IPC/WebSocket bridge"
+    },
+    "filesystem": {
+      "transport": "stdio",
+      "command": "python",
+      "args": ["-m", "mcp.server.filesystem"],
+      "description": "Local filesystem access server"
+    },
+    "sqlite_knowledge": {
+      "transport": "stdio",
+      "command": "python",
+      "args": ["-m", "mcp.server.sqlite", "--db", "knowly_local.db"],
+      "description": "Local SQLite knowledgebase server"
+    },
+    "iot_device_bridge": {
+      "transport": "sse",
+      "url": "http://localhost:8088/mcp",
+      "description": "Hardware and microcontrollers bridge (ESP32/Arduino/Raspberry Pi)"
+    }
+  }
+}

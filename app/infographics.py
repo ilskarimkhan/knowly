@@ -369,14 +369,273 @@ def _render_universal_png(topic, subject, width=1200, height=800):
     return buf.getvalue()
 
 
-def generate_infographic_png(topic: str, subject: str = "Общее") -> bytes:
-    """Generate high-resolution 300 DPI PNG infographic using the textbook engine."""
+def render_multipanel_scientific_poster(
+    topic: str,
+    subject: str = "Физика",
+    theme: str = "dark_slate",
+    dpi: int = 300,
+) -> bytes:
+    """Generates publication-quality 300 DPI 4-panel scientific infographic poster using Matplotlib.
+
+    Panel (0, 0): Function/Dependency curve with shaded region and math annotation.
+    Panel (0, 1): 2D Vector force/field schematic with arrows and coordinate markers.
+    Panel (1, 0): Energy states / phase trajectory / comparative balance.
+    Panel (1, 1): Theoretical laws, constants, SI units and exam tips card.
+    """
+    is_dark = theme == "dark_slate"
+    fig_bg = "#0B1329" if is_dark else "#F8FAFC"
+    ax_bg = "#131C31" if is_dark else "#FFFFFF"
+    text_primary = "#F8FAFC" if is_dark else "#0F172A"
+    text_secondary = "#94A3B8" if is_dark else "#475569"
+    accent_blue = "#38BDF8" if is_dark else "#2563EB"
+    accent_green = "#34D399" if is_dark else "#059669"
+    accent_amber = "#FBBF24" if is_dark else "#D97706"
+    accent_purple = "#C084FC" if is_dark else "#7C3AED"
+    grid_color = "#334155" if is_dark else "#E2E8F0"
+    spine_color = "#475569" if is_dark else "#CBD5E1"
+
+    fig, axes = plt.subplots(2, 2, figsize=(14, 9), dpi=dpi)
+    fig.patch.set_facecolor(fig_bg)
+
+    # Main Super Title
+    fig.suptitle(
+        f"НАУЧНАЯ ИНФОГРАФИКА: {topic.upper()}",
+        fontsize=16,
+        fontweight="bold",
+        color=text_primary,
+        y=0.98,
+    )
+
+    low = topic.lower()
+
+    # Apply universal styling to each subplot
+    for ax in axes.flat:
+        ax.set_facecolor(ax_bg)
+        ax.tick_params(colors=text_secondary, labelsize=9)
+        for sp in ax.spines.values():
+            sp.set_color(spine_color)
+            sp.set_linewidth(1.0)
+        ax.grid(True, linestyle="--", alpha=0.3, color=grid_color)
+
+    # -------------------------------------------------------------
+    # Panel 1 (0, 0): Mathematical / Dynamic Dependency Curve
+    # -------------------------------------------------------------
+    ax1 = axes[0, 0]
+    if any(k in low for k in ("кулон", "заряд", "поле", "электростат")):
+        r_vals = np.linspace(0.1, 2.0, 100)
+        f_vals = 1.0 / (r_vals**2)
+        ax1.plot(r_vals, f_vals, color=accent_blue, linewidth=2.5, label=r"$F(r) \sim 1/r^2$")
+        ax1.fill_between(r_vals, f_vals, color=accent_blue, alpha=0.15)
+        ax1.set_title(
+            "1. Зависимость силы взаимодействия от расстояния",
+            fontsize=11,
+            fontweight="bold",
+            color=text_primary,
+            pad=8,
+        )
+        ax1.set_xlabel("Расстояние r (м)", fontsize=9, color=text_secondary)
+        ax1.set_ylabel("Сила F (Н)", fontsize=9, color=text_secondary)
+        ax1.legend(loc="upper right", facecolor=ax_bg, edgecolor=spine_color)
+    elif any(k in low for k in ("гармон", "колебан", "маятник")):
+        t = np.linspace(0, 4 * np.pi, 200)
+        x = np.cos(t)
+        ax1.plot(t, x, color=accent_blue, linewidth=2.5, label=r"$x(t) = A\cos(\omega t)$")
+        ax1.fill_between(t, x, color=accent_blue, alpha=0.1)
+        ax1.set_title(
+            "1. Гармонические колебания координаты",
+            fontsize=11,
+            fontweight="bold",
+            color=text_primary,
+            pad=8,
+        )
+        ax1.set_xlabel("Время t (с)", fontsize=9, color=text_secondary)
+        ax1.set_ylabel("Смещение x (м)", fontsize=9, color=text_secondary)
+        ax1.legend(loc="upper right", facecolor=ax_bg, edgecolor=spine_color)
+    else:
+        # Default kinematics curve
+        t_vals = np.linspace(0, 10, 100)
+        v_vals = 2.0 + 1.5 * t_vals
+        ax1.plot(t_vals, v_vals, color=accent_blue, linewidth=2.5, label=r"$v(t) = v_0 + at$")
+        ax1.fill_between(t_vals, v_vals, color=accent_blue, alpha=0.15)
+        ax1.set_title(
+            "1. Закон изменения скорости движения",
+            fontsize=11,
+            fontweight="bold",
+            color=text_primary,
+            pad=8,
+        )
+        ax1.set_xlabel("Время t (с)", fontsize=9, color=text_secondary)
+        ax1.set_ylabel("Скорость v (м/с)", fontsize=9, color=text_secondary)
+        ax1.legend(loc="upper left", facecolor=ax_bg, edgecolor=spine_color)
+
+    # -------------------------------------------------------------
+    # Panel 2 (0, 1): Vector / Schematic Geometry Diagram
+    # -------------------------------------------------------------
+    ax2 = axes[0, 1]
+    ax2.set_xlim(-1.5, 1.5)
+    ax2.set_ylim(-1.5, 1.5)
+    ax2.set_aspect("equal")
+    ax2.set_title(
+        "2. Векторная схема взаимодействий",
+        fontsize=11,
+        fontweight="bold",
+        color=text_primary,
+        pad=8,
+    )
+
+    # Origin body / center
+    circle_main = plt.Circle((0, 0), 0.35, color=accent_blue, alpha=0.3, zorder=2)
+    ax2.add_patch(circle_main)
+    ax2.plot(0, 0, "o", color=accent_blue, markersize=8)
+    ax2.text(0, -0.05, r"$M$", color=text_primary, fontsize=11, fontweight="bold", ha="center")
+
+    # Vector arrows
+    ax2.annotate(
+        "",
+        xy=(1.1, 0),
+        xytext=(0.35, 0),
+        arrowprops=dict(arrowstyle="->", color=accent_green, lw=2.5),
+    )
+    ax2.text(
+        0.8, 0.15, r"$\vec{F}_{\text{тяг}}$", color=accent_green, fontsize=11, fontweight="bold"
+    )
+
+    ax2.annotate(
+        "",
+        xy=(-1.1, 0),
+        xytext=(-0.35, 0),
+        arrowprops=dict(arrowstyle="->", color=accent_amber, lw=2.5),
+    )
+    ax2.text(
+        -0.9, 0.15, r"$\vec{F}_{\text{тр}}$", color=accent_amber, fontsize=11, fontweight="bold"
+    )
+
+    ax2.annotate(
+        "",
+        xy=(0, 1.1),
+        xytext=(0, 0.35),
+        arrowprops=dict(arrowstyle="->", color=accent_purple, lw=2.5),
+    )
+    ax2.text(0.1, 0.8, r"$\vec{N}$", color=accent_purple, fontsize=11, fontweight="bold")
+
+    ax2.annotate(
+        "",
+        xy=(0, -1.1),
+        xytext=(0, -0.35),
+        arrowprops=dict(arrowstyle="->", color="#EF4444", lw=2.5),
+    )
+    ax2.text(0.1, -0.8, r"$m\vec{g}$", color="#EF4444", fontsize=11, fontweight="bold")
+
+    # -------------------------------------------------------------
+    # Panel 3 (1, 0): Energy States & Phase Diagram
+    # -------------------------------------------------------------
+    ax3 = axes[1, 0]
+    x_phase = np.linspace(-1.5, 1.5, 100)
+    ep_vals = 0.5 * (x_phase**2)
+    ek_vals = np.maximum(0, 1.125 - ep_vals)
+    ax3.plot(
+        x_phase, ep_vals, color=accent_amber, linewidth=2.2, label=r"$E_p(x) = \frac{kx^2}{2}$"
+    )
+    ax3.plot(
+        x_phase,
+        ek_vals,
+        color=accent_green,
+        linewidth=2.2,
+        linestyle="--",
+        label=r"$E_k(x)$",
+    )
+    ax3.axhline(
+        1.125,
+        color=accent_blue,
+        linewidth=1.8,
+        linestyle=":",
+        label=r"$E_{\text{полн}} = \text{const}$",
+    )
+    ax3.fill_between(x_phase, ep_vals, alpha=0.1, color=accent_amber)
+    ax3.set_title(
+        "3. Энергетический баланс и законы сохранения",
+        fontsize=11,
+        fontweight="bold",
+        color=text_primary,
+        pad=8,
+    )
+    ax3.set_xlabel("Координата x (м)", fontsize=9, color=text_secondary)
+    ax3.set_ylabel("Энергия E (Дж)", fontsize=9, color=text_secondary)
+    ax3.legend(loc="upper center", facecolor=ax_bg, edgecolor=spine_color)
+
+    # -------------------------------------------------------------
+    # Panel 4 (1, 1): Fundamental Constants & Exam Checklist
+    # -------------------------------------------------------------
+    ax4 = axes[1, 1]
+    ax4.axis("off")  # text-based card
+    ax4.set_title(
+        "4. Фундаментальный справочник и СИ",
+        fontsize=11,
+        fontweight="bold",
+        color=text_primary,
+        pad=8,
+    )
+
+    card_text = (
+        "◆ КЛЮЧЕВЫЕ ЗАКОНЫ И ФОРМУЛЫ:\n"
+        "• Векторное уравнение: ∑ F = m · a\n"
+        "• Работа и энергия: A = ΔE = F · s · cos(α)\n"
+        "• Импульс системы: p = m · v,  Δp = F · Δt\n\n"
+        "◆ РАЗМЕРНОСТИ СИ И КОНСТАНТЫ:\n"
+        "• Сила: [F] = Н = кг·м/с²\n"
+        "• Энергия: [E] = Дж = Н·м\n"
+        "• g ≈ 9.8 м/с²  |  c ≈ 3·10⁸ м/с\n\n"
+        "◆ ЭКЗАМЕНАЦИОННЫЙ ФОКУС:\n"
+        "• Всегда проецируйте силы на выбранные оси координат.\n"
+        "• Учитывайте знак ускорения при торможении (a < 0)."
+    )
+
+    box_color = "#1E293B" if is_dark else "#F1F5F9"
+    border_col = accent_blue
+    ax4.text(
+        0.05,
+        0.95,
+        card_text,
+        transform=ax4.transAxes,
+        fontsize=10,
+        fontfamily="sans-serif",
+        color=text_primary,
+        verticalalignment="top",
+        bbox=dict(
+            boxstyle="round,pad=0.8",
+            facecolor=box_color,
+            edgecolor=border_col,
+            linewidth=1.5,
+        ),
+    )
+
+    plt.tight_layout(rect=[0, 0.02, 1, 0.95])
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=dpi, facecolor=fig.get_facecolor(), edgecolor="none")
+    plt.close(fig)
+    return buf.getvalue()
+
+
+def generate_infographic_png(
+    topic: str,
+    subject: str = "Общее",
+    multipanel: bool = False,
+    theme: str = "dark_slate",
+    dpi: int = 300,
+) -> bytes:
+    """Generate high-resolution 300 DPI PNG infographic using the textbook or multi-panel scientific engine."""
+    low = topic.lower()
+    if multipanel or any(
+        k in low for k in ("мульти", "плакат", "постер", "графики и силы", "комплексн", "панел")
+    ):
+        return render_multipanel_scientific_poster(topic, subject=subject, theme=theme, dpi=dpi)
+
     from app.textbook_engine import generate_textbook_poster
 
     try:
-        return generate_textbook_poster(topic, subject=subject, dpi=300)
+        return generate_textbook_poster(topic, subject=subject, dpi=dpi)
     except Exception:
-        low = topic.lower()
         if "кулон" in low:
             return _render_coulomb_png()
         if "кинематик" in low:

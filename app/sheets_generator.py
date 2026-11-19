@@ -983,6 +983,9 @@ def generate_spreadsheet(
     return file_bytes
 
 
-def export_xlsx(notes: dict[str, Any], output_path: str | None = None) -> bytes:
+def export_xlsx(
+    notes: dict[str, Any], output_path: str | None = None, table_type: str = "auto"
+) -> bytes:
     """Drop-in exporter alias matching export_pdf and export_docx."""
-    return generate_spreadsheet(notes=notes, output_path=output_path)
+    eff_type = table_type if table_type != "auto" else notes.get("table_type", "auto")
+    return generate_spreadsheet(notes=notes, output_path=output_path, table_type=eff_type)

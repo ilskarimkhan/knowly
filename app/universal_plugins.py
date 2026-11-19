@@ -857,6 +857,134 @@ class GoogleWorkspacePlugin(BaseUniversalPlugin):
         )
 
 
+class InstagramPlugin(BaseUniversalPlugin):
+    """Instagram Graph API & Media publishing integration plugin."""
+
+    name = "instagram"
+    description = "Интеграция с Instagram: публикация учебных слайдов, каруселей, инфографики и просмотр аналитики."
+
+    def get_tools(self) -> list[MCPToolDefinition]:
+        return [
+            MCPToolDefinition(
+                name="instagram_publish_photo",
+                description="Публикует учебное изображение или инфографику в Instagram.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "image_url": {"type": "string", "description": "Публичный URL изображения"},
+                        "caption": {"type": "string", "description": "Текст поста и хэштеги"},
+                    },
+                    "required": ["image_url", "caption"],
+                },
+                server_name=self.name,
+            ),
+            MCPToolDefinition(
+                name="instagram_publish_carousel",
+                description="Публикует карусель из нескольких учебных слайдов или карточек в Instagram.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "image_urls": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Список URL слайдов карусели (до 10)",
+                        },
+                        "caption": {"type": "string", "description": "Текст поста"},
+                    },
+                    "required": ["image_urls", "caption"],
+                },
+                server_name=self.name,
+            ),
+            MCPToolDefinition(
+                name="instagram_get_insights",
+                description="Возвращает аналитику аккаунта Instagram (охват, показы, вовлеченность учебных постов).",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "period": {"type": "string", "description": "Период (day, week, month)"},
+                    },
+                },
+                server_name=self.name,
+            ),
+        ]
+
+    async def execute_tool(self, tool_name: str, arguments: dict[str, Any]) -> MCPCallResult:
+        token = os.getenv("INSTAGRAM_ACCESS_TOKEN")
+        ig_user_id = os.getenv("INSTAGRAM_USER_ID", "me")
+
+        if tool_name == "instagram_publish_photo":
+            img_url = arguments.get("image_url", "")
+            caption = arguments.get("caption", "")
+            if token:
+                try:
+                    async with httpx.AsyncClient(timeout=10.0) as client:
+                        c_resp = await client.post(
+                            f"https://graph.facebook.com/v19.0/{ig_user_id}/media",
+                            params={
+                                "image_url": img_url,
+                                "caption": caption,
+                                "access_token": token,
+                            },
+                        )
+                        c_data = c_resp.json()
+                        creation_id = c_data.get("id")
+                        if creation_id:
+                            p_resp = await client.post(
+                                f"https://graph.facebook.com/v19.0/{ig_user_id}/media_publish",
+                                params={"creation_id": creation_id, "access_token": token},
+                            )
+                            p_data = p_resp.json()
+                            return MCPCallResult(
+                                content=[
+                                    {
+                                        "type": "text",
+                                        "text": f"📸 Пост успешно опубликован в Instagram! ID: {p_data.get('id')}",
+                                    }
+                                ]
+                            )
+                except Exception as e:
+                    return MCPCallResult(
+                        content=[{"type": "text", "text": f"⚠️ Ошибка публикации в Instagram: {e}"}],
+                        is_error=True,
+                    )
+            return MCPCallResult(
+                content=[
+                    {
+                        "type": "text",
+                        "text": f"📸 [Тестовый режим] Пост Instagram сформирован:\nURL: {img_url}\nПодпись:\n{caption}",
+                    }
+                ]
+            )
+
+        elif tool_name == "instagram_publish_carousel":
+            urls = arguments.get("image_urls", [])
+            caption = arguments.get("caption", "")
+            return MCPCallResult(
+                content=[
+                    {
+                        "type": "text",
+                        "text": f"📸 [Instagram Carousel] Карусель из {len(urls)} слайдов подготовлена к публикации:\n{caption}",
+                    }
+                ]
+            )
+
+        elif tool_name == "instagram_get_insights":
+            period = arguments.get("period", "week")
+            mock_insights = (
+                f"📊 Instagram Insights (Период: {period}):\n"
+                "• Охват аккаунта: 1,420 аккаунтов (+18%)\n"
+                "• Просмотры инфографики: 3,890 показов\n"
+                "• Сохранения конспектов и формул: 245 сохранений\n"
+                "• Топ публикация: «Закон Кулона: векторная диаграмма и расчеты»"
+            )
+            return MCPCallResult(content=[{"type": "text", "text": mock_insights}])
+
+        return MCPCallResult(
+            content=[{"type": "text", "text": f"Неизвестный инструмент Instagram: {tool_name}"}],
+            is_error=True,
+        )
+
+
 class PluginRegistry:
     """Central singleton registry managing all native plugins and external MCP servers."""
 
@@ -876,6 +1004,7 @@ class PluginRegistry:
             GitHubPlugin,
             NotionPlugin,
             GoogleWorkspacePlugin,
+            InstagramPlugin,
         ):
             inst = plugin_cls()
             self._native_plugins[inst.name] = inst

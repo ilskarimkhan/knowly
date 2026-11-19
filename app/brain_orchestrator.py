@@ -156,7 +156,6 @@ async def _fast_chat_reply(text: str, recent_context: str = "") -> str:
     """Generates a concise, helpful Russian academic reply via fast NLU provider with safe fallback."""
     try:
         from app.ai_router import FreeAIRouter
-        from app.telegram_format import format_reply
 
         router = FreeAIRouter()
         sys_prompt = (
@@ -177,8 +176,9 @@ async def _fast_chat_reply(text: str, recent_context: str = "") -> str:
             timeout=3.5,
         )
         if reply and reply.strip():
-            cleaned, _ = format_reply(reply.strip())
-            return cleaned
+            from app.telegram_format import _math
+
+            return _math(reply.strip())
     except Exception as exc:
         _log.debug("Fast chat LLM fallback triggered: %s", exc)
 

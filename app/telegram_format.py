@@ -250,7 +250,7 @@ def format_reply(text):
     parts[::2] = [_math(part) for part in parts[::2]]
     value = "".join(parts)
     output, entities, offset = [], [], 0
-    tokens = re.compile(r"(```[\s\S]*?```|`[^`\n]+`|\*\*[^*\n]+\*\*)")
+    tokens = re.compile(r"(```[\s\S]*?```|`[^`\n]+`|\*\*[^*\n]+\*\*|(?<!\w)_[^_\n]+_(?!\w))")
     for match in tokens.finditer(value):
         prefix = value[offset : match.start()]
         output.append(prefix)
@@ -260,6 +260,13 @@ def format_reply(text):
             start = len("".join(output).encode("utf-16-le")) // 2
             entities.append(
                 {"type": "bold", "offset": start, "length": len(label.encode("utf-16-le")) // 2}
+            )
+            output.append(label)
+        elif raw.startswith("_") and raw.endswith("_"):
+            label = raw[1:-1]
+            start = len("".join(output).encode("utf-16-le")) // 2
+            entities.append(
+                {"type": "italic", "offset": start, "length": len(label.encode("utf-16-le")) // 2}
             )
             output.append(label)
         else:
