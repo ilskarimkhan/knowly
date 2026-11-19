@@ -407,6 +407,15 @@ def render_multipanel_scientific_poster(
     )
 
     low = topic.lower()
+    low_subj = subject.lower()
+    is_chem = any(
+        k in f"{low} {low_subj}"
+        for k in ("хим", "реакци", "раствор", "электролиз", "кислот", "окислен")
+    )
+    is_bio = any(
+        k in f"{low} {low_subj}"
+        for k in ("биолог", "клетк", "фотосинтез", "днк", "генетик", "атф", "эволюц", "митоз")
+    )
 
     # Apply universal styling to each subplot
     for ax in axes.flat:
@@ -421,7 +430,50 @@ def render_multipanel_scientific_poster(
     # Panel 1 (0, 0): Mathematical / Dynamic Dependency Curve
     # -------------------------------------------------------------
     ax1 = axes[0, 0]
-    if any(k in low for k in ("кулон", "заряд", "поле", "электростат")):
+    if is_chem:
+        t_vals = np.linspace(0, 10, 100)
+        p_vals = 1.0 - np.exp(-0.45 * t_vals)
+        ax1.plot(
+            t_vals,
+            p_vals,
+            color=accent_blue,
+            linewidth=2.5,
+            label=r"$[P](t) = [P]_\infty(1 - e^{-kt})$",
+        )
+        ax1.fill_between(t_vals, p_vals, color=accent_blue, alpha=0.15)
+        ax1.set_title(
+            "1. Кинетика накопления продукта реакции",
+            fontsize=11,
+            fontweight="bold",
+            color=text_primary,
+            pad=8,
+        )
+        ax1.set_xlabel("Время реакции t (с)", fontsize=9, color=text_secondary)
+        ax1.set_ylabel("Концентрация [P] (моль/л)", fontsize=9, color=text_secondary)
+        ax1.legend(loc="lower right", facecolor=ax_bg, edgecolor=spine_color)
+    elif is_bio:
+        s_vals = np.linspace(0, 10, 100)
+        v_vals = (5.0 * s_vals) / (1.5 + s_vals)
+        ax1.plot(
+            s_vals,
+            v_vals,
+            color=accent_green,
+            linewidth=2.5,
+            label=r"$v = \frac{V_{\max}[S]}{K_m + [S]}$",
+        )
+        ax1.fill_between(s_vals, v_vals, color=accent_green, alpha=0.15)
+        ax1.axhline(5.0, color=accent_amber, linestyle="--", linewidth=1.5, label=r"$V_{\max}$")
+        ax1.set_title(
+            "1. Ферментативная кинетика (Михаэлис-Ментен)",
+            fontsize=11,
+            fontweight="bold",
+            color=text_primary,
+            pad=8,
+        )
+        ax1.set_xlabel("Концентрация субстрата [S] (ммоль/л)", fontsize=9, color=text_secondary)
+        ax1.set_ylabel("Скорость реакции v", fontsize=9, color=text_secondary)
+        ax1.legend(loc="lower right", facecolor=ax_bg, edgecolor=spine_color)
+    elif any(k in low for k in ("кулон", "заряд", "поле", "электростат")):
         r_vals = np.linspace(0.1, 2.0, 100)
         f_vals = 1.0 / (r_vals**2)
         ax1.plot(r_vals, f_vals, color=accent_blue, linewidth=2.5, label=r"$F(r) \sim 1/r^2$")
@@ -469,99 +521,198 @@ def render_multipanel_scientific_poster(
         ax1.legend(loc="upper left", facecolor=ax_bg, edgecolor=spine_color)
 
     # -------------------------------------------------------------
-    # Panel 2 (0, 1): Vector / Schematic Geometry Diagram
+    # Panel 2 (0, 1): Schematic Geometry / Reaction Profile / Energy Yield
     # -------------------------------------------------------------
     ax2 = axes[0, 1]
-    ax2.set_xlim(-1.5, 1.5)
-    ax2.set_ylim(-1.5, 1.5)
-    ax2.set_aspect("equal")
-    ax2.set_title(
-        "2. Векторная схема взаимодействий",
-        fontsize=11,
-        fontweight="bold",
-        color=text_primary,
-        pad=8,
-    )
+    if is_chem:
+        x_rxn = np.linspace(0, 4, 100)
+        # Energy barrier profile
+        y_rxn = 1.0 + 2.5 * np.exp(-((x_rxn - 2.0) ** 2) / 0.4) - 0.5 * (x_rxn / 4.0)
+        ax2.plot(x_rxn, y_rxn, color=accent_amber, linewidth=2.5, label="Профиль энергии")
+        ax2.fill_between(x_rxn, y_rxn, color=accent_amber, alpha=0.1)
+        ax2.set_title(
+            "2. Энергетический профиль (Энергия активации Ea)",
+            fontsize=11,
+            fontweight="bold",
+            color=text_primary,
+            pad=8,
+        )
+        ax2.set_xlabel("Координата реакции", fontsize=9, color=text_secondary)
+        ax2.set_ylabel("Потенциальная энергия E", fontsize=9, color=text_secondary)
+        ax2.annotate(
+            r"$E_a$",
+            xy=(2.0, 3.4),
+            xytext=(2.0, 3.9),
+            arrowprops=dict(arrowstyle="->", color="#EF4444", lw=2.0),
+            fontsize=10,
+            fontweight="bold",
+            color="#EF4444",
+            ha="center",
+        )
+        ax2.legend(loc="upper right", facecolor=ax_bg, edgecolor=spine_color)
+    elif is_bio:
+        stages = ["Гликолиз", "Цикл Кребса", "Окисл. фосфор."]
+        atp = [2, 2, 32]
+        bars = ax2.bar(
+            stages,
+            atp,
+            color=[accent_blue, accent_purple, accent_green],
+            width=0.55,
+            edgecolor=spine_color,
+        )
+        ax2.set_title(
+            "2. Выход молекул АТФ при дыхании клетки",
+            fontsize=11,
+            fontweight="bold",
+            color=text_primary,
+            pad=8,
+        )
+        ax2.set_ylabel("Синтез АТФ (молекул)", fontsize=9, color=text_secondary)
+        for bar in bars:
+            yval = bar.get_height()
+            ax2.text(
+                bar.get_x() + bar.get_width() / 2.0,
+                yval + 0.8,
+                f"+{int(yval)}",
+                ha="center",
+                va="bottom",
+                color=text_primary,
+                fontsize=10,
+                fontweight="bold",
+            )
+    else:
+        ax2.set_xlim(-1.5, 1.5)
+        ax2.set_ylim(-1.5, 1.5)
+        ax2.set_aspect("equal")
+        ax2.set_title(
+            "2. Векторная схема взаимодействий",
+            fontsize=11,
+            fontweight="bold",
+            color=text_primary,
+            pad=8,
+        )
 
-    # Origin body / center
-    circle_main = plt.Circle((0, 0), 0.35, color=accent_blue, alpha=0.3, zorder=2)
-    ax2.add_patch(circle_main)
-    ax2.plot(0, 0, "o", color=accent_blue, markersize=8)
-    ax2.text(0, -0.05, r"$M$", color=text_primary, fontsize=11, fontweight="bold", ha="center")
+        # Origin body / center
+        circle_main = plt.Circle((0, 0), 0.35, color=accent_blue, alpha=0.3, zorder=2)
+        ax2.add_patch(circle_main)
+        ax2.plot(0, 0, "o", color=accent_blue, markersize=8)
+        ax2.text(0, -0.05, r"$M$", color=text_primary, fontsize=11, fontweight="bold", ha="center")
 
-    # Vector arrows
-    ax2.annotate(
-        "",
-        xy=(1.1, 0),
-        xytext=(0.35, 0),
-        arrowprops=dict(arrowstyle="->", color=accent_green, lw=2.5),
-    )
-    ax2.text(
-        0.8, 0.15, r"$\vec{F}_{\text{тяг}}$", color=accent_green, fontsize=11, fontweight="bold"
-    )
+        # Vector arrows
+        ax2.annotate(
+            "",
+            xy=(1.1, 0),
+            xytext=(0.35, 0),
+            arrowprops=dict(arrowstyle="->", color=accent_green, lw=2.5),
+        )
+        ax2.text(
+            0.8, 0.15, r"$\vec{F}_{\text{тяг}}$", color=accent_green, fontsize=11, fontweight="bold"
+        )
 
-    ax2.annotate(
-        "",
-        xy=(-1.1, 0),
-        xytext=(-0.35, 0),
-        arrowprops=dict(arrowstyle="->", color=accent_amber, lw=2.5),
-    )
-    ax2.text(
-        -0.9, 0.15, r"$\vec{F}_{\text{тр}}$", color=accent_amber, fontsize=11, fontweight="bold"
-    )
+        ax2.annotate(
+            "",
+            xy=(-1.1, 0),
+            xytext=(-0.35, 0),
+            arrowprops=dict(arrowstyle="->", color=accent_amber, lw=2.5),
+        )
+        ax2.text(
+            -0.9, 0.15, r"$\vec{F}_{\text{тр}}$", color=accent_amber, fontsize=11, fontweight="bold"
+        )
 
-    ax2.annotate(
-        "",
-        xy=(0, 1.1),
-        xytext=(0, 0.35),
-        arrowprops=dict(arrowstyle="->", color=accent_purple, lw=2.5),
-    )
-    ax2.text(0.1, 0.8, r"$\vec{N}$", color=accent_purple, fontsize=11, fontweight="bold")
+        ax2.annotate(
+            "",
+            xy=(0, 1.1),
+            xytext=(0, 0.35),
+            arrowprops=dict(arrowstyle="->", color=accent_purple, lw=2.5),
+        )
+        ax2.text(0.1, 0.8, r"$\vec{N}$", color=accent_purple, fontsize=11, fontweight="bold")
 
-    ax2.annotate(
-        "",
-        xy=(0, -1.1),
-        xytext=(0, -0.35),
-        arrowprops=dict(arrowstyle="->", color="#EF4444", lw=2.5),
-    )
-    ax2.text(0.1, -0.8, r"$m\vec{g}$", color="#EF4444", fontsize=11, fontweight="bold")
+        ax2.annotate(
+            "",
+            xy=(0, -1.1),
+            xytext=(0, -0.35),
+            arrowprops=dict(arrowstyle="->", color="#EF4444", lw=2.5),
+        )
+        ax2.text(0.1, -0.8, r"$m\vec{g}$", color="#EF4444", fontsize=11, fontweight="bold")
 
     # -------------------------------------------------------------
-    # Panel 3 (1, 0): Energy States & Phase Diagram
+    # Panel 3 (1, 0): Energy States / Equilibrium / Population Growth
     # -------------------------------------------------------------
     ax3 = axes[1, 0]
-    x_phase = np.linspace(-1.5, 1.5, 100)
-    ep_vals = 0.5 * (x_phase**2)
-    ek_vals = np.maximum(0, 1.125 - ep_vals)
-    ax3.plot(
-        x_phase, ep_vals, color=accent_amber, linewidth=2.2, label=r"$E_p(x) = \frac{kx^2}{2}$"
-    )
-    ax3.plot(
-        x_phase,
-        ek_vals,
-        color=accent_green,
-        linewidth=2.2,
-        linestyle="--",
-        label=r"$E_k(x)$",
-    )
-    ax3.axhline(
-        1.125,
-        color=accent_blue,
-        linewidth=1.8,
-        linestyle=":",
-        label=r"$E_{\text{полн}} = \text{const}$",
-    )
-    ax3.fill_between(x_phase, ep_vals, alpha=0.1, color=accent_amber)
-    ax3.set_title(
-        "3. Энергетический баланс и законы сохранения",
-        fontsize=11,
-        fontweight="bold",
-        color=text_primary,
-        pad=8,
-    )
-    ax3.set_xlabel("Координата x (м)", fontsize=9, color=text_secondary)
-    ax3.set_ylabel("Энергия E (Дж)", fontsize=9, color=text_secondary)
-    ax3.legend(loc="upper center", facecolor=ax_bg, edgecolor=spine_color)
+    if is_chem:
+        temps = np.linspace(280, 400, 100)
+        k_eq = np.exp(-1500.0 / temps) * 10
+        ax3.plot(
+            temps, k_eq, color=accent_purple, linewidth=2.5, label=r"$K_p(T) \sim e^{-\Delta H/RT}$"
+        )
+        ax3.fill_between(temps, k_eq, color=accent_purple, alpha=0.15)
+        ax3.set_title(
+            "3. Влияние температуры на константу равновесия",
+            fontsize=11,
+            fontweight="bold",
+            color=text_primary,
+            pad=8,
+        )
+        ax3.set_xlabel("Температура T (К)", fontsize=9, color=text_secondary)
+        ax3.set_ylabel("Константа равновесия K_p", fontsize=9, color=text_secondary)
+        ax3.legend(loc="upper left", facecolor=ax_bg, edgecolor=spine_color)
+    elif is_bio:
+        t_pop = np.linspace(0, 15, 100)
+        pop = 100.0 / (1.0 + np.exp(-0.7 * (t_pop - 6.0)))
+        ax3.plot(
+            t_pop,
+            pop,
+            color=accent_blue,
+            linewidth=2.5,
+            label=r"$N(t) = \frac{K}{1 + e^{-r(t-t_0)}}$",
+        )
+        ax3.fill_between(t_pop, pop, color=accent_blue, alpha=0.12)
+        ax3.axhline(
+            100.0, color=accent_amber, linestyle=":", linewidth=1.5, label="Емкость среды K"
+        )
+        ax3.set_title(
+            "3. Логистический рост популяции организмов",
+            fontsize=11,
+            fontweight="bold",
+            color=text_primary,
+            pad=8,
+        )
+        ax3.set_xlabel("Поколения / Время t", fontsize=9, color=text_secondary)
+        ax3.set_ylabel("Численность особей N", fontsize=9, color=text_secondary)
+        ax3.legend(loc="lower right", facecolor=ax_bg, edgecolor=spine_color)
+    else:
+        x_phase = np.linspace(-1.5, 1.5, 100)
+        ep_vals = 0.5 * (x_phase**2)
+        ek_vals = np.maximum(0, 1.125 - ep_vals)
+        ax3.plot(
+            x_phase, ep_vals, color=accent_amber, linewidth=2.2, label=r"$E_p(x) = \frac{kx^2}{2}$"
+        )
+        ax3.plot(
+            x_phase,
+            ek_vals,
+            color=accent_green,
+            linewidth=2.2,
+            linestyle="--",
+            label=r"$E_k(x)$",
+        )
+        ax3.axhline(
+            1.125,
+            color=accent_blue,
+            linewidth=1.8,
+            linestyle=":",
+            label=r"$E_{\text{полн}} = \text{const}$",
+        )
+        ax3.fill_between(x_phase, ep_vals, alpha=0.1, color=accent_amber)
+        ax3.set_title(
+            "3. Энергетический баланс и законы сохранения",
+            fontsize=11,
+            fontweight="bold",
+            color=text_primary,
+            pad=8,
+        )
+        ax3.set_xlabel("Координата x (м)", fontsize=9, color=text_secondary)
+        ax3.set_ylabel("Энергия E (Дж)", fontsize=9, color=text_secondary)
+        ax3.legend(loc="upper center", facecolor=ax_bg, edgecolor=spine_color)
 
     # -------------------------------------------------------------
     # Panel 4 (1, 1): Fundamental Constants & Exam Checklist
@@ -576,19 +727,47 @@ def render_multipanel_scientific_poster(
         pad=8,
     )
 
-    card_text = (
-        "◆ КЛЮЧЕВЫЕ ЗАКОНЫ И ФОРМУЛЫ:\n"
-        "• Векторное уравнение: ∑ F = m · a\n"
-        "• Работа и энергия: A = ΔE = F · s · cos(α)\n"
-        "• Импульс системы: p = m · v,  Δp = F · Δt\n\n"
-        "◆ РАЗМЕРНОСТИ СИ И КОНСТАНТЫ:\n"
-        "• Сила: [F] = Н = кг·м/с²\n"
-        "• Энергия: [E] = Дж = Н·м\n"
-        "• g ≈ 9.8 м/с²  |  c ≈ 3·10⁸ м/с\n\n"
-        "◆ ЭКЗАМЕНАЦИОННЫЙ ФОКУС:\n"
-        "• Всегда проецируйте силы на выбранные оси координат.\n"
-        "• Учитывайте знак ускорения при торможении (a < 0)."
-    )
+    if is_chem:
+        card_text = (
+            "◆ КЛЮЧЕВЫЕ ЗАКОНЫ И УРАВНЕНИЯ ХИМИИ:\n"
+            "• Энергия Гиббса: ΔG = ΔH - T · ΔS\n"
+            "• Закон действующих масс: v = k · [A]ᵃ · [B]ᵇ\n"
+            "• Уравнение Аррениуса: k = A · exp(-Ea / RT)\n\n"
+            "◆ КОНСТАНТЫ И РАЗМЕРНОСТИ:\n"
+            "• Газовая постоянная: R = 8.314 Дж/(моль·К)\n"
+            "• Число Авогадро: N_A = 6.022·10²³ моль⁻¹\n"
+            "• Постоянная Фарадея: F = 96 485 Кл/моль\n\n"
+            "◆ ЭКЗАМЕНАЦИОННЫЙ ФОКУС:\n"
+            "• Принцип Ле Шателье: экзотермическая реакция смещается влево при нагревании.\n"
+            "• Катализатор снижает Ea, но не меняет ΔH и равновесие."
+        )
+    elif is_bio:
+        card_text = (
+            "◆ ФУНДАМЕНТАЛЬНЫЕ ЗАКОНЫ БИОЛОГИИ:\n"
+            "• Центральная догма: ДНК → иРНК → Белок\n"
+            "• Закон Харди-Вайнберга: p² + 2pq + q² = 1\n"
+            "• Фотосинтез: 6CO₂ + 6H₂O + hν → C₆H₁₂O₆ + 6O₂\n\n"
+            "◆ СТРУКТУРНЫЕ УРОВНИ И КЛЕТОЧНЫЙ БАЛАНС:\n"
+            "• Выход дыхания: ~36-38 АТФ на 1 моль глюкозы\n"
+            "• Гликолиз: цитоплазма, цикл Кребса: митохондрии\n\n"
+            "◆ ЭКЗАМЕНАЦИОННЫЙ ФОКУС:\n"
+            "• Транскрипция идет в ядре, трансляция — на рибосомах.\n"
+            "• Митоз сохраняет плоидность (2n → 2n), мейоз редуцирует (2n → n)."
+        )
+    else:
+        card_text = (
+            "◆ КЛЮЧЕВЫЕ ЗАКОНЫ И ФОРМУЛЫ:\n"
+            "• Векторное уравнение: ∑ F = m · a\n"
+            "• Работа и энергия: A = ΔE = F · s · cos(α)\n"
+            "• Импульс системы: p = m · v,  Δp = F · Δt\n\n"
+            "◆ РАЗМЕРНОСТИ СИ И КОНСТАНТЫ:\n"
+            "• Сила: [F] = Н = кг·м/с²\n"
+            "• Энергия: [E] = Дж = Н·м\n"
+            "• g ≈ 9.8 м/с²  |  c ≈ 3·10⁸ м/с\n\n"
+            "◆ ЭКЗАМЕНАЦИОННЫЙ ФОКУС:\n"
+            "• Всегда проецируйте силы на выбранные оси координат.\n"
+            "• Учитывайте знак ускорения при торможении (a < 0)."
+        )
 
     box_color = "#1E293B" if is_dark else "#F1F5F9"
     border_col = accent_blue

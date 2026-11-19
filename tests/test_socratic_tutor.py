@@ -99,7 +99,7 @@ class TestSocraticTutor(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(analysis["acc"], 2.0)
         self.assertEqual(analysis["target_value"], 10.0)
         self.assertIn("10", analysis["target_display"])
-        self.assertIn("v = v_0 - at", analysis["full_solution"])
+        self.assertIn("v = v₀ - at", analysis["full_solution"])
 
     def test_full_socratic_dialogue_flow_1_to_3_and_completion(self):
         """Verifies step-by-step Socratic inquiry: Step 1 -> Step 2 -> Step 3 -> Completion."""
@@ -201,7 +201,7 @@ class TestSocraticTutor(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(r_escape["is_active"])
         self.assertEqual(r_escape["status"], "escape_hatch")
         self.assertIn("Полное оформленное решение задачи", r_escape["text"])
-        self.assertIn("v = v_0 - at", r_escape["text"])
+        self.assertIn("v = v₀ - at", r_escape["text"])
         self.assertIn("10", r_escape["text"])
 
         state = get_socratic_state(self.user)

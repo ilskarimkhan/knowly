@@ -371,8 +371,13 @@ def export_docx(notes: dict[str, Any], infographic_png: bytes | None = None) -> 
         for f in formulas:
             row_cells = table.add_row().cells
             p = row_cells[0].paragraphs[0]
-            run = p.add_run(f"• {f}")
+            p.paragraph_format.left_indent = Inches(0.15)
+            p.paragraph_format.space_before = Pt(4)
+            p.paragraph_format.space_after = Pt(4)
+            run = p.add_run(f"◆  {f}")
             run.bold = True
+            run.font.name = "Consolas"
+            run.font.size = Pt(11)
             run.font.color.rgb = RGBColor(0x1E, 0x3A, 0x8A)
         doc.add_paragraph()
 
@@ -418,7 +423,9 @@ def export_html(notes: dict[str, Any], infographic_svg: str | None = None) -> st
 
     # Format formulas
     formula_items = "".join(
-        f'<div class="formula-badge"><code>{html.escape(f)}</code></div>' for f in formulas
+        f'<div class="formula-badge"><code>{html.escape(f)}</code>'
+        f'<button class="copy-btn" title="Копировать" onclick="navigator.clipboard.writeText(this.previousElementSibling.innerText); this.innerText=\'✓\'; setTimeout(()=>this.innerText=\'📋\', 1500)">📋</button></div>'
+        for f in formulas
     )
 
     # Format summary (convert markdown bold and inline code)
@@ -435,17 +442,17 @@ def export_html(notes: dict[str, Any], infographic_svg: str | None = None) -> st
         summary_html_parts.append(f"<p>{escaped}</p>")
     summary_html = "".join(summary_html_parts)
 
-    # Format cards
+    # Format cards (interactive details accordion)
     cards_html_parts = []
     for i, c in enumerate(cards, start=1):
         q = html.escape(c.get("q", ""))
         a = html.escape(c.get("a", ""))
         cards_html_parts.append(
             f"""
-            <div class="card-item">
-              <div class="card-q"><strong>#{i}:</strong> {q}</div>
+            <details class="card-item" open>
+              <summary class="card-q"><strong>#{i}:</strong> {q}</summary>
               <div class="card-a">{a}</div>
-            </div>
+            </details>
             """
         )
     cards_html = "".join(cards_html_parts)
@@ -470,6 +477,15 @@ def export_html(notes: dict[str, Any], infographic_svg: str | None = None) -> st
       --muted: #94a3b8;
       --border: #243048;
     }}
+    body.light-theme {{
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --card-bg: #f1f5f9;
+      --accent: #0284c7;
+      --text: #0f172a;
+      --muted: #64748b;
+      --border: #e2e8f0;
+    }}
     @media (prefers-color-scheme: light) {{
       :root {{
         --bg: #f8fafc;
@@ -488,6 +504,7 @@ def export_html(notes: dict[str, Any], infographic_svg: str | None = None) -> st
       line-height: 1.6;
       padding: 24px;
       margin: 0;
+      transition: background 0.2s, color 0.2s;
     }}
     .container {{
       max-width: 860px;
@@ -497,6 +514,27 @@ def export_html(notes: dict[str, Any], infographic_svg: str | None = None) -> st
       border-radius: 16px;
       padding: 32px;
       box-shadow: 0 10px 30px rgba(0,0,0,0.15);
+    }}
+    .action-bar {{
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      margin-bottom: 16px;
+    }}
+    .action-btn {{
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      cursor: pointer;
+      font-weight: 600;
+      transition: background 0.15s, border-color 0.15s;
+    }}
+    .action-btn:hover {{
+      border-color: var(--accent);
+      color: var(--accent);
     }}
     .subject-tag {{
       display: inline-block;
@@ -521,13 +559,28 @@ def export_html(notes: dict[str, Any], infographic_svg: str | None = None) -> st
       padding-bottom: 6px;
     }}
     .formula-badge {{
-      display: inline-block;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
       background: var(--card-bg);
       border: 1px solid var(--border);
       border-radius: 8px;
       padding: 8px 14px;
       margin: 4px 6px 4px 0;
       font-size: 14px;
+    }}
+    .copy-btn {{
+      background: transparent;
+      border: none;
+      cursor: pointer;
+      font-size: 12px;
+      color: var(--muted);
+      padding: 2px 4px;
+      border-radius: 4px;
+    }}
+    .copy-btn:hover {{
+      color: var(--accent);
+      background: rgba(56, 189, 248, 0.1);
     }}
     .infographic-container {{
       margin: 20px 0;
@@ -539,24 +592,34 @@ def export_html(notes: dict[str, Any], infographic_svg: str | None = None) -> st
       border-radius: 10px;
       padding: 12px 16px;
       margin-bottom: 10px;
+      cursor: pointer;
     }}
     .card-q {{
       color: var(--accent);
       font-weight: 600;
       margin-bottom: 4px;
+      user-select: none;
     }}
     .card-a {{
       color: var(--text);
       font-size: 14px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border);
     }}
     @media print {{
       body {{ background: #fff; color: #000; padding: 0; }}
       .container {{ box-shadow: none; border: none; padding: 0; }}
+      .action-bar, .copy-btn {{ display: none !important; }}
     }}
   </style>
 </head>
 <body>
   <div class="container">
+    <div class="action-bar">
+      <button class="action-btn" onclick="document.body.classList.toggle('light-theme')">🌓 Тема</button>
+      <button class="action-btn" onclick="window.print()">🖨 Печать / PDF</button>
+    </div>
     <div class="subject-tag">{subject}</div>
     <h1>{title}</h1>
     {svg_section}

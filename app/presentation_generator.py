@@ -1087,6 +1087,264 @@ def add_kpi_metrics_slide(
         p_desc.space_before = Pt(8)
 
 
+def add_process_flow_slide(
+    prs: pptx.Presentation,
+    title: str = "Пошаговый процесс и алгоритм",
+    steps: list[dict[str, str]] | None = None,
+    subject: str = "Общее",
+    palette: dict[str, Any] | None = None,
+) -> None:
+    """Builds a horizontal step-by-step process flow slide with connected stage cards."""
+    palette = palette or get_subject_palette(subject)
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    add_slide_header(
+        slide,
+        title=title,
+        subtitle="Последовательность этапов, алгоритм и причинно-следственные связи",
+        subject=subject,
+        palette=palette,
+    )
+
+    steps_data = steps[:4] if steps else []
+    if not steps_data:
+        steps_data = [
+            {
+                "step": "01",
+                "title": "Постановка и условия",
+                "desc": "Определение исходных параметров, выбор системы отсчета и граничных допущений.",
+            },
+            {
+                "step": "02",
+                "title": "Физическая модель",
+                "desc": "Формулировка фундаментальных законов сохранения и уравнений взаимодействия.",
+            },
+            {
+                "step": "03",
+                "title": "Аналитический расчет",
+                "desc": "Подстановка численных величин в системе СИ и строгое решение уравнений.",
+            },
+            {
+                "step": "04",
+                "title": "Верификация и вывод",
+                "desc": "Проверка размерностей, физического смысла и исследование предельных случаев.",
+            },
+        ]
+
+    n = len(steps_data)
+    total_w = 11.533
+    gap = 0.35
+    card_w = (total_w - (n - 1) * gap) / n
+    start_x = 0.9
+    card_h = 4.6
+    pos_y = 2.1
+
+    for i, item in enumerate(steps_data):
+        cx = start_x + i * (card_w + gap)
+
+        # Card container
+        card = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(cx),
+            Inches(pos_y),
+            Inches(card_w),
+            Inches(card_h),
+        )
+        card.fill.solid()
+        card.fill.fore_color.rgb = palette["card_bg"]
+        card.line.color.rgb = palette["card_border"]
+        card.line.width = Pt(1.5)
+
+        # Step Number Badge
+        step_num = item.get("step") or f"0{i + 1}"
+        num_badge = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(cx + 0.2),
+            Inches(pos_y + 0.25),
+            Inches(0.9),
+            Inches(0.45),
+        )
+        num_badge.fill.solid()
+        num_badge.fill.fore_color.rgb = palette["badge_bg"]
+        num_badge.line.color.rgb = palette["primary"]
+        num_badge.line.width = Pt(1.0)
+        p_badge = num_badge.text_frame.paragraphs[0]
+        p_badge.text = step_num
+        p_badge.font.name = "Segoe UI"
+        p_badge.font.size = Pt(14)
+        p_badge.font.bold = True
+        p_badge.font.color.rgb = palette["primary"]
+        p_badge.alignment = PP_ALIGN.CENTER
+
+        # Connecting Arrow (between cards, except last)
+        if i < n - 1:
+            arrow = slide.shapes.add_shape(
+                MSO_SHAPE.RIGHT_ARROW,
+                Inches(cx + card_w + 0.05),
+                Inches(pos_y + 1.8),
+                Inches(gap - 0.1),
+                Inches(0.3),
+            )
+            arrow.fill.solid()
+            arrow.fill.fore_color.rgb = palette["primary"]
+            arrow.line.fill.background()
+
+        # Text Frame for Title & Description
+        tf_box = slide.shapes.add_textbox(
+            Inches(cx + 0.15),
+            Inches(pos_y + 0.85),
+            Inches(card_w - 0.3),
+            Inches(card_h - 1.0),
+        )
+        tf = tf_box.text_frame
+        tf.word_wrap = True
+
+        p_t = tf.paragraphs[0]
+        p_t.text = item.get("title", f"Этап {i + 1}")
+        p_t.font.name = "Segoe UI"
+        p_t.font.size = Pt(15)
+        p_t.font.bold = True
+        p_t.font.color.rgb = palette["title"]
+
+        p_d = tf.add_paragraph()
+        p_d.text = item.get("desc", "")
+        p_d.font.name = "Segoe UI"
+        p_d.font.size = Pt(11)
+        p_d.font.color.rgb = palette["body"]
+        p_d.space_before = Pt(10)
+
+
+def add_comparison_slide(
+    prs: pptx.Presentation,
+    title: str = "Сравнительный анализ концепций",
+    left_col: dict[str, Any] | None = None,
+    right_col: dict[str, Any] | None = None,
+    subject: str = "Общее",
+    palette: dict[str, Any] | None = None,
+) -> None:
+    """Builds a modern 2-column comparative analysis slide (A vs B / Pros vs Cons)."""
+    palette = palette or get_subject_palette(subject)
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    add_slide_header(
+        slide,
+        title=title,
+        subtitle="Сопоставление подходов, характеристик и границ применимости",
+        subject=subject,
+        palette=palette,
+    )
+
+    col_w = 5.5
+    col_h = 4.7
+    pos_y = 2.05
+    left_x = 0.9
+    right_x = 6.933
+
+    left_data = left_col or {
+        "title": "Классическая модель",
+        "subtitle": "Макроскопический масштаб",
+        "badge": "Концепт А",
+        "points": [
+            "Непрерывность физических величин и траекторий",
+            "Детерминизм: точное определение координат и импульса",
+            "Применима при v << c и действии S >> ℏ",
+            "Инвариантность времени в любых ИСО",
+        ],
+    }
+
+    right_data = right_col or {
+        "title": "Квантово-релятивистская модель",
+        "subtitle": "Субмикроскопический масштаб",
+        "badge": "Концепт Б",
+        "points": [
+            "Дискретность энергетических уровней и кванты",
+            "Принцип неопределенности Гейзенберга Δx·Δp ≥ ℏ/2",
+            "Относительность одновременности и замедление времени",
+            "Волновой дуализм частиц материи и излучения",
+        ],
+    }
+
+    cols = [(left_x, left_data, palette["primary"]), (right_x, right_data, palette["accent"])]
+
+    for cx, data, acc_color in cols:
+        card = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(cx),
+            Inches(pos_y),
+            Inches(col_w),
+            Inches(col_h),
+        )
+        card.fill.solid()
+        card.fill.fore_color.rgb = palette["card_bg"]
+        card.line.color.rgb = palette["card_border"]
+        card.line.width = Pt(1.5)
+
+        # Top highlight accent bar
+        accent_bar = slide.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE,
+            Inches(cx + 0.05),
+            Inches(pos_y + 0.05),
+            Inches(col_w - 0.1),
+            Inches(0.1),
+        )
+        accent_bar.fill.solid()
+        accent_bar.fill.fore_color.rgb = acc_color
+        accent_bar.line.fill.background()
+
+        # Text Frame
+        tf_box = slide.shapes.add_textbox(
+            Inches(cx + 0.3),
+            Inches(pos_y + 0.3),
+            Inches(col_w - 0.6),
+            Inches(col_h - 0.5),
+        )
+        tf = tf_box.text_frame
+        tf.word_wrap = True
+
+        # Badge
+        badge_text = data.get("badge", "")
+        p_badge = tf.paragraphs[0]
+        p_badge.text = badge_text.upper()
+        p_badge.font.name = "Segoe UI"
+        p_badge.font.size = Pt(10)
+        p_badge.font.bold = True
+        p_badge.font.color.rgb = acc_color
+
+        # Title
+        p_title = tf.add_paragraph()
+        p_title.text = data.get("title", "")
+        p_title.font.name = "Segoe UI"
+        p_title.font.size = Pt(18)
+        p_title.font.bold = True
+        p_title.font.color.rgb = palette["title"]
+        p_title.space_before = Pt(4)
+
+        # Subtitle
+        sub_text = data.get("subtitle", "")
+        if sub_text:
+            p_sub = tf.add_paragraph()
+            p_sub.text = sub_text
+            p_sub.font.name = "Segoe UI"
+            p_sub.font.size = Pt(11)
+            p_sub.font.color.rgb = palette["muted"]
+            p_sub.space_before = Pt(2)
+
+        # Divider
+        p_div = tf.add_paragraph()
+        p_div.text = "─────────────────────────────"
+        p_div.font.size = Pt(8)
+        p_div.font.color.rgb = palette["card_border"]
+        p_div.space_before = Pt(6)
+
+        # Points
+        points = data.get("points") or []
+        for pt_str in points:
+            p_pt = tf.add_paragraph()
+            p_pt.text = f"◆  {pt_str}"
+            p_pt.font.name = "Segoe UI"
+            p_pt.font.size = Pt(12)
+            p_pt.font.color.rgb = palette["body"]
+            p_pt.space_before = Pt(8)
+
+
 def generate_presentation(
     notes: dict[str, Any],
     infographic_png: bytes | None = None,
@@ -1147,6 +1405,54 @@ def generate_presentation(
             subject=subject,
             palette=palette,
         )
+
+    # 5.1 Process Flow / Steps Slide (if steps/process provided)
+    process_steps = notes.get("process") or notes.get("steps")
+    if process_steps:
+        add_process_flow_slide(
+            prs,
+            title=notes.get("process_title") or "Пошаговый процесс и алгоритм",
+            steps=process_steps,
+            subject=subject,
+            palette=palette,
+        )
+
+    # 5.2 Comparative Analysis Slide (if comparison or tradeoffs provided)
+    comparison_data = notes.get("comparison")
+    tradeoffs_data = notes.get("tradeoffs")
+    if comparison_data:
+        add_comparison_slide(
+            prs,
+            title=comparison_data.get("title") or "Сравнительный анализ концепций",
+            left_col=comparison_data.get("left"),
+            right_col=comparison_data.get("right"),
+            subject=subject,
+            palette=palette,
+        )
+    elif tradeoffs_data and isinstance(tradeoffs_data, dict):
+        opt_a = tradeoffs_data.get("option_a", {})
+        opt_b = tradeoffs_data.get("option_b", {})
+        if opt_a or opt_b:
+            left_c = {
+                "title": opt_a.get("title", "Вариант А"),
+                "subtitle": opt_a.get("summary", ""),
+                "badge": "Преимущества и специфика",
+                "points": opt_a.get("pros", ["Высокая точность"]),
+            }
+            right_c = {
+                "title": opt_b.get("title", "Вариант Б"),
+                "subtitle": opt_b.get("summary", ""),
+                "badge": "Альтернатива и компромиссы",
+                "points": opt_b.get("pros", ["Простота применения"]),
+            }
+            add_comparison_slide(
+                prs,
+                title="Сравнительный анализ и компромиссы (Trade-offs)",
+                left_col=left_c,
+                right_col=right_c,
+                subject=subject,
+                palette=palette,
+            )
 
     # 6. Visual Schematic / Infographic
     if not infographic_png:

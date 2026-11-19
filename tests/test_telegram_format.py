@@ -1,6 +1,6 @@
 import unittest
 
-from app.telegram_format import format_reply
+from app.telegram_format import _math, format_reply, format_telegram_html
 
 
 class TelegramFormat(unittest.TestCase):
@@ -38,3 +38,51 @@ class TelegramFormat(unittest.TestCase):
         self.assertIn("h=(v₀²)/(2g)", val)
         self.assertIn("20,4 м", val)
         self.assertIn("g≈ 10 м/c² получаем h≈ 20 м", val)
+
+    def test_vertical_throw_exact_screenshot_elimination(self):
+        raw = (
+            "Максимальная высота h определяется из уравнения энергии (или kinematics):\n\n"
+            "v^(2)=v(0)^(2)-2g h, v=0 на вершине.\n\n"
+            "Отсюда\n\n"
+            "h=\\frac{v(0)^(2)}{2g}=\\frac{20^(2)}{2\\cdot 9{,}8}\\approx\\frac{400}{19{,}6}\\approx 20{,}4\\ м.\n\n"
+            "При приближённом значении g\\approx 10\\ м/с^(2) получаем h\\approx 20\\ м."
+        )
+        cleaned = _math(raw)
+        self.assertNotIn(r"\frac", cleaned)
+        self.assertNotIn(r"\approx", cleaned)
+        self.assertNotIn(r"\cdot", cleaned)
+        self.assertNotIn(r"\ ", cleaned)
+        self.assertNotIn(r"\\", cleaned)
+        self.assertIn("v²=v₀²-2g h", cleaned)
+        self.assertIn("20,4 м", cleaned)
+
+        html_val = format_telegram_html(raw)
+        self.assertIn("<code>v²=v₀²-2g h, v=0 на вершине.</code>", html_val)
+        self.assertIn("<code>h=(v₀²)/(2g)=(20²)/(2· 9,8)≈(400)/(19,6)≈ 20,4 м.</code>", html_val)
+        self.assertNotIn(r"\frac", html_val)
+
+    def test_logic_arrows_and_greek_symbols(self):
+        raw = (
+            "0 = v_0 - at \\implies at = v_0 \\implies t = \\frac{v_0}{a} \\iff a = \\frac{v_0}{t}"
+        )
+        res = _math(raw)
+        self.assertIn("⇒", res)
+        self.assertIn("⇔", res)
+        self.assertNotIn(r"\implies", res)
+        self.assertNotIn(r"\iff", res)
+
+    def test_blockquotes_and_rich_html_decorations(self):
+        raw = (
+            "**Закон Ньютона:**\n"
+            "> Сила пропорциональна ускорению: `F = ma`\n"
+            "__Важное замечание:__ ~~сила не всегда постоянна~~\n"
+            "_Применимо для материальной точки._"
+        )
+        html_val = format_telegram_html(raw)
+        self.assertIn("<b>Закон Ньютона:</b>", html_val)
+        self.assertIn(
+            "<blockquote>Сила пропорциональна ускорению: <code>F = ma</code></blockquote>", html_val
+        )
+        self.assertIn("<u>Важное замечание:</u>", html_val)
+        self.assertIn("<s>сила не всегда постоянна</s>", html_val)
+        self.assertIn("<i>Применимо для материальной точки.</i>", html_val)

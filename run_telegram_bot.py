@@ -20,7 +20,7 @@ dotenv.load_dotenv(ROOT / ".env")
 from app.ai_router import FreeAIRouter  # noqa: E402
 from app.brain_orchestrator import apply_staged_proposal, process_user_request  # noqa: E402
 from app.db import db  # noqa: E402
-from app.telegram_format import format_telegram_html  # noqa: E402
+from app.telegram_format import _math, format_telegram_html  # noqa: E402
 
 logging.basicConfig(
     level=logging.INFO,
@@ -69,8 +69,13 @@ async def send_smart_message(
 
     res = await tg_post(client, "sendMessage", json=payload)
     if not res.get("ok"):
-        # Fallback to plain text without parse_mode if HTML parsing failed
-        payload["text"] = text
+        logger.warning(
+            "Telegram HTML parse rejected for chat %s: %s. Falling back to plain text.",
+            chat_id,
+            res.get("description", res),
+        )
+        # Fallback to plain text without parse_mode, but guarantee clean Unicode math!
+        payload["text"] = _math(text)
         payload.pop("parse_mode", None)
         await tg_post(client, "sendMessage", json=payload)
 
@@ -100,7 +105,7 @@ async def send_smart_photo(
     res = await tg_post(client, "sendPhoto", data=data, files=files)
     if not res.get("ok"):
         data.pop("parse_mode", None)
-        data["caption"] = caption[:1024] if caption else ""
+        data["caption"] = _math(caption)[:1024] if caption else ""
         files = {"photo": (filename, photo_bytes, "image/png")}
         await tg_post(client, "sendPhoto", data=data, files=files)
 
@@ -130,7 +135,7 @@ async def send_smart_document(
     res = await tg_post(client, "sendDocument", data=data, files=files)
     if not res.get("ok"):
         data.pop("parse_mode", None)
-        data["caption"] = caption[:1024] if caption else ""
+        data["caption"] = _math(caption)[:1024] if caption else ""
         files = {"document": (filename, file_bytes, "application/octet-stream")}
         await tg_post(client, "sendDocument", data=data, files=files)
 
@@ -151,13 +156,22 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
         if "voice" in msg or "audio" in msg:
             audio_obj = msg.get("voice") or msg.get("audio")
             file_id = audio_obj["file_id"]
-            logger.info("[VOICE from %s (%s)]: duration %ss", first_name, user_id, audio_obj.get("duration", 0))
+            logger.info(
+                "[VOICE from %s (%s)]: duration %ss",
+                first_name,
+                user_id,
+                audio_obj.get("duration", 0),
+            )
 
-            await tg_post(client, "sendChatAction", json={"chat_id": chat_id, "action": "record_voice"})
+            await tg_post(
+                client, "sendChatAction", json={"chat_id": chat_id, "action": "record_voice"}
+            )
 
             f_res = await tg_post(client, "getFile", json={"file_id": file_id})
             if not f_res.get("ok"):
-                await send_smart_message(client, chat_id, "⚠️ Не удалось загрузить голосовое сообщение из Telegram.")
+                await send_smart_message(
+                    client, chat_id, "⚠️ Не удалось загрузить голосовое сообщение из Telegram."
+                )
                 return
 
             file_path = f_res["result"]["file_path"]
@@ -169,7 +183,11 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
 
                 transcription = await FreeAIRouter().speech_to_text(audio_bytes)
                 if not transcription:
-                    await send_smart_message(client, chat_id, "⚠️ Голос не распознан. Попробуйте записать чётче или напишите текстом.")
+                    await send_smart_message(
+                        client,
+                        chat_id,
+                        "⚠️ Голос не распознан. Попробуйте записать чётче или напишите текстом.",
+                    )
                     return
 
                 await send_smart_message(client, chat_id, f"🎙 *Вы сказали:* «_{transcription}_»")
@@ -214,9 +232,30 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                         {"text": "📊 Сравнить варианты (Excel)", "callback_data": "quick:mcda"},
                         {"text": "📝 Презентация PowerPoint", "callback_data": "quick:pptx"},
                     ],
+                    [
+                        {"text": "🔌 Плагины и MCP-серверы", "callback_data": "quick:plugins"},
+                    ],
                 ]
             }
             await send_smart_message(client, chat_id, welcome, reply_markup=quick_kb)
+            return
+
+        if text in ("/plugins", "/mcp"):
+            from app.universal_plugins import global_plugin_registry
+
+            p_list = []
+            for name, p in global_plugin_registry._native_plugins.items():
+                tools_cnt = len(p.get_tools())
+                p_list.append(f"• <b>{name}</b> — <i>{p.description}</i> ({tools_cnt} инстр.)")
+
+            plugins_text = (
+                "🔌 <b>Подключённые универсальные плагины и MCP-клиенты:</b>\n\n"
+                + "\n".join(p_list)
+                + "\n\n"
+                "⚙️ <i>Конфигурация внешних серверов:</i> <code>config/mcp_servers.json</code>\n"
+                "Все инструменты автоматически доступны агенту ReAct через запросы на естественном языке!"
+            )
+            await send_smart_message(client, chat_id, plugins_text)
             return
 
         # Send typing action
@@ -285,9 +324,7 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
 
         # Quick starter buttons
         if data == "quick:physics":
-            prompt = (
-                "Помоги решить задачу по физике: камень брошен горизонтально со скоростью 10 м/с с высоты 20 м"
-            )
+            prompt = "Помоги решить задачу по физике: камень брошен горизонтально со скоростью 10 м/с с высоты 20 м"
             res = await process_user_request(text=prompt, user_id=user_id)
             await send_smart_message(client, chat_id, res.text, reply_markup=res.reply_markup)
             return
@@ -340,7 +377,22 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                 )
             return
 
-        # Socratic actions
+        if data == "quick:plugins":
+            from app.universal_plugins import global_plugin_registry
+
+            p_list = []
+            for name, p in global_plugin_registry._native_plugins.items():
+                tools_cnt = len(p.get_tools())
+                p_list.append(f"• <b>{name}</b> — <i>{p.description}</i> ({tools_cnt} инстр.)")
+
+            plugins_text = (
+                "🔌 <b>Подключённые универсальные плагины и MCP-клиенты:</b>\n\n"
+                + "\n".join(p_list)
+                + "\n\n"
+                "⚙️ <i>Конфигурация внешних серверов:</i> <code>config/mcp_servers.json</code>"
+            )
+            await send_smart_message(client, chat_id, plugins_text)
+            return
         if data == "k:soc:hint":
             res = await process_user_request(text="подскажи пожалуйста", user_id=user_id)
             await send_smart_message(client, chat_id, res.text, reply_markup=res.reply_markup)
@@ -371,7 +423,9 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                 kind = parts[1]
                 doc_id = parts[2]
                 with db() as c:
-                    row = c.execute("SELECT name, preview FROM documents WHERE id=?", (doc_id,)).fetchone()
+                    row = c.execute(
+                        "SELECT name, preview FROM documents WHERE id=?", (doc_id,)
+                    ).fetchone()
                 if row:
                     meta = json.loads(row["preview"]) if row["preview"] else {}
                     cards = meta.get("cards", [])
@@ -379,8 +433,19 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                     if cards:
                         if kind == "done":
                             done_text = f"🎉 **Отлично!**\nВы повторили все {total} карточек по теме «{row['name']}».\nМатериал усвоен!"
-                            done_kb = {"inline_keyboard": [[{"text": "🔄 Начать сначала", "callback_data": f"k:fc:q:{doc_id}:0"}]]}
-                            await send_smart_message(client, chat_id, done_text, reply_markup=done_kb)
+                            done_kb = {
+                                "inline_keyboard": [
+                                    [
+                                        {
+                                            "text": "🔄 Начать сначала",
+                                            "callback_data": f"k:fc:q:{doc_id}:0",
+                                        }
+                                    ]
+                                ]
+                            }
+                            await send_smart_message(
+                                client, chat_id, done_text, reply_markup=done_kb
+                            )
                             return
                         idx = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
                         idx = max(0, min(idx, total - 1))
@@ -389,8 +454,18 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                             q_text = f"🗂 **Карточка {idx + 1} из {total}**\n\n❓ **Вопрос:**\n{card['q']}"
                             q_kb = {
                                 "inline_keyboard": [
-                                    [{"text": "👀 Показать ответ", "callback_data": f"k:fc:a:{doc_id}:{idx}"}],
-                                    [{"text": "✕ Закончить", "callback_data": f"k:fc:done:{doc_id}"}],
+                                    [
+                                        {
+                                            "text": "👀 Показать ответ",
+                                            "callback_data": f"k:fc:a:{doc_id}:{idx}",
+                                        }
+                                    ],
+                                    [
+                                        {
+                                            "text": "✕ Закончить",
+                                            "callback_data": f"k:fc:done:{doc_id}",
+                                        }
+                                    ],
                                 ]
                             }
                             await send_smart_message(client, chat_id, q_text, reply_markup=q_kb)
@@ -400,14 +475,34 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                             if idx + 1 < total:
                                 rows = [
                                     [
-                                        {"text": "🟢 Запомнил (Далее)", "callback_data": f"k:fc:q:{doc_id}:{idx + 1}"},
-                                        {"text": "🔴 Повторить", "callback_data": f"k:fc:q:{doc_id}:{idx}"},
+                                        {
+                                            "text": "🟢 Запомнил (Далее)",
+                                            "callback_data": f"k:fc:q:{doc_id}:{idx + 1}",
+                                        },
+                                        {
+                                            "text": "🔴 Повторить",
+                                            "callback_data": f"k:fc:q:{doc_id}:{idx}",
+                                        },
                                     ],
-                                    [{"text": "✕ Закончить", "callback_data": f"k:fc:done:{doc_id}"}],
+                                    [
+                                        {
+                                            "text": "✕ Закончить",
+                                            "callback_data": f"k:fc:done:{doc_id}",
+                                        }
+                                    ],
                                 ]
                             else:
-                                rows = [[{"text": "🎉 Завершить повторение", "callback_data": f"k:fc:done:{doc_id}"}]]
-                            await send_smart_message(client, chat_id, a_text, reply_markup={"inline_keyboard": rows})
+                                rows = [
+                                    [
+                                        {
+                                            "text": "🎉 Завершить повторение",
+                                            "callback_data": f"k:fc:done:{doc_id}",
+                                        }
+                                    ]
+                                ]
+                            await send_smart_message(
+                                client, chat_id, a_text, reply_markup={"inline_keyboard": rows}
+                            )
                             return
 
         # Proposal confirmations (Human-in-the-Loop)
@@ -453,7 +548,11 @@ async def main():
             try:
                 resp = await client.get(
                     f"{TELEGRAM_API}/getUpdates",
-                    params={"offset": offset, "timeout": 20, "allowed_updates": ["message", "callback_query"]},
+                    params={
+                        "offset": offset,
+                        "timeout": 20,
+                        "allowed_updates": ["message", "callback_query"],
+                    },
                 )
                 if resp.status_code != 200:
                     logger.warning("getUpdates status %d: %s", resp.status_code, resp.text)

@@ -191,6 +191,10 @@ class FreeAIRouter:
                     resp.raise_for_status()
                     data = resp.json()
                     content = data["choices"][0]["message"]["content"]
+                    if content and role != "code_only":
+                        from app.telegram_format import _math
+
+                        content = _math(content)
                     return content or ""
 
             except (httpx.TimeoutException, httpx.NetworkError) as err:
