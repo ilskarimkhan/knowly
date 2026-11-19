@@ -47,7 +47,7 @@ class StructuredIntent(BaseModel):
     direct_reply: str = ""
 
 
-COLOR_MAP = {
+COLOR_HEX_MAP = {
     "красн": "#DC2626",
     "син": "#2563EB",
     "голуб": "#0284C7",
@@ -62,12 +62,28 @@ COLOR_MAP = {
     "green": "#059669",
 }
 
+COLOR_NAME_MAP = {
+    "красн": "red",
+    "син": "blue",
+    "голуб": "cyan",
+    "зелен": "green",
+    "желт": "yellow",
+    "оранжев": "orange",
+    "фиолетов": "purple",
+    "черн": "black",
+    "бел": "white",
+    "red": "red",
+    "blue": "blue",
+    "green": "green",
+    "yellow": "yellow",
+}
+
 
 def _extract_color(text: str) -> str:
     low = text.lower()
-    for prefix, hex_val in COLOR_MAP.items():
+    for prefix, name in COLOR_NAME_MAP.items():
         if prefix in low:
-            return hex_val
+            return name
     return ""
 
 
@@ -504,42 +520,78 @@ def extract_deterministic_intent(
             requires_agentic_loop=False,
         )
 
-    # 4. Modification of active visual (Coreferences)
-    is_mod = (
-        bool(active_visual)
-        and any(
-            kw in low
-            for kw in (
-                "на этом фото",
-                "на этой схеме",
-                "сделай его",
-                "сделай её",
-                "сделай красным",
-                "перекрась",
-                "добавь силу",
-                "добавь ускорение",
-                "включи больше",
-            )
-        )
-    ) or any(
+    # 4. Modification of active visual (Coreferences) & color changes
+    color_val = _extract_color(low)
+    has_color_request = bool(color_val) and any(
         kw in low
         for kw in (
-            "перекрась в",
+            "сделай",
+            "покрась",
+            "перекрась",
+            "измени цвет",
             "поменяй цвет",
-            "сделай поезд красным",
-            "сделай вагон синим",
+            "цвет",
+            "красным",
+            "синим",
+            "зеленым",
+            "желтым",
+            "черным",
+        )
+    )
+    is_missing_element_complaint = (
+        "не вижу" in low or "где " in low or "почему нет" in low
+    ) and any(w in low for w in ("фото", "картинк", "схем", "рисунк", "график"))
+    is_visual_mod_phrase = any(
+        kw in low
+        for kw in (
+            "на этом фото",
+            "на этой схеме",
+            "на картинке",
+            "сделай его",
+            "сделай её",
+            "перекрась",
+            "поменяй цвет",
+            "измени цвет",
+            "добавь силу",
+            "добавь ускорение",
+            "добавь вектор",
+            "включи больше",
+            "убери силу",
+        )
+    )
+
+    is_mod = (
+        (
+            bool(active_visual)
+            and (is_visual_mod_phrase or has_color_request or is_missing_element_complaint)
+        )
+        or has_color_request
+        or is_missing_element_complaint
+        or any(
+            kw in low
+            for kw in (
+                "перекрась в",
+                "поменяй цвет",
+                "сделай поезд красным",
+                "сделай вагон синим",
+            )
         )
     )
 
     if is_mod:
-        color = _extract_color(low)
         attrs: dict[str, Any] = {"raw_query": clean}
-        if color:
-            attrs["color"] = color
+        if color_val:
+            attrs["color"] = color_val
+            attrs["color_hex"] = COLOR_HEX_MAP.get(color_val, "#DC2626")
+        detected_ent = (
+            entity or (active_visual.get("entity") if active_visual else "") or "график"
+            if "график" in low
+            else "тело m"
+        )
         return StructuredIntent(
             intent=IntentType.MODIFY_VISUAL,
             confidence=0.94,
-            entity=entity or "поезд",
+            entity=detected_ent,
             attributes=attrs,
             is_modification=True,
             requires_agentic_loop=False,

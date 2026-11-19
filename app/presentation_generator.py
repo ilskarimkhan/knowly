@@ -1345,6 +1345,441 @@ def add_comparison_slide(
             p_pt.space_before = Pt(8)
 
 
+def add_hero_quote_slide(
+    prs: pptx.Presentation,
+    statement: str,
+    author_or_context: str = "",
+    subject: str = "Общее",
+    palette: dict[str, Any] | None = None,
+    badge: str = "КЛЮЧЕВОЙ ТЕЗИС",
+) -> None:
+    """Builds a high-impact Canva-style statement / quote slide with soft fill and accent bars."""
+    palette = palette or get_subject_palette(subject)
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    if palette.get("is_dark"):
+        bg = slide.background
+        fill = bg.fill
+        fill.solid()
+        fill.fore_color.rgb = palette["slide_bg"]
+
+    # Outer hero card
+    card = slide.shapes.add_shape(
+        MSO_SHAPE.ROUNDED_RECTANGLE,
+        Inches(1.2),
+        Inches(1.3),
+        Inches(10.933),
+        Inches(5.0),
+    )
+    card.fill.solid()
+    card.fill.fore_color.rgb = palette["card_bg"]
+    card.line.color.rgb = palette["card_border"]
+    card.line.width = Pt(1.5)
+
+    # Left accent vertical bar
+    bar = slide.shapes.add_shape(
+        MSO_SHAPE.RECTANGLE,
+        Inches(1.2),
+        Inches(1.3),
+        Inches(0.25),
+        Inches(5.0),
+    )
+    bar.fill.solid()
+    bar.fill.fore_color.rgb = palette["primary"]
+    bar.line.fill.background()
+
+    # Pill badge at top of card
+    p_badge = slide.shapes.add_shape(
+        MSO_SHAPE.ROUNDED_RECTANGLE,
+        Inches(1.9),
+        Inches(1.8),
+        Inches(3.2),
+        Inches(0.5),
+    )
+    p_badge.fill.solid()
+    p_badge.fill.fore_color.rgb = palette["badge_bg"]
+    p_badge.line.color.rgb = palette["primary"]
+    p_badge.line.width = Pt(1.0)
+    p_btf = p_badge.text_frame.paragraphs[0]
+    p_btf.text = f"💡  {badge.upper()}"
+    p_btf.font.name = "Segoe UI"
+    p_btf.font.size = Pt(11)
+    p_btf.font.bold = True
+    p_btf.font.color.rgb = palette["primary"]
+    p_btf.alignment = PP_ALIGN.CENTER
+
+    # Quote Text
+    tf_box = slide.shapes.add_textbox(
+        Inches(1.9),
+        Inches(2.6),
+        Inches(9.5),
+        Inches(2.5),
+    )
+    tf = tf_box.text_frame
+    tf.word_wrap = True
+    p_q = tf.paragraphs[0]
+    p_q.text = statement
+    p_q.font.name = "Georgia"
+    p_q.font.size = Pt(24)
+    p_q.font.italic = True
+    p_q.font.color.rgb = palette["title"]
+
+    if author_or_context:
+        p_a = tf.add_paragraph()
+        p_a.text = f"—  {author_or_context}"
+        p_a.font.name = "Segoe UI"
+        p_a.font.size = Pt(14)
+        p_a.font.bold = True
+        p_a.font.color.rgb = palette["primary"]
+        p_a.space_before = Pt(18)
+
+
+def add_split_web_image_slide(
+    prs: pptx.Presentation,
+    title: str,
+    image_bytes: bytes,
+    points: list[str],
+    image_caption: str = "",
+    subject: str = "Общее",
+    palette: dict[str, Any] | None = None,
+) -> None:
+    """Builds a modern split slide with verified web/scientific illustration and explanatory cards."""
+    palette = palette or get_subject_palette(subject)
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    if palette.get("is_dark"):
+        bg = slide.background
+        fill = bg.fill
+        fill.solid()
+        fill.fore_color.rgb = palette["slide_bg"]
+
+    add_slide_header(
+        slide,
+        title=title,
+        subtitle="Наглядная визуализация и ключевые структурные компоненты",
+        subject=subject,
+        palette=palette,
+    )
+
+    # Left: Web image container
+    try:
+        img_stream = io.BytesIO(image_bytes)
+        slide.shapes.add_picture(
+            img_stream,
+            Inches(0.9),
+            Inches(2.0),
+            width=Inches(5.5),
+        )
+    except Exception:
+        fb = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(0.9),
+            Inches(2.0),
+            Inches(5.5),
+            Inches(4.6),
+        )
+        fb.fill.solid()
+        fb.fill.fore_color.rgb = palette["card_bg"]
+        fb.line.color.rgb = palette["card_border"]
+
+    if image_caption:
+        cap_box = slide.shapes.add_textbox(Inches(0.9), Inches(6.6), Inches(5.5), Inches(0.4))
+        p_cap = cap_box.text_frame.paragraphs[0]
+        p_cap.text = f"📷 {image_caption[:80]}"
+        p_cap.font.name = "Segoe UI"
+        p_cap.font.size = Pt(9)
+        p_cap.font.color.rgb = palette["muted"]
+
+    # Right: Feature card
+    card_r = slide.shapes.add_shape(
+        MSO_SHAPE.ROUNDED_RECTANGLE,
+        Inches(6.8),
+        Inches(2.0),
+        Inches(5.633),
+        Inches(4.6),
+    )
+    card_r.fill.solid()
+    card_r.fill.fore_color.rgb = palette["card_bg"]
+    card_r.line.color.rgb = palette["card_border"]
+    card_r.line.width = Pt(1.5)
+
+    tf_box = slide.shapes.add_textbox(Inches(7.1), Inches(2.2), Inches(5.0), Inches(4.2))
+    tf = tf_box.text_frame
+    tf.word_wrap = True
+
+    p_rt = tf.paragraphs[0]
+    p_rt.text = "Ключевые структурные элементы"
+    p_rt.font.name = "Segoe UI"
+    p_rt.font.size = Pt(16)
+    p_rt.font.bold = True
+    p_rt.font.color.rgb = palette["title"]
+
+    for pt in points:
+        p_p = tf.add_paragraph()
+        p_p.text = f"•  {pt}"
+        p_p.font.name = "Segoe UI"
+        p_p.font.size = Pt(12)
+        p_p.font.color.rgb = palette["body"]
+        p_p.space_before = Pt(10)
+
+
+def add_modern_table_slide(
+    prs: pptx.Presentation,
+    title: str,
+    headers: list[str],
+    rows: list[list[str]],
+    subject: str = "Общее",
+    palette: dict[str, Any] | None = None,
+    subtitle: str = "Сравнительная систематизация ключевых параметров и этапов",
+) -> None:
+    """Builds a clean, styled comparison table slide with header fills and zebra styling."""
+    palette = palette or get_subject_palette(subject)
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    if palette.get("is_dark"):
+        bg = slide.background
+        fill = bg.fill
+        fill.solid()
+        fill.fore_color.rgb = palette["slide_bg"]
+
+    add_slide_header(
+        slide,
+        title=title,
+        subtitle=subtitle,
+        subject=subject,
+        palette=palette,
+    )
+
+    num_rows = len(rows) + 1
+    num_cols = len(headers)
+    table_shape = slide.shapes.add_table(
+        num_rows,
+        num_cols,
+        Inches(0.9),
+        Inches(2.1),
+        Inches(11.533),
+        Inches(4.6),
+    )
+    table = table_shape.table
+
+    # Format header
+    for c_idx, h_text in enumerate(headers):
+        cell = table.cell(0, c_idx)
+        cell.fill.solid()
+        cell.fill.fore_color.rgb = palette["primary"]
+        p = cell.text_frame.paragraphs[0]
+        p.text = str(h_text)
+        p.font.name = "Segoe UI"
+        p.font.size = Pt(12)
+        p.font.bold = True
+        p.font.color.rgb = RGBColor(255, 255, 255)
+        p.alignment = PP_ALIGN.CENTER
+
+    # Format rows with alternating fills
+    for r_idx, row_data in enumerate(rows, start=1):
+        is_even = r_idx % 2 == 0
+        bg_col = palette["primary_light"] if is_even else palette["card_bg"]
+        for c_idx, val in enumerate(row_data):
+            cell = table.cell(r_idx, c_idx)
+            cell.fill.solid()
+            cell.fill.fore_color.rgb = bg_col
+            p = cell.text_frame.paragraphs[0]
+            p.text = str(val)
+            p.font.name = "Segoe UI"
+            p.font.size = Pt(11)
+            p.font.color.rgb = palette["title"] if c_idx == 0 else palette["body"]
+            if c_idx == 0:
+                p.font.bold = True
+
+
+def analyze_presentation_prompt(prompt: str, subject: str = "") -> dict[str, Any]:
+    """Tier-1 Fast Prompt Analyzer: evaluates topic, subject, layout strategy, and synthesizes rich slide data."""
+    from app.study_notes import detect_subject_from_topic
+
+    clean_p = (prompt or "Учебный доклад").strip()
+    topic = clean_p
+    for pref in (
+        "сделай презентацию по теме",
+        "сделай презентацию на тему",
+        "создай презентацию по теме",
+        "создай презентацию на тему",
+        "создай презентацию",
+        "сделай презентацию",
+        "презентация по",
+        "презентация",
+    ):
+        if pref in clean_p.lower():
+            idx = clean_p.lower().find(pref) + len(pref)
+            extracted = clean_p[idx:].strip(" :.,;?")
+            if extracted:
+                topic = extracted
+                break
+
+    eff_subj = subject if subject and subject != "Общее" else detect_subject_from_topic(topic)
+    low_topic = topic.lower()
+
+    # Determine theme
+    if eff_subj == "Биология":
+        theme = "nature_emerald"
+    elif eff_subj == "Физика":
+        theme = "cyber_indigo"
+    elif eff_subj == "Химия":
+        theme = "crimson_amber"
+    elif eff_subj == "Информатика":
+        theme = "dark_slate"
+    else:
+        theme = "minimal_light"
+
+    # Pre-built rich educational structures for popular academic topics
+    if "фотосинтез" in low_topic:
+        hero_quote = (
+            "«Зелёный лист — это связующее звено между животворящим Солнцем и жизнью на Земле»"
+        )
+        hero_author = "К.А. Тимирязев, основоположник фотобиологии"
+        table_data = {
+            "title": "Световая фаза vs Темновая фаза (Цикл Кальвина)",
+            "headers": [
+                "Параметр",
+                "Световая фаза (Мембраны тилакоидов)",
+                "Темновая фаза (Строма хлоропласта)",
+            ],
+            "rows": [
+                [
+                    "Источник энергии",
+                    "Энергия квантов света (фотонов hν)",
+                    "Энергия АТФ и восстановитель НАДФ·Н₂",
+                ],
+                [
+                    "Исходные вещества",
+                    "Вода H₂O, хлорофилл, АДФ, НАДФ⁺",
+                    "Углекислый газ CO₂, рибулозобисфосфат, АТФ",
+                ],
+                [
+                    "Ключевые ферменты",
+                    "Фотосистемы I и II, АТФ-синтаза",
+                    "Рубиско (рибулозобисфосфаткарбоксилаза)",
+                ],
+                [
+                    "Конечные продукты",
+                    "Кислород O₂ (побочный), АТФ, НАДФ·Н₂",
+                    "Глюкоза C₆H₁₂O₆, мономеры углеводов, АДФ",
+                ],
+            ],
+        }
+        steps = [
+            {
+                "step": "01",
+                "title": "Улавливание квантов света",
+                "desc": "Пигменты хлорофилла в антенных комплексах тилакоидов поглощают фотоны и переходят в возбужденное состояние.",
+            },
+            {
+                "step": "02",
+                "title": "Фотолиз воды и транспорт e⁻",
+                "desc": "Расщепление воды: 2H₂O → 4H⁺ + 4e⁻ + O₂↑. Выделение молекулярного кислорода и генерация протонного градиента.",
+            },
+            {
+                "step": "03",
+                "title": "Цикл Кальвина и синтез сахаров",
+                "desc": "В строме хлоропласта CO₂ связывается с акцептором, восстанавливается и превращается в молекулы глюкозы.",
+            },
+        ]
+        kpi = [
+            {
+                "value": "1–3 %",
+                "label": "Средний КПД биосферы",
+                "sub": "до 8% у сахарного тростника",
+            },
+            {
+                "value": "100 млрд т",
+                "label": "Фиксация углерода",
+                "sub": "в органику ежегодно на планете",
+            },
+            {
+                "value": "70 %",
+                "label": "Кислорода планеты",
+                "sub": "продуцируется фитопланктоном океанов",
+            },
+        ]
+        cards = [
+            {
+                "title": "Фактор освещенности",
+                "badge": "Экология",
+                "points": [
+                    "Спектр поглощения: синий (430 нм) и красный (660 нм)",
+                    "При насыщении светом скорость лимитируется CO₂",
+                    "Теневыносливые vs светолюбивые адаптации",
+                ],
+            },
+            {
+                "title": "Биосферное значение",
+                "badge": "Планетарная роль",
+                "points": [
+                    "Создание первичного органического вещества",
+                    "Формирование озонового экрана (O₃)",
+                    "Регуляция парникового эффекта и климата",
+                ],
+            },
+        ]
+    else:
+        hero_quote = f"«Изучение явлений дисциплины {eff_subj} открывает фундаментальные законы устройства окружающего мира»"
+        hero_author = f"Академический курс · {eff_subj}"
+        table_data = {
+            "title": f"Систематизация ключевых моделей темы «{topic}»",
+            "headers": ["Критерий", "Теоретическая модель", "Практическое применение"],
+            "rows": [
+                [
+                    "Сущность",
+                    "Математическое и понятийное описание",
+                    "Технологические расчеты и эксперимент",
+                ],
+                [
+                    "Граничные условия",
+                    "Идеализированные параметры",
+                    "Реальные физические/биологические среды",
+                ],
+                [
+                    "Результат",
+                    "Аналитические формулы и законы",
+                    "Инженерные и практические решения",
+                ],
+            ],
+        }
+        steps = [
+            {
+                "step": "01",
+                "title": "Анализ базовых понятий",
+                "desc": "Определение ключевых терминов, законов и взаимосвязей величин.",
+            },
+            {
+                "step": "02",
+                "title": "Построение модели",
+                "desc": "Формулирование функциональных зависимостей и условий применения.",
+            },
+            {
+                "step": "03",
+                "title": "Применение на практике",
+                "desc": "Решение типовых задач, проведение расчетов и выводы.",
+            },
+        ]
+        kpi = [
+            {"value": "100 %", "label": "Точность описания", "sub": "строгая научная методология"},
+            {"value": "СИ", "label": "Единицы измерения", "sub": "международный стандарт"},
+            {"value": "№ 1", "label": "Приоритет освоения", "sub": "базовый фундамент темы"},
+        ]
+        cards = []
+
+    return {
+        "title": topic[0].upper() + topic[1:],
+        "topic": topic,
+        "subject": eff_subj,
+        "theme": theme,
+        "hero_quote": hero_quote,
+        "hero_author": hero_author,
+        "table_data": table_data,
+        "steps": steps,
+        "metrics": kpi,
+        "cards": cards,
+        "search_image_query": f"{topic} научная иллюстрация",
+    }
+
+
 def generate_presentation(
     notes: dict[str, Any],
     infographic_png: bytes | None = None,
@@ -1364,11 +1799,29 @@ def generate_presentation(
     """
     title = notes.get("title") or notes.get("topic") or "Учебный доклад"
     subject = notes.get("subject", "Общее")
+    if subject in ("Общее", "", None):
+        from app.study_notes import detect_subject_from_topic
+
+        subject = detect_subject_from_topic(title)
+
     summary = notes.get("summary", "")
     formulas = notes.get("formulas") or []
     cards = notes.get("cards") or []
     metrics = notes.get("metrics") or notes.get("kpi") or []
     selected_theme = theme or notes.get("theme")
+
+    # If missing diverse slide archetypes, auto-enrich from prompt analyzer
+    if not notes.get("table_data") and not notes.get("comparison"):
+        analysis = analyze_presentation_prompt(title, subject=subject)
+        if analysis.get("table_data"):
+            notes.setdefault("table_data", analysis["table_data"])
+        if analysis.get("hero_quote"):
+            notes.setdefault("hero_quote", analysis["hero_quote"])
+            notes.setdefault("hero_author", analysis.get("hero_author", ""))
+        if not metrics and analysis.get("metrics"):
+            metrics = analysis["metrics"]
+        if not selected_theme and analysis.get("theme"):
+            selected_theme = analysis["theme"]
 
     palette = get_subject_palette(subject, theme=selected_theme)
 
@@ -1380,6 +1833,16 @@ def generate_presentation(
     # 1. Title Slide
     add_title_slide(prs, title=title, subtitle="", subject=subject, palette=palette)
 
+    # 1.1 Hero Quote / Core Statement Slide (Canva-style impact slide)
+    if notes.get("hero_quote"):
+        add_hero_quote_slide(
+            prs,
+            statement=notes["hero_quote"],
+            author_or_context=notes.get("hero_author", ""),
+            subject=subject,
+            palette=palette,
+        )
+
     # 2. Objectives & Agenda
     add_objectives_slide(prs, topic=title, subject=subject, palette=palette)
 
@@ -1387,14 +1850,52 @@ def generate_presentation(
     add_theory_slide(prs, summary_text=summary, subject=subject, palette=palette)
 
     # 4. Mathematical Laws & Formulas (or Key Principles/Takeaways for non-physics)
-    add_formulas_slide(
-        prs,
-        formulas=formulas,
-        subject=subject,
-        palette=palette,
-        summary=summary,
-        cards=cards,
-    )
+    if formulas or subject in ("Физика", "Математика"):
+        add_formulas_slide(
+            prs,
+            formulas=formulas,
+            subject=subject,
+            palette=palette,
+            summary=summary,
+            cards=cards,
+        )
+
+    # 4.1 Modern Styled Comparison Table Slide
+    table_data = notes.get("table_data")
+    if (
+        table_data
+        and isinstance(table_data, dict)
+        and "headers" in table_data
+        and "rows" in table_data
+    ):
+        add_modern_table_slide(
+            prs,
+            title=table_data.get("title", f"Сравнительный анализ: {title}"),
+            headers=table_data["headers"],
+            rows=table_data["rows"],
+            subject=subject,
+            palette=palette,
+        )
+
+    # 4.2 Split Web Image Slide (Real web / open science illustration)
+    web_image_bytes = notes.get("web_image_bytes")
+    if web_image_bytes:
+        add_split_web_image_slide(
+            prs,
+            title=notes.get("web_image_title", f"Иллюстрация: {title}"),
+            image_bytes=web_image_bytes,
+            points=notes.get(
+                "web_image_points",
+                [
+                    f"Наглядная биологическая/физическая структура: {title}",
+                    "Ключевые функциональные связи компонентов",
+                    "Практическое значение в природе и технологиях",
+                ],
+            ),
+            image_caption=notes.get("web_image_caption", "Открытый научный архив / Wikimedia"),
+            subject=subject,
+            palette=palette,
+        )
 
     # 5. KPI Metrics Slide (if provided)
     if metrics:
@@ -1493,3 +1994,127 @@ def generate_presentation(
 def export_pptx(notes: dict[str, Any], infographic_png: bytes | None = None) -> bytes:
     """Drop-in alias for export_pdf and export_docx in app.document_export."""
     return generate_presentation(notes, infographic_png=infographic_png)
+
+
+def export_presentation_pdf(notes: dict[str, Any], infographic_png: bytes | None = None) -> bytes:
+    """Exports structured presentation slides to landscape 16:9 widescreen PDF."""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.platypus import (
+        PageBreak,
+        Paragraph,
+        SimpleDocTemplate,
+        Spacer,
+        Table,
+        TableStyle,
+    )
+
+    from app.document_export import _FONT_BOLD, _FONT_NORMAL, NumberedCanvas
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=landscape(A4),
+        rightMargin=40,
+        leftMargin=40,
+        topMargin=35,
+        bottomMargin=35,
+    )
+    styles = getSampleStyleSheet()
+    title_p = ParagraphStyle(
+        "PresTitle",
+        parent=styles["Heading1"],
+        fontName=_FONT_BOLD,
+        fontSize=24,
+        leading=28,
+        textColor=colors.HexColor("#0f172a"),
+    )
+    sub_p = ParagraphStyle(
+        "PresSub",
+        parent=styles["Normal"],
+        fontName=_FONT_BOLD,
+        fontSize=12,
+        leading=16,
+        textColor=colors.HexColor("#059669"),
+    )
+    body_p = ParagraphStyle(
+        "PresBody",
+        parent=styles["Normal"],
+        fontName=_FONT_NORMAL,
+        fontSize=12,
+        leading=17,
+        textColor=colors.HexColor("#334155"),
+    )
+    quote_p = ParagraphStyle(
+        "PresQuote",
+        parent=styles["Normal"],
+        fontName=_FONT_BOLD,
+        fontSize=18,
+        leading=24,
+        textColor=colors.HexColor("#064e3b"),
+    )
+
+    story = []
+    title = notes.get("title") or notes.get("topic") or "Презентация"
+    subject = notes.get("subject", "Общее")
+
+    # Slide 1: Cover
+    story.append(Spacer(1, 50))
+    story.append(Paragraph(f"ПРЕДМЕТ: {subject.upper()}", sub_p))
+    story.append(Spacer(1, 15))
+    story.append(Paragraph(title, title_p))
+    story.append(Spacer(1, 20))
+    story.append(Paragraph("Учебный доклад и систематизация знаний · Knowly AI", body_p))
+    story.append(PageBreak())
+
+    # Slide 2: Hero Quote
+    if notes.get("hero_quote"):
+        story.append(Paragraph("КЛЮЧЕВОЙ ТЕЗИС", sub_p))
+        story.append(Spacer(1, 20))
+        story.append(Paragraph(notes["hero_quote"], quote_p))
+        if notes.get("hero_author"):
+            story.append(Spacer(1, 15))
+            story.append(Paragraph(f"— {notes['hero_author']}", sub_p))
+        story.append(PageBreak())
+
+    # Slide 3: Table
+    if notes.get("table_data"):
+        td = notes["table_data"]
+        story.append(Paragraph(td.get("title", "Сравнительный анализ"), title_p))
+        story.append(Spacer(1, 15))
+        t_data = [td["headers"]] + td["rows"]
+        p_table_data = [[Paragraph(str(c), body_p) for c in row] for row in t_data]
+        t = Table(p_table_data, colWidths=[180, 280, 280])
+        t.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#059669")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 8),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+                ]
+            )
+        )
+        story.append(t)
+        story.append(PageBreak())
+
+    # Slide 4: Steps
+    if notes.get("steps"):
+        story.append(Paragraph("Пошаговый процесс и этапы", title_p))
+        story.append(Spacer(1, 15))
+        for s in notes["steps"]:
+            story.append(Paragraph(f"<b>{s.get('step', '•')} {s.get('title', '')}</b>", sub_p))
+            story.append(Paragraph(s.get("desc", ""), body_p))
+            story.append(Spacer(1, 12))
+        story.append(PageBreak())
+
+    # Slide 5: Summary & Conclusions
+    story.append(Paragraph("Итоги и выводы", title_p))
+    story.append(Spacer(1, 15))
+    story.append(Paragraph(notes.get("summary", ""), body_p))
+
+    doc.build(story, canvasmaker=NumberedCanvas)
+    return buf.getvalue()

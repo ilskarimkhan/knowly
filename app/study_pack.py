@@ -81,13 +81,30 @@ async def build_study_pack_bundle(
 
     if deep_notes:
         notes_data = {
-            "title": deep_notes.title,
-            "subject": deep_notes.subject or clean_subject,
-            "summary_text": deep_notes.summary,
-            "summary": deep_notes.summary,
-            "cards": [c.model_dump() for c in deep_notes.cards],
-            "flashcards": [c.model_dump() for c in deep_notes.cards],
-            "formulas": deep_notes.formulas,
+            "title": deep_notes.get("title")
+            if isinstance(deep_notes, dict)
+            else getattr(deep_notes, "title", f"Конспект: {clean_topic}"),
+            "subject": (
+                deep_notes.get("subject")
+                if isinstance(deep_notes, dict)
+                else getattr(deep_notes, "subject", clean_subject)
+            )
+            or clean_subject,
+            "summary_text": deep_notes.get("summary", "")
+            if isinstance(deep_notes, dict)
+            else getattr(deep_notes, "summary", ""),
+            "summary": deep_notes.get("summary", "")
+            if isinstance(deep_notes, dict)
+            else getattr(deep_notes, "summary", ""),
+            "cards": deep_notes.get("cards", [])
+            if isinstance(deep_notes, dict)
+            else getattr(deep_notes, "cards", []),
+            "flashcards": deep_notes.get("cards", [])
+            if isinstance(deep_notes, dict)
+            else getattr(deep_notes, "cards", []),
+            "formulas": deep_notes.get("formulas", [])
+            if isinstance(deep_notes, dict)
+            else getattr(deep_notes, "formulas", []),
         }
     elif matched_curated:
         notes_data = {

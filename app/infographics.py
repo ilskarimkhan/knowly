@@ -1292,17 +1292,106 @@ def render_parametric_scene(
     is_train = "поезд" in q or "вагон" in q or "локомотив" in q or entity == "поезд"
 
     # Color resolution
-    if "красн" in q or color == "red":
+    if "красн" in q or color in ("red", "#DC2626"):
         body_color = "#DC2626"
         border_color = "#991B1B"
-    elif "зелен" in q or color == "green":
+    elif "зелен" in q or color in ("green", "#059669"):
         body_color = "#059669"
         border_color = "#047857"
+    elif "желт" in q or color in ("yellow", "#D97706"):
+        body_color = "#D97706"
+        border_color = "#B45309"
+    elif "оранж" in q or color in ("orange", "#EA580C"):
+        body_color = "#EA580C"
+        border_color = "#C2410C"
+    elif "фиолет" in q or color in ("purple", "#7C3AED"):
+        body_color = "#7C3AED"
+        border_color = "#6D28D9"
+    elif "черн" in q or color in ("black", "#0F172A"):
+        body_color = "#0F172A"
+        border_color = "#020617"
     else:
         body_color = "#2563EB"
         border_color = "#1D4ED8"
 
-    if is_train:
+    is_graph = (
+        "график" in q
+        or "колебан" in q
+        or "синусоид" in q
+        or "осциллятор" in q
+        or entity in ("график", "осциллятор")
+    )
+
+    if is_graph:
+        is_damped = "затухающ" in q or "затухан" in q or "декремент" in q
+        if is_damped:
+            t = np.linspace(0, 10, 600)
+            delta = 0.35
+            omega = 3.5
+            A0 = 1.0
+            y = A0 * np.exp(-delta * t) * np.cos(omega * t)
+            y_env = A0 * np.exp(-delta * t)
+
+            ax.plot(
+                t,
+                y,
+                color=body_color,
+                lw=2.5,
+                label=r"$x(t) = A_0 e^{-\delta t} \cos(\omega t)$",
+                zorder=4,
+            )
+            ax.plot(
+                t,
+                y_env,
+                color="#94A3B8",
+                linestyle="--",
+                lw=1.5,
+                label=r"$\pm A_0 e^{-\delta t}$ (огибающая)",
+                zorder=3,
+            )
+            ax.plot(t, -y_env, color="#94A3B8", linestyle="--", lw=1.5, zorder=3)
+            ax.fill_between(t, -y_env, y_env, color=body_color, alpha=0.07, zorder=2)
+            banner_formula = r"Затухающие колебания:  $x(t) = A_0 e^{-\delta t} \cos(\omega t + \varphi_0)$   |   $\delta$ — затухание"
+        else:
+            t = np.linspace(0, 4 * np.pi, 500)
+            y = np.cos(t)
+            ax.plot(t, y, color=body_color, lw=2.5, label=r"$x(t) = A \cos(\omega_0 t)$", zorder=4)
+            banner_formula = r"Гармонические колебания:  $x(t) = A \cos(\omega_0 t + \varphi_0)$   |   $T = \frac{2\pi}{\omega_0}$"
+
+        ax.axhline(0, color="#64748B", lw=1.2, zorder=1)
+        ax.set_xlabel("Время t, с", color="#334155", fontsize=11, weight="bold")
+        ax.set_ylabel("Смещение x, м", color="#334155", fontsize=11, weight="bold")
+        ax.grid(True, color="#E2E8F0", linestyle=":", alpha=0.8, zorder=1)
+        ax.legend(
+            loc="upper right", frameon=True, facecolor="#F8FAFC", edgecolor="#CBD5E1", fontsize=10
+        )
+
+        # Formula banner
+        banner = patches.FancyBboxPatch(
+            (0.5, 1.15),
+            9.0,
+            0.25,
+            boxstyle="round,pad=0.08,rounding_size=0.1",
+            facecolor="#F1F5F9",
+            edgecolor="#CBD5E1",
+            lw=1.5,
+            zorder=5,
+            transform=ax.get_xaxis_transform(),
+        )
+        ax.add_patch(banner)
+        ax.text(
+            5.0,
+            1.27,
+            banner_formula,
+            fontsize=11,
+            color="#0F172A",
+            weight="bold",
+            ha="center",
+            va="center",
+            transform=ax.get_xaxis_transform(),
+        )
+        ax.set_title(f"График: {topic}", fontsize=13, weight="bold", color="#0F172A", pad=28)
+    elif is_train:
         # Rails & ground
         ax.plot([0, 10.5], [1.3, 1.3], color="#475569", lw=4, zorder=1)
         ax.plot([0, 10.5], [1.1, 1.1], color="#64748B", lw=2.5, zorder=1)

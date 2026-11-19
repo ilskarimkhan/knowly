@@ -492,6 +492,10 @@ class GenerateStudyArtifactTool(AgentTool):
         eff_user = user_id or "default_user"
         topic = str(args.get("topic") or "Учебная тема").strip()[:120]
         subject = str(args.get("subject") or "Общее").strip()[:60]
+        if subject in ("Общее", "", None):
+            from app.study_notes import detect_subject_from_topic
+
+            subject = detect_subject_from_topic(topic)
         fmt = str(args.get("format") or "pdf").strip().lower()
 
         if fmt in ("bundle", "pack", "zip"):
@@ -588,6 +592,29 @@ class GenerateStudyArtifactTool(AgentTool):
             filename = f"Konspekt_{clean_name}.docx"
             label = f"📝 **Конспект Word (.docx): {notes['title']}**"
         elif fmt == "pptx":
+            from app.presentation_generator import analyze_presentation_prompt
+
+            deck_analysis = analyze_presentation_prompt(topic, subject=subject)
+            meta.update({k: v for k, v in deck_analysis.items() if k not in meta or not meta[k]})
+            if not meta.get("web_image_bytes") and subject in (
+                "Биология",
+                "Химия",
+                "История",
+                "География",
+            ):
+                try:
+                    from app.web_image_search import download_verified_image, search_web_image
+
+                    imgs = await search_web_image(f"{topic} научная иллюстрация", count=1)
+                    if imgs:
+                        img_b, _, _ = await download_verified_image(
+                            imgs[0]["url"], timeout_seconds=4.0
+                        )
+                        if img_b:
+                            meta["web_image_bytes"] = img_b
+                            meta["web_image_caption"] = imgs[0].get("title", topic)
+                except Exception:
+                    pass
             png_img = await _safe_png()
             file_bytes = await asyncio.to_thread(generate_presentation, meta, png_img)
             filename = f"Prezentatsiya_{clean_name}.pptx"
