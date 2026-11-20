@@ -187,9 +187,16 @@ class ResearchTopicTool(AgentTool):
     }
 
     async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
-        topic = args.get("topic", "") or "Учебная тема"
+        raw_top = args.get("topic", "") or "Учебная тема"
         subject = args.get("subject", "Общее")
         export_fmt = args.get("export_format") or args.get("format", "")
+        try:
+            from app.reflex_gate import clean_research_topic
+
+            topic = clean_research_topic(raw_top) or raw_top
+        except Exception:
+            topic = raw_top
+
         try:
             from app.research_engine import (
                 format_research_telegram_response,
@@ -1968,12 +1975,13 @@ class PlanAgent:
     """🧠 Архитектор: декомпозирует задачу на предметную область, фасеты и артефакты."""
 
     async def plan(self, query: str, context: str = "") -> dict[str, Any]:
-        from app.reflex_gate import _detect_subject
+        from app.reflex_gate import _detect_subject, clean_research_topic
 
         low = query.lower()
         subject = _detect_subject(low)
+        clean_top = clean_research_topic(query)
         facets = [
-            f"Теоретический базис и ключевые понятия темы: {query[:45]}",
+            f"Теоретический базис и ключевые понятия темы: {clean_top[:45]}",
             "Фундаментальные закономерности, формулы и причинно-следственные связи",
             "Практическое применение, типовые задачи, кейсы и выводы",
         ]
@@ -1988,6 +1996,7 @@ class PlanAgent:
 
         return {
             "subject": subject,
+            "topic": clean_top,
             "facets": facets,
             "wants_presentation": wants_pres,
             "wants_document": wants_doc,
@@ -2074,6 +2083,15 @@ class SynthesisAgent:
         accum_photo_name = ""
         fmt = "markdown"
 
+        clean_top = plan.get("topic")
+        if not clean_top:
+            try:
+                from app.reflex_gate import clean_research_topic
+
+                clean_top = clean_research_topic(query)
+            except Exception:
+                clean_top = query
+
         if plan.get("wants_presentation"):
             try:
                 from app.presentation_generator import (
@@ -2081,10 +2099,11 @@ class SynthesisAgent:
                     generate_presentation,
                 )
 
-                deck = build_domain_adaptive_deck_offline(query, subject=subject)
+                deck = build_domain_adaptive_deck_offline(clean_top, subject=subject)
                 prs_bytes = generate_presentation(deck)
                 accum_file = prs_bytes
-                accum_filename = f"Prezentatsiya_{subject}_{query[:25]}.pptx".replace(" ", "_")
+                safe_slug = re.sub(r"[^\w\s-]", "", clean_top).strip().replace(" ", "_")[:30]
+                accum_filename = f"Prezentatsiya_{subject}_{safe_slug}.pptx"
                 fmt = "pptx"
             except Exception:
                 pass
@@ -2093,7 +2112,7 @@ class SynthesisAgent:
                 artifact_tool = self.engine.get_tool("generate_study_artifact")
                 if artifact_tool:
                     res_art = await artifact_tool.execute(
-                        {"topic": query, "format": "xlsx", "table_type": "checklist"},
+                        {"topic": clean_top, "format": "xlsx", "table_type": "checklist"},
                         user_id=user_id,
                     )
                     if res_art.file_bytes:
@@ -2107,7 +2126,7 @@ class SynthesisAgent:
                 artifact_tool = self.engine.get_tool("generate_study_artifact")
                 if artifact_tool:
                     res_art = await artifact_tool.execute(
-                        {"topic": query, "format": "pdf"}, user_id=user_id
+                        {"topic": clean_top, "format": "pdf"}, user_id=user_id
                     )
                     if res_art.file_bytes:
                         accum_file = res_art.file_bytes
@@ -2121,13 +2140,22 @@ class SynthesisAgent:
                 vis_tool = self.engine.get_tool("render_textbook_infographic")
                 if vis_tool:
                     res_vis = await vis_tool.execute(
-                        {"topic": query, "subject": subject}, user_id=user_id
+                        {"topic": clean_top, "subject": subject}, user_id=user_id
                     )
                     if res_vis.media_bytes:
                         accum_photo = res_vis.media_bytes
                         accum_photo_name = res_vis.filename
             except Exception:
                 pass
+
+        artifact_badge = ""
+        if accum_file and accum_filename:
+            if fmt == "pptx":
+                artifact_badge = f"\n\n📊 <b>Готовая презентация:</b> прикреплена файлом <code>{accum_filename}</code>"
+            elif fmt == "xlsx":
+                artifact_badge = f"\n\n📋 <b>Чек-лист / таблица:</b> прикреплена файлом <code>{accum_filename}</code>"
+            elif fmt == "pdf":
+                artifact_badge = f"\n\n📎 <b>Академический отчёт (PDF):</b> прикреплен файлом <code>{accum_filename}</code>"
 
         final_msg = (
             f"🤖 <b>Knowly Multi-Agent Collaboration:</b>\n"
@@ -2136,6 +2164,7 @@ class SynthesisAgent:
             f"• ⚖️ <b>Критик:</b> фактчекинг пройден (оценка качества: <b>{score}/100</b>)\n"
             f"• ✨ <b>Синтезатор:</b> финализация аналитического ответа и генерация материалов\n\n"
             f"{validated_text}"
+            f"{artifact_badge}"
         )
 
         return AgenticResult(
@@ -2184,7 +2213,7 @@ class MultiAgentCollaborativePipeline:
             except Exception:
                 pass
         research_data = await self.researcher.research(
-            topic=query,
+            topic=plan.get("topic") or query,
             subject=plan.get("subject", "Общее"),
             facets=plan.get("facets", []),
             user_id=user_id,
@@ -2198,7 +2227,7 @@ class MultiAgentCollaborativePipeline:
             except Exception:
                 pass
         critique_data = await self.critic.critique(
-            topic=query,
+            topic=plan.get("topic") or query,
             subject=plan.get("subject", "Общее"),
             research_data=research_data,
         )

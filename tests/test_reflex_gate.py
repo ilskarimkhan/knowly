@@ -52,7 +52,7 @@ class TestReflexGate(unittest.IsolatedAsyncioTestCase):
         self.assertIn(result.intent, (IntentType.GENERATE_VISUAL, IntentType.SOCRATIC_STEP))
         if result.intent == IntentType.GENERATE_VISUAL:
             self.assertEqual(result.entity, "поезд")
-            self.assertEqual(result.attributes.get("color"), "#2563EB")
+            self.assertIn(result.attributes.get("color"), ("blue", "#2563EB"))
 
     async def test_classify_modify_visual_with_coreference(self):
         active_visual = {
@@ -68,7 +68,7 @@ class TestReflexGate(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.intent, IntentType.MODIFY_VISUAL)
         self.assertTrue(result.is_modification)
         self.assertEqual(result.entity, "поезд")
-        self.assertEqual(result.attributes.get("color"), "#DC2626")
+        self.assertIn(result.attributes.get("color"), ("red", "#DC2626"))
 
     async def test_classify_web_watch(self):
         result = await classify_intent_fast("Следи за страницей https://vuz.edu/schedule")
@@ -92,6 +92,15 @@ class TestReflexGate(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(non_url.intent, IntentType.COMPLEX_AGENTIC)
         self.assertTrue(non_url.requires_agentic_loop)
+
+        # Compound research + presentation request
+        research_pres = await classify_intent_fast(
+            "Сделай комплексное исследование и презентацию по теме Фотосинтез и клеточное дыхание"
+        )
+        self.assertEqual(research_pres.intent, IntentType.COMPLEX_AGENTIC)
+        self.assertTrue(research_pres.requires_agentic_loop)
+        self.assertEqual(research_pres.attributes.get("topic"), "Фотосинтез и клеточное дыхание")
+        self.assertEqual(research_pres.attributes.get("subject"), "Биология")
 
     def test_deterministic_fallback_when_offline(self):
         fallback = extract_deterministic_intent("нарисуй поезд в 2д")

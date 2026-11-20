@@ -458,10 +458,10 @@ def resolve_contextual_query(user_query: str, user_id: str) -> dict[str, Any]:
     if active_v:
         previous_code = active_v.code
         visual_description = active_v.description or active_v.title
-        resolved_topic = active_v.topic
 
-        # If user explicitly asks about entity from previous visual
+        # Only inherit active visual topic if user is modifying or explicitly referencing previous entity
         if is_modification or (base_entity and base_entity == active_v.entity):
+            resolved_topic = active_v.topic
             if base_entity and base_entity not in resolved_topic.lower():
                 resolved_topic = f"{resolved_topic} ({base_entity})"
 

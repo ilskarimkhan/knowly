@@ -425,11 +425,12 @@ CURATED_KNOWLEDGE_BASES: dict[str, dict] = {
 
 
 def clean_html_snippet(text: str) -> str:
-    """Strips HTML markup and decodes entities from web search snippets."""
+    """Strips HTML markup, wiki citation markers and decodes entities from web search snippets."""
     if not text:
         return ""
     s = re.sub(r"<[^>]+>", "", text)
     s = html.unescape(s)
+    s = re.sub(r"\[(?:источник|прим|уточнить)[^\]]*\]", "", s, flags=re.IGNORECASE)
     return " ".join(s.split()).strip()
 
 
@@ -728,7 +729,12 @@ async def perform_deep_research(
       3. Retrieves verified diagrams and schemas from Wikimedia Commons.
       4. Synthesizes via LLM (if online) or snippet-grounded deterministic report.
     """
-    clean_top = topic.strip()
+    try:
+        from app.reflex_gate import clean_research_topic
+
+        clean_top = clean_research_topic(topic) or topic.strip()
+    except Exception:
+        clean_top = topic.strip()
     low_top = clean_top.lower()
 
     # 1. Curated Offline Knowledge Base Match (guaranteed 100% publication grade)
@@ -871,31 +877,107 @@ def deep_research_sync(
 
 
 def format_research_telegram_response(report: ResearchReport) -> str:
-    """Formats research summary for Telegram message limit (< 4000 characters)."""
-    header = (
-        f"🔬 **Глубокое исследование: {report.topic}**\n"
-        f"📚 Предмет: {report.subject}  |  🌐 Проверено источников: {len(report.sources)}\n\n"
-        f"📌 **Краткое резюме:**\n{report.executive_summary}\n\n"
-    )
+    """Formats research summary for Telegram message limit (< 1500 chars),
+    optimized for mobile readability, elegant typography, and zero visual noise.
+    """
+    try:
+        from app.reflex_gate import clean_research_topic
 
+        clean_top = clean_research_topic(report.topic) or report.topic
+    except Exception:
+        clean_top = report.topic
+
+    subject = report.subject or "Общее"
+    icons = {
+        "Биология": "🌿",
+        "Физика": "⚛️",
+        "Химия": "🧪",
+        "Математика": "📐",
+        "История": "🏛",
+        "Информатика": "💻",
+        "Экономика": "📊",
+        "Языки": "🌐",
+    }
+    subj_icon = icons.get(subject, "🔬")
+
+    header = f"{subj_icon} <b>{subject}</b> · <b>{clean_top}</b>\n\n"
+
+    # Executive Summary: strip inline [1][2] citations for Telegram mobile comfort
+    clean_exec = re.sub(r"\[\d+\](?:\s*\[\d+\])*", "", report.executive_summary)
+    clean_exec = re.sub(r"\s+", " ", clean_exec).strip()
+    summary_text = f"{clean_exec}\n\n" if clean_exec else ""
+
+    # Key calculation apparatus / formulas in Telegram <blockquote>
     formulas_text = ""
     if report.formulas:
+        clean_forms = [
+            f"• <code>{re.sub(r'[$`]', '', f).strip()}</code>" for f in report.formulas[:3]
+        ]
         formulas_text = (
-            "📐 **Ключевой расчетный аппарат:**\n"
-            + "\n".join(f"• `{f}`" for f in report.formulas)
-            + "\n\n"
+            "<blockquote><b>Ключевой расчетный аппарат:</b>\n"
+            + "\n".join(clean_forms)
+            + "</blockquote>\n\n"
         )
 
-    sections_text = ""
+    # Key takeaways / aspects (crisp bullet points)
+    takeaways = []
     for sec in report.sections[:2]:
-        sections_text += f"**{sec.heading}**\n{sec.content}\n"
         if sec.key_takeaways:
-            sections_text += "• " + "\n• ".join(sec.key_takeaways[:2]) + "\n"
-        sections_text += "\n"
+            for t in sec.key_takeaways[:2]:
+                cl_t = re.sub(r"\[\d+\](?:\s*\[\d+\])*", "", t)
+                cl_t = re.sub(r"\s+", " ", cl_t).strip(" .;")
+                if cl_t and cl_t not in takeaways:
+                    takeaways.append(cl_t)
+        elif sec.content:
+            first_sentence = sec.content.split(". ")[0].strip(" .")
+            cl_s = re.sub(r"\[\d+\](?:\s*\[\d+\])*", "", first_sentence)
+            if cl_s:
+                takeaways.append(f"<b>{sec.heading}:</b> {cl_s}")
 
-    sources_text = "📚 **Проверенные источники (Perplexity-style):**\n"
-    for src in report.sources[:5]:
-        sources_text += f"[{src.source_id}] [{src.title}]({src.url}) ({src.domain})\n"
+    aspects_text = ""
+    if takeaways:
+        aspects_text = "<b>Главные аспекты:</b>\n• " + "\n• ".join(takeaways[:3]) + "\n\n"
 
-    full_text = header + formulas_text + sections_text + sources_text
-    return full_text
+    # Compact horizontal pill sources
+    sources_text = ""
+    if report.sources:
+        pills = []
+        domain_labels = {
+            "ru.wikipedia.org": "Википедия",
+            "wikipedia.org": "Википедия",
+            "en.wikipedia.org": "Wikipedia (EN)",
+            "bigenc.ru": "БРЭ",
+            "cyberleninka.ru": "КиберЛенинка",
+            "arxiv.org": "arXiv",
+            "mipt.ru": "МФТИ",
+            "nasa.gov": "NASA",
+            "physolymp.ru": "ФизОлимп",
+        }
+        seen_urls = set()
+        for src in report.sources[:5]:
+            if src.url in seen_urls:
+                continue
+            seen_urls.add(src.url)
+            label = domain_labels.get(src.domain)
+            if not label:
+                t = src.title or ""
+                t = re.sub(
+                    r"\s*[-—]\s*(?:Википедия|Wikipedia|Академическая энциклопедия).*$",
+                    "",
+                    t,
+                    flags=re.IGNORECASE,
+                ).strip()
+                t = re.sub(
+                    r"^(?:Сделай|Проведи|Исследуй|Комплексное исследование)[^—\-]+[-—]\s*",
+                    "",
+                    t,
+                    flags=re.IGNORECASE,
+                ).strip()
+                label = t[:24] if t else src.domain
+            pills.append(f'<a href="{src.url}">{label}</a>')
+
+        if pills:
+            sources_text = "🔗 <b>Источники:</b> " + " · ".join(pills)
+
+    full_text = header + summary_text + formulas_text + aspects_text + sources_text
+    return full_text.strip()

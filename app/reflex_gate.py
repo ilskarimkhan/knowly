@@ -145,6 +145,15 @@ def _extract_schedule_attrs(clean: str) -> dict[str, Any]:
 
 
 def _detect_subject(low: str) -> str:
+    try:
+        from app.study_notes import detect_subject_from_topic
+
+        subj = detect_subject_from_topic(low)
+        if subj and subj != "Общее":
+            return subj
+    except Exception:
+        pass
+
     for prefix, label in (
         ("математик", "Математика"),
         ("алгебр", "Математика"),
@@ -165,6 +174,47 @@ def _detect_subject(low: str) -> str:
     if re.search(r"\bзакон[а-я]*\s+ома?\b|\bома\b", low):
         return "Физика"
     return "Общее"
+
+
+def clean_research_topic(raw_text: str) -> str:
+    """Strips conversational boilerplate, action requests, formats and prepositions,
+    leaving the pure educational/scientific topic.
+    e.g. 'Сделай комплексное исследование и презентацию по теме Фотосинтез и клеточное дыхание'
+    -> 'Фотосинтез и клеточное дыхание'
+    """
+    if not raw_text:
+        return ""
+    topic = raw_text.strip()
+    topic = re.sub(
+        r"^(?:пожалуйста\s+)?(?:сделай|создай|составь|подготовь|напиши|сгенерируй|проведи|выполни|организуй|покажи|дай|исследуй|расскажи)\s+",
+        "",
+        topic,
+        flags=re.IGNORECASE,
+    )
+    topic = re.sub(
+        r"\b(?:комплексн[а-я]*|глубок[а-я]*|подробн[а-я]*|полн[а-я]*|научн[а-я]*|академическ[а-я]*)\s+",
+        "",
+        topic,
+        flags=re.IGNORECASE,
+    )
+    topic = re.sub(
+        r"\b(?:исследовани[ея]|ресерч|презентаци[юя]|слайд[ыа-я]*|конспект[а-я]*|отч[её]т[а-я]*|доклад[а-я]*)\b",
+        " ",
+        topic,
+        flags=re.IGNORECASE,
+    )
+    topic = re.sub(r"^\s*(?:и\s+|а\s+также\s+|с\s+)", "", topic, flags=re.IGNORECASE)
+    topic = re.sub(r"^\s*(?:по\s+теме|на\s+тему|по|про|о|об)\s+", "", topic, flags=re.IGNORECASE)
+    topic = re.sub(
+        r"\b(?:в\s+формате|в\s+виде|в\s+pptx|в\s+pdf|в\s+пдф|в\s+docx|в\s+xlsx|pptx|pdf|пдф|docx|xlsx)\b",
+        " ",
+        topic,
+        flags=re.IGNORECASE,
+    )
+    topic = re.sub(r"\s+", " ", topic).strip(" :.,;!?\"'»«")
+    if topic:
+        topic = topic[:1].upper() + topic[1:]
+    return topic or raw_text.strip()[:100]
 
 
 def _is_non_task_completion_phrase(text: str) -> bool:
@@ -335,7 +385,10 @@ def _count_distinct_action_buckets(low: str, has_url: bool) -> int:
             "исследование",
         )
     )
-    if not is_research_action and any(
+    has_presentation_request = any(
+        kw in low for kw in ("презентаци", "pptx", "слайд", "powerpoint")
+    )
+    if (has_presentation_request or not is_research_action) and any(
         kw in low
         for kw in (
             "составь конспект",
@@ -488,6 +541,11 @@ def extract_deterministic_intent(
             "если обновилось",
             "и составь конспект",
             "и сделай презентаци",
+            "и презентаци",
+            "и слайд",
+            "и проведи исследование",
+            "и исследование",
+            "и ресерч",
             "и добавь в календарь",
             "и запланируй",
             "и спланируй",
@@ -500,11 +558,17 @@ def extract_deterministic_intent(
     )
     distinct_buckets = _count_distinct_action_buckets(low, has_url)
     if distinct_buckets >= 2 or (has_compound_connector and distinct_buckets >= 1):
+        clean_top = clean_research_topic(clean)
         return StructuredIntent(
             intent=IntentType.COMPLEX_AGENTIC,
             confidence=0.95,
             entity=entity,
-            attributes={"url": m_url.group(0) if m_url else "", "raw_query": clean},
+            attributes={
+                "url": m_url.group(0) if m_url else "",
+                "raw_query": clean,
+                "topic": clean_top,
+                "subject": _detect_subject(low),
+            },
             requires_agentic_loop=True,
         )
 
@@ -1007,12 +1071,13 @@ def extract_deterministic_intent(
         export_fmt = (
             "pdf" if any(w in low for w in ("pdf", "пдф", "документ", "отчет", "файл")) else ""
         )
+        clean_top = clean_research_topic(clean)
         return StructuredIntent(
             intent=IntentType.RESEARCH,
             confidence=0.88,
             attributes={
-                "query": clean,
-                "topic": clean,
+                "query": clean_top,
+                "topic": clean_top,
                 "subject": _detect_subject(low),
                 "export_format": export_fmt,
             },

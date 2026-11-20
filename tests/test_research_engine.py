@@ -131,13 +131,27 @@ class TestResearchEngine(unittest.IsolatedAsyncioTestCase):
         self.assertIn("строение клетки", report.topic.lower())
 
     def test_format_research_telegram_response(self):
-        """Verifies Telegram summary format fits message constraints."""
+        """Verifies Telegram summary format fits mobile message constraints and has zero visual noise."""
         report = deep_research_sync("Кинематика", "Физика", max_sources=5)
         tg_text = format_research_telegram_response(report)
 
-        self.assertIn("🔬 **Глубокое исследование: Кинематика**", tg_text)
-        self.assertIn("📚 **Проверенные источники (Perplexity-style):**", tg_text)
-        self.assertLess(len(tg_text), 4000)
+        self.assertIn("Кинематика", tg_text)
+        self.assertIn("Физика", tg_text)
+        self.assertIn("Источники:", tg_text)
+        self.assertLess(len(tg_text), 2000)
+        self.assertNotIn("Perplexity-style", tg_text)
+        self.assertNotIn("Глубокое исследование:", tg_text)
+
+    def test_clean_research_topic_sanitization(self):
+        """Verifies that conversational prefixes, action requests and format words are stripped."""
+        from app.reflex_gate import clean_research_topic
+
+        raw = "Сделай комплексное исследование и презентацию по теме Фотосинтез и клеточное дыхание"
+        clean = clean_research_topic(raw)
+        self.assertEqual(clean, "Фотосинтез и клеточное дыхание")
+
+        raw2 = "Проведи глубокое исследование по теме квантовая механика"
+        self.assertEqual(clean_research_topic(raw2), "Квантовая механика")
 
     def test_chat_actions_research_intent(self):
         """Verifies intent detection for deep research and analytical study requests."""
@@ -171,7 +185,7 @@ class TestResearchEngine(unittest.IsolatedAsyncioTestCase):
         self.assertIn("кулон", result.get("topic", "").lower())
         self.assertIn("report", result)
         self.assertGreaterEqual(len(result["report"]["sources"]), 5)
-        self.assertIn("🔬 **Глубокое исследование:", result.get("text", ""))
+        self.assertIn("Источники:", result.get("text", ""))
 
         # Verify inline keyboard action buttons
         markup = result.get("reply_markup", {})

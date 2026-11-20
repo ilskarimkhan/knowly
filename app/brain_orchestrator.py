@@ -390,9 +390,12 @@ async def process_user_request(
 
     if intent == IntentType.RESEARCH:
         export_fmt = structured.attributes.get("export_format", "")
+        topic_arg = (
+            structured.attributes.get("topic") or structured.attributes.get("query") or clean_text
+        )
         res = await ResearchTopicTool().execute(
             {
-                "topic": structured.attributes.get("query") or clean_text,
+                "topic": topic_arg,
                 "subject": structured.attributes.get("subject", "Общее"),
                 "export_format": export_fmt,
             },
