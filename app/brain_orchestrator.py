@@ -375,17 +375,33 @@ async def process_user_request(
             },
         )
 
+    if intent == IntentType.PLUGIN_INFO:
+        from app.universal_plugins import global_plugin_registry
+
+        dash_text = global_plugin_registry.format_plugins_dashboard()
+        kb = global_plugin_registry.get_plugins_inline_keyboard()
+        return OrchestratorResult(
+            text=dash_text,
+            reply_markup=kb,
+            action_type="plugin_info",
+        )
+
     if intent == IntentType.RESEARCH:
+        export_fmt = structured.attributes.get("export_format", "")
         res = await ResearchTopicTool().execute(
             {
                 "topic": structured.attributes.get("query") or clean_text,
                 "subject": structured.attributes.get("subject", "Общее"),
+                "export_format": export_fmt,
             },
             user_id=user_id,
         )
         return OrchestratorResult(
             text=res.output,
             reply_markup=res.reply_markup,
+            file_bytes=res.file_bytes,
+            filename=res.filename,
+            format="pdf" if res.file_bytes else "text",
             action_type="research",
             metadata=res.metadata,
         )

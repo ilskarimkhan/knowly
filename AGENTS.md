@@ -38,6 +38,32 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Универсальная экосистема плагинов, кастомные вебхуки, интерактивная панель MCP/Plugins и глубокий Perplexity-исследователь с PDF-экспортом
+
+- Ветка `feat/universal-plugins-deep-research-and-checklists`:
+  - **Динамические кастомные вебхуки и универсальная экосистема (`app/universal_plugins.py`, `run_telegram_bot.py`)**:
+    - Реализован класс `CustomWebhookPlugin`: позволяет на лету регистрировать любые внешние вебхуки (Make, Zapier, n8n, Slack, Discord, внутренние сервисы) с параметрами `url`, `method` (GET/POST), заголовками и описанием.
+    - Добавлен метод `PluginRegistry.add_custom_webhook` с сохранением в `config/mcp_servers.json` (секция `"webhooks"`).
+    - Команда Telegram `/add_webhook <name> <url> [POST|GET]` позволяет подключать внешние вебхуки прямо из чата.
+    - Реализована интерактивная панель `format_plugins_dashboard` и сетка кнопок `get_plugins_inline_keyboard` по командам `/plugins`, `/mcp` и callback `quick:plugins`.
+    - Реализованы карточки плагинов `get_plugin_card` с детализацией доступных инструментов, параметров и кнопкой интерактивного теста (`testtool:<tool>`).
+  - **Глубокий исследователь в стиле Perplexity с экспортом в PDF (`app/agentic_engine.py`, `app/brain_orchestrator.py`, `app/reflex_gate.py`)**:
+    - Инструмент `ResearchTopicTool` при запросах с ключевыми словами («в pdf», «отчет», «документ») генерирует полноценный академический PDF-отчет через `report.export_pdf()` с титульной обложкой, кликабельными сносками, матрицей анализа и выводами.
+    - `app/brain_orchestrator.py` передает `file_bytes` и имя файла `Issledovanie_<topic>.pdf` напрямую в `OrchestratorResult`, отправляя документ пользователю в Telegram вместе с выжимкой.
+  - **Структурированные чек-листы и списки дел в Excel (`app/reflex_gate.py`)**:
+    - Запросы на чек-листы и списки дел в табличном виде («сделай список задач на неделю в xlsx», «составь чек-лист в excel») детерминированно классифицируются как `IntentType.STUDY_ARTIFACT` с `format="xlsx"` и `table_type="checklist"`, предотвращая ложное срабатывание внутреннего таск-менеджера.
+    - В `_count_distinct_action_buckets` устранена коллизия составных запросов для ресерча в PDF и табличных чек-листов.
+  - **Тестирование и контроль качества**:
+    - `tests/test_universal_plugins_and_research.py` — 10/10 тестов OK.
+    - Полная регрессия 50/50 тестов across 6 test suites OK.
+    - `tests/test_visual_editing_and_presentation_variety.py` — 9/9 тестов OK.
+    - `tests/test_prompt_adaptive_presentations_and_flux.py` — 10/10 тестов OK.
+    - `ruff check` и `ruff format` — 100% чистый код.
+- **Что делать дальше / Важный контекст**:
+  - Ветка `feat/universal-plugins-deep-research-and-checklists` полностью протестирована и готова к слиянию в `main`.
+  - Следующий этап: масштабное расширение мультиагентной системы для комплексных сценариев (оркестрация субагентов для планирования, исследования, кодинга, критики и проверки в реальном времени).
+
+
 ### `[Gemini]` — Двухуровневая адаптивная архитектура презентаций (PPTX/PDF), Pollinations Flux AI-генерация и безопасное редактирование графики в чате
 
 - Ветка `feat/deep-prompt-adaptive-presentations-and-flux-art`:

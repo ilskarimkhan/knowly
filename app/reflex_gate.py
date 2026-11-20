@@ -34,6 +34,7 @@ class IntentType(str, Enum):
     INTEGRATIONS = "integrations"
     PROACTIVE_DIGEST = "proactive_digest"
     NEWS_DIGEST = "news_digest"
+    PLUGIN_INFO = "plugin_info"
     COMPLEX_AGENTIC = "complex_agentic"
 
 
@@ -81,10 +82,20 @@ COLOR_NAME_MAP = {
 
 def _extract_color(text: str) -> str:
     low = text.lower()
-    for prefix, hex_val in COLOR_HEX_MAP.items():
+    for prefix, name in COLOR_NAME_MAP.items():
         if re.search(rf"\b{re.escape(prefix)}[а-яa-z]*\b", low):
-            return hex_val
+            return name
     return ""
+
+
+def _extract_color_hex(text: str) -> str:
+    name = _extract_color(text)
+    if not name:
+        return ""
+    for prefix, n in COLOR_NAME_MAP.items():
+        if n == name and prefix in COLOR_HEX_MAP:
+            return COLOR_HEX_MAP[prefix]
+    return COLOR_HEX_MAP.get(name, "")
 
 
 def _extract_schedule_attrs(clean: str) -> dict[str, Any]:
@@ -199,7 +210,22 @@ def _extract_study_artifact_attrs(clean: str) -> dict[str, Any]:
         )
     ):
         fmt = "bundle"
-    elif any(k in low for k in ("чек-лист", "чеклист", "список дел")):
+    elif any(
+        k in low
+        for k in (
+            "чек-лист",
+            "чеклист",
+            "список дел",
+            "список задач",
+            "трекер задач",
+            "план подготовки",
+            "план повторения",
+            "список задач",
+            "трекер задач",
+            "план подготовки",
+            "план повторения",
+        )
+    ):
         fmt = "xlsx"
         table_type = "checklist"
     elif any(k in low for k in ("pptx", "презентац", "слайд", "powerpoint")):
@@ -262,6 +288,8 @@ def _count_distinct_action_buckets(low: str, has_url: bool) -> int:
             "исследуй",
             "deep research",
             "сделай ресерч",
+            "ресерч",
+            "исследование",
         )
     ):
         buckets += 1
@@ -291,7 +319,23 @@ def _count_distinct_action_buckets(low: str, has_url: bool) -> int:
         )
     ):
         buckets += 1
-    if any(
+    is_research_action = any(
+        kw in low
+        for kw in (
+            "найди информацию",
+            "проведи исследование",
+            "исследуй тему",
+            "исследуй ",
+            "исследуй",
+            "deep research",
+            "сделай ресерч",
+            "ресерч",
+            "научный ресерч",
+            "исследование по теме",
+            "исследование",
+        )
+    )
+    if not is_research_action and any(
         kw in low
         for kw in (
             "составь конспект",
@@ -319,13 +363,16 @@ def _count_distinct_action_buckets(low: str, has_url: bool) -> int:
         for kw in ("сравни отели", "сравни билеты", "сравни варианты", "матрица сравнения")
     ):
         buckets += 1
+    is_spreadsheet_list = any(
+        w in low for w in ("excel", "xlsx", "эксель", "таблиц", "чек-лист", "чеклист")
+    )
     if (
         any(
             kw in low
             for kw in (
                 "покажи мои задачи",
                 "мои задачи",
-                "список задач",
+                "список задач" if not is_spreadsheet_list else "__skip__",
                 "активные задачи",
                 "завершил задачу",
             )
@@ -472,6 +519,29 @@ def extract_deterministic_intent(
             requires_agentic_loop=False,
         )
 
+    # 2.0. Plugins and MCP dashboard / query intent
+    if any(
+        kw in low
+        for kw in (
+            "какие плагины",
+            "список плагинов",
+            "какие есть плагины",
+            "покажи плагины",
+            "плагины и mcp",
+            "список mcp",
+            "какие mcp",
+            "что умеешь подключать",
+            "что ты умеешь подключать",
+            "панель плагинов",
+            "каталог плагинов",
+        )
+    ) or clean.strip().lower() in ("/plugins", "/mcp"):
+        return StructuredIntent(
+            intent=IntentType.PLUGIN_INFO,
+            confidence=0.98,
+            requires_agentic_loop=False,
+        )
+
     # 2.1. External integrations & plugins intent (YouTube, Unity, Teams, Instagram, IoT devices)
     if any(
         kw in low
@@ -585,7 +655,7 @@ def extract_deterministic_intent(
         attrs: dict[str, Any] = {"raw_query": clean}
         if color_val:
             attrs["color"] = color_val
-            attrs["color_hex"] = color_val
+            attrs["color_hex"] = _extract_color_hex(low) or color_val
 
         if "график" in low:
             detected_ent = "график"
@@ -714,7 +784,19 @@ def extract_deterministic_intent(
         )
 
     # 9. Manage Tasks (list / complete / postpone)
-    if any(
+    is_spreadsheet_tasklist = any(
+        w in low for w in ("xlsx", "excel", "эксель", "таблиц", "скачать")
+    ) or any(
+        kw in low
+        for kw in (
+            "сделай список задач",
+            "составь список задач",
+            "создай список задач",
+            "чек-лист",
+            "чеклист",
+        )
+    )
+    if not is_spreadsheet_tasklist and any(
         kw in low
         for kw in (
             "покажи мои задачи",
@@ -764,7 +846,18 @@ def extract_deterministic_intent(
         )
 
     # 10. Study Artifacts (PPTX, PDF, DOCX, HTML, XLSX, MP3 Audio, Study Pack ZIP)
-    if any(
+    is_research_request = any(
+        kw in low
+        for kw in (
+            "ресерч",
+            "исследуй",
+            "исследование",
+            "deep research",
+            "найди информацию",
+            "научный обзор",
+        )
+    )
+    if not is_research_request and any(
         kw in low
         for kw in (
             "учебный комплект",
@@ -797,6 +890,10 @@ def extract_deterministic_intent(
             "чек-лист",
             "чеклист",
             "список дел",
+            "список задач",
+            "трекер задач",
+            "план подготовки",
+            "план повторения",
             "html",
             "аудио-урок",
             "аудиоурок",
@@ -836,6 +933,7 @@ def extract_deterministic_intent(
         attrs = {"raw_query": clean}
         if color:
             attrs["color"] = color
+            attrs["color_hex"] = _extract_color_hex(low) or color
         return StructuredIntent(
             intent=IntentType.GENERATE_VISUAL,
             confidence=0.9,
@@ -895,14 +993,29 @@ def extract_deterministic_intent(
             "проведи исследование",
             "исследуй тему",
             "исследуй ",
+            "исследуй",
             "deep research",
             "сделай ресерч",
+            "проведи глубокий ресерч",
+            "глубокий ресерч",
+            "ресерч",
+            "научный ресерч",
+            "исследование по теме",
+            "исследование",
         )
     ):
+        export_fmt = (
+            "pdf" if any(w in low for w in ("pdf", "пдф", "документ", "отчет", "файл")) else ""
+        )
         return StructuredIntent(
             intent=IntentType.RESEARCH,
             confidence=0.88,
-            attributes={"query": clean, "subject": _detect_subject(low)},
+            attributes={
+                "query": clean,
+                "topic": clean,
+                "subject": _detect_subject(low),
+                "export_format": export_fmt,
+            },
             requires_agentic_loop=False,
         )
 

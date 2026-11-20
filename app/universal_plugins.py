@@ -1139,6 +1139,76 @@ class GenericAPIPlugin(BaseUniversalPlugin):
         )
 
 
+class CustomWebhookPlugin(BaseUniversalPlugin):
+    """Dynamically registered custom Webhook plugin."""
+
+    def __init__(
+        self,
+        name: str,
+        url: str,
+        method: str = "POST",
+        headers: dict[str, str] | None = None,
+        description: str = "",
+    ):
+        clean_name = re.sub(r"[^a-zA-Z0-9_-]", "_", name.lower().strip())
+        self.name = f"webhook_{clean_name}" if not clean_name.startswith("webhook_") else clean_name
+        self.webhook_url = url
+        self.method = method.upper()
+        self.default_headers = headers or {"Content-Type": "application/json"}
+        self.description = description or f"Кастомный вебхук '{name}' ({self.method} {url})"
+
+    def get_tools(self) -> list[MCPToolDefinition]:
+        return [
+            MCPToolDefinition(
+                name=f"{self.name}_dispatch",
+                description=f"Отправляет полезную нагрузку на вебхук '{self.name}'.",
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "payload": {"type": "object", "description": "JSON данные для отправки"},
+                        "message": {
+                            "type": "string",
+                            "description": "Опциональный текст уведомления",
+                        },
+                    },
+                },
+                server_name=self.name,
+            )
+        ]
+
+    async def execute_tool(self, tool_name: str, arguments: dict[str, Any]) -> MCPCallResult:
+        payload = arguments.get("payload") or {}
+        if "message" in arguments and "message" not in payload:
+            payload["message"] = arguments["message"]
+            payload["text"] = arguments["message"]
+
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                if self.method == "GET":
+                    resp = await client.get(
+                        self.webhook_url, params=payload, headers=self.default_headers
+                    )
+                else:
+                    resp = await client.post(
+                        self.webhook_url, json=payload, headers=self.default_headers
+                    )
+
+            return MCPCallResult(
+                content=[
+                    {
+                        "type": "text",
+                        "text": f"✅ Вебхук '{self.name}' успешно вызван! Статус: {resp.status_code}\nОтвет: {resp.text[:500]}",
+                    }
+                ],
+                is_error=resp.status_code >= 400,
+            )
+        except Exception as exc:
+            return MCPCallResult(
+                content=[{"type": "text", "text": f"⚠️ Ошибка вызова вебхука '{self.name}': {exc}"}],
+                is_error=True,
+            )
+
+
 class PluginRegistry:
     """Central singleton registry managing all native plugins and external MCP servers."""
 
@@ -1249,7 +1319,196 @@ class PluginRegistry:
             except Exception as e:
                 _log.warning("Could not initialize MCP server %s: %e", s_name, e)
 
+        # Also restore registered webhooks
+        webhooks = data.get("webhooks", {})
+        for w_name, w_conf in webhooks.items():
+            if (
+                f"webhook_{w_name}" not in self._native_plugins
+                and w_name not in self._native_plugins
+            ):
+                try:
+                    await self.add_custom_webhook(
+                        w_name,
+                        url=w_conf.get("url", ""),
+                        method=w_conf.get("method", "POST"),
+                        headers=w_conf.get("headers"),
+                        description=w_conf.get("description", ""),
+                        persist=False,
+                    )
+                    loaded += 1
+                except Exception as e:
+                    _log.warning("Could not register custom webhook %s: %s", w_name, e)
+
         return loaded
+
+    async def add_custom_webhook(
+        self,
+        name: str,
+        url: str,
+        method: str = "POST",
+        headers: dict[str, str] | None = None,
+        description: str = "",
+        persist: bool = True,
+    ) -> CustomWebhookPlugin:
+        """Registers a custom user-defined HTTP webhook endpoint as an active plugin tool."""
+        clean_name = re.sub(r"[^a-zA-Z0-9_-]", "_", name.lower().strip())
+        plugin = CustomWebhookPlugin(
+            name=clean_name,
+            url=url,
+            method=method,
+            headers=headers,
+            description=description,
+        )
+        self.register_plugin(plugin)
+
+        if persist:
+            try:
+                cfg_path = "config/mcp_servers.json"
+                os.makedirs(os.path.dirname(cfg_path), exist_ok=True)
+                data: dict[str, Any] = {}
+                if os.path.exists(cfg_path):
+                    with open(cfg_path, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                webhooks = data.setdefault("webhooks", {})
+                webhooks[clean_name] = {
+                    "url": url,
+                    "method": method,
+                    "headers": headers or {},
+                    "description": description,
+                }
+                with open(cfg_path, "w", encoding="utf-8") as f:
+                    json.dump(data, f, ensure_ascii=False, indent=2)
+            except Exception as e:
+                _log.warning("Failed to persist custom webhook config: %s", e)
+
+        return plugin
+
+    def format_plugins_dashboard(self) -> str:
+        """Formats an overview of all active plugins and MCP servers for Telegram."""
+        lines = [
+            "🔌 <b>Универсальные плагины и MCP-экосистема Knowly:</b>\n",
+            "Агент может взаимодействовать с внешними сервисами, средами разработки и устройствами:\n",
+        ]
+
+        plugin_icons = {
+            "teams": "💬",
+            "unity": "🎮",
+            "youtube": "📹",
+            "device": "🔌",
+            "github": "🐙",
+            "notion": "📝",
+            "google": "📧",
+            "instagram": "📸",
+            "api": "🌐",
+        }
+
+        for p_name, plugin in self._native_plugins.items():
+            icon = plugin_icons.get(p_name, "🧩")
+            tools = plugin.get_tools()
+            summary = (
+                plugin.description[:70] + "..."
+                if len(plugin.description) > 70
+                else plugin.description
+            )
+            lines.append(f"{icon} <b>{p_name.upper()}</b> — <i>{summary}</i> ({len(tools)} инстр.)")
+
+        if self._mcp_clients:
+            lines.append("\n<b>Внешние подключённые MCP-серверы:</b>")
+            for m_name, client in self._mcp_clients.items():
+                status = "🟢 онлайн" if client._connected else "⚪ готов"
+                lines.append(f"• <b>{m_name}</b> ({status})")
+
+        lines.append(
+            "\n💡 <i>Выберите плагин кнопкой ниже для просмотра инструментов или используйте команды:</i>"
+        )
+        lines.append("• <code>/tool &lt;имя&gt; [json_параметры]</code> — прямой вызов")
+        lines.append("• <code>/add_mcp &lt;имя&gt; &lt;sse_url&gt;</code> — подключить MCP-сервер")
+        lines.append("• <code>/add_webhook &lt;имя&gt; &lt;url&gt;</code> — подключить вебхук")
+
+        return "\n".join(lines)
+
+    def get_plugins_inline_keyboard(self) -> dict[str, Any]:
+        """Returns standard Telegram inline keyboard grid for plugins dashboard."""
+        return {
+            "inline_keyboard": [
+                [
+                    {"text": "💬 Teams", "callback_data": "plugin:teams"},
+                    {"text": "🎮 Unity", "callback_data": "plugin:unity"},
+                    {"text": "📹 YouTube", "callback_data": "plugin:youtube"},
+                ],
+                [
+                    {"text": "📝 Notion", "callback_data": "plugin:notion"},
+                    {"text": "🐙 GitHub", "callback_data": "plugin:github"},
+                    {"text": "📧 Google", "callback_data": "plugin:google"},
+                ],
+                [
+                    {"text": "📸 Instagram", "callback_data": "plugin:instagram"},
+                    {"text": "🔌 Устройства/IoT", "callback_data": "plugin:device"},
+                    {"text": "🌐 REST / API", "callback_data": "plugin:api"},
+                ],
+                [
+                    {"text": "➕ Подключить удалённый MCP", "callback_data": "quick:add_mcp_help"},
+                    {"text": "🔄 Обновить", "callback_data": "quick:plugins"},
+                ],
+            ]
+        }
+
+    def get_plugin_card(self, plugin_name: str) -> tuple[str, dict[str, Any]]:
+        """Returns detailed overview, tools list, and interactive keyboard for a selected plugin."""
+        plugin = self._native_plugins.get(plugin_name)
+        if not plugin:
+            mcp_client = self._mcp_clients.get(plugin_name)
+            if mcp_client:
+                card_text = (
+                    f"🔌 <b>Внешний MCP-сервер: {plugin_name.upper()}</b>\n\n"
+                    f"Статус: {'🟢 Онлайн' if mcp_client._connected else '⚪ Подключен'}\n\n"
+                    f"Для прямого вызова инструмента:\n"
+                    f"<code>/tool &lt;имя_инструмента&gt; [json_аргументы]</code>"
+                )
+                kb = {
+                    "inline_keyboard": [
+                        [{"text": "◀️ Назад ко всем плагинам", "callback_data": "quick:plugins"}]
+                    ]
+                }
+                return card_text, kb
+
+            return f"⚠️ Плагин «{plugin_name}» не найден.", {
+                "inline_keyboard": [[{"text": "◀️ Назад", "callback_data": "quick:plugins"}]]
+            }
+
+        tools = plugin.get_tools()
+        lines = [
+            f"🧩 <b>Плагин: {plugin_name.upper()}</b>\n",
+            f"<i>{plugin.description}</i>\n",
+            f"🛠 <b>Доступные инструменты ({len(tools)}):</b>\n",
+        ]
+
+        first_tool = tools[0].name if tools else ""
+
+        for t in tools:
+            lines.append(f"• <code>{t.name}</code>")
+            lines.append(f"  └ <i>{t.description}</i>")
+            props = t.input_schema.get("properties", {}) if t.input_schema else {}
+            if props:
+                req = t.input_schema.get("required", []) if t.input_schema else []
+                p_strs = [f"{p_name}{'*' if p_name in req else ''}" for p_name in props]
+                lines.append(f"  └ <b>Параметры:</b> <code>({', '.join(p_strs)})</code>")
+            lines.append("")
+
+        lines.append("💡 <i>Пример вызова:</i>")
+        lines.append(f"<code>/tool {first_tool}</code>" if first_tool else "<code>/tool</code>")
+
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": f"🚀 Тест {first_tool}", "callback_data": f"testtool:{first_tool}"}
+                    if first_tool
+                    else {"text": "🔄 Обновить", "callback_data": "quick:plugins"},
+                    {"text": "◀️ Назад", "callback_data": "quick:plugins"},
+                ]
+            ]
+        }
+        return "\n".join(lines), kb
 
     async def get_all_tools(self) -> list[MCPToolDefinition]:
         """Gathers all available tools across native plugins and external MCP servers."""

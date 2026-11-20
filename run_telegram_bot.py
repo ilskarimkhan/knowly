@@ -320,23 +320,37 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
             )
             return
 
-        if text in ("/plugins", "/mcp"):
+        if text.startswith("/add_webhook"):
+            parts = text.split(maxsplit=3)
+            if len(parts) < 3:
+                await send_smart_message(
+                    client,
+                    chat_id,
+                    "⚠️ Формат команды: <code>/add_webhook &lt;name&gt; &lt;url&gt; [POST|GET]</code>\n"
+                    "Например: <code>/add_webhook zapier https://hooks.zapier.com/hooks/catch/123/abc POST</code>",
+                )
+                return
+            w_name = parts[1].strip()
+            w_url = parts[2].strip()
+            w_method = parts[3].strip().upper() if len(parts) > 3 else "POST"
             from app.universal_plugins import global_plugin_registry
 
-            p_list = []
-            for name, p in global_plugin_registry._native_plugins.items():
-                tools_cnt = len(p.get_tools())
-                p_list.append(f"• <b>{name}</b> — <i>{p.description}</i> ({tools_cnt} инстр.)")
-
-            plugins_text = (
-                "🔌 <b>Подключённые универсальные плагины и MCP-клиенты:</b>\n\n"
-                + "\n".join(p_list)
-                + "\n\n"
-                "⚙️ <i>Конфигурация внешних серверов:</i> <code>config/mcp_servers.json</code>\n"
-                "Все инструменты автоматически доступны агенту ReAct через запросы на естественном языке!\n\n"
-                "💡 <i>Команды:</i> <code>/add_mcp &lt;name&gt; &lt;url&gt;</code>, <code>/tool &lt;name&gt;</code>"
+            plugin = await global_plugin_registry.add_custom_webhook(w_name, w_url, method=w_method)
+            await send_smart_message(
+                client,
+                chat_id,
+                f"✅ <b>Вебхук-плагин «{plugin.name}» успешно зарегистрирован!</b>\n"
+                f"URL: <code>{w_url}</code> ({w_method})\n"
+                f"Инструмент <code>{plugin.name}_dispatch</code> добавлен в каталог агента.",
             )
-            await send_smart_message(client, chat_id, plugins_text)
+            return
+
+        if text.startswith(("/plugins", "/mcp")):
+            from app.universal_plugins import global_plugin_registry
+
+            plugins_text = global_plugin_registry.format_plugins_dashboard()
+            kb = global_plugin_registry.get_plugins_inline_keyboard()
+            await send_smart_message(client, chat_id, plugins_text, reply_markup=kb)
             return
 
         # Send typing action
@@ -483,18 +497,54 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
         if data == "quick:plugins":
             from app.universal_plugins import global_plugin_registry
 
-            p_list = []
-            for name, p in global_plugin_registry._native_plugins.items():
-                tools_cnt = len(p.get_tools())
-                p_list.append(f"• <b>{name}</b> — <i>{p.description}</i> ({tools_cnt} инстр.)")
+            plugins_text = global_plugin_registry.format_plugins_dashboard()
+            kb = global_plugin_registry.get_plugins_inline_keyboard()
+            await send_smart_message(client, chat_id, plugins_text, reply_markup=kb)
+            return
 
-            plugins_text = (
-                "🔌 <b>Подключённые универсальные плагины и MCP-клиенты:</b>\n\n"
-                + "\n".join(p_list)
-                + "\n\n"
-                "⚙️ <i>Конфигурация внешних серверов:</i> <code>config/mcp_servers.json</code>"
+        if data.startswith("plugin:"):
+            p_name = data.split(":", 1)[1]
+            from app.universal_plugins import global_plugin_registry
+
+            card_text, card_kb = global_plugin_registry.get_plugin_card(p_name)
+            await send_smart_message(client, chat_id, card_text, reply_markup=card_kb)
+            return
+
+        if data == "quick:add_mcp_help":
+            help_text = (
+                "🔌 <b>Как подключить любой внешний сервис или MCP-сервер:</b>\n\n"
+                "1. <b>Удалённый MCP-сервер (SSE/HTTP):</b>\n"
+                "   <code>/add_mcp &lt;имя&gt; &lt;sse_url&gt;</code>\n"
+                "   <i>Пример:</i> <code>/add_mcp weather http://localhost:8000/sse</code>\n\n"
+                "2. <b>Кастомный Webhook (Zapier, Make, Slack, Discord, n8n):</b>\n"
+                "   <code>/add_webhook &lt;имя&gt; &lt;url&gt; [POST|GET]</code>\n"
+                "   <i>Пример:</i> <code>/add_webhook zapier https://hooks.zapier.com/hooks/catch/123/abc POST</code>\n\n"
+                "3. <b>Конфигурационный файл (автозагрузка при старте):</b>\n"
+                "   Запишите параметры в <code>config/mcp_servers.json</code>."
             )
-            await send_smart_message(client, chat_id, plugins_text)
+            back_kb = {
+                "inline_keyboard": [
+                    [{"text": "◀️ Назад ко всем плагинам", "callback_data": "quick:plugins"}]
+                ]
+            }
+            await send_smart_message(client, chat_id, help_text, reply_markup=back_kb)
+            return
+
+        if data.startswith("testtool:"):
+            tool_to_test = data.split(":", 1)[1]
+            from app.universal_plugins import global_plugin_registry
+
+            await send_smart_message(
+                client, chat_id, f"🚀 <i>Выполняю тестовый запуск инструмента {tool_to_test}...</i>"
+            )
+            call_res = await global_plugin_registry.execute_tool(tool_to_test, {})
+            out_text = "".join(c.get("text", "") for c in call_res.content)
+            status_emoji = "⚠️" if call_res.is_error else "✅"
+            await send_smart_message(
+                client,
+                chat_id,
+                f"{status_emoji} <b>Результат {tool_to_test}:</b>\n\n{out_text}",
+            )
             return
         if data == "k:soc:hint":
             res = await process_user_request(text="подскажи пожалуйста", user_id=user_id)

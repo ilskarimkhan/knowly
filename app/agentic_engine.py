@@ -189,6 +189,7 @@ class ResearchTopicTool(AgentTool):
     async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
         topic = args.get("topic", "") or "Учебная тема"
         subject = args.get("subject", "Общее")
+        export_fmt = args.get("export_format") or args.get("format", "")
         try:
             from app.research_engine import (
                 format_research_telegram_response,
@@ -197,12 +198,25 @@ class ResearchTopicTool(AgentTool):
 
             report = await perform_deep_research(topic, subject=subject, max_sources=5)
             formatted = format_research_telegram_response(report)
+
+            file_bytes = None
+            filename = None
+            if export_fmt in ("pdf", "docx", "xlsx") or any(
+                k in topic.lower() for k in ("pdf", "пдф", "документ", "отчет", "отчёт", "файл")
+            ):
+                file_bytes = report.export_pdf()
+                safe_t = re.sub(r"[^\w\s-]", "", topic).strip().replace(" ", "_")[:40]
+                filename = f"Issledovanie_{safe_t}.pdf"
+
             return ToolResult(
                 name=self.name,
                 output=formatted,
+                file_bytes=file_bytes,
+                filename=filename,
                 metadata={
                     "report": report.to_dict(),
                     "sources_count": len(report.sources),
+                    "has_document": bool(file_bytes),
                 },
             )
         except Exception as exc:
