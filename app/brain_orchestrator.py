@@ -195,6 +195,7 @@ async def process_user_request(
     channel: str = "telegram",
     session_ctx: dict[str, Any] | None = None,
     preclassified: StructuredIntent | None = None,
+    on_status: Any = None,
 ) -> OrchestratorResult:
     """Unified Tiered Orchestrator entrypoint for Telegram and REST API."""
     clean_text = (text or "").strip()
@@ -280,6 +281,7 @@ async def process_user_request(
             user_id=user_id,
             max_steps=3,
             context=recent_summary,
+            on_status=on_status,
         )
         if agent_res.photo_bytes:
             record_visual_artifact(

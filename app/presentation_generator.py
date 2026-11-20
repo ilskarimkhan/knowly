@@ -315,11 +315,13 @@ def add_slide_header(
     top_bar.line.fill.background()
 
     # Subject badge pill
+    subj_text = truncate_words(f"ПРЕДМЕТ: {subject.upper()}", 32)
+    badge_w = min(max(2.8, len(subj_text) * 0.12), 4.5)
     badge = slide.shapes.add_shape(
         MSO_SHAPE.ROUNDED_RECTANGLE,
         Inches(0.9),
         Inches(0.4),
-        Inches(2.8),
+        Inches(badge_w),
         Inches(0.38),
     )
     badge.fill.solid()
@@ -328,24 +330,30 @@ def add_slide_header(
     badge.line.width = Pt(1.0)
 
     p_badge = badge.text_frame.paragraphs[0]
-    p_badge.text = f"ПРЕДМЕТ: {subject.upper()}"
+    p_badge.text = subj_text
     p_badge.font.name = "Segoe UI"
     p_badge.font.size = Pt(9.5)
     p_badge.font.bold = True
     p_badge.font.color.rgb = palette["primary_dark"]
     p_badge.alignment = PP_ALIGN.CENTER
 
-    # Title box
-    tx_box = slide.shapes.add_textbox(Inches(0.85), Inches(0.85), Inches(11.5), Inches(0.8))
+    # Title box (aligned to 0.9" margin)
+    tx_box = slide.shapes.add_textbox(Inches(0.9), Inches(0.85), Inches(11.5), Inches(0.8))
     tf = tx_box.text_frame
     tf.word_wrap = True
     tf.margin_top = Inches(0)
     tf.margin_left = Inches(0)
 
     p_title = tf.paragraphs[0]
-    p_title.text = clean_md(title)
+    t_clean = clean_md(title)
+    p_title.text = t_clean
     p_title.font.name = "Segoe UI"
-    p_title.font.size = Pt(22)
+    if len(t_clean) > 60:
+        p_title.font.size = Pt(17)
+    elif len(t_clean) > 40:
+        p_title.font.size = Pt(19)
+    else:
+        p_title.font.size = Pt(22)
     p_title.font.bold = True
     p_title.font.color.rgb = palette["title"]
 
@@ -473,7 +481,7 @@ def add_title_slide(
     meta_box.line.width = Pt(1.0)
 
     p_meta = meta_box.text_frame.paragraphs[0]
-    p_meta.text = "🎯 Цель доклада: углублённое понимание явлений, физический смысл формул и решение типовых задач."
+    p_meta.text = _get_domain_goal(title, subject)
     p_meta.font.name = "Segoe UI"
     p_meta.font.size = Pt(12)
     p_meta.font.bold = True
@@ -485,6 +493,78 @@ def add_title_slide(
     p_meta2.font.size = Pt(10.5)
     p_meta2.font.color.rgb = palette["body"]
     p_meta2.space_before = Pt(4)
+
+
+def _get_domain_goal(topic: str, subject: str) -> str:
+    """Returns domain-accurate non-boilerplate goal for the presentation cover."""
+    clean_topic = clean_md(topic)
+    low_s = (subject or "").lower()
+    if any(k in low_s for k in ("биолог", "эколог", "ботаник", "медицин")):
+        return f"🎯 Цель доклада: углублённое понимание биологических процессов «{clean_topic}», клеточных механизмов и взаимосвязей."
+    elif any(k in low_s for k in ("истор", "философ", "культура", "общество", "право")):
+        return f"🎯 Цель доклада: комплексный анализ исторических событий «{clean_topic}», причинно-следственных связей и ключевых источников."
+    elif any(k in low_s for k in ("информ", "програм", "ai", "ии", "алгоритм")):
+        return f"🎯 Цель доклада: разбор архитектурных принципов «{clean_topic}», алгоритмических структур и практических реализаций."
+    elif any(k in low_s for k in ("эконом", "бизнес", "финанс", "маркетинг")):
+        return f"🎯 Цель доклада: анализ экономических моделей «{clean_topic}», рыночных факторов и практических показателей эффективности."
+    elif any(k in low_s for k in ("хим",)):
+        return f"🎯 Цель доклада: детальный анализ химических реакций «{clean_topic}», свойств веществ и молекулярных взаимодействий."
+    elif any(k in low_s for k in ("физик", "математик", "механик")):
+        return f"🎯 Цель доклада: углублённое понимание явлений «{clean_topic}», физический смысл формул и практические расчёты."
+    return f"🎯 Цель доклада: всесторонний разбор темы «{clean_topic}», ключевых концепций и практических закономерностей."
+
+
+def _get_domain_checklist(subject: str) -> list[str]:
+    """Returns domain-adaptive checklist for theory slides to avoid physical copy-paste."""
+    low_s = (subject or "").lower()
+    if any(k in low_s for k in ("биолог", "эколог", "ботаник", "медицин")):
+        return [
+            "Учитывайте взаимосвязь структуры органелл и их функций в клетке.",
+            "Прослеживайте потоки энергии АТФ и материальный баланс синтеза.",
+            "Связывайте молекулярные процессы с физиологией всего организма.",
+            "Анализируйте адаптивную роль механизма в экосистеме и эволюции.",
+        ]
+    elif any(k in low_s for k in ("истор", "философ", "культура", "общество", "право")):
+        return [
+            "Сопоставляйте первичные исторические источники и оценки современников.",
+            "Анализируйте социально-экономические предпосылки и мотивацию акторов.",
+            "Оценивайте долгосрочные последствия для государственности и общества.",
+            "Учитывайте геополитический контекст и расстановку сил эпохи.",
+        ]
+    elif any(k in low_s for k in ("информ", "програм", "ai", "ии", "алгоритм")):
+        return [
+            "Оценивайте алгоритмическую сложность по времени O(n) и памяти.",
+            "Проверяйте граничные условия, обработку ошибок и исключений.",
+            "Применяйте проверенные архитектурные паттерны и чистый код.",
+            "Учитывайте требования к масштабируемости и безопасности систем.",
+        ]
+    elif any(k in low_s for k in ("эконом", "бизнес", "финанс", "маркетинг")):
+        return [
+            "Оценивайте баланс спроса, предложения и эластичность рынка.",
+            "Проверяйте unit-экономику, маржинальность и точку безубыточности.",
+            "Учитывайте риски инфляции, волатильности и внешних регуляций.",
+            "Связывайте микроэкономические показатели с макросредой.",
+        ]
+    elif any(k in low_s for k in ("хим",)):
+        return [
+            "Проверяйте стехиометрию и электронный баланс окислительно-восстановительных реакций.",
+            "Учитывайте влияние температуры, концентраций и катализаторов на кинетику.",
+            "Связывайте типы химических связей с термодинамической устойчивостью веществ.",
+            "Анализируйте условия смещения химического равновесия по принципу Ле Шателье.",
+        ]
+    elif any(k in low_s for k in ("физик", "математик", "механик")):
+        return [
+            "Анализируйте физическую модель явления перед началом вычислений.",
+            "Всегда проверяйте соответствие размерностей системе единиц СИ.",
+            "Сохраняйте знаки проекций при выборе координатной оси.",
+            "Связывайте микромир с макроскопическими наблюдаемыми эффектами.",
+        ]
+    return [
+        "Выделяйте базовые понятия и причинно-следственные связи.",
+        "Проверяйте фактологическую точность определений и данных.",
+        "Опирайтесь на проверенные научные и экспертные источники.",
+        "Формулируйте практические выводы для закрепления материала.",
+    ]
 
 
 def _get_domain_objectives(topic: str, subject: str) -> list[tuple[str, str, str]]:
@@ -1098,12 +1178,7 @@ def add_theory_slide(
     p_rh.font.bold = True
     p_rh.font.color.rgb = palette["primary_dark"]
 
-    checklist = [
-        "Анализируйте физический/биологический контекст перед вычислениями.",
-        "Всегда проверяйте соответствие размерностей системе единиц СИ.",
-        "Сохраняйте знаки проекций при выборе координатной оси.",
-        "Связывайте микромир (молекулы, заряды) с макроскопическими проявлениями.",
-    ]
+    checklist = _get_domain_checklist(subject)
 
     for item in checklist:
         p_item = tf_r.add_paragraph()
@@ -1512,22 +1587,34 @@ def add_conclusions_slide(
         card.line.color.rgb = palette["primary"]
         card.line.width = Pt(1.5)
 
+        # Left accent vertical strip
+        strip = slide.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE,
+            Inches(0.9),
+            pos_y,
+            Inches(0.15),
+            card_height,
+        )
+        strip.fill.solid()
+        strip.fill.fore_color.rgb = palette["primary"]
+        strip.line.fill.background()
+
         tf = card.text_frame
         tf.word_wrap = True
-        tf.margin_top = Inches(0.2)
-        tf.margin_left = Inches(0.4)
+        tf.margin_top = Inches(0.18)
+        tf.margin_left = Inches(0.35)
 
         p_th = tf.paragraphs[0]
-        p_th.text = t_title
+        p_th.text = f"[ ИТОГ 0{i + 1} ]  {truncate_words(t_title, 55)}"
         p_th.font.name = "Segoe UI"
-        p_th.font.size = Pt(14)
+        p_th.font.size = Pt(13.5)
         p_th.font.bold = True
         p_th.font.color.rgb = palette["primary_dark"]
 
         p_td = tf.add_paragraph()
-        p_td.text = t_desc
+        p_td.text = truncate_words(t_desc, 130)
         p_td.font.name = "Segoe UI"
-        p_td.font.size = Pt(11.5)
+        p_td.font.size = Pt(11)
         p_td.font.color.rgb = palette["body"]
         p_td.space_before = Pt(4)
 
@@ -1594,42 +1681,66 @@ def add_kpi_metrics_slide(
         tf.margin_left = Inches(0.3)
         tf.margin_right = Inches(0.3)
 
-        # Metric Value
+        # Metric Value (Large and high-impact)
         p_val = tf.paragraphs[0]
         p_val.text = item.get("val") or item.get("value") or "—"
         p_val.font.name = "Segoe UI"
-        p_val.font.size = Pt(28)
+        p_val.font.size = Pt(40)
         p_val.font.bold = True
         p_val.font.color.rgb = palette["primary"]
         p_val.alignment = PP_ALIGN.CENTER
 
         # Metric Label / Title
         p_lbl = tf.add_paragraph()
-        p_lbl.text = item.get("label") or item.get("name") or "Показатель"
+        p_lbl.text = truncate_words(item.get("label") or item.get("name") or "Показатель", 40)
         p_lbl.font.name = "Segoe UI"
-        p_lbl.font.size = Pt(14)
+        p_lbl.font.size = Pt(13)
         p_lbl.font.bold = True
         p_lbl.font.color.rgb = palette["title"]
         p_lbl.alignment = PP_ALIGN.CENTER
         p_lbl.space_before = Pt(8)
 
-        # Dividing separator
-        p_div = tf.add_paragraph()
-        p_div.text = "───────"
-        p_div.font.size = Pt(8)
-        p_div.font.color.rgb = palette["muted"]
-        p_div.alignment = PP_ALIGN.CENTER
-        p_div.space_before = Pt(6)
+        # Dividing vector separator
+        sep = slide.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE,
+            Inches(cx + 0.8),
+            Inches(pos_y + 1.8),
+            Inches(card_w - 1.6),
+            Inches(0.02),
+        )
+        sep.fill.solid()
+        sep.fill.fore_color.rgb = palette["card_border"]
+        sep.line.fill.background()
 
         # Explanation / Context
         p_desc = tf.add_paragraph()
         desc_text = item.get("desc") or item.get("description") or ""
-        p_desc.text = truncate_words(desc_text, 160)
+        p_desc.text = truncate_words(desc_text, 120)
         p_desc.font.name = "Segoe UI"
         p_desc.font.size = Pt(11)
         p_desc.font.color.rgb = palette["body"]
         p_desc.alignment = PP_ALIGN.CENTER
-        p_desc.space_before = Pt(8)
+        p_desc.space_before = Pt(14)
+
+        # Bottom benchmark pill card
+        bm_box = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(cx + 0.25),
+            Inches(pos_y + 3.85),
+            Inches(card_w - 0.5),
+            Inches(0.55),
+        )
+        bm_box.fill.solid()
+        bm_box.fill.fore_color.rgb = palette["primary_light"]
+        bm_box.line.color.rgb = palette["primary"]
+        bm_box.line.width = Pt(1.0)
+        p_bm = bm_box.text_frame.paragraphs[0]
+        p_bm.text = "▲ КЛЮЧЕВОЙ ОРИЕНТИР" if i % 2 == 0 else "✓ БАЗОВЫЙ НОРМАТИВ"
+        p_bm.font.name = "Segoe UI"
+        p_bm.font.size = Pt(9.5)
+        p_bm.font.bold = True
+        p_bm.font.color.rgb = palette["primary_dark"]
+        p_bm.alignment = PP_ALIGN.CENTER
 
 
 def add_qa_interactive_slide(
@@ -1695,6 +1806,18 @@ def add_qa_interactive_slide(
         card.line.color.rgb = palette["card_border"]
         card.line.width = Pt(1.5)
 
+        # Accent top strip on card
+        q_strip = slide.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE,
+            Inches(0.9),
+            pos_y,
+            Inches(11.533),
+            Inches(0.06),
+        )
+        q_strip.fill.solid()
+        q_strip.fill.fore_color.rgb = palette["primary"]
+        q_strip.line.fill.background()
+
         # Question Badge Pill on left
         q_badge = slide.shapes.add_shape(
             MSO_SHAPE.ROUNDED_RECTANGLE,
@@ -1726,15 +1849,16 @@ def add_qa_interactive_slide(
         tf.word_wrap = True
 
         p_q = tf.paragraphs[0]
-        p_q.text = item.get("q") or item.get("question") or f"Вопрос по теме {subject}"
+        q_raw = item.get("q") or item.get("question") or f"Вопрос по теме {subject}"
+        p_q.text = truncate_words(q_raw, 95)
         p_q.font.name = "Segoe UI"
-        p_q.font.size = Pt(13)
+        p_q.font.size = Pt(12.5)
         p_q.font.bold = True
         p_q.font.color.rgb = palette["title"]
 
         p_a = tf.add_paragraph()
         ans_text = item.get("a") or item.get("answer") or ""
-        p_a.text = f"💡 Ответ / Ориентир: {ans_text}"
+        p_a.text = f"💡 Ответ / Ориентир: {truncate_words(ans_text, 120)}"
         p_a.font.name = "Segoe UI"
         p_a.font.size = Pt(11)
         p_a.font.color.rgb = palette["body"]
@@ -1787,6 +1911,18 @@ def add_process_flow_slide(
         card.line.color.rgb = palette["card_border"]
         card.line.width = Pt(1.5)
 
+        # Accent top strip
+        step_strip = slide.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE,
+            Inches(cx + 0.05),
+            Inches(pos_y + 0.05),
+            Inches(card_w - 0.1),
+            Inches(0.08),
+        )
+        step_strip.fill.solid()
+        step_strip.fill.fore_color.rgb = palette["primary"]
+        step_strip.line.fill.background()
+
         # Step Number Badge
         step_num = item.get("step") or f"0{i + 1}"
         num_badge = slide.shapes.add_shape(
@@ -1832,18 +1968,18 @@ def add_process_flow_slide(
         tf.word_wrap = True
 
         p_t = tf.paragraphs[0]
-        p_t.text = item.get("title", f"Этап {i + 1}")
+        p_t.text = truncate_words(item.get("title", f"Этап {i + 1}"), 38)
         p_t.font.name = "Segoe UI"
-        p_t.font.size = Pt(15)
+        p_t.font.size = Pt(14)
         p_t.font.bold = True
         p_t.font.color.rgb = palette["title"]
 
         p_d = tf.add_paragraph()
-        p_d.text = item.get("desc", "")
+        p_d.text = truncate_words(item.get("desc", ""), 110)
         p_d.font.name = "Segoe UI"
-        p_d.font.size = Pt(11)
+        p_d.font.size = Pt(10.5)
         p_d.font.color.rgb = palette["body"]
-        p_d.space_before = Pt(10)
+        p_d.space_before = Pt(8)
 
 
 def add_comparison_slide(
@@ -2020,6 +2156,16 @@ def add_hero_quote_slide(
     bar.fill.fore_color.rgb = palette["primary"]
     bar.line.fill.background()
 
+    # Decorative watermark quote icon
+    wm_box = slide.shapes.add_textbox(Inches(9.2), Inches(1.3), Inches(2.5), Inches(2.5))
+    wm_tf = wm_box.text_frame
+    p_wm = wm_tf.paragraphs[0]
+    p_wm.text = "“"
+    p_wm.font.name = "Georgia"
+    p_wm.font.size = Pt(110)
+    p_wm.font.bold = True
+    p_wm.font.color.rgb = palette["card_border"]
+
     # Pill badge at top of card
     p_badge = slide.shapes.add_shape(
         MSO_SHAPE.ROUNDED_RECTANGLE,
@@ -2040,7 +2186,7 @@ def add_hero_quote_slide(
     p_btf.font.color.rgb = palette["primary"]
     p_btf.alignment = PP_ALIGN.CENTER
 
-    # Quote Text
+    # Quote Text with dynamic scaling and overflow prevention
     tf_box = slide.shapes.add_textbox(
         Inches(1.9),
         Inches(2.6),
@@ -2050,20 +2196,34 @@ def add_hero_quote_slide(
     tf = tf_box.text_frame
     tf.word_wrap = True
     p_q = tf.paragraphs[0]
-    p_q.text = statement
+    st_clean = truncate_words(statement, 240)
+    p_q.text = st_clean
     p_q.font.name = "Georgia"
-    p_q.font.size = Pt(24)
+    if len(st_clean) > 180:
+        p_q.font.size = Pt(19)
+    elif len(st_clean) > 120:
+        p_q.font.size = Pt(21)
+    else:
+        p_q.font.size = Pt(24)
     p_q.font.italic = True
     p_q.font.color.rgb = palette["title"]
 
     if author_or_context:
         p_a = tf.add_paragraph()
-        p_a.text = f"—  {author_or_context}"
+        p_a.text = f"✍️  {truncate_words(author_or_context, 80)}"
         p_a.font.name = "Segoe UI"
         p_a.font.size = Pt(14)
         p_a.font.bold = True
         p_a.font.color.rgb = palette["primary"]
-        p_a.space_before = Pt(18)
+        p_a.space_before = Pt(16)
+
+    # Watermark footer
+    ft_box = slide.shapes.add_textbox(Inches(1.2), Inches(6.5), Inches(11.0), Inches(0.35))
+    p_ft = ft_box.text_frame.paragraphs[0]
+    p_ft.text = "Knowly AI · Академическая мысль и ключевой тезис"
+    p_ft.font.name = "Segoe UI"
+    p_ft.font.size = Pt(9)
+    p_ft.font.color.rgb = palette["muted"]
 
 
 def add_split_web_image_slide(
@@ -2093,45 +2253,129 @@ def add_split_web_image_slide(
     )
 
     # Left: Web image container (proportional scaling within 5.5" x 4.6" box)
-    try:
-        from PIL import Image
+    img_placed = False
+    if image_bytes:
+        try:
+            from PIL import Image
 
-        pil_img = Image.open(io.BytesIO(image_bytes))
-        img_w, img_h = pil_img.size
-        box_w, box_h = 5.5, 4.6
-        box_left, box_top = 0.9, 2.0
+            pil_img = Image.open(io.BytesIO(image_bytes))
+            img_w, img_h = pil_img.size
+            box_w, box_h = 5.5, 4.4
+            box_left, box_top = 0.9, 2.0
 
-        if img_w > 0 and img_h > 0:
-            scale = min(box_w / img_w, box_h / img_h)
-            w_in = img_w * scale
-            h_in = img_h * scale
-            left_in = box_left + (box_w - w_in) / 2.0
-            top_in = box_top + (box_h - h_in) / 2.0
-        else:
-            w_in, h_in = box_w, box_h
-            left_in, top_in = box_left, box_top
+            if img_w > 0 and img_h > 0:
+                scale = min(box_w / img_w, box_h / img_h)
+                w_in = img_w * scale
+                h_in = img_h * scale
+                left_in = box_left + (box_w - w_in) / 2.0
+                top_in = box_top + (box_h - h_in) / 2.0
+            else:
+                w_in, h_in = box_w, box_h
+                left_in, top_in = box_left, box_top
 
-        slide.shapes.add_picture(
-            io.BytesIO(image_bytes),
-            Inches(left_in),
-            Inches(top_in),
-            width=Inches(w_in),
-            height=Inches(h_in),
-        )
-    except Exception:
-        fb = slide.shapes.add_shape(
+            slide.shapes.add_picture(
+                io.BytesIO(image_bytes),
+                Inches(left_in),
+                Inches(top_in),
+                width=Inches(w_in),
+                height=Inches(h_in),
+            )
+            img_placed = True
+        except Exception:
+            img_placed = False
+
+    if not img_placed:
+        # Tier 2: Try generating rich educational infographic
+        try:
+            from app.infographics import generate_infographic_png
+
+            fb_png = generate_infographic_png(
+                title, subject=subject, theme=palette.get("name", "emerald")
+            )
+            if fb_png:
+                from PIL import Image
+
+                p_im = Image.open(io.BytesIO(fb_png))
+                w_p, h_p = p_im.size
+                scale = min(5.5 / w_p, 4.4 / h_p) if w_p > 0 and h_p > 0 else 1.0
+                slide.shapes.add_picture(
+                    io.BytesIO(fb_png),
+                    Inches(0.9 + (5.5 - w_p * scale) / 2.0),
+                    Inches(2.0 + (4.4 - h_p * scale) / 2.0),
+                    width=Inches(w_p * scale),
+                    height=Inches(h_p * scale),
+                )
+                img_placed = True
+        except Exception:
+            img_placed = False
+
+    if not img_placed:
+        # Tier 3: Elegant vector concept card (Never an empty box!)
+        fb_card = slide.shapes.add_shape(
             MSO_SHAPE.ROUNDED_RECTANGLE,
             Inches(0.9),
             Inches(2.0),
             Inches(5.5),
-            Inches(4.6),
+            Inches(4.4),
         )
-        fb.fill.solid()
-        fb.fill.fore_color.rgb = palette["card_bg"]
-        fb.line.color.rgb = palette["card_border"]
+        fb_card.fill.solid()
+        fb_card.fill.fore_color.rgb = palette["card_bg"]
+        fb_card.line.color.rgb = palette["primary"]
+        fb_card.line.width = Pt(1.5)
+
+        # Accent top bar
+        c_top = slide.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE,
+            Inches(0.9),
+            Inches(2.0),
+            Inches(5.5),
+            Inches(0.1),
+        )
+        c_top.fill.solid()
+        c_top.fill.fore_color.rgb = palette["primary"]
+        c_top.line.fill.background()
+
+        # Badge pill
+        c_badge = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(1.2),
+            Inches(2.3),
+            Inches(3.4),
+            Inches(0.38),
+        )
+        c_badge.fill.solid()
+        c_badge.fill.fore_color.rgb = palette["badge_bg"]
+        c_badge.line.color.rgb = palette["primary"]
+        c_badge.line.width = Pt(1.0)
+        p_cb = c_badge.text_frame.paragraphs[0]
+        p_cb.text = f"🧬 {subject.upper()} · СТРУКТУРА"
+        p_cb.font.name = "Segoe UI"
+        p_cb.font.size = Pt(10)
+        p_cb.font.bold = True
+        p_cb.font.color.rgb = palette["primary"]
+        p_cb.alignment = PP_ALIGN.CENTER
+
+        tf_fb = slide.shapes.add_textbox(
+            Inches(1.2), Inches(2.85), Inches(4.9), Inches(3.3)
+        ).text_frame
+        tf_fb.word_wrap = True
+        p_h = tf_fb.paragraphs[0]
+        p_h.text = f"Концептуальная схема:\n{clean_md(title)}"
+        p_h.font.name = "Segoe UI"
+        p_h.font.size = Pt(15)
+        p_h.font.bold = True
+        p_h.font.color.rgb = palette["title"]
+
+        for pt in points[:3]:
+            p_b = tf_fb.add_paragraph()
+            p_b.text = f"▸ {truncate_words(pt, 90)}"
+            p_b.font.name = "Segoe UI"
+            p_b.font.size = Pt(11)
+            p_b.font.color.rgb = palette["body"]
+            p_b.space_before = Pt(8)
 
     if image_caption:
-        cap_box = slide.shapes.add_textbox(Inches(0.9), Inches(6.6), Inches(5.5), Inches(0.4))
+        cap_box = slide.shapes.add_textbox(Inches(0.9), Inches(6.48), Inches(5.5), Inches(0.4))
         p_cap = cap_box.text_frame.paragraphs[0]
         p_cap.text = f"📷 {image_caption[:80]}"
         p_cap.font.name = "Segoe UI"
@@ -2151,6 +2395,18 @@ def add_split_web_image_slide(
     card_r.line.color.rgb = palette["card_border"]
     card_r.line.width = Pt(1.5)
 
+    # Accent top strip on right card
+    r_top = slide.shapes.add_shape(
+        MSO_SHAPE.RECTANGLE,
+        Inches(6.8),
+        Inches(2.0),
+        Inches(5.633),
+        Inches(0.08),
+    )
+    r_top.fill.solid()
+    r_top.fill.fore_color.rgb = palette["accent"]
+    r_top.line.fill.background()
+
     tf_box = slide.shapes.add_textbox(Inches(7.1), Inches(2.2), Inches(5.0), Inches(4.2))
     tf = tf_box.text_frame
     tf.word_wrap = True
@@ -2164,7 +2420,7 @@ def add_split_web_image_slide(
 
     for pt in points:
         p_p = tf.add_paragraph()
-        p_p.text = f"•  {pt}"
+        p_p.text = f"•  {truncate_words(pt, 120)}"
         p_p.font.name = "Segoe UI"
         p_p.font.size = Pt(12)
         p_p.font.color.rgb = palette["body"]
@@ -2198,24 +2454,43 @@ def add_modern_table_slide(
     )
 
     num_rows = len(rows) + 1
-    num_cols = len(headers)
+    num_cols = max(1, len(headers))
+    row_h = min(4.5 / max(num_rows, 1), 0.9)
     table_shape = slide.shapes.add_table(
         num_rows,
         num_cols,
         Inches(0.9),
         Inches(2.1),
         Inches(11.533),
-        Inches(4.6),
+        Inches(min(4.5, row_h * num_rows)),
     )
     table = table_shape.table
+
+    # Set column widths proportionally
+    from pptx.enum.text import MSO_ANCHOR
+
+    if num_cols == 2:
+        table.columns[0].width = Inches(3.5)
+        table.columns[1].width = Inches(8.033)
+    elif num_cols == 3:
+        table.columns[0].width = Inches(2.7)
+        table.columns[1].width = Inches(4.416)
+        table.columns[2].width = Inches(4.416)
+    else:
+        c_w = 11.533 / num_cols
+        for col in table.columns:
+            col.width = Inches(c_w)
 
     # Format header
     for c_idx, h_text in enumerate(headers):
         cell = table.cell(0, c_idx)
+        cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+        cell.margin_top = Inches(0.06)
+        cell.margin_bottom = Inches(0.06)
         cell.fill.solid()
         cell.fill.fore_color.rgb = palette["primary"]
         p = cell.text_frame.paragraphs[0]
-        p.text = str(h_text)
+        p.text = truncate_words(str(h_text), 45)
         p.font.name = "Segoe UI"
         p.font.size = Pt(12)
         p.font.bold = True
@@ -2228,12 +2503,15 @@ def add_modern_table_slide(
         bg_col = palette["primary_light"] if is_even else palette["card_bg"]
         for c_idx, val in enumerate(row_data):
             cell = table.cell(r_idx, c_idx)
+            cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+            cell.margin_top = Inches(0.05)
+            cell.margin_bottom = Inches(0.05)
             cell.fill.solid()
             cell.fill.fore_color.rgb = bg_col
             p = cell.text_frame.paragraphs[0]
-            p.text = str(val)
+            p.text = truncate_words(str(val), 85)
             p.font.name = "Segoe UI"
-            p.font.size = Pt(11)
+            p.font.size = Pt(10.5)
             p.font.color.rgb = palette["title"] if c_idx == 0 else palette["body"]
             if c_idx == 0:
                 p.font.bold = True
@@ -3204,6 +3482,46 @@ def export_presentation_pdf(notes: dict[str, Any], infographic_png: bytes | None
                 else:
                     story.append(Paragraph(f"• {t_item}", body_p))
                     story.append(Spacer(1, 8))
+        elif stype in ("split_image", "image", "infographic", "chart", "diagram"):
+            from PIL import Image as PILImage
+            from reportlab.platypus import Image as PlatypusImage
+
+            story.append(Paragraph(s.get("title", "Наглядная визуализация"), title_p))
+            story.append(Spacer(1, 15))
+
+            img_bytes = s.get("image_bytes") or notes.get("web_image_bytes") or infographic_png
+            pts = s.get("points") or []
+            pts_flowables = []
+            for p_text in pts:
+                pts_flowables.append(Paragraph(f"• {p_text}", body_p))
+                pts_flowables.append(Spacer(1, 6))
+
+            if img_bytes:
+                try:
+                    pil_i = PILImage.open(io.BytesIO(img_bytes))
+                    w_i, h_i = pil_i.size
+                    max_w, max_h = 360, 260
+                    scale = min(max_w / max(1, w_i), max_h / max(1, h_i))
+                    target_w = max(10, int(w_i * scale))
+                    target_h = max(10, int(h_i * scale))
+                    p_img = PlatypusImage(io.BytesIO(img_bytes), width=target_w, height=target_h)
+                    layout_table = Table([[p_img, pts_flowables]], colWidths=[380, 360])
+                    layout_table.setStyle(
+                        TableStyle(
+                            [
+                                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                            ]
+                        )
+                    )
+                    story.append(layout_table)
+                except Exception:
+                    story.extend(pts_flowables)
+            else:
+                story.extend(pts_flowables)
         else:
             story.append(Paragraph(s.get("title", title), title_p))
             story.append(Spacer(1, 15))

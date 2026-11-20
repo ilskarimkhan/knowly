@@ -356,8 +356,56 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
         # Send typing action
         await tg_post(client, "sendChatAction", json={"chat_id": chat_id, "action": "typing"})
 
+        status_msg_id = None
+        last_status_time = 0.0
+
+        async def _on_status_update(status_text: str) -> None:
+            nonlocal status_msg_id, last_status_time
+            now = asyncio.get_event_loop().time()
+            if now - last_status_time < 0.7:
+                return
+            last_status_time = now
+            try:
+                if status_msg_id is None:
+                    resp = await tg_post(
+                        client,
+                        "sendMessage",
+                        json={
+                            "chat_id": chat_id,
+                            "text": f"🤖 <b>Knowly Multi-Agent:</b>\n⏳ <i>{status_text}</i>",
+                            "parse_mode": "HTML",
+                        },
+                    )
+                    data = resp.json() if resp.status_code == 200 else {}
+                    status_msg_id = data.get("result", {}).get("message_id")
+                else:
+                    await tg_post(
+                        client,
+                        "editMessageText",
+                        json={
+                            "chat_id": chat_id,
+                            "message_id": status_msg_id,
+                            "text": f"🤖 <b>Knowly Multi-Agent:</b>\n⏳ <i>{status_text}</i>",
+                            "parse_mode": "HTML",
+                        },
+                    )
+            except Exception:
+                pass
+
         try:
-            res = await process_user_request(text=text, user_id=user_id)
+            res = await process_user_request(
+                text=text, user_id=user_id, on_status=_on_status_update
+            )
+
+            if status_msg_id:
+                try:
+                    await tg_post(
+                        client,
+                        "deleteMessage",
+                        json={"chat_id": chat_id, "message_id": status_msg_id},
+                    )
+                except Exception:
+                    pass
 
             # Check if there is a photo attachment
             if res.photo_bytes:
