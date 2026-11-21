@@ -8,6 +8,25 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 
 from app.db import changed, revision
+from app.handbook_schema import (
+    CompactHandbookSchema,
+    ExamSimulator,
+    ExamSpecItem,
+    ExpressCheckQuestion,
+    FormulaItem,
+    FormulaVariable,
+    HandbookMetadata,
+    HandbookSection,
+    MultipleChoiceQuestion,
+    SolutionStep,
+    StructuredQuestion,
+    SubjectCategory,
+    SubQuestion,
+    SuperHandbookSchema,
+    TrilingualTerm,
+    WorkedExample,
+    expand_compact_to_super_handbook,
+)
 
 # High-yield curated knowledge base for instant zero-token responses
 CURATED_NOTES = {
@@ -384,6 +403,578 @@ async def generate_deep_study_notes(
         }
     except Exception:
         return None
+
+
+def generate_fallback_super_handbook(topic: str, subject: str = "Общее") -> SuperHandbookSchema:
+    """Generates a rich, publication-grade academic handbook schema deterministically."""
+    clean_topic = (topic or "Учебный материал").strip() or "Учебный материал"
+    if subject in ("Общее", "", None):
+        subject = detect_subject_from_topic(clean_topic)
+
+    subj_cat = SubjectCategory.GENERAL
+    for s_enum in SubjectCategory:
+        if s_enum.value.lower() == subject.lower():
+            subj_cat = s_enum
+            break
+
+    tags = [
+        f"#{w}" for w in re.findall(r"\b[A-Za-zА-Яа-яӘәІіҢңҒғҮүҰұҚқӨөҺһ]{4,}\b", clean_topic)[:5]
+    ]
+    if not tags:
+        tags = [f"#{subject}", "#Оқулық", "#ТЖБ", "#Дайындық"]
+
+    title_main = f"{subject} 10: {clean_topic[0].upper() + clean_topic[1:]}"
+    subtitle_main = "1-тоқсан: қысқа оқулық және ТЖБ-ға (СОЧ) дайындық кешені"
+
+    tips = [
+        "Әр бөлім: оқу мақсаты → анықтама мен ғылыми мағынасы → формула (қорытылуымен) → шешілген мысалдар (ТЖБ форматында, балл қою критерийлерімен).",
+        "Формулаларды жаттап қана қоймай, өлшем бірліктерін ХБЖ (СИ) жүйесінде міндетті түрде тексеріңіз.",
+        "Емтихандағы типтік қателіктер блогын мұқият оқып, таңбалар мен қолдану шарттарына мән беріңіз.",
+        "Соңындағы ТЖБ нұсқасын уақытқа орындап (80 мин), шешулері мен бағалау кестесі бойынша өзіңізді тексеріңіз.",
+    ]
+
+    # Subject-specific configurations
+    if subject == "Физика":
+        code1, code2 = "10.1.1.1", "10.1.1.2"
+        f1_latex = r"v(t) = v_0 + at"
+        f2_latex = r"s(t) = v_0 t + \frac{at^2}{2}"
+        f3_latex = r"v^2 - v_0^2 = 2as"
+        formulas_sec1 = [
+            FormulaItem(
+                name="Жылдамдық теңдеуі",
+                latex=f1_latex,
+                explanation="Уақытқа байланысты лездік жылдамдықты анықтау өрнегі.",
+                variables=[
+                    FormulaVariable(symbol="v", name_kz="соңғы жылдамдық", unit="м/с"),
+                    FormulaVariable(symbol="v_0", name_kz="бастапқы жылдамдық", unit="м/с"),
+                    FormulaVariable(symbol="a", name_kz="үдеу", unit="м/с²"),
+                    FormulaVariable(symbol="t", name_kz="уақыт", unit="с"),
+                ],
+                derivation_note="Үдеу анықтамасы a = (v - v₀)/t өрнегінен тікелей қорытылады.",
+            ),
+            FormulaItem(
+                name="Орын ауыстыру теңдеуі",
+                latex=f2_latex,
+                explanation="Бастапқы жылдамдықты теңайнымалы қозғалыстағы орын ауыстыру модулі.",
+                variables=[
+                    FormulaVariable(symbol="s", name_kz="орын ауыстыру", unit="м"),
+                    FormulaVariable(symbol="t", name_kz="уақыт аралығы", unit="с"),
+                ],
+                derivation_note="v(t) графигінің астындағы трапеция ауданы арқылы табылады.",
+            ),
+        ]
+        laws_sec1 = [
+            "Түзусызықты теңайнымалы қозғалыста үдеу тұрақты векторлық шама: a = const.",
+            "Еркін түсу кезіндегі үдеу Жер бетіне жақын маңда g ≈ 9.8 м/с² тең және тік төмен бағытталады.",
+        ]
+        pitfalls_sec1 = [
+            "Тежелу кезінде үдеу проекциясының таңбасын ескермеу: егер жылдамдық азайса, a < 0 таңбаланады!",
+            "Орын ауыстыру (вектор) мен жолды (скаляр) шатастыру: дене кері қозғалғанда орын ауыстыру жолдан кіші болады.",
+        ]
+        example1 = WorkedExample(
+            example_id="Ex 1.1",
+            title="Типтік есеп: Тежелу уақыты мен орын ауыстыруды есептеу",
+            problem_statement=(
+                "Бастапқы жылдамдығы 72 км/сағ автомобиль тежеліп, 4 с ішінде тоқтады. "
+                "Автомобильдің тежелу үдеуі мен тоқтағанға дейінгі жүрген жолын анықтаңыз."
+            ),
+            solution_steps=[
+                SolutionStep(
+                    step_number=1,
+                    description="Бастапқы жылдамдықты ХБЖ (СИ) жүйесіне айналдыру: 72 км/сағ = 72 / 3.6 = 20 м/с.",
+                    formula_latex=r"v_0 = 20\text{ м/с},\quad v = 0\text{ м/с}",
+                    allocated_marks=1,
+                    grading_descriptor="ХБЖ жүйесіне дұрыс аударды",
+                ),
+                SolutionStep(
+                    step_number=2,
+                    description="Үдеуді табу формуласын қолдану: a = (v - v₀) / t = (0 - 20) / 4 = -5 м/с².",
+                    formula_latex=r"a = \frac{v - v_0}{t} = -5\text{ м/с}^2",
+                    allocated_marks=1,
+                    grading_descriptor="Үдеу формуласын қолданып мәнін тапты",
+                ),
+                SolutionStep(
+                    step_number=3,
+                    description="Орын ауыстыруды есептеу: s = v₀t + at²/2 = 20·4 + (-5)·16/2 = 80 - 40 = 40 м.",
+                    formula_latex=r"s = v_0 t + \frac{at^2}{2} = 40\text{ м}",
+                    allocated_marks=1,
+                    grading_descriptor="Орын ауыстыру формуласын қолданып нәтижесін есептеді",
+                ),
+            ],
+            final_answer="Үдеуі a = -5 м/с², тежелу жолы s = 40 м.",
+            total_marks=3,
+            pitfall_warning="Үдеудің теріс таңбасын ескермеу тежелу жолының 120 м болып қате шығуына әкеледі!",
+        )
+        glossary_items = [
+            TrilingualTerm(
+                kz="Жылдамдық",
+                ru="Скорость",
+                en="Velocity / Speed",
+                definition="Дененің қозғалу шапшаңдығы",
+            ),
+            TrilingualTerm(
+                kz="Үдеу",
+                ru="Ускорение",
+                en="Acceleration",
+                definition="Жылдамдықтың өзгеру шапшаңдығы",
+            ),
+            TrilingualTerm(
+                kz="Орын ауыстыру",
+                ru="Перемещение",
+                en="Displacement",
+                definition="Бастапқы және соңғы орынды қосатын вектор",
+            ),
+            TrilingualTerm(
+                kz="Траектория",
+                ru="Траектория",
+                en="Trajectory",
+                definition="Дененің қозғалыс кезінде қалдырған сызығы",
+            ),
+            TrilingualTerm(
+                kz="Инерция",
+                ru="Инерция",
+                en="Inertia",
+                definition="Дененің тыныштық күйін немесе жылдамдығын сақтау қасиеті",
+            ),
+        ]
+        cheat_sheet = formulas_sec1 + [
+            FormulaItem(
+                name="Уақытсыз орын ауыстыру формуласы",
+                latex=f3_latex,
+                explanation="Уақыт белгісіз болған жағдайдағы жылдамдық пен қашықтық байланысы.",
+            )
+        ]
+    elif subject == "Биология":
+        code1, code2 = "10.4.1.1", "10.4.1.2"
+        formulas_sec1 = [
+            FormulaItem(
+                name="Фотосинтездің жиынтық теңдеуі",
+                latex=r"6\text{CO}_2 + 6\text{H}_2\text{O} + h\nu \to \text{C}_6\text{H}_{12}\text{O}_6 + 6\text{O}_2",
+                explanation="Күн сәулесі энергиясының органикалық заттардың химиялық байланыстарына айналуы.",
+            ),
+            FormulaItem(
+                name="АТФ гидролизінің энергетикалық теңдеуі",
+                latex=r"\text{АТФ} + \text{H}_2\text{O} \rightleftharpoons \text{АДФ} + \text{Ф}_i + 40\text{ кДж/моль}",
+                explanation="Макроэргиялық байланыстың үзілуі кезінде энергияның бөлінуі.",
+            ),
+        ]
+        laws_sec1 = [
+            "Нәруыздың бірінші реттік құрылымы оның кеңістіктік пішіні мен биологиялық қызметін толық айқындайды.",
+            "Ферменттер биологиялық катализаторлар ретінде химиялық реакцияның активтену энергиясын төмендетеді.",
+        ]
+        pitfalls_sec1 = [
+            "Денатурация мен ренатурацияны шатастыру: бірінші реттік құрылым бұзылса, қайтымсыз денатурация жүреді!",
+            "Пептидтік байланыс түзілуінде амин (-NH₂) мен карбоксил (-COOH) топтарының әрекеттесетінін ұмыту.",
+        ]
+        example1 = WorkedExample(
+            example_id="Ex 1.1",
+            title="Типтік есеп: Пептидтік байланыстар мен молекулалық массаны есептеу",
+            problem_statement=(
+                "Құрамы 120 аминқышқылынан тұратын полипептидтік тізбекте неше пептидтік байланыс түзіледі? "
+                "Полипептид синтезі кезінде бөлінетін су молекулаларының санын анықтаңыз."
+            ),
+            solution_steps=[
+                SolutionStep(
+                    step_number=1,
+                    description="Полипептидтегі байланыстар формуласын жазу: n аминқышқылы үшін пептидтік байланыс саны (n - 1).",
+                    formula_latex=r"N_{\text{байланыс}} = n - 1 = 120 - 1 = 119",
+                    allocated_marks=1,
+                    grading_descriptor="Байланыстар формуласын дұрыс таңдады",
+                ),
+                SolutionStep(
+                    step_number=2,
+                    description="Әрбір пептидтік байланыс түзілгенде бір молекула су бөлінетінін негіздеу.",
+                    formula_latex=r"N(\text{H}_2\text{O}) = N_{\text{байланыс}} = 119",
+                    allocated_marks=1,
+                    grading_descriptor="Бөлінген су молекулаларының санын есептеді",
+                ),
+            ],
+            final_answer="119 пептидтік байланыс түзіледі және 119 молекула H₂O бөлінеді.",
+            total_marks=2,
+            pitfall_warning="Аминқышқылдар санына тең деп 120 деп алу өрескел қате болып саналады!",
+        )
+        glossary_items = [
+            TrilingualTerm(
+                kz="Нәруыз",
+                ru="Белок",
+                en="Protein",
+                definition="Аминқышқылдарынан құралған жоғары молекулалы биополимер",
+            ),
+            TrilingualTerm(
+                kz="Фермент", ru="Фермент", en="Enzyme", definition="Биологиялық катализатор"
+            ),
+            TrilingualTerm(
+                kz="Аминқышқылы", ru="Аминокислота", en="Amino acid", definition="Нәруыз мономері"
+            ),
+            TrilingualTerm(
+                kz="Субстрат",
+                ru="Субстрат",
+                en="Substrate",
+                definition="Ферментпен байланысатын зат",
+            ),
+            TrilingualTerm(
+                kz="Денатурация",
+                ru="Денатурация",
+                en="Denaturation",
+                definition="Нәруыздың табиғи пішінінің бұзылуы",
+            ),
+        ]
+        cheat_sheet = formulas_sec1
+    elif subject == "Математика":
+        code1, code2 = "10.2.1.1", "10.2.1.2"
+        formulas_sec1 = [
+            FormulaItem(
+                name="Кері функцияның анықтамалық қасиеті",
+                latex=r"f(f^{-1}(x)) = x,\quad f^{-1}(f(x)) = x",
+                explanation="Функцияның графигі мен оның кері функциясы y = x түзуіне қарағанда симметриялы.",
+            ),
+            FormulaItem(
+                name="Функцияның шегі (Шектер теоремасы)",
+                latex=r"\lim_{x \to a} [f(x) \pm g(x)] = \lim_{x \to a} f(x) \pm \lim_{x \to a} g(x)",
+                explanation="Шектердің қосындысы мен көбейтіндісіне қатысты негізгі қасиеттер.",
+            ),
+        ]
+        laws_sec1 = [
+            "Функцияның кері функциясы бар болуы үшін оның монотонды (тек өспелі немесе тек кемімелі) болуы қажет.",
+            "Кеңістіктегі екі түзу параллель болады, егер олар бір жазықтықта жатып, қиылыспаса.",
+        ]
+        pitfalls_sec1 = [
+            "Кері функцияны табу кезінде анықталу облысы (D) мен мәндер жиынының (E) орын ауыстыратынын ұмыту!",
+            "Стереометрияда айқас түзулер мен параллель түзулерді шатастыру.",
+        ]
+        example1 = WorkedExample(
+            example_id="Ex 1.1",
+            title="Типтік есеп: Кері функцияны табу",
+            problem_statement="y = 3x - 5 функциясы үшін кері функцияны табыңыз және оның анықталу облысын көрсетіңіз.",
+            solution_steps=[
+                SolutionStep(
+                    step_number=1,
+                    description="Теңдеудегі x айнымалысын y арқылы өрнектеу: 3x = y + 5 => x = (y + 5) / 3.",
+                    formula_latex=r"x = \frac{y + 5}{3}",
+                    allocated_marks=1,
+                    grading_descriptor="x айнымалысын дұрыс өрнектеді",
+                ),
+                SolutionStep(
+                    step_number=2,
+                    description="Айнымалылардың белгіленуін ауыстыру: y = (x + 5) / 3.",
+                    formula_latex=r"f^{-1}(x) = \frac{x + 5}{3}",
+                    allocated_marks=1,
+                    grading_descriptor="Кері функцияны дұрыс жазды",
+                ),
+            ],
+            final_answer="f⁻¹(x) = (x + 5) / 3, анықталу облысы: x ∈ (-∞; +∞).",
+            total_marks=2,
+            pitfall_warning="Коэффициентке бөлу кезінде таңбаны қате жазу.",
+        )
+        glossary_items = [
+            TrilingualTerm(
+                kz="Функция",
+                ru="Функция",
+                en="Function",
+                definition="Бір шаманың екінші шамаға бірмәнді тәуелділігі",
+            ),
+            TrilingualTerm(
+                kz="Анықталу облысы",
+                ru="Область определения",
+                en="Domain",
+                definition="Тәуелсіз айнымалының қабылдай алатын мәндері",
+            ),
+            TrilingualTerm(
+                kz="Мәндер жиыны",
+                ru="Область значений",
+                en="Range",
+                definition="Функцияның барлық мәндер жиыны",
+            ),
+            TrilingualTerm(
+                kz="Айқас түзулер",
+                ru="Скрещивающиеся прямые",
+                en="Skew lines",
+                definition="Бір жазықтықта жатпайтын түзулер",
+            ),
+        ]
+        cheat_sheet = formulas_sec1
+    else:
+        # General / Humanities / Other disciplines
+        code1, code2 = "10.1.1.1", "10.1.1.2"
+        formulas_sec1 = [
+            FormulaItem(
+                name="Фейнманның білім сапасы индексі",
+                latex=r"I_k = \frac{\text{Түсінік} \times \text{Қолдану}}{\text{Жаттау}}",
+                explanation="Концептуалды білімнің тереңдігін сипаттайтын әдістемелік көрсеткіш.",
+            )
+        ]
+        laws_sec1 = [
+            "Түсіндіру заңы: Егер сіз тақырыпты 10 жасар балаға қарапайым тілмен түсіндіре алмасаңыз, сіз оны толық түсінбегенсіз.",
+            "Интервалды қайталау: 1-күн, 3-күн, 7-күн аралығында қайталау ұзақ мерзімді есте сақтауды 85%-ға арттырады.",
+        ]
+        pitfalls_sec1 = [
+            "Иллюзия компетентности: Тек конспектіні қайта-қайта оқу жеткіліксіз, кітапты жауып өзіңізге сұрақ қою қажет!",
+            "Терминдерді контекстсіз жаттау нақты емтиханда шатасуға алып келеді.",
+        ]
+        example1 = WorkedExample(
+            example_id="Ex 1.1",
+            title="Типтік мысал: Тақырыпты Фейнман әдісімен талдау",
+            problem_statement="Оқушы күрделі ұғымды 3 минутта негізгі тезистер мен нақты өмірлік мысал арқылы сипаттауы керек.",
+            solution_steps=[
+                SolutionStep(
+                    step_number=1,
+                    description="Тақырыптың өзегін анықтау және артық ғылыми сөздерді алып тастау.",
+                    formula_latex="",
+                    allocated_marks=1,
+                    grading_descriptor="Негізгі идеяны анықтады",
+                ),
+                SolutionStep(
+                    step_number=2,
+                    description="Тұрмыстық немесе практикалық аналогия құрастыру.",
+                    formula_latex="",
+                    allocated_marks=1,
+                    grading_descriptor="Аналогия құрастырды",
+                ),
+            ],
+            final_answer="Тақырып қарапайым аналогиямен дәлелденді.",
+            total_marks=2,
+            pitfall_warning="Құрғақ рефераттық тілді қолдану.",
+        )
+        glossary_items = [
+            TrilingualTerm(
+                kz="Талдау", ru="Анализ", en="Analysis", definition="Құрылымдық зерттеу"
+            ),
+            TrilingualTerm(
+                kz="Синтез", ru="Синтез", en="Synthesis", definition="Біртұтас жүйеге біріктіру"
+            ),
+            TrilingualTerm(
+                kz="Тұжырым", ru="Вывод", en="Conclusion", definition="Логикалық қорытынды"
+            ),
+        ]
+        cheat_sheet = formulas_sec1
+
+    section1 = HandbookSection(
+        section_number="1",
+        objective_code=code1,
+        title=f"{clean_topic} негізгі ұғымдары мен заңдары",
+        definitions=[
+            {
+                "term": clean_topic,
+                "definition": f"Берілген «{clean_topic}» бағыты бойынша зерттелетін іргелі теориялық және қолданбалы заңдылықтар кешені.",
+            },
+            {
+                "term": "Негізгі өлшем бірлігі мен шама",
+                "definition": "Халықаралық бірліктер жүйесіндегі (ХБЖ) қабылданған физикалық/математикалық сандық сипаттамасы.",
+            },
+        ],
+        theory_text_md=(
+            f"«{clean_topic}» тақырыбы бойынша оқушылар құбылыстың мәнін, оның жүру шарттары мен заңдарын "
+            "жүйелі түрде меңгеруі тиіс.\n\n"
+            "Негізгі аспектілер:\n"
+            "• Құбылыстың пайда болу себептері мен негізгі шарттары.\n"
+            "• Сандық және сапалық көрсеткіштер арасындағы аналитикалық байланыс.\n"
+            "• Тәжірибелік дәлелдеулер және технологиялық/тұрмыстық қолданылуы."
+        ),
+        formulas=formulas_sec1,
+        key_laws_and_rules=laws_sec1,
+        pitfalls_and_traps=pitfalls_sec1,
+        worked_examples=[example1],
+        self_check_questions=[
+            ExpressCheckQuestion(
+                question=f"«{clean_topic}» тақырыбының негізгі анықтамасы мен мағынасы қандай?",
+                correct_answer="Тақырыптың өзегін сипаттайтын басты заңдылық пен сандық қатынас.",
+                hint="Бөлімнің 1-анықтамасын қараңыз.",
+            ),
+            ExpressCheckQuestion(
+                question="Есептеу жүргізгенде қандай ең жиі қателік орын алады?",
+                correct_answer="Өлшем бірліктерін ХБЖ-ға айналдырмау немесе таңбаны қате таңдау.",
+                hint="«Жиі қате» блогындағы нұсқауды ескеріңіз.",
+            ),
+        ],
+    )
+
+    section2 = HandbookSection(
+        section_number="2",
+        objective_code=code2,
+        title=f"{clean_topic} бойынша есептер мен тереңдетілген талдау",
+        definitions=[
+            {
+                "term": "Қолдану шекаралары",
+                "definition": "Формулалар мен заңдардың математикалық және табиғи орындалу шарттары.",
+            }
+        ],
+        theory_text_md=(
+            "Емтихан тапсырмаларында күрделі мәнмәтіндік сұрақтар мен графиктік интерпретация беріледі.\n\n"
+            "Оқушы берілген деректерді талдап, графиктерден бастапқы шамаларды анықтауы қажет."
+        ),
+        formulas=formulas_sec1[:1],
+        key_laws_and_rules=[
+            "Графиктік талдауда осьтердің масштабтары мен өлшем бірліктерін мұқият тексеріңіз."
+        ],
+        pitfalls_and_traps=[
+            "График астындағы ауданды табуда геометриялық фигураның ауданын қате есептеу."
+        ],
+        worked_examples=[example1],
+        self_check_questions=[
+            ExpressCheckQuestion(
+                question="Графиктен шаманың мәні қалай табылады?",
+                correct_answer="Тәуелділік қисығының тангенсі немесе фигура ауданы арқылы.",
+                hint="Формула мен график түрін байланыстырыңыз.",
+            )
+        ],
+    )
+
+    spec_map = [
+        ExamSpecItem(
+            objective_code=code1,
+            description_kz=f"«{clean_topic}» ұғымының ғылыми мәнін түсіну және анықтамасын тұжырымдау",
+            description_ru=f"Понимание сущности темы «{clean_topic}»",
+            cognitive_level="Білу және түсіну",
+            question_ref="№1, №2",
+            section_ref="Бөлім 1",
+            max_points=2,
+        ),
+        ExamSpecItem(
+            objective_code=code2,
+            description_kz=f"«{clean_topic}» бойынша есептерді шешу және заңдарды қолдану",
+            description_ru=f"Применение законов и решение задач по теме «{clean_topic}»",
+            cognitive_level="Қолдану және талдау",
+            question_ref="№3 (a, b)",
+            section_ref="Бөлім 2",
+            max_points=4,
+        ),
+    ]
+
+    simulator = ExamSimulator(
+        exam_title=f"«{clean_topic}» бойынша 1-тоқсандық ТЖБ бақылау нұсқасы (35 балл, 80 мин)",
+        duration_minutes=80,
+        total_marks=35,
+        passing_score=20,
+        section_a_mcq=[
+            MultipleChoiceQuestion(
+                number=1,
+                objective_code=code1,
+                text=f"Төмендегілердің қайсысы «{clean_topic}» ұғымына сәйкес келеді?",
+                options={
+                    "A": "Шаманың өзгеруін сипаттайтын дұрыс қатынас",
+                    "B": "Ешқандай өзгеріс болмайтын тұйық жүйе",
+                    "C": "Тек қана вакуумде жүретін процесс",
+                    "D": "Өлшем бірлігі жоқ тұрақты сан",
+                },
+                correct_option="A",
+                explanation="Бұл анықтама құбылыстың негізгі мағынасын дәл сипаттайды.",
+                mark=1,
+            ),
+            MultipleChoiceQuestion(
+                number=2,
+                objective_code=code1,
+                text="Берілген шаманың ХБЖ жүйесіндегі дұрыс өлшем бірлігін көрсетіңіз:",
+                options={
+                    "A": "Негізгі қабылданған өлшем бірлігі",
+                    "B": "Өлшемсіз шама",
+                    "C": "Градус цельсий",
+                    "D": "Минут",
+                },
+                correct_option="A",
+                explanation="Стандарт бойынша негізгі бірлік қолданылады.",
+                mark=1,
+            ),
+        ],
+        section_b_structured=[
+            StructuredQuestion(
+                number=3,
+                objective_code=code2,
+                context_text=f"Зертханалық жұмыста «{clean_topic}» процесіне тәжірибе жасалды.",
+                sub_questions=[
+                    SubQuestion(
+                        sub_label="a)",
+                        text="Қажетті бастапқы формуланы жазып, шамаларды көрсетіңіз.",
+                        allocated_marks=1,
+                        criteria=["Формуланы қатесіз жазды"],
+                        model_answer="Негізгі теңдеу жазылып, шамалар анықталды.",
+                    ),
+                    SubQuestion(
+                        sub_label="b)",
+                        text="Сандық мәндерді қойып, түпкілікті нәтижені есептеңіз.",
+                        allocated_marks=2,
+                        criteria=[
+                            "Сандарды орнына қойды (1 балл)",
+                            "Өлшем бірлігімен жауабын тапты (1 балл)",
+                        ],
+                        model_answer="Дұрыс математикалық есептеу мен жауабы шығарылды.",
+                    ),
+                ],
+                total_marks=3,
+            )
+        ],
+    )
+
+    return SuperHandbookSchema(
+        metadata=HandbookMetadata(
+            title=title_main,
+            subtitle=subtitle_main,
+            subject=subj_cat,
+            grade=10,
+            term=1,
+            exam_type="ТЖБ (СОЧ)",
+            academic_year="2026-2027",
+            target_tags=tags,
+            language="kz",
+            estimated_pages=32,
+        ),
+        study_guide_tips=tips,
+        exam_spec_map=spec_map,
+        sections=[section1, section2],
+        exam_simulator=simulator,
+        formula_cheat_sheet=cheat_sheet,
+        trilingual_glossary=glossary_items,
+    )
+
+
+async def generate_deep_super_handbook(
+    topic: str, subject: str = "Общее", timeout: float = 14.0
+) -> SuperHandbookSchema:
+    """Uses FreeAIRouter with fallback to generate a complete publishing-grade SuperHandbookSchema."""
+    clean_topic = (topic or "Учебный материал").strip() or "Учебный материал"
+    if subject in ("Общее", "", None):
+        subject = detect_subject_from_topic(clean_topic)
+
+    import os
+
+    if os.getenv("KNOWLY_OFFLINE") != "1":
+        try:
+            from app.ai_router import FreeAIRouter
+
+            router = FreeAIRouter()
+            if router.get_providers():
+                prompt = (
+                    f"Создай структурированное учебное пособие (оқулық / СОЧ конспект) "
+                    f"по теме: «{clean_topic}» (предмет: {subject}).\n"
+                    "Заполни все поля схемы:\n"
+                    "1. title: точное название темы\n"
+                    "2. subject: предмет (Физика / Математика / Биология / Химия / История и т.д.)\n"
+                    "3. theory_summary: академическая теория простыми словами без воды\n"
+                    "4. definitions: 2-3 ключевых термина с точными определениями\n"
+                    "5. formulas: ключевые формулы в LaTeX с пояснением величин\n"
+                    "6. key_laws_and_rules: 2-3 фундаментальных правила (Есте сақта!)\n"
+                    "7. pitfalls_and_traps: 2 частые ошибки на экзамене (Жиі қате)\n"
+                    "8. worked_example: типовая экзаменационная задача с условием, шагами решения и ответом\n"
+                    "9. mcq_test: 2-3 тестовых вопроса с вариантами A, B, C, D и объяснением\n"
+                    "10. quiz_questions: 2 вопроса для экспресс-самопроверки (вопрос, ответ, подсказка)\n"
+                    "11. glossary_terms: 3 термина на трех языках: kz, ru, en"
+                )
+                res = await asyncio.wait_for(
+                    router.chat_structured(
+                        schema=CompactHandbookSchema,
+                        prompt=prompt,
+                        system_prompt=(
+                            "Ты ведущий методист НЗМ, БИЛ и составитель оқулық / ТЖБ пособий. "
+                            "Твой контент точен, глубок и структурирован."
+                        ),
+                    ),
+                    timeout=timeout,
+                )
+                if res and res.title and res.theory_summary:
+                    return expand_compact_to_super_handbook(res)
+        except Exception:
+            pass
+
+    return generate_fallback_super_handbook(clean_topic, subject)
 
 
 def generate_study_notes(

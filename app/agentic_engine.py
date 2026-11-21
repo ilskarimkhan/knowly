@@ -116,6 +116,14 @@ class ToolResult:
     reply_markup: dict[str, Any] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def is_success(self) -> bool:
+        return bool(
+            self.file_bytes
+            or self.media_bytes
+            or (self.output and not self.output.startswith("Ошибка:"))
+        )
+
 
 @dataclass
 class AgenticResult:
@@ -517,7 +525,7 @@ class GenerateStudyArtifactTool(AgentTool):
         self, args: dict[str, Any], user_id: str = "", on_status: Any = None
     ) -> ToolResult:
         from app.db import db
-        from app.document_export import export_docx, export_html, export_pdf
+        from app.document_export import export_docx, export_html
         from app.infographics import generate_infographic_png, generate_infographic_svg
         from app.presentation_generator import generate_presentation
         from app.session_context import record_audio_artifact, record_document_artifact
@@ -563,7 +571,18 @@ class GenerateStudyArtifactTool(AgentTool):
                 metadata={"topic": topic, "format": "zip", "items_count": len(res_pack.items)},
             )
 
-        if fmt not in ("pdf", "docx", "html", "pptx", "xlsx", "audio", "presentation_pdf"):
+        if fmt not in (
+            "pdf",
+            "docx",
+            "html",
+            "pptx",
+            "xlsx",
+            "audio",
+            "presentation_pdf",
+            "handbook_pdf",
+            "soch_pdf",
+            "uchebnik_pdf",
+        ):
             fmt = "pdf"
 
         import os
@@ -625,11 +644,37 @@ class GenerateStudyArtifactTool(AgentTool):
 
         file_bytes: bytes = b""
         filename = f"Konspekt_{clean_name}.{fmt}"
-        if fmt == "pdf":
+        if fmt in ("pdf", "handbook_pdf", "soch_pdf", "uchebnik_pdf"):
+            if on_status:
+                try:
+                    await on_status(
+                        f"📚 Проектирую структуру учебного пособия и цели обучения (ТЖБ / СОЧ) по теме «{topic}»..."
+                    )
+                except Exception:
+                    pass
+            from app.document_export import export_super_handbook_pdf
+            from app.study_notes import generate_deep_super_handbook
+
+            super_hb = await generate_deep_super_handbook(topic, subject=eff_subject, timeout=12.0)
+            if on_status:
+                try:
+                    await on_status(
+                        "📐 Рендерю формулы LaTeX 300 DPI, примеры с баллами и тренажер..."
+                    )
+                except Exception:
+                    pass
             png_img = await _safe_png()
-            file_bytes = await asyncio.to_thread(export_pdf, meta, png_img)
-            filename = f"Konspekt_{clean_name}.pdf"
-            label = f"📄 **PDF-конспект: {notes['title']}**"
+            if on_status:
+                try:
+                    await on_status(
+                        "🎨 Верстаю многостраничное PDF-пособие полиграфического качества..."
+                    )
+                except Exception:
+                    pass
+            file_bytes = await asyncio.to_thread(export_super_handbook_pdf, super_hb, png_img)
+            clean_hb_name = translit(super_hb.metadata.title)
+            filename = f"Oqulyq_{clean_hb_name}.pdf"
+            label = f"📚 **Учебное пособие (ТЖБ/СОЧ): {super_hb.metadata.title}**"
         elif fmt == "docx":
             png_img = await _safe_png()
             file_bytes = await asyncio.to_thread(export_docx, meta, png_img)
