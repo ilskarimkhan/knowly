@@ -652,15 +652,18 @@ class GenerateStudyArtifactTool(AgentTool):
                     )
                 except Exception:
                     pass
+            from app.academic_plotter import generate_handbook_figures
             from app.document_export import export_super_handbook_pdf
+            from app.handbook_i18n import detect_document_language
             from app.study_notes import generate_deep_super_handbook
 
-            super_hb = await generate_deep_super_handbook(topic, subject=eff_subject, timeout=12.0)
+            doc_lang = detect_document_language(topic)
+            super_hb = await generate_deep_super_handbook(
+                topic, subject=eff_subject, timeout=12.0, lang=doc_lang
+            )
             if on_status:
                 try:
-                    await on_status(
-                        "📐 Рендерю формулы LaTeX 300 DPI, примеры с баллами и тренажер..."
-                    )
+                    await on_status("📐 Рендерю формулы LaTeX 300 DPI, графики и тренажер...")
                 except Exception:
                     pass
             from app.presentation_generator import fetch_presentation_image_asset
@@ -669,7 +672,10 @@ class GenerateStudyArtifactTool(AgentTool):
             wiki_task = asyncio.create_task(
                 fetch_presentation_image_asset(topic, subject=eff_subject)
             )
-            png_img, wiki_img = await asyncio.gather(png_task, wiki_task)
+            plot_task = asyncio.create_task(
+                asyncio.to_thread(generate_handbook_figures, topic, eff_subject, doc_lang)
+            )
+            png_img, wiki_img, academic_figs = await asyncio.gather(png_task, wiki_task, plot_task)
 
             if on_status:
                 try:
@@ -678,17 +684,31 @@ class GenerateStudyArtifactTool(AgentTool):
                     )
                 except Exception:
                     pass
-            cover_img = wiki_img or png_img
-            theory_img = wiki_img if png_img else None
+
+            # Distinct image assets: avoid duplicate photos between cover and theory!
+            theory_caption = None
+            if academic_figs:
+                # Use programmatic vector plot on cover and/or in theory
+                cover_img = academic_figs[0][1]
+                if len(academic_figs) > 1:
+                    theory_caption, theory_img = academic_figs[1]
+                else:
+                    theory_img = wiki_img or png_img
+            else:
+                cover_img = wiki_img or png_img
+                theory_img = png_img if (wiki_img and png_img) else None
+
             file_bytes = await asyncio.to_thread(
                 export_super_handbook_pdf,
                 super_hb,
                 cover_chart_png=cover_img,
                 theory_image_bytes=theory_img,
+                theory_image_caption=theory_caption,
             )
             clean_hb_name = translit(super_hb.metadata.title)
-            filename = f"Oqulyq_{clean_hb_name}.pdf"
-            label = f"📚 **Учебное пособие (ТЖБ/СОЧ): {super_hb.metadata.title}**"
+            prefix = "Uchebnik" if doc_lang == "ru" else "Oqulyq"
+            filename = f"{prefix}_{clean_hb_name}.pdf"
+            label = f"📚 **{'Учебное пособие (СОЧ/ТЖБ)' if doc_lang == 'ru' else 'Оқулық (ТЖБ/СОЧ)'}: {super_hb.metadata.title}**"
         elif fmt == "docx":
             png_img = await _safe_png()
             file_bytes = await asyncio.to_thread(export_docx, meta, png_img)

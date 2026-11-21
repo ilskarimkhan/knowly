@@ -99,7 +99,7 @@ class HandbookMetadata(BaseModel):
 
 class FormulaVariable(BaseModel):
     symbol: str = Field(..., description="Белгіленуі (напр. 'v_0', 'm')")
-    name_kz: str = Field(..., description="Атауы қазақша (напр. 'бастапқы жылдамдық')")
+    name_kz: str = Field("", description="Атауы қазақша (напр. 'бастапқы жылдамдық')")
     name_ru: str = Field("", description="Атауы орысша (напр. 'начальная скорость')")
     unit: str = Field(..., description="Өлшем бірлігі ХБЖ (напр. 'м/с', 'кг', 'Дж')")
 
@@ -361,19 +361,37 @@ class CompactHandbookSchema(BaseModel):
     )
 
 
-def expand_compact_to_super_handbook(compact: CompactHandbookSchema) -> SuperHandbookSchema:
-    """Expands compact LLM-generated data into a full, publishing-grade SuperHandbookSchema."""
+def expand_compact_to_super_handbook(
+    compact: CompactHandbookSchema, lang: str = "kz"
+) -> SuperHandbookSchema:
+    """Expands compact LLM-generated data into a full, publishing-grade SuperHandbookSchema.
+
+    Guarantees strict monolingual output: Kazakh ('kz') or Russian ('ru').
+    """
+    clean_lang = "ru" if str(lang).lower().startswith("ru") else "kz"
     subj_cat = SubjectCategory.GENERAL
     for s_enum in SubjectCategory:
         if s_enum.value.lower() == compact.subject.lower():
             subj_cat = s_enum
             break
 
-    tags = compact.target_tags or [f"#{compact.subject}", "#Оқулық", "#ТЖБ", "#Дайындық"]
-    tips = compact.study_tips or [
-        "Әр бөлім: оқу мақсаты → анықтама мен ғылыми мағынасы → формула (қорытылуымен) → шешілген мысалдар.",
-        "Формулаларды жаттап қана қоймай, өлшем бірліктерін ХБЖ жүйесінде міндетті түрде тексеріңіз.",
-    ]
+    tags = compact.target_tags or (
+        [f"#{compact.subject}", "#Учебник", "#СОЧ", "#Подготовка"]
+        if clean_lang == "ru"
+        else [f"#{compact.subject}", "#Оқулық", "#ТЖБ", "#Дайындық"]
+    )
+    if clean_lang == "ru":
+        tips = compact.study_tips or [
+            "Каждый раздел: цель обучения → научное определение → формулы с выводом → разобранные примеры (в формате СОЧ с критериями оценивания).",
+            "Не заучивайте формулы механически, обязательно проверяйте размерности величин в системе СИ.",
+            "Внимательно изучите блок типичных ошибок на экзамене, обратите внимание на знаки величин и условия применимости законов.",
+            "Выполните итоговый тренировочный вариант СОЧ на время (80 мин) и сверьте решения со схемой выставления баллов.",
+        ]
+    else:
+        tips = compact.study_tips or [
+            "Әр бөлім: оқу мақсаты → анықтама мен ғылыми мағынасы → формула (қорытылуымен) → шешілген мысалдар.",
+            "Формулаларды жаттап қана қоймай, өлшем бірліктерін ХБЖ жүйесінде міндетті түрде тексеріңіз.",
+        ]
 
     tier_enum = HandbookTier.COMPREHENSIVE
     if compact.tier == "express":
@@ -390,7 +408,7 @@ def expand_compact_to_super_handbook(compact: CompactHandbookSchema) -> SuperHan
     # Convert formulas
     formula_items: list[FormulaItem] = []
     for f in compact.formulas:
-        f_name = f.get("name", "Формула")
+        f_name = f.get("name", "Ключевая формула" if clean_lang == "ru" else "Формула")
         f_latex = f.get("latex", "")
         f_exp = f.get("explanation", "")
         if f_latex:
@@ -400,32 +418,55 @@ def expand_compact_to_super_handbook(compact: CompactHandbookSchema) -> SuperHan
     example_steps: list[SolutionStep] = []
     if compact.worked_steps:
         for idx, st in enumerate(compact.worked_steps, start=1):
+            descriptor = (
+                f"Вычисления по шагу {idx}"
+                if clean_lang == "ru"
+                else f"{idx}-қадам бойынша есептеу"
+            )
             example_steps.append(
                 SolutionStep(
                     step_number=idx,
                     description=st,
                     formula_latex="",
                     allocated_marks=1,
-                    grading_descriptor=f"{idx}-қадам бойынша есептеу",
+                    grading_descriptor=descriptor,
                 )
             )
     else:
+        desc_default = (
+            "Вычисления по заданным условиям и формуле"
+            if clean_lang == "ru"
+            else "Берілген шарт пен формула бойынша есептеу жүргізу"
+        )
+        crit_default = (
+            "Правильно выполнил расчет" if clean_lang == "ru" else "Есептеуді дұрыс орындады"
+        )
         example_steps.append(
             SolutionStep(
                 step_number=1,
-                description="Берілген шарт пен формула бойынша есептеу жүргізу",
+                description=desc_default,
                 allocated_marks=1,
-                grading_descriptor="Есептеуді дұрыс орындады",
+                grading_descriptor=crit_default,
             )
         )
 
+    ex_title = (
+        f"Типовая задача: {compact.title}"
+        if clean_lang == "ru"
+        else f"Типтік есеп: {compact.title}"
+    )
+    ex_default_stmt = (
+        f"Выполните практический расчет по теме «{compact.title}»."
+        if clean_lang == "ru"
+        else f"«{compact.title}» бойынша практикалық есептеу жүргізіңіз."
+    )
+    ex_default_ans = "Вычисления успешно завершены." if clean_lang == "ru" else "Есептеу аяқталды."
     worked_ex = WorkedExample(
         example_id="Ex 1.1",
-        title=f"Типтік есеп: {compact.title}",
-        problem_statement=compact.worked_problem_statement
-        or f"«{compact.title}» бойынша практикалық есептеу жүргізіңіз.",
+        title=ex_title,
+        problem_statement=compact.worked_problem_statement or ex_default_stmt,
         solution_steps=example_steps,
-        final_answer=compact.worked_answer or "Есептеу аяқталды.",
+        final_answer=compact.worked_answer or ex_default_ans,
         total_marks=len(example_steps),
     )
 
@@ -446,10 +487,41 @@ def expand_compact_to_super_handbook(compact: CompactHandbookSchema) -> SuperHan
 
     if tier_enum != HandbookTier.EXPRESS:
         # 2 distinct subsections: Theory & Applied Problem Solving
+        sec1_title = (
+            f"{compact.title}: теоретические основы и закономерности"
+            if clean_lang == "ru"
+            else f"{compact.title} негіздері мен заңдылықтары"
+        )
+        sec1_theory_default = (
+            f"Учебные материалы по теме «{compact.title}»."
+            if clean_lang == "ru"
+            else f"«{compact.title}» бойынша оқулық материалдары."
+        )
+        sec1_laws_default = (
+            ["Запомните ключевые закономерности и принципы."]
+            if clean_lang == "ru"
+            else ["Негізгі заңдылықтар мен қағидаларды есте сақтаңыз."]
+        )
+        sec1_pitfalls_default = (
+            ["Не путайте единицы измерения и математические знаки величин."]
+            if clean_lang == "ru"
+            else ["Өлшем бірліктері мен таңбаларды шатастырмаңыз."]
+        )
+        sec1_q_default = (
+            f"В чем заключается физический смысл понятия «{compact.title}»?"
+            if clean_lang == "ru"
+            else f"«{compact.title}» ұғымының физикалық мағынасы қандай?"
+        )
+        sec1_ans_default = (
+            "Ключевое теоретическое положение."
+            if clean_lang == "ru"
+            else "Негізгі теориялық тұжырым."
+        )
+
         sec1 = HandbookSection(
             section_number="1.1",
             objective_code="10.1.1.1",
-            title=f"{compact.title} негіздері мен заңдылықтары",
+            title=sec1_title,
             definitions=compact.definitions
             or [
                 {
@@ -457,74 +529,115 @@ def expand_compact_to_super_handbook(compact: CompactHandbookSchema) -> SuperHan
                     "definition": (compact.theory_summary or compact.title)[:120],
                 }
             ],
-            theory_text_md=compact.theory_summary
-            or f"«{compact.title}» бойынша оқулық материалдары.",
+            theory_text_md=compact.theory_summary or sec1_theory_default,
             formulas=formula_items[: len(formula_items) // 2 + 1]
             if len(formula_items) > 1
             else formula_items,
-            key_laws_and_rules=compact.key_laws_and_rules
-            or ["Негізгі заңдылықтар мен қағидаларды есте сақтаңыз."],
-            pitfalls_and_traps=compact.pitfalls_and_traps
-            or ["Өлшем бірліктері мен таңбаларды шатастырмаңыз."],
+            key_laws_and_rules=compact.key_laws_and_rules or sec1_laws_default,
+            pitfalls_and_traps=compact.pitfalls_and_traps or sec1_pitfalls_default,
             worked_examples=[],
             self_check_questions=self_checks[:1]
             or [
                 ExpressCheckQuestion(
-                    question=f"«{compact.title}» ұғымының физикалық мағынасы қандай?",
-                    correct_answer="Негізгі теориялық тұжырым.",
+                    question=sec1_q_default,
+                    correct_answer=sec1_ans_default,
                 )
             ],
+        )
+
+        sec2_title = (
+            "Методика решения типовых задач и контекстное применение"
+            if clean_lang == "ru"
+            else "Есептер шығару әдістемесі және контекстік қолдану"
+        )
+        sec2_theory = (
+            "Для получения максимального балла на экзамене переводите все величины в систему СИ и последовательно обосновывайте каждый шаг решения."
+            if clean_lang == "ru"
+            else "Емтиханда жоғары балл жинау үшін есептің берілгенін ХБЖ жүйесіне келтіріп, формулаларды ретімен қолдану қажет."
+        )
+        sec2_laws = (
+            ["Обязательно указывайте единицы измерения величин после каждого числового ответа."]
+            if clean_lang == "ru"
+            else ["Әрбір сандық жауаптың соңында физикалық өлшем бірлігін міндетті түрде жазыңыз."]
+        )
+        sec2_pitfalls = (
+            ["Избегайте преждевременного округления промежуточных результатов вычислений."]
+            if clean_lang == "ru"
+            else ["Аралық есептеулерде сандарды ерте дөңгелектеуден аулақ болыңыз."]
+        )
+        sec2_q = (
+            "Как проверить правильность полученного ответа с помощью размерностей?"
+            if clean_lang == "ru"
+            else "Шыққан жауаптың дұрыстығын өлшем бірлік арқылы қалай тексеруге болады?"
+        )
+        sec2_ans = (
+            "Путем сокращения единиц измерения по рабочей формуле."
+            if clean_lang == "ru"
+            else "Формула бойынша бірліктерді қысқарту арқылы."
         )
 
         sec2 = HandbookSection(
             section_number="1.2",
             objective_code="10.1.1.2",
-            title="Есептер шығару әдістемесі және контекстік қолдану",
+            title=sec2_title,
             definitions=[],
-            theory_text_md="Емтиханда жоғары балл жинау үшін есептің берілгенін ХБЖ жүйесіне келтіріп, формулаларды ретімен қолдану қажет.",
+            theory_text_md=sec2_theory,
             formulas=formula_items[len(formula_items) // 2 + 1 :] if len(formula_items) > 1 else [],
-            key_laws_and_rules=[
-                "Әрбір сандық жауаптың соңында физикалық өлшем бірлігін міндетті түрде жазыңыз."
-            ],
-            pitfalls_and_traps=["Аралық есептеулерде сандарды ерте дөңгелектеуден аулақ болыңыз."],
+            key_laws_and_rules=sec2_laws,
+            pitfalls_and_traps=sec2_pitfalls,
             worked_examples=[worked_ex],
             self_check_questions=self_checks[1:]
             if len(self_checks) > 1
             else [
                 ExpressCheckQuestion(
-                    question="Шыққан жауаптың дұрыстығын өлшем бірлік арқылы қалай тексеруге болады?",
-                    correct_answer="Формула бойынша бірліктерді қысқарту арқылы.",
+                    question=sec2_q,
+                    correct_answer=sec2_ans,
                 )
             ],
         )
         sections = [sec1, sec2]
+
+        spec_cog1 = "Знание и понимание" if clean_lang == "ru" else "Білу және түсіну"
+        spec_cog2 = "Применение" if clean_lang == "ru" else "Қолдану"
+        spec_sec_ref1 = "Раздел 1.1" if clean_lang == "ru" else "Бөлім 1.1"
+        spec_sec_ref2 = "Раздел 1.2" if clean_lang == "ru" else "Бөлім 1.2"
 
         spec_map = [
             ExamSpecItem(
                 objective_code="10.1.1.1",
                 description_kz=f"«{compact.title}» бойынша негізгі ұғымдарды түсіну және қолдану",
                 description_ru=f"Понимание сущности темы «{compact.title}»",
-                cognitive_level="Білу және түсіну",
+                cognitive_level=spec_cog1,
                 question_ref="№1",
-                section_ref="Бөлім 1.1",
+                section_ref=spec_sec_ref1,
                 max_points=2,
             ),
             ExamSpecItem(
                 objective_code="10.1.1.2",
                 description_kz=f"«{compact.title}» формулаларын пайдаланып есептеулер жүргізу",
                 description_ru=f"Применение формул по теме «{compact.title}» для решения задач",
-                cognitive_level="Қолдану",
+                cognitive_level=spec_cog2,
                 question_ref="№2",
-                section_ref="Бөлім 1.2",
+                section_ref=spec_sec_ref2,
                 max_points=3,
             ),
         ]
     else:
         # Express single section
+        sec_title = (
+            f"{compact.title}: основы и закономерности"
+            if clean_lang == "ru"
+            else f"{compact.title} негіздері мен заңдылықтары"
+        )
+        sec_theory = (
+            compact.theory_summary or f"Учебные материалы по теме «{compact.title}»."
+            if clean_lang == "ru"
+            else compact.theory_summary or f"«{compact.title}» бойынша оқулық материалдары."
+        )
         sec = HandbookSection(
             section_number="1",
             objective_code="10.1.1.1",
-            title=f"{compact.title} негіздері мен заңдылықтары",
+            title=sec_title,
             definitions=compact.definitions
             or [
                 {
@@ -532,19 +645,30 @@ def expand_compact_to_super_handbook(compact: CompactHandbookSchema) -> SuperHan
                     "definition": (compact.theory_summary or compact.title)[:120],
                 }
             ],
-            theory_text_md=compact.theory_summary
-            or f"«{compact.title}» бойынша оқулық материалдары.",
+            theory_text_md=sec_theory,
             formulas=formula_items,
             key_laws_and_rules=compact.key_laws_and_rules
-            or ["Негізгі заңдылықтар мен қағидаларды есте сақтаңыз."],
+            or (
+                ["Запомните фундаментальные правила и принципы."]
+                if clean_lang == "ru"
+                else ["Негізгі заңдылықтар мен қағидаларды есте сақтаңыз."]
+            ),
             pitfalls_and_traps=compact.pitfalls_and_traps
-            or ["Өлшем бірліктері мен таңбаларды шатастырмаңыз."],
+            or (
+                ["Не путайте знаки и единицы измерения."]
+                if clean_lang == "ru"
+                else ["Өлшем бірліктері мен таңбаларды шатастырмаңыз."]
+            ),
             worked_examples=[worked_ex],
             self_check_questions=self_checks
             or [
                 ExpressCheckQuestion(
-                    question=f"«{compact.title}» дегеніміз не?",
-                    correct_answer="Негізгі тақырыптық ұғым.",
+                    question=f"Что такое «{compact.title}»?"
+                    if clean_lang == "ru"
+                    else f"«{compact.title}» дегеніміз не?",
+                    correct_answer="Ключевое понятие темы."
+                    if clean_lang == "ru"
+                    else "Негізгі тақырыптық ұғым.",
                 )
             ],
         )
@@ -554,22 +678,32 @@ def expand_compact_to_super_handbook(compact: CompactHandbookSchema) -> SuperHan
                 objective_code="10.1.1.1",
                 description_kz=f"«{compact.title}» бойынша негізгі ұғымдарды түсіну және қолдану",
                 description_ru=f"Понимание сущности темы «{compact.title}»",
-                cognitive_level="Қолдану",
+                cognitive_level="Применение" if clean_lang == "ru" else "Қолдану",
                 question_ref="№1",
-                section_ref="Бөлім 1",
+                section_ref="Раздел 1" if clean_lang == "ru" else "Бөлім 1",
                 max_points=2,
             )
         ]
 
     # Exam simulator
     mcq_items: list[MultipleChoiceQuestion] = []
+    default_q_text = (
+        f"Вопрос по теме «{compact.title}»"
+        if clean_lang == "ru"
+        else f"«{compact.title}» бойынша сұрақ"
+    )
+    default_opts = (
+        {"A": "Вариант 1", "B": "Вариант 2", "C": "Вариант 3", "D": "Вариант 4"}
+        if clean_lang == "ru"
+        else {"A": "Нұсқа 1", "B": "Нұсқа 2", "C": "Нұсқа 3", "D": "Нұсқа 4"}
+    )
     for idx, m in enumerate(compact.mcq_test, start=1):
-        opts = m.get("options", {"A": "Нұсқа 1", "B": "Нұсқа 2", "C": "Нұсқа 3", "D": "Нұсқа 4"})
+        opts = m.get("options", default_opts)
         mcq_items.append(
             MultipleChoiceQuestion(
                 number=idx,
                 objective_code="10.1.1.1",
-                text=m.get("text", f"«{compact.title}» бойынша сұрақ"),
+                text=m.get("text", default_q_text),
                 options=opts if isinstance(opts, dict) else {"A": str(opts)},
                 correct_option=m.get("correct", "A"),
                 explanation=m.get("explanation", ""),
@@ -583,23 +717,50 @@ def expand_compact_to_super_handbook(compact: CompactHandbookSchema) -> SuperHan
         sub_qs: list[SubQuestion] = []
         if compact.worked_steps:
             for s_idx, st in enumerate(compact.worked_steps[:2], start=1):
+                sub_label = f"{chr(96 + s_idx)})"
+                sub_text = (
+                    f"Выполните расчет по этапу: {st}."
+                    if clean_lang == "ru"
+                    else f"{st} бойынша есептеуді орындаңыз."
+                )
+                crit_text = (
+                    f"Правильно выполнил решение этапа {s_idx}"
+                    if clean_lang == "ru"
+                    else f"{s_idx}-қадам бойынша шешімді дұрыс жазды"
+                )
                 sub_qs.append(
                     SubQuestion(
-                        sub_label=f"{chr(96 + s_idx)})",
-                        text=f"{st} бойынша есептеуді орындаңыз.",
+                        sub_label=sub_label,
+                        text=sub_text,
                         allocated_marks=1,
-                        criteria=[f"{s_idx}-қадам бойынша шешімді дұрыс жазды"],
-                        model_answer=compact.worked_answer or "Дұрыс шешім орындалды.",
+                        criteria=[crit_text],
+                        model_answer=compact.worked_answer
+                        or (
+                            "Правильное решение выполнено."
+                            if clean_lang == "ru"
+                            else "Дұрыс шешім орындалды."
+                        ),
                     )
                 )
         if not sub_qs:
+            prompt_def = (
+                "Запишите условие задачи и выведите рабочую формулу."
+                if clean_lang == "ru"
+                else "Есептің шартын жазып, формуланы қорытыңыз."
+            )
+            crit_def = (
+                "Правильно выбрал формулу" if clean_lang == "ru" else "Формуланы дұрыс таңдады"
+            )
+            ans_def = compact.worked_answer or (
+                "Правильное решение." if clean_lang == "ru" else "Дұрыс шешім."
+            )
             sub_qs.append(
                 SubQuestion(
                     sub_label="a)",
-                    text="Есептің шартын жазып, формуланы қорытыңыз.",
+                    text=prompt_def,
                     allocated_marks=1,
-                    criteria=["Формуланы дұрыс таңдады"],
-                    model_answer=compact.worked_answer or "Дұрыс шешім.",
+                    criteria=[crit_def],
+                    model_answer=ans_def,
                 )
             )
         struct_items.append(
@@ -612,8 +773,13 @@ def expand_compact_to_super_handbook(compact: CompactHandbookSchema) -> SuperHan
             )
         )
 
+    sim_title = (
+        f"Тренировочный вариант СОЧ по теме «{compact.title}» (35 баллов, 80 мин)"
+        if clean_lang == "ru"
+        else f"«{compact.title}» бойынша 1-тоқсандық ТЖБ бақылау нұсқасы (35 балл, 80 мин)"
+    )
     simulator = ExamSimulator(
-        exam_title=f"«{compact.title}» бойынша 1-тоқсандық ТЖБ бақылау нұсқасы (35 балл, 80 мин)",
+        exam_title=sim_title,
         duration_minutes=80,
         total_marks=35,
         passing_score=20,
@@ -633,17 +799,30 @@ def expand_compact_to_super_handbook(compact: CompactHandbookSchema) -> SuperHan
             )
         )
 
+    meta_subtitle = (
+        "1 четверть: краткое учебное пособие и комплекс подготовки к СОЧ / ТЖБ"
+        if clean_lang == "ru"
+        else "1-тоқсан: қысқа оқулық және ТЖБ-ға (СОЧ) дайындық кешені"
+    )
+    meta_exam_type = "СОЧ (ТЖБ)" if clean_lang == "ru" else "ТЖБ (СОЧ)"
+    meta_standard = (
+        "Государственный стандарт Минпросвещения РК (профиль НИШ / БИЛ)"
+        if clean_lang == "ru"
+        else "ҚР Оқу-ағарту министрлігінің мемлекеттік стандарты (НЗМ / БИЛ бейіні)"
+    )
+
     return SuperHandbookSchema(
         metadata=HandbookMetadata(
             title=f"{compact.subject} 10: {compact.title}",
-            subtitle="1-тоқсан: қысқа оқулық және ТЖБ-ға (СОЧ) дайындық кешені",
+            subtitle=meta_subtitle,
             subject=subj_cat,
             grade=10,
             term=1,
-            exam_type="ТЖБ (СОЧ)",
+            exam_type=meta_exam_type,
             academic_year="2026-2027",
+            curriculum_standard=meta_standard,
             target_tags=tags,
-            language="kz",
+            language=clean_lang,
             tier=tier_enum,
             estimated_pages=est_pages,
         ),

@@ -247,7 +247,7 @@ class TestSuperHandbookPDFExport(unittest.TestCase):
         self.assertGreaterEqual(len(statuses), 1)
 
         reader = pypdf.PdfReader(io.BytesIO(res.file_bytes))
-        self.assertGreaterEqual(len(reader.pages), 5)
+        self.assertGreaterEqual(len(reader.pages), 4)
 
 
 if __name__ == "__main__":

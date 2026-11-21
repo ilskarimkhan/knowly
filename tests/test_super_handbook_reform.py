@@ -149,7 +149,7 @@ class TestSuperHandbookReform(unittest.TestCase):
 
         reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
         full_text = "\n".join([p.extract_text() for p in reader.pages])
-        self.assertIn("Сурет 1:", full_text)
+        self.assertTrue("Сурет 1:" in full_text or "Рис. 1:" in full_text)
         self.assertIn(caption_text, full_text)
 
 
