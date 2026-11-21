@@ -51,21 +51,39 @@ class FreeAIRouter:
                 }
             )
 
-        # 2. Groq (Fast GPT-OSS)
+        # 2. Groq (Ultra-fast inference & reasoning)
         groq_key = os.getenv("GROQ_API_KEY")
         if groq_key:
-            default_model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-            fast_model = os.getenv("GROQ_FAST_MODEL", default_model)
+            default_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+            fast_model = os.getenv("GROQ_FAST_MODEL", "llama-3.1-8b-instant")
+            reasoning_model = os.getenv("GROQ_REASONING_MODEL", "deepseek-r1-distill-llama-70b")
+            chosen_model = (
+                fast_model
+                if role == "fast_nlu"
+                else (reasoning_model if role == "reasoning_code" else default_model)
+            )
             providers.append(
                 {
                     "name": "Groq",
                     "api_key": groq_key,
                     "base_url": "https://api.groq.com/openai/v1",
-                    "model": fast_model if role == "fast_nlu" else default_model,
+                    "model": chosen_model,
                     "supports_json_schema": True,
                     "roles": ("fast_nlu", "reasoning_code"),
                 }
             )
+            if role == "reasoning_code":
+                # Resilient fallback within Groq to versatile 70B model if reasoning model hits rate limit
+                providers.append(
+                    {
+                        "name": "Groq (Llama 70B Fallback)",
+                        "api_key": groq_key,
+                        "base_url": "https://api.groq.com/openai/v1",
+                        "model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+                        "supports_json_schema": True,
+                        "roles": ("reasoning_code",),
+                    }
+                )
 
         # 3. Cerebras (Ultra-fast Cerebras Inference)
         cerebras_key = os.getenv("CEREBRAS_API_KEY")

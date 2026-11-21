@@ -291,6 +291,88 @@ def truncate_words(text: str, max_chars: int = 380) -> str:
     return trimmed.rstrip(".,;:- ") + "..."
 
 
+def render_latex_formula(
+    formula: str,
+    color: str = "#0F172A",
+    fontsize: int = 18,
+    dpi: int = 300,
+) -> bytes:
+    """Renders mathematical or chemical formula into transparent high-res (300 DPI) PNG using Matplotlib mathtext.
+
+    Gracefully handles chemistry reaction arrows (->, \to), fractions, sub/superscripts, Greek letters.
+    Returns raw PNG bytes, or b'' if formula cannot be parsed.
+    """
+    if not formula or not formula.strip():
+        return b""
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        clean = formula.strip().strip("$")
+        # Replace arrow notations for chemical / math reactions
+        clean = clean.replace("->", r"\to ").replace("-->", r"\longrightarrow ")
+        math_expr = f"${clean}$"
+
+        fig = plt.figure(figsize=(9, 1.8), dpi=dpi)
+        fig.patch.set_alpha(0.0)
+        ax = fig.add_axes([0, 0, 1, 1])
+        ax.axis("off")
+        ax.patch.set_alpha(0.0)
+
+        ax.text(
+            0.5,
+            0.5,
+            math_expr,
+            fontsize=fontsize,
+            ha="center",
+            va="center",
+            color=color,
+            usetex=False,
+        )
+
+        buf = io.BytesIO()
+        plt.savefig(
+            buf,
+            format="png",
+            dpi=dpi,
+            transparent=True,
+            bbox_inches="tight",
+            pad_inches=0.08,
+        )
+        plt.close(fig)
+        return buf.getvalue()
+    except Exception as exc:
+        _log.debug("LaTeX render fallback for '%s': %s", formula, exc)
+        try:
+            import matplotlib.pyplot as plt
+
+            plt.close("all")
+        except Exception:
+            pass
+        return b""
+
+
+async def fetch_presentation_image_asset(query: str, subject: str = "") -> bytes:
+    """Searches Wikimedia Commons for educational/scientific diagram/photo, downloads and verifies bytes."""
+    if not query:
+        return b""
+    try:
+        from app.web_image_search import download_verified_image, search_wikimedia_commons
+
+        clean_q = re.sub(r"[^\w\s-]", " ", query, flags=re.UNICODE).strip()
+        results = await search_wikimedia_commons(clean_q, count=2)
+        if results:
+            url = results[0]["url"]
+            img_b, _, _ = await download_verified_image(url, timeout_seconds=8.0)
+            if img_b and len(img_b) > 1024:
+                return img_b
+    except Exception as exc:
+        _log.debug("Presentation image asset retrieval fallback for '%s': %s", query, exc)
+    return b""
+
+
 def add_slide_header(
     slide: Any,
     title: str,
@@ -332,7 +414,7 @@ def add_slide_header(
     p_badge = badge.text_frame.paragraphs[0]
     p_badge.text = subj_text
     p_badge.font.name = "Segoe UI"
-    p_badge.font.size = Pt(9.5)
+    p_badge.font.size = Pt(11)
     p_badge.font.bold = True
     p_badge.font.color.rgb = palette["primary_dark"]
     p_badge.alignment = PP_ALIGN.CENTER
@@ -351,9 +433,9 @@ def add_slide_header(
     if len(t_clean) > 60:
         p_title.font.size = Pt(17)
     elif len(t_clean) > 40:
-        p_title.font.size = Pt(19)
+        p_title.font.size = Pt(21)
     else:
-        p_title.font.size = Pt(22)
+        p_title.font.size = Pt(24)
     p_title.font.bold = True
     p_title.font.color.rgb = palette["title"]
 
@@ -361,7 +443,7 @@ def add_slide_header(
         p_sub = tf.add_paragraph()
         p_sub.text = clean_md(subtitle)
         p_sub.font.name = "Segoe UI"
-        p_sub.font.size = Pt(12)
+        p_sub.font.size = Pt(13.5)
         p_sub.font.color.rgb = palette["muted"]
         p_sub.space_before = Pt(3)
 
@@ -382,7 +464,7 @@ def add_slide_header(
     p_ft = footer_box.text_frame.paragraphs[0]
     p_ft.text = "Knowly AI · Академический доклад (16:9)"
     p_ft.font.name = "Segoe UI"
-    p_ft.font.size = Pt(9)
+    p_ft.font.size = Pt(11)
     p_ft.font.color.rgb = palette["muted"]
 
 
@@ -440,7 +522,7 @@ def add_title_slide(
     p_badge = badge.text_frame.paragraphs[0]
     p_badge.text = f"ПРЕДМЕТ: {subject.upper()}"
     p_badge.font.name = "Segoe UI"
-    p_badge.font.size = Pt(11)
+    p_badge.font.size = Pt(12)
     p_badge.font.bold = True
     p_badge.font.color.rgb = palette["primary_dark"]
     p_badge.alignment = PP_ALIGN.CENTER
@@ -483,14 +565,14 @@ def add_title_slide(
     p_meta = meta_box.text_frame.paragraphs[0]
     p_meta.text = _get_domain_goal(title, subject)
     p_meta.font.name = "Segoe UI"
-    p_meta.font.size = Pt(12)
+    p_meta.font.size = Pt(14)
     p_meta.font.bold = True
     p_meta.font.color.rgb = palette["primary_dark"]
 
     p_meta2 = meta_box.text_frame.add_paragraph()
     p_meta2.text = "Материал систематизирован образовательным помощником Knowly AI."
     p_meta2.font.name = "Segoe UI"
-    p_meta2.font.size = Pt(10.5)
+    p_meta2.font.size = Pt(13)
     p_meta2.font.color.rgb = palette["body"]
     p_meta2.space_before = Pt(4)
 
@@ -1066,29 +1148,23 @@ def add_objectives_slide(
         p_h = tf.paragraphs[0]
         p_h.text = c_title
         p_h.font.name = "Segoe UI"
-        p_h.font.size = Pt(16)
+        p_h.font.size = Pt(17)
         p_h.font.bold = True
         p_h.font.color.rgb = palette["primary_dark"]
 
         p_d = tf.add_paragraph()
         p_d.text = c_desc
         p_d.font.name = "Segoe UI"
-        p_d.font.size = Pt(11.5)
+        p_d.font.size = Pt(14)
         p_d.font.color.rgb = palette["body"]
         p_d.space_before = Pt(8)
-
-        p_div = tf.add_paragraph()
-        p_div.text = "──────────────"
-        p_div.font.size = Pt(8)
-        p_div.font.color.rgb = palette["muted"]
-        p_div.space_before = Pt(10)
 
         p_b = tf.add_paragraph()
         p_b.text = c_bullets
         p_b.font.name = "Segoe UI"
-        p_b.font.size = Pt(11)
+        p_b.font.size = Pt(14)
         p_b.font.color.rgb = palette["body"]
-        p_b.space_before = Pt(8)
+        p_b.space_before = Pt(14)
 
 
 def add_theory_slide(
@@ -1132,7 +1208,7 @@ def add_theory_slide(
     p_lh = tf_l.paragraphs[0]
     p_lh.text = "📖 Сущность и определения"
     p_lh.font.name = "Segoe UI"
-    p_lh.font.size = Pt(16)
+    p_lh.font.size = Pt(18)
     p_lh.font.bold = True
     p_lh.font.color.rgb = palette["primary_dark"]
 
@@ -1140,7 +1216,7 @@ def add_theory_slide(
     p_lt = tf_l.add_paragraph()
     p_lt.text = lead_text
     p_lt.font.name = "Segoe UI"
-    p_lt.font.size = Pt(12)
+    p_lt.font.size = Pt(14.5)
     p_lt.font.color.rgb = palette["body"]
     p_lt.space_before = Pt(8)
 
@@ -1148,7 +1224,7 @@ def add_theory_slide(
         p_ext = tf_l.add_paragraph()
         p_ext.text = truncate_words(paragraphs[1], 380)
         p_ext.font.name = "Segoe UI"
-        p_ext.font.size = Pt(11)
+        p_ext.font.size = Pt(14)
         p_ext.font.color.rgb = palette["body"]
         p_ext.space_before = Pt(8)
 
@@ -1174,7 +1250,7 @@ def add_theory_slide(
     p_rh = tf_r.paragraphs[0]
     p_rh.text = "💡 Важные закономерности"
     p_rh.font.name = "Segoe UI"
-    p_rh.font.size = Pt(16)
+    p_rh.font.size = Pt(18)
     p_rh.font.bold = True
     p_rh.font.color.rgb = palette["primary_dark"]
 
@@ -1184,7 +1260,7 @@ def add_theory_slide(
         p_item = tf_r.add_paragraph()
         p_item.text = f"✓ {item}"
         p_item.font.name = "Segoe UI"
-        p_item.font.size = Pt(11.5)
+        p_item.font.size = Pt(14)
         p_item.font.color.rgb = palette["body"]
         p_item.space_before = Pt(12)
 
@@ -1205,6 +1281,15 @@ def add_formulas_slide(
         k in subject.lower() for k in ("физик", "механик", "кинематик", "динамик", "астрон")
     )
 
+    title_col = palette.get("title", RGBColor(15, 23, 42))
+    hex_color = (
+        f"#{title_col[0]:02x}{title_col[1]:02x}{title_col[2]:02x}"
+        if hasattr(title_col, "__getitem__")
+        else "#0F172A"
+    )
+
+    items: list[dict[str, Any]] = []
+
     if clean_formulas:
         add_slide_header(
             slide,
@@ -1213,13 +1298,28 @@ def add_formulas_slide(
             subject=subject,
             palette=palette,
         )
-        items = [
-            (
-                f"📐 Формула {i + 1}:  {form_str}",
-                "Применяется для количественного расчета физических параметров и проверки размерностей СИ.",
+        for i, form_str in enumerate(clean_formulas):
+            if "—" in form_str:
+                f_part, d_part = form_str.split("—", 1)
+                clean_f = f_part.strip()
+                desc = d_part.strip()
+            elif ":" in form_str and not form_str.startswith("http"):
+                f_part, d_part = form_str.split(":", 1)
+                clean_f = f_part.strip()
+                desc = d_part.strip()
+            else:
+                clean_f = form_str.strip()
+                desc = "Применяется для количественного расчета физических параметров и проверки размерностей СИ."
+            clean_f_core = re.sub(
+                r"^(?:📐\s*)?Формула\s*\d+\s*[:.]\s*", "", clean_f, flags=re.IGNORECASE
+            ).strip()
+            items.append(
+                {
+                    "formula": clean_f_core or clean_f,
+                    "label": f"Формула 0{i + 1}",
+                    "desc": desc,
+                }
             )
-            for i, form_str in enumerate(clean_formulas)
-        ]
     elif is_physics:
         add_slide_header(
             slide,
@@ -1229,18 +1329,21 @@ def add_formulas_slide(
             palette=palette,
         )
         items = [
-            (
-                "📐 Формула 1:  v(t) = v_0 + at — уравнение скорости",
-                "Связывает текущую скорость тела с ускорением и временем движения.",
-            ),
-            (
-                "📐 Формула 2:  s(t) = v_0 t + at^2 / 2 — перемещение",
-                "Определяет путь тела при прямолинейном равноускоренном движении.",
-            ),
-            (
-                "📐 Формула 3:  v^2 - v_0^2 = 2as — связь пути и скорости",
-                "Используется для расчёта движения без явного учёта времени.",
-            ),
+            {
+                "formula": r"v(t) = v_0 + at",
+                "label": "Формула 01 · Уравнение скорости",
+                "desc": "Связывает текущую скорость тела с ускорением и временем движения.",
+            },
+            {
+                "formula": r"s(t) = v_0 t + \frac{at^2}{2}",
+                "label": "Формула 02 · Перемещение",
+                "desc": "Определяет путь тела при прямолинейном равноускоренном движении.",
+            },
+            {
+                "formula": r"v^2 - v_0^2 = 2as",
+                "label": "Формула 03 · Связь пути и скорости",
+                "desc": "Используется для расчёта движения без явного учёта времени.",
+            },
         ]
     else:
         # Non-physics discipline (History, Biology, Literature, Philosophy, Languages, etc.)
@@ -1251,16 +1354,16 @@ def add_formulas_slide(
             subject=subject,
             palette=palette,
         )
-        items = []
         if cards:
             for idx, c in enumerate(cards[:3], start=1):
                 q_text = clean_md(c.get("q", ""))
                 a_text = clean_md(c.get("a", ""))
                 items.append(
-                    (
-                        f"📌 Положение {idx}: {truncate_words(q_text, 75)}",
-                        truncate_words(a_text, 180),
-                    )
+                    {
+                        "formula": None,
+                        "label": f"Положение 0{idx}: {truncate_words(q_text, 75)}",
+                        "desc": truncate_words(a_text, 180),
+                    }
                 )
 
         if not items and summary:
@@ -1271,32 +1374,37 @@ def add_formulas_slide(
                 first_line = lines[0].lstrip("•-* 0123456789.")
                 rest = " ".join(lines[1:]) if len(lines) > 1 else first_line
                 items.append(
-                    (
-                        f"📌 Тезис {idx}: {truncate_words(first_line, 75)}",
-                        truncate_words(rest, 180),
-                    )
+                    {
+                        "formula": None,
+                        "label": f"Тезис 0{idx}: {truncate_words(first_line, 75)}",
+                        "desc": truncate_words(rest, 180),
+                    }
                 )
 
         if not items:
             items = [
-                (
-                    "📌 Принцип 1: Историко-культурный контекст",
-                    "Анализ причинно-следственных связей и эволюции изучаемых процессов.",
-                ),
-                (
-                    "📌 Принцип 2: Системность и структура",
-                    "Взаимосвязь ключевых факторов, институтов и понятий дисциплины.",
-                ),
-                (
-                    "📌 Принцип 3: Критический анализ источников",
-                    "Верификация фактологической базы и оценка различных научных интерпретаций.",
-                ),
+                {
+                    "formula": None,
+                    "label": "Принцип 01: Системно-структурный анализ",
+                    "desc": "Анализ причинно-следственных связей и эволюции изучаемых процессов.",
+                },
+                {
+                    "formula": None,
+                    "label": "Принцип 02: Структурная взаимосвязь",
+                    "desc": "Взаимосвязь ключевых факторов, институтов и базовых понятий дисциплины.",
+                },
+                {
+                    "formula": None,
+                    "label": "Принцип 03: Критический анализ источников",
+                    "desc": "Верификация фактологической базы и оценка различных научных интерпретаций.",
+                },
             ]
 
-    card_height = Inches(4.7 / len(items) - 0.2)
+    n_items = max(1, len(items))
+    card_height = Inches(4.7 / n_items - 0.2)
     start_y = Inches(2.05)
 
-    for i, (item_title, item_desc) in enumerate(items):
+    for i, item in enumerate(items):
         pos_y = start_y + i * (card_height + Inches(0.2))
 
         card = slide.shapes.add_shape(
@@ -1311,24 +1419,84 @@ def add_formulas_slide(
         card.line.color.rgb = palette["primary"]
         card.line.width = Pt(1.5)
 
-        tf = card.text_frame
-        tf.word_wrap = True
-        tf.margin_top = Inches(0.18)
-        tf.margin_left = Inches(0.4)
+        # Left accent vertical strip
+        strip = slide.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE,
+            Inches(0.9),
+            pos_y,
+            Inches(0.12),
+            card_height,
+        )
+        strip.fill.solid()
+        strip.fill.fore_color.rgb = palette["primary"]
+        strip.line.fill.background()
 
-        p_eq = tf.paragraphs[0]
-        p_eq.text = item_title
-        p_eq.font.name = "Segoe UI"
-        p_eq.font.size = Pt(15)
-        p_eq.font.bold = True
-        p_eq.font.color.rgb = palette["primary_dark"]
+        formula_expr = item.get("formula")
+        latex_png = b""
+        if formula_expr:
+            latex_png = render_latex_formula(formula_expr, color=hex_color, fontsize=18, dpi=300)
 
-        p_desc = tf.add_paragraph()
-        p_desc.text = item_desc
-        p_desc.font.name = "Segoe UI"
-        p_desc.font.size = Pt(11)
-        p_desc.font.color.rgb = palette["muted"]
-        p_desc.space_before = Pt(4)
+        if latex_png:
+            try:
+                from PIL import Image
+
+                pil_im = Image.open(io.BytesIO(latex_png))
+                iw, ih = pil_im.size
+                max_img_h = min(0.55, card_height.inches * 0.45)
+                scale = max_img_h / ih if ih > 0 else 1.0
+                w_in = min(6.5, iw * scale)
+                h_in = max_img_h
+
+                slide.shapes.add_picture(
+                    io.BytesIO(latex_png),
+                    Inches(1.2),
+                    pos_y + Inches(0.12),
+                    width=Inches(w_in),
+                    height=Inches(h_in),
+                )
+
+                tf_box = slide.shapes.add_textbox(
+                    Inches(1.2),
+                    pos_y + Inches(0.12 + h_in + 0.04),
+                    Inches(11.0),
+                    card_height - Inches(0.12 + h_in + 0.08),
+                )
+                tf = tf_box.text_frame
+                tf.word_wrap = True
+                p_desc = tf.paragraphs[0]
+                p_desc.text = truncate_words(item["desc"], 180)
+                p_desc.font.name = "Segoe UI"
+                p_desc.font.size = Pt(14)
+                p_desc.font.color.rgb = palette["body"]
+            except Exception:
+                latex_png = b""
+
+        if not latex_png:
+            tf_box = slide.shapes.add_textbox(
+                Inches(1.2),
+                pos_y + Inches(0.12),
+                Inches(11.0),
+                card_height - Inches(0.24),
+            )
+            tf = tf_box.text_frame
+            tf.word_wrap = True
+
+            p_h = tf.paragraphs[0]
+            if formula_expr:
+                p_h.text = f"📐  {formula_expr}"
+            else:
+                p_h.text = f"📌  {item['label']}"
+            p_h.font.name = "Segoe UI"
+            p_h.font.size = Pt(16)
+            p_h.font.bold = True
+            p_h.font.color.rgb = palette["primary_dark"]
+
+            p_desc = tf.add_paragraph()
+            p_desc.text = truncate_words(item["desc"], 180)
+            p_desc.font.name = "Segoe UI"
+            p_desc.font.size = Pt(14)
+            p_desc.font.color.rgb = palette["body"]
+            p_desc.space_before = Pt(6)
 
 
 def add_infographic_slide(
@@ -1492,36 +1660,30 @@ def add_cards_slide(
         p_qh = tf.paragraphs[0]
         p_qh.text = f"❓ Вопрос {i + 1}"
         p_qh.font.name = "Segoe UI"
-        p_qh.font.size = Pt(14)
+        p_qh.font.size = Pt(16)
         p_qh.font.bold = True
         p_qh.font.color.rgb = palette["primary_dark"]
 
         p_q = tf.add_paragraph()
         p_q.text = clean_md(c.get("q", ""))
         p_q.font.name = "Segoe UI"
-        p_q.font.size = Pt(12)
+        p_q.font.size = Pt(14)
         p_q.font.bold = True
         p_q.font.color.rgb = palette["title"]
         p_q.space_before = Pt(8)
 
-        p_sep = tf.add_paragraph()
-        p_sep.text = "──────────"
-        p_sep.font.size = Pt(8)
-        p_sep.font.color.rgb = palette["muted"]
-        p_sep.space_before = Pt(10)
-
         p_ah = tf.add_paragraph()
         p_ah.text = "💡 Ответ:"
         p_ah.font.name = "Segoe UI"
-        p_ah.font.size = Pt(12)
+        p_ah.font.size = Pt(14)
         p_ah.font.bold = True
         p_ah.font.color.rgb = palette["accent"]
-        p_ah.space_before = Pt(8)
+        p_ah.space_before = Pt(12)
 
         p_a = tf.add_paragraph()
         p_a.text = clean_md(c.get("a", ""))
         p_a.font.name = "Segoe UI"
-        p_a.font.size = Pt(11)
+        p_a.font.size = Pt(14)
         p_a.font.color.rgb = palette["body"]
         p_a.space_before = Pt(4)
 
@@ -1607,14 +1769,14 @@ def add_conclusions_slide(
         p_th = tf.paragraphs[0]
         p_th.text = f"[ ИТОГ 0{i + 1} ]  {truncate_words(t_title, 55)}"
         p_th.font.name = "Segoe UI"
-        p_th.font.size = Pt(13.5)
+        p_th.font.size = Pt(16)
         p_th.font.bold = True
         p_th.font.color.rgb = palette["primary_dark"]
 
         p_td = tf.add_paragraph()
         p_td.text = truncate_words(t_desc, 130)
         p_td.font.name = "Segoe UI"
-        p_td.font.size = Pt(11)
+        p_td.font.size = Pt(14)
         p_td.font.color.rgb = palette["body"]
         p_td.space_before = Pt(4)
 
@@ -1694,7 +1856,7 @@ def add_kpi_metrics_slide(
         p_lbl = tf.add_paragraph()
         p_lbl.text = truncate_words(item.get("label") or item.get("name") or "Показатель", 40)
         p_lbl.font.name = "Segoe UI"
-        p_lbl.font.size = Pt(13)
+        p_lbl.font.size = Pt(15)
         p_lbl.font.bold = True
         p_lbl.font.color.rgb = palette["title"]
         p_lbl.alignment = PP_ALIGN.CENTER
@@ -1717,7 +1879,7 @@ def add_kpi_metrics_slide(
         desc_text = item.get("desc") or item.get("description") or ""
         p_desc.text = truncate_words(desc_text, 120)
         p_desc.font.name = "Segoe UI"
-        p_desc.font.size = Pt(11)
+        p_desc.font.size = Pt(14)
         p_desc.font.color.rgb = palette["body"]
         p_desc.alignment = PP_ALIGN.CENTER
         p_desc.space_before = Pt(14)
@@ -1737,7 +1899,7 @@ def add_kpi_metrics_slide(
         p_bm = bm_box.text_frame.paragraphs[0]
         p_bm.text = "▲ КЛЮЧЕВОЙ ОРИЕНТИР" if i % 2 == 0 else "✓ БАЗОВЫЙ НОРМАТИВ"
         p_bm.font.name = "Segoe UI"
-        p_bm.font.size = Pt(9.5)
+        p_bm.font.size = Pt(11)
         p_bm.font.bold = True
         p_bm.font.color.rgb = palette["primary_dark"]
         p_bm.alignment = PP_ALIGN.CENTER
@@ -1833,7 +1995,7 @@ def add_qa_interactive_slide(
         p_b = q_badge.text_frame.paragraphs[0]
         p_b.text = f"❓ ВОПРОС 0{i + 1}"
         p_b.font.name = "Segoe UI"
-        p_b.font.size = Pt(10)
+        p_b.font.size = Pt(11)
         p_b.font.bold = True
         p_b.font.color.rgb = palette["primary"]
         p_b.alignment = PP_ALIGN.CENTER
@@ -1852,7 +2014,7 @@ def add_qa_interactive_slide(
         q_raw = item.get("q") or item.get("question") or f"Вопрос по теме {subject}"
         p_q.text = truncate_words(q_raw, 95)
         p_q.font.name = "Segoe UI"
-        p_q.font.size = Pt(12.5)
+        p_q.font.size = Pt(15)
         p_q.font.bold = True
         p_q.font.color.rgb = palette["title"]
 
@@ -1860,7 +2022,7 @@ def add_qa_interactive_slide(
         ans_text = item.get("a") or item.get("answer") or ""
         p_a.text = f"💡 Ответ / Ориентир: {truncate_words(ans_text, 120)}"
         p_a.font.name = "Segoe UI"
-        p_a.font.size = Pt(11)
+        p_a.font.size = Pt(14)
         p_a.font.color.rgb = palette["body"]
         p_a.space_before = Pt(4)
 
@@ -1970,14 +2132,14 @@ def add_process_flow_slide(
         p_t = tf.paragraphs[0]
         p_t.text = truncate_words(item.get("title", f"Этап {i + 1}"), 38)
         p_t.font.name = "Segoe UI"
-        p_t.font.size = Pt(14)
+        p_t.font.size = Pt(15)
         p_t.font.bold = True
         p_t.font.color.rgb = palette["title"]
 
         p_d = tf.add_paragraph()
         p_d.text = truncate_words(item.get("desc", ""), 110)
         p_d.font.name = "Segoe UI"
-        p_d.font.size = Pt(10.5)
+        p_d.font.size = Pt(13.5)
         p_d.font.color.rgb = palette["body"]
         p_d.space_before = Pt(8)
 
@@ -2073,7 +2235,7 @@ def add_comparison_slide(
         p_badge = tf.paragraphs[0]
         p_badge.text = badge_text.upper()
         p_badge.font.name = "Segoe UI"
-        p_badge.font.size = Pt(10)
+        p_badge.font.size = Pt(11)
         p_badge.font.bold = True
         p_badge.font.color.rgb = acc_color
 
@@ -2092,16 +2254,9 @@ def add_comparison_slide(
             p_sub = tf.add_paragraph()
             p_sub.text = sub_text
             p_sub.font.name = "Segoe UI"
-            p_sub.font.size = Pt(11)
+            p_sub.font.size = Pt(13.5)
             p_sub.font.color.rgb = palette["muted"]
-            p_sub.space_before = Pt(2)
-
-        # Divider
-        p_div = tf.add_paragraph()
-        p_div.text = "─────────────────────────────"
-        p_div.font.size = Pt(8)
-        p_div.font.color.rgb = palette["card_border"]
-        p_div.space_before = Pt(6)
+            p_sub.space_before = Pt(4)
 
         # Points
         points = data.get("points") or []
@@ -2109,7 +2264,7 @@ def add_comparison_slide(
             p_pt = tf.add_paragraph()
             p_pt.text = f"◆  {pt_str}"
             p_pt.font.name = "Segoe UI"
-            p_pt.font.size = Pt(12)
+            p_pt.font.size = Pt(14)
             p_pt.font.color.rgb = palette["body"]
             p_pt.space_before = Pt(8)
 
@@ -2222,7 +2377,7 @@ def add_hero_quote_slide(
     p_ft = ft_box.text_frame.paragraphs[0]
     p_ft.text = "Knowly AI · Академическая мысль и ключевой тезис"
     p_ft.font.name = "Segoe UI"
-    p_ft.font.size = Pt(9)
+    p_ft.font.size = Pt(11)
     p_ft.font.color.rgb = palette["muted"]
 
 
@@ -2350,7 +2505,7 @@ def add_split_web_image_slide(
         p_cb = c_badge.text_frame.paragraphs[0]
         p_cb.text = f"🧬 {subject.upper()} · СТРУКТУРА"
         p_cb.font.name = "Segoe UI"
-        p_cb.font.size = Pt(10)
+        p_cb.font.size = Pt(11)
         p_cb.font.bold = True
         p_cb.font.color.rgb = palette["primary"]
         p_cb.alignment = PP_ALIGN.CENTER
@@ -2370,7 +2525,7 @@ def add_split_web_image_slide(
             p_b = tf_fb.add_paragraph()
             p_b.text = f"▸ {truncate_words(pt, 90)}"
             p_b.font.name = "Segoe UI"
-            p_b.font.size = Pt(11)
+            p_b.font.size = Pt(14)
             p_b.font.color.rgb = palette["body"]
             p_b.space_before = Pt(8)
 
@@ -2379,7 +2534,7 @@ def add_split_web_image_slide(
         p_cap = cap_box.text_frame.paragraphs[0]
         p_cap.text = f"📷 {image_caption[:80]}"
         p_cap.font.name = "Segoe UI"
-        p_cap.font.size = Pt(9)
+        p_cap.font.size = Pt(11)
         p_cap.font.color.rgb = palette["muted"]
 
     # Right: Feature card
@@ -2422,7 +2577,7 @@ def add_split_web_image_slide(
         p_p = tf.add_paragraph()
         p_p.text = f"•  {truncate_words(pt, 120)}"
         p_p.font.name = "Segoe UI"
-        p_p.font.size = Pt(12)
+        p_p.font.size = Pt(14.5)
         p_p.font.color.rgb = palette["body"]
         p_p.space_before = Pt(10)
 
@@ -2492,7 +2647,7 @@ def add_modern_table_slide(
         p = cell.text_frame.paragraphs[0]
         p.text = truncate_words(str(h_text), 45)
         p.font.name = "Segoe UI"
-        p.font.size = Pt(12)
+        p.font.size = Pt(14)
         p.font.bold = True
         p.font.color.rgb = RGBColor(255, 255, 255)
         p.alignment = PP_ALIGN.CENTER
@@ -2511,7 +2666,7 @@ def add_modern_table_slide(
             p = cell.text_frame.paragraphs[0]
             p.text = truncate_words(str(val), 85)
             p.font.name = "Segoe UI"
-            p.font.size = Pt(10.5)
+            p.font.size = Pt(13.5)
             p.font.color.rgb = palette["title"] if c_idx == 0 else palette["body"]
             if c_idx == 0:
                 p.font.bold = True
@@ -2561,7 +2716,7 @@ class PresentationDeckSchema(BaseModel):
 
 
 def analyze_presentation_intent_fast(prompt: str, subject: str = "") -> dict[str, Any]:
-    """Tier-1 Fast Prompt Analyzer: evaluates topic, subject, audience, tone, and theme."""
+    """Tier-1 Fast Prompt Analyzer: evaluates topic, subject, audience, tone, theme, slide count, style, and asset flags."""
     from app.study_notes import detect_subject_from_topic
 
     clean_p = (prompt or "Учебный доклад").strip()
@@ -2584,7 +2739,22 @@ def analyze_presentation_intent_fast(prompt: str, subject: str = "") -> dict[str
                 topic = extracted
                 break
 
-    # Strip format mentions if any
+    low_p = clean_p.lower()
+
+    # Extract requested slides count if present
+    m_slides = re.search(r"(?:на|из|сделай)?\s*(\d{1,2})\s*слайд(?:ов|а|е|ам)?", low_p)
+    if m_slides:
+        requested_slides = max(4, min(15, int(m_slides.group(1))))
+    else:
+        requested_slides = None
+
+    # Strip format and slide count mentions if any
+    topic = re.sub(
+        r"\s*(?:на|из)?\s*\d{1,2}\s*слайд(?:ов|а|е|ам)?\b",
+        "",
+        topic,
+        flags=re.IGNORECASE,
+    ).strip()
     topic = re.sub(
         r"\s+в\s+(?:pptx|pdf|слайдах|формате\s+pdf|формате\s+pptx)\b",
         "",
@@ -2593,25 +2763,60 @@ def analyze_presentation_intent_fast(prompt: str, subject: str = "") -> dict[str
     ).strip()
     eff_subj = subject if subject and subject != "Общее" else detect_subject_from_topic(topic)
     low_s = eff_subj.lower()
-    low_p = clean_p.lower()
 
-    # Determine theme
-    if any(k in low_s for k in ("биолог", "эколог", "ботаник", "медицин")):
-        theme = "nature_emerald"
-    elif any(k in low_s for k in ("истор", "философ", "культура", "право")):
-        theme = "crimson_amber"
-    elif any(k in low_s for k in ("информ", "програм", "ai", "ии", "робот")):
-        theme = "cyber_indigo"
-    elif any(k in low_s for k in ("эконом", "бизнес", "финанс", "маркетинг")):
-        theme = "royal_navy"
-    elif any(k in low_s for k in ("квант", "астроном", "нейро")):
-        theme = "electric_purple"
-    elif any(k in low_s for k in ("хим", "энерг")):
-        theme = "crimson_amber"
-    elif any(k in low_s for k in ("физик",)):
-        theme = "cyber_indigo"
-    else:
+    # Style and theme detection
+    if any(k in low_p for k in ("минимализ", "минимал", "лаконич", "clean", "minimal")):
+        style = "minimalist"
         theme = "minimal_light"
+    elif any(k in low_p for k in ("терракот", "тепли", "тепл", "sunset", "amber", "янтар")):
+        style = "warm_terracotta"
+        theme = "sunset_terracotta"
+    elif any(k in low_p for k in ("темн", "дарк", "черн", "slate", "black", "ноч")):
+        style = "dark_slate"
+        theme = "dark_slate"
+    elif any(k in low_p for k in ("кибер", "индиго", "tech", "техно", "неон", "it")):
+        style = "cyber_indigo"
+        theme = "cyber_indigo"
+    elif any(k in low_p for k in ("академич", "строг", "универ", "научн")):
+        style = "academic"
+        if any(k in low_s for k in ("биолог", "эколог", "ботаник", "медицин")):
+            theme = "nature_emerald"
+        elif any(k in low_s for k in ("эконом", "бизнес", "финанс")):
+            theme = "royal_navy"
+        elif any(k in low_s for k in ("истор", "философ", "культура")):
+            theme = "crimson_amber"
+        else:
+            theme = "royal_navy"
+    else:
+        style = "academic"
+        if any(k in low_s for k in ("биолог", "эколог", "ботаник", "медицин")):
+            theme = "nature_emerald"
+        elif any(k in low_s for k in ("истор", "философ", "культура", "право")):
+            theme = "crimson_amber"
+        elif any(k in low_s for k in ("информ", "програм", "ai", "ии", "робот", "физик")):
+            theme = "cyber_indigo"
+        elif any(k in low_s for k in ("эконом", "бизнес", "финанс", "маркетинг")):
+            theme = "royal_navy"
+        elif any(k in low_s for k in ("квант", "астроном", "нейро")):
+            theme = "electric_purple"
+        elif any(k in low_s for k in ("хим", "энерг")):
+            theme = "crimson_amber"
+        else:
+            theme = "minimal_light"
+
+    # Asset flags
+    has_latex = any(
+        k in low_p for k in ("формул", "latex", "латех", "математ", "уравнен", "расчет")
+    ) or any(k in low_s for k in ("физик", "математ", "хим"))
+
+    has_real_images = (
+        any(k in low_p for k in ("фото", "картинк", "изображен", "схем", "иллюстрац", "image"))
+        or True
+    )
+
+    has_table = (
+        any(k in low_p for k in ("таблиц", "сравнен", "сопоставлен", "table", "матриц")) or True
+    )
 
     # Audience & Tone detection
     if any(k in low_p for k in ("школьн", "класс", "дет", "прост")):
@@ -2632,8 +2837,13 @@ def analyze_presentation_intent_fast(prompt: str, subject: str = "") -> dict[str
         "clean_title": topic[0].upper() + topic[1:] if topic else "Учебный доклад",
         "subject": eff_subj,
         "theme": theme,
+        "style": style,
         "audience": audience,
         "tone": tone,
+        "requested_slides": requested_slides,
+        "has_latex": has_latex,
+        "has_real_images": has_real_images,
+        "has_table": has_table,
     }
 
 
@@ -2885,6 +3095,11 @@ def build_domain_adaptive_deck_offline(
         },
     ]
 
+    req_s = analysis.get("requested_slides")
+    if req_s and req_s < len(slides):
+        core = [s for s in slides[1:-1]]
+        slides = [slides[0]] + core[: req_s - 2] + [slides[-1]]
+
     return {
         "title": title,
         "topic": topic,
@@ -2920,6 +3135,8 @@ async def architect_presentation_deck(
     theme = analysis["theme"]
     audience = analysis["audience"]
     tone = analysis["tone"]
+
+    final_deck: dict[str, Any] | None = None
 
     if os.getenv("KNOWLY_OFFLINE") != "1":
         try:
@@ -2959,7 +3176,7 @@ async def architect_presentation_deck(
                     slides_dict = []
                     for s in deck_res.slides:
                         slides_dict.append(s.model_dump())
-                    return {
+                    final_deck = {
                         "title": deck_res.title or analysis["clean_title"],
                         "topic": topic,
                         "subject": deck_res.subject or eff_subj,
@@ -2970,7 +3187,63 @@ async def architect_presentation_deck(
         except Exception as exc:
             _log.warning("Tier 2 LLM presentation generation fallback to domain synthesis: %s", exc)
 
-    return build_domain_adaptive_deck_offline(prompt, subject=eff_subj, analysis=analysis)
+    if not final_deck:
+        final_deck = build_domain_adaptive_deck_offline(prompt, subject=eff_subj, analysis=analysis)
+
+    # Automatic open-source asset fetch for split_image slide
+    for s in final_deck.get("slides", []):
+        if s.get("slide_type") == "split_image" and not s.get("image_bytes"):
+            query = s.get("image_query") or f"{topic} {eff_subj}"
+            try:
+                img_bytes = await fetch_presentation_image_asset(query, subject=eff_subj)
+                if img_bytes:
+                    s["image_bytes"] = img_bytes
+                    final_deck["web_image_bytes"] = img_bytes
+            except Exception as exc:
+                _log.debug("Slide asset fetch fallback: %s", exc)
+
+    return final_deck
+
+
+def format_presentation_plan_summary(analysis: dict[str, Any], deck: dict[str, Any]) -> str:
+    """Formats an executive summary of the presentation plan for Telegram preview."""
+    title = deck.get("title") or analysis.get("clean_title") or "Учебный доклад"
+    subject = deck.get("subject") or analysis.get("subject") or "Общее"
+    theme = deck.get("theme") or analysis.get("theme") or "minimal_light"
+    style = analysis.get("style", "academic")
+    slides = deck.get("slides") or []
+    n_slides = len(slides)
+
+    type_icons = {
+        "cover": "📘 Обложка",
+        "hero_quote": "💡 Ключевой тезис",
+        "objectives": "🎯 Цели и задачи",
+        "split_image": "🖼 Иллюстрация / Схема",
+        "table": "📊 Сравнительная таблица",
+        "timeline": "⏱ Пошаговый процесс",
+        "process": "⏱ Алгоритм",
+        "metrics": "📈 Метрики и KPI",
+        "kpi": "📈 Метрики",
+        "qa": "❓ Интерактивные вопросы",
+        "cards": "❓ Контрольные вопросы",
+        "conclusions": "🏁 Итоги и выводы",
+        "summary": "🏁 Итоги",
+    }
+
+    lines = [
+        f"📊 <b>План презентации:</b> «{clean_md(title)}»",
+        f"🏷 <b>Предмет:</b> {subject} · 🎨 <b>Стиль:</b> <code>{theme}</code> ({style})",
+        f"👥 <b>Аудитория:</b> {analysis.get('audience', 'Студенты и специалисты')}",
+        f"📑 <b>Структура ({n_slides} слайдов):</b>",
+    ]
+
+    for idx, s in enumerate(slides, start=1):
+        stype = s.get("slide_type") or s.get("type", "content")
+        s_title = s.get("title") or s.get("quote") or f"Слайд {idx}"
+        icon_label = type_icons.get(stype, f"📄 {stype}")
+        lines.append(f"{idx}. {icon_label}: <b>{truncate_words(clean_md(s_title), 50)}</b>")
+
+    return "\n".join(lines)
 
 
 def analyze_presentation_prompt(prompt: str, subject: str = "") -> dict[str, Any]:

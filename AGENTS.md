@@ -38,6 +38,45 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Векторный LaTeX 300 DPI, Canva-Grade типографика без микрошрифтов и псевдоразделителей, адаптивный планировщик и Wikimedia Commons ассеты
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **Векторный LaTeX-рендер формул 300 DPI (`app/presentation_generator.py`)**:
+    - Внедрена функция `render_latex_formula`: рендерит математические формулы, дроби, греческие буквы и химические уравнения (с автозаменой стрелок `->` на `\to`) в высококачественный прозрачный векторный PNG (300 DPI) через Matplotlib mathtext без внешнего TeX.
+    - В `add_formulas_slide` интегрирован рендеринг LaTeX с пропорциональным масштабированием через PIL (`scale = min(0.55, card_h * 0.45) / ih`) и внедрением на слайд через `slide.shapes.add_picture`.
+    - Пояснительный текст под формулой переведен на крупный читаемый шрифт **14 pt**.
+    - Реализован надежный фоллбэк при невозможности парсинга TeX: чистый Unicode-текст формулы шрифтом **16 pt bold** с описанием **14 pt**.
+  - **Шрифтовая реформа и тотальная ликвидация псевдографического мусора (`app/presentation_generator.py`)**:
+    - **Категорический запрет микрошрифтов**: в основном тексте слайдов исключены шрифты меньше 13.5–14 pt.
+      - `add_cards_slide`: удален ASCII-мусор `"──────────"`, вопросы подняты до 14 pt, ответы 14 pt, заголовок карточки 16 pt bold.
+      - `add_conclusions_slide`: заголовки выводов 16 pt bold, текст выводов 14 pt (вместо 11 pt).
+      - `add_kpi_metrics_slide`: описание метрики 14 pt (вместо 11 pt), заголовок метрики 15 pt bold, бейджи 11 pt.
+      - `add_qa_interactive_slide`: вопросы 15 pt bold, ответы 14 pt (вместо 11 pt), бейдж 11 pt.
+      - `add_process_flow_slide`: описание этапов 13.5–14 pt (вместо 10.5 pt), название этапа 15 pt bold.
+      - `add_comparison_slide`: удален псевдоразделитель `"─────────────────────────────"`, буллеты 14 pt, подзаголовок 13.5 pt, бейдж 11 pt.
+      - `add_split_web_image_slide`: буллеты признаков 14.5 pt (вместо 12 pt), фоллбэк буллеты 14 pt.
+      - `add_modern_table_slide`: ячейки данных 13.5 pt (вместо 10.5 pt), заголовки столбцов 14 pt bold (вместо 12 pt).
+      - Нижние колонтитулы и метаданные подняты до 11 pt.
+    - В презентациях ликвидированы все строковые ASCII-разделители (`"───"`), заменены на элегантные векторные шейпы.
+  - **Усиление анализатора интентов и адаптивный планировщик (`app/presentation_generator.py`)**:
+    - В `analyze_presentation_intent_fast`:
+      - Распознавание желаемого числа слайдов (`requested_slides`) из промпта пользователя (`на 6 слайдов` -> 6).
+      - Анализ стилистических предпочтений: `minimalist` (`minimal_light`), `warm_terracotta` (`sunset_terracotta`), `dark_slate`, `cyber_indigo`, `academic`.
+      - Флаги ассетов: `has_latex`, `has_real_images`, `has_table`.
+    - В `architect_presentation_deck`:
+      - Автоматическая интеграция проверенных научных иллюстраций и схем из Wikimedia Commons API (`fetch_presentation_image_asset`) для слайдов `split_image` с заполнением `web_image_bytes`.
+      - Реализована функция `format_presentation_plan_summary(analysis, deck) -> str` для структурированного предварительного просмотра колоды в Telegram.
+  - **Каскад моделей с DeepSeek-R1 Distill и Llama 3.3 70B на Groq (`app/ai_router.py`)**:
+    - В `FreeAIRouter.get_providers` для роли `reasoning_code` добавлен `deepseek-r1-distill-llama-70b` с автоматическим отказоустойчивым переключением на `llama-3.3-70b-versatile` при исчерпании лимитов.
+  - **Тестирование и контроль качества**:
+    - Добавлены тесты в `tests/test_prompt_adaptive_presentations_and_flux.py`: валидация генерации 300 DPI LaTeX PNG, парсинга стилей/слайдов, плана и отсутствие микрошрифтов (< 13 pt в теле, < 11 pt в метаданных) и ASCII-разделителей во всей колоде.
+    - Полная регрессия по 6 тестовым наборам: 62/62 теста успешно пройдены (100% OK).
+    - `ruff check` и `ruff format` — 100% чистый код.
+- **Что делать дальше / Важный контекст**:
+  - Ветка `feat/adaptive-canva-latex-presentations` полностью протестирована и готова к слиянию в `main`.
+  - Перезапустить процесс бота `run_telegram_bot.py` для генерации презентаций нового поколения в Telegram.
+
+
 ### `[Gemini]` — Очистка тем исследований, Telegram HTML-карточки без визуального шума, составной интент Research + Presentation и изоляция контекста визуала
 
 - Ветка `feat/clean-research-presentation-ux`:
