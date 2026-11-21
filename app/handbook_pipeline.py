@@ -383,21 +383,46 @@ async def generate_complete_handbook_pipeline(
     grade: int = 10,
     language: str = "ru",
     teacher_context: str = "",
+    on_status: Any = None,
 ) -> bytes:
     """Runs the 5-stage publishing pipeline end-to-end and outputs KaTeX-rendered PDF."""
+    is_kz = language == "kz"
     _logger.info("[Handbook Pipeline] Starting Stage 1: Architect for %s (%s)", topic, language)
+    if on_status:
+        try:
+            msg = (
+                f"📐 1/5 кезең: Архитектор оқу жоспары мен ТЖБ спецификациясын құруда: «{topic}»..."
+                if is_kz
+                else f"📐 Этап 1/5: Архитектор формирует программу и спецификацию: «{topic}»..."
+            )
+            await on_status(msg)
+        except Exception:
+            pass
+
     plan = await run_architect_stage(topic, subject=subject, grade=grade, language=language)
 
     # Stage 2: Chapters loop with delay
+    total_chapters = len(plan.chapters)
     _logger.info(
-        "[Handbook Pipeline] Starting Stage 2: Chapter Writer for %d chapters", len(plan.chapters)
+        "[Handbook Pipeline] Starting Stage 2: Chapter Writer for %d chapters", total_chapters
     )
     generated_chapters: list[ChapterContentSchema] = []
     chapter_figures_bytes: dict[int, tuple[str, bytes]] = {}
 
-    for chap_plan in plan.chapters:
+    for idx, chap_plan in enumerate(plan.chapters, 1):
         # Rate-limit safety pause between LLM calls
         await asyncio.sleep(1.5)
+        if on_status:
+            try:
+                msg = (
+                    f"✍️ 2/5 кезең: {idx}/{total_chapters} тарау жазылуда: «{chap_plan.title}»..."
+                    if is_kz
+                    else f"✍️ Этап 2/5: Пишу главу {idx}/{total_chapters}: «{chap_plan.title}»..."
+                )
+                await on_status(msg)
+            except Exception:
+                pass
+
         c_dict = chap_plan.model_dump()
         chapter_content = await run_chapter_writer_stage(
             c_dict,
@@ -412,6 +437,17 @@ async def generate_complete_handbook_pipeline(
         if chap_plan.planned_visuals:
             vis_spec = chap_plan.planned_visuals[0]
             _logger.info("[Handbook Pipeline] Generating visual: %s", vis_spec.description)
+            if on_status:
+                try:
+                    msg = (
+                        f"📊 3/5 кезең: Математикалық сызба генерациялануда: «{vis_spec.caption}»..."
+                        if is_kz
+                        else f"📊 Этап 3/5: Генерация графика: «{vis_spec.caption}»..."
+                    )
+                    await on_status(msg)
+                except Exception:
+                    pass
+
             png_bytes = await run_visual_coder_stage(
                 vis_spec.description,
                 subject=subject,
@@ -432,6 +468,17 @@ async def generate_complete_handbook_pipeline(
     # Stage 4: Exam & Auditor
     await asyncio.sleep(1.5)
     _logger.info("[Handbook Pipeline] Starting Stage 4: Exam & Auditor")
+    if on_status:
+        try:
+            msg = (
+                "⚖️ 4/5 кезең: Жаңа ТЖБ емтихан нұсқасы, дескрипторлар және сөздік жасалуда..."
+                if is_kz
+                else "⚖️ Этап 4/5: Составление варианта СОЧ, дескрипторов и академического глоссария..."
+            )
+            await on_status(msg)
+        except Exception:
+            pass
+
     auditor_res = await run_exam_auditor_stage(
         plan.exam_blueprint.model_dump(),
         generated_chapters,
@@ -442,6 +489,17 @@ async def generate_complete_handbook_pipeline(
 
     # Stage 5: Deterministic Validator
     _logger.info("[Handbook Pipeline] Starting Stage 5: Validation & PDF Assembly")
+    if on_status:
+        try:
+            msg = (
+                "🖨️ 5/5 кезең: Балдарды тексеру, KaTeX типографикасы және Playwright PDF экспорт..."
+                if is_kz
+                else "🖨️ Этап 5/5: Сверка баллов, верстка KaTeX и генерация PDF через Playwright..."
+            )
+            await on_status(msg)
+        except Exception:
+            pass
+
     assembled_data = validate_and_reconcile_handbook(
         plan,
         generated_chapters,

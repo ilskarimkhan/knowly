@@ -665,6 +665,7 @@ class GenerateStudyArtifactTool(AgentTool):
                     subject=eff_subject,
                     grade=10,
                     language=doc_lang,
+                    on_status=on_status,
                 )
             except Exception as pipe_err:
                 _log.warning(

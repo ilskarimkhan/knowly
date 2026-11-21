@@ -373,8 +373,8 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                             "parse_mode": "HTML",
                         },
                     )
-                    data = resp.json() if resp.status_code == 200 else {}
-                    status_msg_id = data.get("result", {}).get("message_id")
+                    if isinstance(resp, dict) and resp.get("ok"):
+                        status_msg_id = resp.get("result", {}).get("message_id")
                 else:
                     await tg_post(
                         client,
