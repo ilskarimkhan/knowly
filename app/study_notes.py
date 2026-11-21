@@ -17,6 +17,7 @@ from app.handbook_schema import (
     FormulaVariable,
     HandbookMetadata,
     HandbookSection,
+    HandbookTier,
     MultipleChoiceQuestion,
     SolutionStep,
     StructuredQuestion,
@@ -405,11 +406,46 @@ async def generate_deep_study_notes(
         return None
 
 
-def generate_fallback_super_handbook(topic: str, subject: str = "Общее") -> SuperHandbookSchema:
+def detect_handbook_tier(prompt_text: str) -> str:
+    """Classifies user intent into adaptive handbook depth: express, comprehensive, master_book."""
+    low = (prompt_text or "").lower()
+    if any(k in low for k in ("экспресс", "кратко", "шпаргалк", "сжато", "минимум")):
+        return "express"
+    if any(
+        k in low
+        for k in (
+            "мастер бук",
+            "master book",
+            "полный курс",
+            "все темы",
+            "большой конспект",
+            "подробн",
+            "тереңдетілген",
+        )
+    ):
+        return "master_book"
+    return "comprehensive"
+
+
+def generate_fallback_super_handbook(
+    topic: str, subject: str = "Общее", tier: str | None = None
+) -> SuperHandbookSchema:
     """Generates a rich, publication-grade academic handbook schema deterministically."""
     clean_topic = (topic or "Учебный материал").strip() or "Учебный материал"
     if subject in ("Общее", "", None):
         subject = detect_subject_from_topic(clean_topic)
+
+    eff_tier = tier or detect_handbook_tier(clean_topic)
+    tier_enum = (
+        HandbookTier.EXPRESS
+        if eff_tier == "express"
+        else (HandbookTier.MASTER_BOOK if eff_tier == "master_book" else HandbookTier.COMPREHENSIVE)
+    )
+    est_pages = (
+        8
+        if tier_enum == HandbookTier.EXPRESS
+        else (36 if tier_enum == HandbookTier.MASTER_BOOK else 16)
+    )
 
     subj_cat = SubjectCategory.GENERAL
     for s_enum in SubjectCategory:
@@ -915,7 +951,8 @@ def generate_fallback_super_handbook(topic: str, subject: str = "Общее") ->
             academic_year="2026-2027",
             target_tags=tags,
             language="kz",
-            estimated_pages=32,
+            tier=tier_enum,
+            estimated_pages=est_pages,
         ),
         study_guide_tips=tips,
         exam_spec_map=spec_map,
@@ -927,12 +964,14 @@ def generate_fallback_super_handbook(topic: str, subject: str = "Общее") ->
 
 
 async def generate_deep_super_handbook(
-    topic: str, subject: str = "Общее", timeout: float = 14.0
+    topic: str, subject: str = "Общее", tier: str | None = None, timeout: float = 14.0
 ) -> SuperHandbookSchema:
     """Uses FreeAIRouter with fallback to generate a complete publishing-grade SuperHandbookSchema."""
     clean_topic = (topic or "Учебный материал").strip() or "Учебный материал"
     if subject in ("Общее", "", None):
         subject = detect_subject_from_topic(clean_topic)
+
+    eff_tier = tier or detect_handbook_tier(clean_topic)
 
     import os
 
@@ -944,8 +983,9 @@ async def generate_deep_super_handbook(
             if router.get_providers():
                 prompt = (
                     f"Создай структурированное учебное пособие (оқулық / СОЧ конспект) "
-                    f"по теме: «{clean_topic}» (предмет: {subject}).\n"
+                    f"уровня «{eff_tier}» по теме: «{clean_topic}» (предмет: {subject}).\n"
                     "Заполни все поля схемы:\n"
+                    f"0. tier: «{eff_tier}»\n"
                     "1. title: точное название темы\n"
                     "2. subject: предмет (Физика / Математика / Биология / Химия / История и т.д.)\n"
                     "3. theory_summary: академическая теория простыми словами без воды\n"
@@ -953,10 +993,12 @@ async def generate_deep_super_handbook(
                     "5. formulas: ключевые формулы в LaTeX с пояснением величин\n"
                     "6. key_laws_and_rules: 2-3 фундаментальных правила (Есте сақта!)\n"
                     "7. pitfalls_and_traps: 2 частые ошибки на экзамене (Жиі қате)\n"
-                    "8. worked_example: типовая экзаменационная задача с условием, шагами решения и ответом\n"
-                    "9. mcq_test: 2-3 тестовых вопроса с вариантами A, B, C, D и объяснением\n"
-                    "10. quiz_questions: 2 вопроса для экспресс-самопроверки (вопрос, ответ, подсказка)\n"
-                    "11. glossary_terms: 3 термина на трех языках: kz, ru, en"
+                    "8. worked_problem_statement: типовая экзаменационная задача с условием\n"
+                    "9. worked_steps: 2-3 шага решения с баллами [1 балл]\n"
+                    "10. worked_answer: точный численный или смысловой ответ\n"
+                    "11. mcq_test: 2-3 тестовых вопроса с вариантами A, B, C, D и объяснением\n"
+                    "12. quiz_questions: 2 вопроса для экспресс-самопроверки (вопрос, ответ, подсказка)\n"
+                    "13. glossary_terms: 3 термина на трех языках: kz, ru, en"
                 )
                 res = await asyncio.wait_for(
                     router.chat_structured(
@@ -969,12 +1011,14 @@ async def generate_deep_super_handbook(
                     ),
                     timeout=timeout,
                 )
-                if res and res.title and res.theory_summary:
+                if res and res.title and (res.theory_summary or res.definitions):
+                    if not getattr(res, "tier", None):
+                        res.tier = eff_tier
                     return expand_compact_to_super_handbook(res)
         except Exception:
             pass
 
-    return generate_fallback_super_handbook(clean_topic, subject)
+    return generate_fallback_super_handbook(clean_topic, subject, tier=eff_tier)
 
 
 def generate_study_notes(

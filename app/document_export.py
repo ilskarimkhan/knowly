@@ -81,7 +81,20 @@ if _FONT_NORMAL == "StudyNormal" and _FONT_MONO == "Courier":
     _FONT_MONO = "StudyNormal"
 
 _EMOJI_PATTERN = re.compile(
-    r"[\U0001F300-\U0001FAFF\U0001F600-\U0001F64F\U0001F680-\U0001F6FF\u2600-\u27BF\u2300-\u23FF\uFE0F]"
+    r"[\U0001F300-\U0001FAFF\U0001F600-\U0001F64F\U0001F680-\U0001F6FF\u2600-\u27BF\u2300-\u23FF\uFE00-\uFE0F\u200D\u20E3\u25A0-\u25FF\u2B50-\u2B55\u2700-\u27BF]"
+)
+
+ALLOWED_TAG_RE = re.compile(
+    r"(</?(?:b|i|u|sup|sub|font|a|br)\b[^>]*\/?>)",
+    re.IGNORECASE,
+)
+BAD_TAG_RE = re.compile(
+    r"</?(?:p|div|span|section|article|header|table|tr|td|th|ul|ol|li)\b[^>]*>",
+    re.IGNORECASE,
+)
+POINTS_BADGE_RE = re.compile(
+    r"(?<!color=[\'\"]#16a34a[\'\"]><b>)\[(\d+)\s*(?:балл(?:а|ов)?|бал|points?|marks?)\]",
+    re.IGNORECASE,
 )
 
 
@@ -94,21 +107,95 @@ def _strip_emojis(text: str) -> str:
     return cleaned.strip()
 
 
+def clean_markup_to_reportlab_xml(text: str) -> str:
+    """Safely converts Markdown, HTML and exam points to valid ReportLab Paragraph XML.
+
+    - Strips emojis completely (Zero-Tofu).
+    - Unescapes existing HTML to normalize entities.
+    - Strips unsupported HTML containers (p, div, span, table, etc.).
+    - Tokenizes allowed ReportLab inline tags (b, i, u, font, sup, sub, br).
+    - Escapes raw XML characters (&, <, >) in text segments.
+    - Converts Markdown **bold**, *italic*, `code` to ReportLab tags.
+    - Formats [1 балл] / [2 балла] into emerald score badges.
+    - Normalizes newlines (\r\n, \n) into <br/>.
+    - Balances unclosed tags to prevent ReportLab XML parsing errors.
+    """
+    if not text:
+        return ""
+
+    t = _strip_emojis(html.unescape(str(text)))
+    t = re.sub(r"<code>(.+?)</code>", r"`\1`", t, flags=re.IGNORECASE)
+    t = BAD_TAG_RE.sub("", t)
+
+    parts = ALLOWED_TAG_RE.split(t)
+    out_parts: list[str] = []
+    tag_stack: list[str] = []
+
+    for i, part in enumerate(parts):
+        if not part:
+            continue
+        if i % 2 == 0:
+            # Text segment: escape XML entities first
+            esc = part.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            # Markdown bold **text**
+            esc = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", esc)
+            # Markdown italic *text* (excluding standalone bullets)
+            esc = re.sub(r"(?<!\*)\*([^\*\n]+?)\*(?!\*)", r"<i>\1</i>", esc)
+            # Markdown inline code `text`
+            esc = re.sub(
+                r"`(.+?)`",
+                rf'<font face="{_FONT_MONO}" color="#2563eb"><b>\1</b></font>',
+                esc,
+            )
+            # Exam marks [1 балл] -> emerald badge
+            esc = POINTS_BADGE_RE.sub(r'<font color="#16a34a"><b>[\1 балл]</b></font>', esc)
+            # Linebreaks
+            esc = esc.replace("\r\n", "\n").replace("\n", "<br/>")
+            out_parts.append(esc)
+        else:
+            # Tag segment
+            tag_low = part.lower().strip()
+            if tag_low in ("<br>", "<br/>", "<br />"):
+                out_parts.append("<br/>")
+            elif tag_low.startswith("</"):
+                m = re.match(r"</([a-z]+)", tag_low)
+                if m:
+                    name = m.group(1)
+                    if name in tag_stack:
+                        while tag_stack and tag_stack[-1] != name:
+                            out_parts.append(f"</{tag_stack.pop()}>")
+                        if tag_stack:
+                            tag_stack.pop()
+                            out_parts.append(f"</{name}>")
+            else:
+                m = re.match(r"<([a-z]+)", tag_low)
+                if m:
+                    tag_stack.append(m.group(1))
+                    out_parts.append(part)
+
+    while tag_stack:
+        out_parts.append(f"</{tag_stack.pop()}>")
+
+    res = "".join(out_parts)
+    return re.sub(r"(?:<br/>\s*){3,}", "<br/><br/>", res)
+
+
 def _md_to_reportlab(text: str) -> str:
     """Safely convert light markdown (bold, code) to ReportLab XML tags, stripping emojis and using Unicode mono font."""
-    # Strip emojis first to prevent glyph corruption / crashes in ReportLab
-    text = _strip_emojis(text)
-    # Escape XML entities first
-    escaped = html.escape(text)
-    # Convert bold **text** to <b>text</b>
-    escaped = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escaped)
-    # Convert inline code `text` to registered Unicode font
-    escaped = re.sub(
-        r"`(.+?)`",
-        rf'<font face="{_FONT_MONO}" color="#2563eb"><b>\1</b></font>',
-        escaped,
-    )
-    return escaped
+    return clean_markup_to_reportlab_xml(text)
+
+
+def truncate_str_to_width(text: str, font_name: str, font_size: float, max_w: float) -> str:
+    """Truncates text with ellipsis if its rendered width exceeds max_w."""
+    if not text:
+        return ""
+    if pdfmetrics.stringWidth(text, font_name, font_size) <= max_w:
+        return text
+    ell = "..."
+    t = text
+    while t and pdfmetrics.stringWidth(t + ell, font_name, font_size) > max_w:
+        t = t[:-1].rstrip()
+    return (t + ell) if t else ""
 
 
 # Page layout geometry for standard A4 (595.27 x 841.89 pt with 36 pt margins)
@@ -154,17 +241,31 @@ class EducationalNumberedCanvas(canvas.Canvas):
         right_m = page_w - 36.0
 
         # --- Running Header (Top) ---
-        self.setFont(_FONT_BOLD, 8.5)
-        self.setFillColor(colors.HexColor("#475569"))
-        subj_clean = _strip_emojis(self.doc_subject)
-        topic_clean = _strip_emojis(self.doc_topic)
-        header_left = f"{subj_clean} · {topic_clean}"[:70]
-        self.drawString(left_m, page_h - 25, header_left)
+        avail_w = right_m - left_m
+        min_gap = 20.0
+
+        # Right header (curriculum standard) occupies up to 38% of available width
+        max_right = avail_w * 0.38
+        std_clean = truncate_str_to_width(
+            _strip_emojis(self.doc_standard), _FONT_NORMAL, 8.0, max_right
+        )
+        w_right = pdfmetrics.stringWidth(std_clean, _FONT_NORMAL, 8.0)
 
         self.setFont(_FONT_NORMAL, 8.0)
         self.setFillColor(colors.HexColor("#64748b"))
-        std_clean = _strip_emojis(self.doc_standard)[:40]
         self.drawRightString(right_m, page_h - 25, std_clean)
+
+        # Left header (subject · topic) takes remaining width with guaranteed gap
+        max_left = max(avail_w - w_right - min_gap, 100.0)
+        subj_clean = _strip_emojis(self.doc_subject)
+        topic_clean = _strip_emojis(self.doc_topic)
+        header_left = truncate_str_to_width(
+            f"{subj_clean} · {topic_clean}", _FONT_BOLD, 8.5, max_left
+        )
+
+        self.setFont(_FONT_BOLD, 8.5)
+        self.setFillColor(colors.HexColor("#475569"))
+        self.drawString(left_m, page_h - 25, header_left)
 
         self.setStrokeColor(colors.HexColor("#cbd5e1"))
         self.setLineWidth(0.6)
@@ -209,31 +310,49 @@ def create_canvas_factory(
 def formula_bytes_to_flowable(
     png_bytes: bytes | None,
     max_width: float = 480.0,
-    max_height: float = 65.0,
+    max_height: float = 75.0,
     dpi: float = 300.0,
     h_align: str = "CENTER",
+    scale_boost: float = 1.15,
 ) -> PlatypusImage | None:
-    """Converts 300 DPI formula or chart PNG bytes into a proportional PlatypusImage flowable."""
+    """Converts 300 DPI formula PNG bytes into a proportional, tightly-cropped PlatypusImage."""
     if not png_bytes:
         return None
     try:
         with Image.open(io.BytesIO(png_bytes)) as pil_img:
-            orig_w_px, orig_h_px = pil_img.size
-            if orig_w_px <= 0 or orig_h_px <= 0:
+            # Crop transparent margins tightly
+            bbox = pil_img.getbbox()
+            if not bbox:
+                return None
+            pad = 8
+            w_px, h_px = pil_img.size
+            crop_box = (
+                max(0, bbox[0] - pad),
+                max(0, bbox[1] - pad),
+                min(w_px, bbox[2] + pad),
+                min(h_px, bbox[3] + pad),
+            )
+            cropped = pil_img.crop(crop_box)
+            c_w, c_h = cropped.size
+            if c_w <= 0 or c_h <= 0:
                 return None
 
             pt_per_px = 72.0 / dpi
-            natural_w_pt = orig_w_px * pt_per_px
-            natural_h_pt = orig_h_px * pt_per_px
+            natural_w_pt = c_w * pt_per_px
+            natural_h_pt = c_h * pt_per_px
 
-            scale = 1.0
-            if natural_w_pt > max_width:
-                scale = min(scale, max_width / natural_w_pt)
-            if natural_h_pt > max_height:
+            scale = scale_boost
+            if natural_w_pt * scale > max_width:
+                scale = max_width / natural_w_pt
+            if natural_h_pt * scale > max_height:
                 scale = min(scale, max_height / natural_h_pt)
 
+            out_bytes = io.BytesIO()
+            cropped.save(out_bytes, format="PNG")
+            out_bytes.seek(0)
+
             img_flowable = PlatypusImage(
-                io.BytesIO(png_bytes),
+                out_bytes,
                 width=natural_w_pt * scale,
                 height=natural_h_pt * scale,
             )
@@ -244,68 +363,84 @@ def formula_bytes_to_flowable(
 
 
 def make_callout_block(
-    title_html: str,
+    header_title: str,
     body_content: str | list[Any],
     bg_hex: str,
     accent_hex: str,
-    title_color_hex: str,
-    base_styles: dict[str, Any],
+    title_color_hex: str | None = None,
+    base_styles: dict[str, Any] | None = None,
     width: float = USABLE_WIDTH,
+    header_bg_hex: str | None = None,
 ) -> Table:
-    """Universal factory for publishing-grade colored callout blocks with left accent border (3.5pt)."""
-    cell_elements: list[Any] = []
+    """Universal factory for LaTeX tcolorbox-style colored callout blocks.
 
-    t_style = ParagraphStyle(
-        f"Title_{accent_hex.strip('#')}",
-        parent=base_styles["Heading3"],
+    - Row 0: Solid colored header band with bold white uppercase title (Zero-Tofu).
+    - Rows 1..N: Tinted body rows with left accent border (3.5pt).
+    - Splits cleanly across page breaks if needed.
+    """
+    styles = base_styles or getSampleStyleSheet()
+    clean_hdr = _strip_emojis(header_title).strip()
+    clean_hdr = re.sub(r"</?[a-z0-9]+[^>]*>", "", clean_hdr, flags=re.IGNORECASE).strip().upper()
+
+    hdr_bar_bg = header_bg_hex or accent_hex
+    hdr_style = ParagraphStyle(
+        f"TColorHdr_{accent_hex.strip('#')}",
+        parent=styles["Heading3"],
         fontName=_FONT_BOLD,
-        fontSize=10.5,
-        leading=14,
-        textColor=colors.HexColor(title_color_hex),
-        spaceAfter=3,
+        fontSize=9.0,
+        leading=12.5,
+        textColor=colors.white,
     )
-    cell_elements.append(Paragraph(title_html, t_style))
+    p_hdr = Paragraph(f"<b>{html.escape(clean_hdr)}</b>", hdr_style)
 
     body_style = ParagraphStyle(
-        f"Body_{accent_hex.strip('#')}",
-        parent=base_styles["Normal"],
+        f"TColorBody_{accent_hex.strip('#')}",
+        parent=styles["Normal"],
         fontName=_FONT_NORMAL,
         fontSize=9.5,
-        leading=14,
+        leading=14.0,
         textColor=colors.HexColor("#1e293b"),
     )
 
+    rows: list[list[Any]] = [[[p_hdr]]]
+
     if isinstance(body_content, str):
-        # Split into paragraphs if multiple newlines exist
         paras = body_content.strip().split("\n\n")
         for p in paras:
-            clean = p.strip()
-            if clean:
-                cell_elements.append(Paragraph(_md_to_reportlab(clean), body_style))
-                cell_elements.append(Spacer(1, 2))
+            cp = p.strip()
+            if cp:
+                rows.append([[Paragraph(clean_markup_to_reportlab_xml(cp), body_style)]])
     elif isinstance(body_content, list):
         for item in body_content:
             if isinstance(item, str):
-                cell_elements.append(Paragraph(_md_to_reportlab(item), body_style))
-                cell_elements.append(Spacer(1, 2))
+                rows.append([[Paragraph(clean_markup_to_reportlab_xml(item), body_style)]])
             else:
-                cell_elements.append(item)
+                rows.append([[item]])
 
-    table = Table([[cell_elements]], colWidths=[width])
-    table.setStyle(
+    tbl = Table(rows, colWidths=[width])
+    tbl.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(bg_hex)),
-                ("LINEBEFORE", (0, 0), (0, -1), 3.5, colors.HexColor(accent_hex)),
-                ("TOPPADDING", (0, 0), (-1, -1), 8),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-                ("LEFTPADDING", (0, 0), (-1, -1), 12),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+                # Header Bar
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(hdr_bar_bg)),
+                ("TOPPADDING", (0, 0), (-1, 0), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, 0), 4),
+                ("LEFTPADDING", (0, 0), (-1, 0), 10),
+                ("RIGHTPADDING", (0, 0), (-1, 0), 10),
+                # Body Rows
+                ("BACKGROUND", (0, 1), (-1, -1), colors.HexColor(bg_hex)),
+                ("LINEBEFORE", (0, 1), (0, -1), 3.5, colors.HexColor(accent_hex)),
+                ("BOX", (0, 0), (-1, -1), 1.0, colors.HexColor(accent_hex)),
+                ("INNERGRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),
+                ("TOPPADDING", (0, 1), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 1), (-1, -1), 6),
+                ("LEFTPADDING", (0, 1), (-1, -1), 10),
+                ("RIGHTPADDING", (0, 1), (-1, -1), 10),
                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ]
         )
     )
-    return table
+    return tbl
 
 
 def make_formula_callout(
@@ -337,12 +472,14 @@ def make_formula_callout(
         textColor=colors.HexColor("#475569"),
     )
 
-    cell_items: list[Any] = [Paragraph(f"<b>{html.escape(title)}</b>", t_style), Spacer(1, 4)]
+    clean_t = _strip_emojis(title).strip()
+    clean_t = re.sub(r"</?[a-z0-9]+[^>]*>", "", clean_t, flags=re.IGNORECASE).strip()
+    cell_items: list[Any] = [Paragraph(f"<b>{html.escape(clean_t)}</b>", t_style), Spacer(1, 4)]
 
-    # Attempt high-res 300 DPI LaTeX rendering
-    latex_png = render_latex_formula(latex_code, color="#1e3a8a", fontsize=18, dpi=300)
+    # Attempt high-res 300 DPI LaTeX rendering at generous 24pt base size
+    latex_png = render_latex_formula(latex_code, color="#1e3a8a", fontsize=24, dpi=300)
     formula_img = formula_bytes_to_flowable(
-        latex_png, max_width=INNER_CALLOUT_WIDTH, max_height=60.0
+        latex_png, max_width=INNER_CALLOUT_WIDTH, max_height=75.0
     )
 
     if formula_img:
@@ -361,10 +498,12 @@ def make_formula_callout(
 
     if explanation:
         cell_items.append(Spacer(1, 3))
-        cell_items.append(Paragraph(f"<i>{_md_to_reportlab(explanation)}</i>", sub_style))
+        cell_items.append(
+            Paragraph(f"<i>{clean_markup_to_reportlab_xml(explanation)}</i>", sub_style)
+        )
     if variables_info:
         cell_items.append(Spacer(1, 2))
-        cell_items.append(Paragraph(_md_to_reportlab(variables_info), sub_style))
+        cell_items.append(Paragraph(clean_markup_to_reportlab_xml(variables_info), sub_style))
 
     tbl = Table([[cell_items]], colWidths=[width])
     tbl.setStyle(
@@ -372,10 +511,11 @@ def make_formula_callout(
             [
                 ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f0f7ff")),
                 ("LINEBEFORE", (0, 0), (0, -1), 3.5, colors.HexColor("#2563eb")),
-                ("LEFTPADDING", (0, 0), (-1, -1), 12),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 12),
-                ("TOPPADDING", (0, 0), (-1, -1), 8),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+                ("BOX", (0, 0), (-1, -1), 0.75, colors.HexColor("#93c5fd")),
+                ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                ("TOPPADDING", (0, 0), (-1, -1), 7),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
             ]
         )
     )
@@ -394,8 +534,8 @@ def make_quiz_callout(
         "QuizHdr",
         parent=styles["Normal"],
         fontName=_FONT_BOLD,
-        fontSize=10,
-        leading=13,
+        fontSize=9.0,
+        leading=12.5,
         textColor=colors.white,
     )
     body_style = ParagraphStyle(
@@ -407,8 +547,11 @@ def make_quiz_callout(
         textColor=colors.HexColor("#0f172a"),
     )
 
-    p_hdr = Paragraph(f"<b>🎯 {html.escape(header_title)}</b>", hdr_style)
-    p_body = Paragraph(_md_to_reportlab(question_and_options_html), body_style)
+    clean_hdr = _strip_emojis(header_title).strip()
+    clean_hdr = re.sub(r"</?[a-z0-9]+[^>]*>", "", clean_hdr, flags=re.IGNORECASE).strip().upper()
+
+    p_hdr = Paragraph(f"<b>{html.escape(clean_hdr)}</b>", hdr_style)
+    p_body = Paragraph(clean_markup_to_reportlab_xml(question_and_options_html), body_style)
 
     quiz_table = Table([[p_hdr], [p_body]], colWidths=[width])
     quiz_table.setStyle(
@@ -416,18 +559,81 @@ def make_quiz_callout(
             [
                 ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e293b")),
                 ("BACKGROUND", (0, 1), (-1, 1), colors.HexColor("#f8fafc")),
-                ("BOX", (0, 0), (-1, -1), 1, colors.HexColor("#cbd5e1")),
+                ("BOX", (0, 0), (-1, -1), 1.0, colors.HexColor("#1e293b")),
+                ("LINEBEFORE", (0, 1), (0, 1), 3.5, colors.HexColor("#3b82f6")),
                 ("INNERGRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-                ("LEFTPADDING", (0, 0), (-1, -1), 12),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 12),
-                ("TOPPADDING", (0, 0), (-1, 0), 6),
-                ("BOTTOMPADDING", (0, 0), (-1, 0), 6),
-                ("TOPPADDING", (0, 1), (-1, 1), 8),
-                ("BOTTOMPADDING", (0, 1), (-1, 1), 8),
+                ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                ("TOPPADDING", (0, 0), (-1, 0), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, 0), 4),
+                ("TOPPADDING", (0, 1), (-1, 1), 6),
+                ("BOTTOMPADDING", (0, 1), (-1, 1), 6),
             ]
         )
     )
     return quiz_table
+
+
+def build_scientific_figure_block(
+    img_bytes: bytes,
+    caption: str = "Ғылыми схема және құбылыс моделі",
+    source: str = "Wikimedia Commons / Academic Open Archive",
+    width: float = USABLE_WIDTH,
+) -> Table | None:
+    """Renders a verified scientific diagram or photo with caption and academic source."""
+    if not img_bytes:
+        return None
+    try:
+        with Image.open(io.BytesIO(img_bytes)) as pil_img:
+            w_px, h_px = pil_img.size
+            if w_px <= 0 or h_px <= 0:
+                return None
+            max_w, max_h = width - 24, 180.0
+            scale = min(max_w / w_px, max_h / h_px, 1.0)
+            img_flowable = PlatypusImage(
+                io.BytesIO(img_bytes), width=w_px * scale, height=h_px * scale
+            )
+            img_flowable.hAlign = "CENTER"
+
+        caption_s = ParagraphStyle(
+            "FigCap",
+            fontName=_FONT_BOLD,
+            fontSize=8.5,
+            leading=11.5,
+            alignment=1,
+            textColor=colors.HexColor("#334155"),
+        )
+        src_s = ParagraphStyle(
+            "FigSrc",
+            fontName=_FONT_NORMAL,
+            fontSize=7.5,
+            leading=10.0,
+            alignment=1,
+            textColor=colors.HexColor("#64748b"),
+        )
+
+        content = [
+            img_flowable,
+            Spacer(1, 4),
+            Paragraph(f"<b>Сурет 1:</b> {html.escape(_strip_emojis(caption))}", caption_s),
+            Paragraph(f"<i>Дереккөз: {html.escape(_strip_emojis(source))}</i>", src_s),
+        ]
+        t = Table([[content]], colWidths=[width])
+        t.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#f8fafc")),
+                    ("BOX", (0, 0), (-1, -1), 0.75, colors.HexColor("#cbd5e1")),
+                    ("TOPPADDING", (0, 0), (-1, -1), 8),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                ]
+            )
+        )
+        return t
+    except Exception:
+        return None
 
 
 def build_trilingual_glossary_table(
@@ -643,6 +849,8 @@ def build_cover_page(
 def export_super_handbook_pdf(
     handbook: Any,
     cover_chart_png: bytes | None = None,
+    theory_image_bytes: bytes | None = None,
+    theory_image_caption: str | None = None,
 ) -> bytes:
     """Exports a complete Publishing-Grade Study Guide and Exam Handbook to PDF."""
     from app.handbook_schema import SuperHandbookSchema
@@ -723,8 +931,8 @@ def export_super_handbook_pdf(
     )
     story.extend(cover_flowables)
 
-    # 2. Page 2: Executive Navigation (TOC) & "Қалай оқу керек / How to study"
-    story.append(Paragraph("📖 <b>МАЗМҰНЫ ЖӘНЕ ОҚУ ӘДІСТЕМЕСІ</b>", h1_style))
+    # 2. Executive Navigation (TOC) & "Қалай оқу керек / How to study"
+    story.append(Paragraph("<b>МАЗМҰНЫ ЖӘНЕ ОҚУ ӘДІСТЕМЕСІ</b>", h1_style))
     story.append(
         HRFlowable(width="100%", thickness=1.0, color=colors.HexColor("#cbd5e1"), spaceAfter=10)
     )
@@ -737,16 +945,16 @@ def export_super_handbook_pdf(
         "Соңында — спецификация бойынша толық ТЖБ бақылау нұсқасы, формулалар шпаргалкасы және үш тілді сөздік."
     )
     if h_obj.study_guide_tips:
-        custom_tips = "<br/>• ".join([html.escape(t) for t in h_obj.study_guide_tips])
-        tips_text += f"<br/><br/><b>💡 Нақты нұсқаулықтар:</b><br/>• {custom_tips}"
+        custom_tips = "<br/>• ".join([_strip_emojis(t) for t in h_obj.study_guide_tips])
+        tips_text += f"<br/><br/><b>Нақты нұсқаулықтар:</b><br/>• {custom_tips}"
 
     story.append(
         make_callout_block(
-            "<b>💡 ӘДІСТЕМЕЛІК НҰСҚАУЛЫҚ (HOW TO STUDY)</b>",
+            "ӘДІСТЕМЕЛІК НҰСҚАУЛЫҚ (HOW TO STUDY)",
             tips_text,
             bg_hex="#f8fafc",
-            accent_hex="#64748b",
-            title_color_hex="#0f172a",
+            accent_hex="#475569",
+            header_bg_hex="#334155",
             base_styles=base_styles,
         )
     )
@@ -754,7 +962,7 @@ def export_super_handbook_pdf(
 
     # Exam Specification Map Table
     if h_obj.exam_spec_map:
-        story.append(Paragraph("🎯 <b>ТЖБ / СОЧ СПЕЦИФИКАЦИЯ КАРТАСЫ</b>", h2_style))
+        story.append(Paragraph("<b>ТЖБ / СОЧ СПЕЦИФИКАЦИЯ КАРТАСЫ</b>", h2_style))
         spec_hdr_s = ParagraphStyle(
             "SHdr", fontName=_FONT_BOLD, fontSize=8.5, textColor=colors.white
         )
@@ -785,10 +993,13 @@ def export_super_handbook_pdf(
         for spec in h_obj.exam_spec_map:
             spec_data.append(
                 [
-                    Paragraph(html.escape(spec.objective_code), spec_code_s),
-                    Paragraph(html.escape(spec.description_kz or spec.description_ru), spec_cell_s),
-                    Paragraph(html.escape(spec.cognitive_level), spec_cell_s),
-                    Paragraph(html.escape(spec.question_ref), spec_cell_s),
+                    Paragraph(html.escape(_strip_emojis(spec.objective_code)), spec_code_s),
+                    Paragraph(
+                        html.escape(_strip_emojis(spec.description_kz or spec.description_ru)),
+                        spec_cell_s,
+                    ),
+                    Paragraph(html.escape(_strip_emojis(spec.cognitive_level)), spec_cell_s),
+                    Paragraph(html.escape(_strip_emojis(spec.question_ref)), spec_cell_s),
                     Paragraph(f"<b>{spec.max_points}</b>", spec_cell_s),
                 ]
             )
@@ -804,7 +1015,9 @@ def export_super_handbook_pdf(
                         (-1, -1),
                         [colors.white, colors.HexColor("#f8fafc")],
                     ),
-                    ("BOX", (0, 0), (-1, -1), 0.75, colors.HexColor("#cbd5e1")),
+                    ("LINEABOVE", (0, 0), (-1, 0), 1.2, colors.HexColor("#0f172a")),
+                    ("LINEBELOW", (0, 0), (-1, 0), 1.0, colors.HexColor("#1e293b")),
+                    ("LINEBELOW", (0, -1), (-1, -1), 1.2, colors.HexColor("#cbd5e1")),
                     ("INNERGRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),
                     ("LEFTPADDING", (0, 0), (-1, -1), 6),
                     ("RIGHTPADDING", (0, 0), (-1, -1), 6),
@@ -817,11 +1030,12 @@ def export_super_handbook_pdf(
         story.append(spec_table)
         story.append(Spacer(1, 14))
 
-    # 3. Main Academic Sections
-    for _i, sec in enumerate(h_obj.sections, start=1):
-        story.append(PageBreak())
-        sec_header = f"БӨЛІМ {sec.section_number}: {sec.title.upper()} · [{sec.objective_code}]"
-        story.append(Paragraph(f"📘 <b>{html.escape(sec_header)}</b>", h1_style))
+    # 3. Main Academic Sections (Continuous Flow - no forced pagebreaks)
+    for i, sec in enumerate(h_obj.sections, start=1):
+        if i > 1:
+            story.append(Spacer(1, 14))
+        sec_header = f"БӨЛІМ {sec.section_number}: {_strip_emojis(sec.title).upper()} · [{_strip_emojis(sec.objective_code)}]"
+        story.append(Paragraph(f"<b>{html.escape(sec_header)}</b>", h1_style))
         story.append(
             HRFlowable(width="100%", thickness=1.2, color=colors.HexColor("#2563eb"), spaceAfter=10)
         )
@@ -830,17 +1044,17 @@ def export_super_handbook_pdf(
         if sec.definitions:
             def_text_parts = []
             for d in sec.definitions:
-                t = d.get("term", "")
-                df = d.get("definition", "")
-                def_text_parts.append(f"• <b>{html.escape(t)}:</b> {html.escape(df)}")
+                t = _strip_emojis(d.get("term", ""))
+                df = _strip_emojis(d.get("definition", ""))
+                def_text_parts.append(f"• <b>{t}:</b> {df}")
             def_content = "<br/>".join(def_text_parts)
             story.append(
                 make_callout_block(
-                    "<b>📌 АНЫҚТАМА ЖӘНЕ ФИЗИКАЛЫҚ МАҒЫНАСЫ:</b>",
+                    "АНЫҚТАМА ЖӘНЕ ФИЗИКАЛЫҚ МАҒЫНАСЫ",
                     def_content,
                     bg_hex="#f0f7ff",
                     accent_hex="#2563eb",
-                    title_color_hex="#1e40af",
+                    header_bg_hex="#1e40af",
                     base_styles=base_styles,
                 )
             )
@@ -851,7 +1065,20 @@ def export_super_handbook_pdf(
             for p in sec.theory_text_md.split("\n\n"):
                 clean_p = p.strip()
                 if clean_p:
-                    story.append(Paragraph(_md_to_reportlab(clean_p), body_style))
+                    story.append(Paragraph(clean_markup_to_reportlab_xml(clean_p), body_style))
+
+            if i == 1 and theory_image_bytes:
+                fig_caption = (
+                    theory_image_caption or f"{sec.title} — ғылыми сұлбасы мен құбылыс моделі"
+                )
+                fig_block = build_scientific_figure_block(
+                    theory_image_bytes,
+                    caption=fig_caption,
+                )
+                if fig_block:
+                    story.append(Spacer(1, 6))
+                    story.append(fig_block)
+                    story.append(Spacer(1, 8))
 
         # 3.3. Formulas Block
         if sec.formulas:
@@ -864,7 +1091,7 @@ def export_super_handbook_pdf(
                     )
                 story.append(
                     make_formula_callout(
-                        title=f"📐 Формула: {f.name}",
+                        title=f"Формула: {_strip_emojis(f.name)}",
                         latex_code=f.latex,
                         explanation=f.explanation or f.derivation_note,
                         variables_info=var_str,
@@ -875,14 +1102,14 @@ def export_super_handbook_pdf(
 
         # 3.4. Key Laws and Rules (Purple Callout)
         if sec.key_laws_and_rules:
-            rule_text = "<br/>".join([f"• {_md_to_reportlab(r)}" for r in sec.key_laws_and_rules])
+            rule_text = "<br/>".join([f"• {_strip_emojis(r)}" for r in sec.key_laws_and_rules])
             story.append(
                 make_callout_block(
-                    "<b>💡 ЕСТЕ САҚТА! / НЕГІЗГІ ҚАҒИДА:</b>",
+                    "ЕСТЕ САҚТА! / НЕГІЗГІ ҚАҒИДА",
                     rule_text,
                     bg_hex="#f5f3ff",
                     accent_hex="#7c3aed",
-                    title_color_hex="#5b21b6",
+                    header_bg_hex="#5b21b6",
                     base_styles=base_styles,
                 )
             )
@@ -890,14 +1117,14 @@ def export_super_handbook_pdf(
 
         # 3.5. Pitfalls and Common Mistakes (Red Callout)
         if sec.pitfalls_and_traps:
-            pit_text = "<br/>".join([f"• {_md_to_reportlab(p)}" for p in sec.pitfalls_and_traps])
+            pit_text = "<br/>".join([f"• {_strip_emojis(p)}" for p in sec.pitfalls_and_traps])
             story.append(
                 make_callout_block(
-                    "<b>⚠️ ЖИІ ҚАТЕ / ЕМТИХАНДАҒЫ ТҰЗАҚТАР:</b>",
+                    "ЖИІ ҚАТЕ / ЕМТИХАНДАҒЫ ТҰЗАҚТАР",
                     pit_text,
                     bg_hex="#fef2f2",
                     accent_hex="#dc2626",
-                    title_color_hex="#991b1b",
+                    header_bg_hex="#991b1b",
                     base_styles=base_styles,
                 )
             )
@@ -906,26 +1133,24 @@ def export_super_handbook_pdf(
         # 3.6. Worked Examples with Marks (Green Callout)
         if sec.worked_examples:
             for ex in sec.worked_examples:
-                steps_html = [f"<b>Тапсырма:</b> {_md_to_reportlab(ex.problem_statement)}<br/>"]
+                steps_html = [f"<b>Тапсырма:</b> {_strip_emojis(ex.problem_statement)}<br/>"]
                 for st in ex.solution_steps:
                     steps_html.append(
-                        f"<b>✓ {st.step_number}-қадам:</b> {_md_to_reportlab(st.description)} "
-                        f"<i>({html.escape(st.grading_descriptor)})</i> "
-                        f"<font color='#16a34a'><b>[{st.allocated_marks} балл]</b></font>"
+                        f"<b>[Қадам {st.step_number}]:</b> {_strip_emojis(st.description)} "
+                        f"<i>({_strip_emojis(st.grading_descriptor)})</i> "
+                        f"[{st.allocated_marks} балл]"
                     )
-                steps_html.append(f"<br/><b>Жауабы:</b> <b>{html.escape(ex.final_answer)}</b>")
+                steps_html.append(f"<br/><b>Жауабы:</b> <b>{_strip_emojis(ex.final_answer)}</b>")
                 if ex.pitfall_warning:
-                    steps_html.append(
-                        f"<br/><i>💡 Ескерту: {_md_to_reportlab(ex.pitfall_warning)}</i>"
-                    )
+                    steps_html.append(f"<br/><i>Ескерту: {_strip_emojis(ex.pitfall_warning)}</i>")
 
                 story.append(
                     make_callout_block(
-                        f"<b>✍️ {html.escape(ex.title)} [{ex.total_marks} БАЛЛ]</b>",
+                        f"ТИПТІК ЕСЕП: {_strip_emojis(ex.title)} [{ex.total_marks} БАЛЛ]",
                         "<br/>".join(steps_html),
                         bg_hex="#f0fdf4",
                         accent_hex="#16a34a",
-                        title_color_hex="#166534",
+                        header_bg_hex="#15803d",
                         base_styles=base_styles,
                     )
                 )
@@ -936,11 +1161,11 @@ def export_super_handbook_pdf(
             q_parts = []
             for q_idx, sc in enumerate(sec.self_check_questions, start=1):
                 q_parts.append(
-                    f"<b>{q_idx}. {html.escape(sc.question)}</b><br/>"
-                    f"<i>Жауабы: {html.escape(sc.correct_answer)}</i>"
+                    f"<b>{q_idx}. {_strip_emojis(sc.question)}</b><br/>"
+                    f"<i>Жауабы: {_strip_emojis(sc.correct_answer)}</i>"
                 )
                 if sc.hint:
-                    q_parts.append(f"<i>Нұсқау: {html.escape(sc.hint)}</i>")
+                    q_parts.append(f"<i>Нұсқау: {_strip_emojis(sc.hint)}</i>")
                 q_parts.append("")
             story.append(
                 make_quiz_callout(
@@ -954,8 +1179,10 @@ def export_super_handbook_pdf(
     # 4. Exam Simulator (ТЖБ / СОЧ Тренажер)
     if h_obj.exam_simulator:
         sim = h_obj.exam_simulator
-        story.append(PageBreak())
-        story.append(Paragraph(f"📝 <b>{html.escape(sim.exam_title.upper())}</b>", h1_style))
+        story.append(Spacer(1, 14))
+        story.append(
+            Paragraph(f"<b>{html.escape(_strip_emojis(sim.exam_title).upper())}</b>", h1_style)
+        )
         story.append(
             Paragraph(
                 f"<b>Уақыты:</b> {sim.duration_minutes} минут · <b>Максималды балл:</b> {sim.total_marks} · <b>Өту балы:</b> {sim.passing_score}",
@@ -974,12 +1201,14 @@ def export_super_handbook_pdf(
                 )
             )
             for mc in sim.section_a_mcq:
-                opts = "   ".join([f"<b>{k})</b> {html.escape(v)}" for k, v in mc.options.items()])
-                mc_text = (
-                    f"<b>№{mc.number}. [{mc.objective_code}]</b> {html.escape(mc.text)} "
-                    f"<font color='#2563eb'><b>[1 балл]</b></font><br/>{opts}"
+                opts = "   ".join(
+                    [f"<b>{k})</b> {html.escape(_strip_emojis(v))}" for k, v in mc.options.items()]
                 )
-                story.append(Paragraph(mc_text, body_style))
+                mc_text = (
+                    f"<b>№{mc.number}. [{mc.objective_code}]</b> {_strip_emojis(mc.text)} "
+                    f"[{mc.mark if hasattr(mc, 'mark') else 1} балл]<br/>{opts}"
+                )
+                story.append(Paragraph(clean_markup_to_reportlab_xml(mc_text), body_style))
                 story.append(Spacer(1, 4))
 
         # Section B: Structured Questions
@@ -993,16 +1222,20 @@ def export_super_handbook_pdf(
             for sq in sim.section_b_structured:
                 story.append(
                     Paragraph(
-                        f"<b>№{sq.number}. [{sq.objective_code}]</b> {_md_to_reportlab(sq.context_text)} "
-                        f"<font color='#2563eb'><b>[{sq.total_marks} балл]</b></font>",
+                        clean_markup_to_reportlab_xml(
+                            f"<b>№{sq.number}. [{sq.objective_code}]</b> {_strip_emojis(sq.context_text)} "
+                            f"[{sq.total_marks} балл]"
+                        ),
                         body_style,
                     )
                 )
                 for sub in sq.sub_questions:
                     story.append(
                         Paragraph(
-                            f"&nbsp;&nbsp;&nbsp;&nbsp;<b>{html.escape(sub.sub_label)}</b> {html.escape(sub.text)} "
-                            f"<font color='#16a34a'><b>[{sub.allocated_marks} балл]</b></font>",
+                            clean_markup_to_reportlab_xml(
+                                f"&nbsp;&nbsp;&nbsp;&nbsp;<b>{html.escape(_strip_emojis(sub.sub_label))}</b> {html.escape(_strip_emojis(sub.text))} "
+                                f"[{sub.allocated_marks} балл]"
+                            ),
                             body_style,
                         )
                     )
@@ -1011,7 +1244,7 @@ def export_super_handbook_pdf(
 
         # Full Solutions & Mark Scheme
         story.append(Spacer(1, 10))
-        story.append(Paragraph("🔑 <b>ШЕШУЛЕРІ ЖӘНЕ БАЛЛ ҚОЮ КЕСТЕСІ (MARK SCHEME)</b>", h2_style))
+        story.append(Paragraph("<b>ШЕШУЛЕРІ ЖӘНЕ БАЛЛ ҚОЮ КЕСТЕСІ (MARK SCHEME)</b>", h2_style))
         sol_lines = []
         if sim.section_a_mcq:
             mc_keys = ", ".join(
@@ -1023,24 +1256,24 @@ def export_super_handbook_pdf(
                 for sub in sq.sub_questions:
                     crit = "; ".join(sub.criteria) if sub.criteria else "Дұрыс шешім мен есептеу"
                     sol_lines.append(
-                        f"• <b>№{sq.number} {sub.sub_label}:</b> {html.escape(sub.model_answer)} "
-                        f"<i>[Дескриптор: {html.escape(crit)} — {sub.allocated_marks} балл]</i>"
+                        f"• <b>№{sq.number} {sub.sub_label}:</b> {_strip_emojis(sub.model_answer)} "
+                        f"<i>[Дескриптор: {_strip_emojis(crit)} — {sub.allocated_marks} балл]</i>"
                     )
         story.append(
             make_callout_block(
-                "<b>БАҒАЛАУ КРИТЕРИЙЛЕРІ МЕН ДЕСКРИПТОРЛАР:</b>",
+                "БАҒАЛАУ КРИТЕРИЙЛЕРІ МЕН ДЕСКРИПТОРЛАР",
                 "<br/>".join(sol_lines),
                 bg_hex="#f8fafc",
                 accent_hex="#1e293b",
-                title_color_hex="#0f172a",
+                header_bg_hex="#0f172a",
                 base_styles=base_styles,
             )
         )
 
-    # 5. Formula Cheat Sheet (Формулалар шпаргалкасы)
+    # 5. Formula Cheat Sheet (Формулалар шпаргалкасы - Continuous flow)
     if h_obj.formula_cheat_sheet:
-        story.append(PageBreak())
-        story.append(Paragraph("📐 <b>ЖИЫНТЫҚ ФОРМУЛАЛАР ПАРАҒЫ (ШПАРГАЛКА)</b>", h1_style))
+        story.append(Spacer(1, 14))
+        story.append(Paragraph("<b>ЖИЫНТЫҚ ФОРМУЛАЛАР ПАРАҒЫ (ШПАРГАЛКА)</b>", h1_style))
         story.append(
             HRFlowable(width="100%", thickness=1.0, color=colors.HexColor("#cbd5e1"), spaceAfter=10)
         )
@@ -1055,10 +1288,10 @@ def export_super_handbook_pdf(
             )
             story.append(Spacer(1, 6))
 
-    # 6. Trilingual Glossary (Үш тілді сөздік: KZ / RU / EN)
+    # 6. Trilingual Glossary (Үш тілді сөздік: KZ / RU / EN - Continuous flow)
     if h_obj.trilingual_glossary:
-        story.append(PageBreak())
-        story.append(Paragraph("🌐 <b>ҮШ ТІЛДІ АКАДЕМИЯЛЫҚ СӨЗДІК (KZ / RU / EN)</b>", h1_style))
+        story.append(Spacer(1, 14))
+        story.append(Paragraph("<b>ҮШ ТІЛДІ АКАДЕМИЯЛЫҚ СӨЗДІК (KZ / RU / EN)</b>", h1_style))
         story.append(
             HRFlowable(width="100%", thickness=1.0, color=colors.HexColor("#cbd5e1"), spaceAfter=10)
         )
@@ -1142,14 +1375,14 @@ def export_pdf(notes: dict[str, Any], infographic_png: bytes | None = None) -> b
     story.extend(cover_flowables)
 
     # 2. Main Content Section
-    story.append(Paragraph(f"📘 <b>{html.escape(_strip_emojis(title).upper())}</b>", h1_style))
+    story.append(Paragraph(f"<b>{html.escape(_strip_emojis(title).upper())}</b>", h1_style))
     story.append(
         HRFlowable(width="100%", thickness=1.2, color=colors.HexColor("#2563eb"), spaceAfter=12)
     )
 
     # 3. Formulas (with high-res 300 DPI LaTeX rendering)
     if formulas:
-        story.append(Paragraph("📐 <b>КЛЮЧЕВЫЕ ФОРМУЛЫ И ЗАКОНЫ (LATEX 300 DPI)</b>", h1_style))
+        story.append(Paragraph("<b>КЛЮЧЕВЫЕ ФОРМУЛЫ И ЗАКОНЫ (LATEX 300 DPI)</b>", h1_style))
         for idx, f in enumerate(formulas, start=1):
             story.append(
                 make_formula_callout(
@@ -1164,7 +1397,7 @@ def export_pdf(notes: dict[str, Any], infographic_png: bytes | None = None) -> b
 
     # 4. Summary Text (categorized into colored callout blocks)
     if summary:
-        story.append(Paragraph("📖 <b>ТЕОРИЯ ЖӘНЕ ПРАКТИКАЛЫҚ ҚОЛДАНУ</b>", h1_style))
+        story.append(Paragraph("<b>ТЕОРИЯ ЖӘНЕ ПРАКТИКАЛЫҚ ҚОЛДАНУ</b>", h1_style))
         paragraphs = summary.split("\n\n")
         for p in paragraphs:
             clean_p = p.strip()
@@ -1175,11 +1408,11 @@ def export_pdf(notes: dict[str, Any], infographic_png: bytes | None = None) -> b
             if any(k in clean_p for k in ("📌", "Анықтама", "Определение", "Суть темы")):
                 story.append(
                     make_callout_block(
-                        "<b>📌 АНЫҚТАМА / ОПРЕДЕЛЕНИЕ:</b>",
+                        "АНЫҚТАМА / ОПРЕДЕЛЕНИЕ",
                         clean_p,
                         bg_hex="#f0f7ff",
                         accent_hex="#2563eb",
-                        title_color_hex="#1e40af",
+                        header_bg_hex="#1e40af",
                         base_styles=base_styles,
                     )
                 )
@@ -1187,11 +1420,11 @@ def export_pdf(notes: dict[str, Any], infographic_png: bytes | None = None) -> b
             elif any(k in clean_p for k in ("💡", "Есте сақта", "Запомни", "Правило", "Закон")):
                 story.append(
                     make_callout_block(
-                        "<b>💡 ЕСТЕ САҚТА! / ЗАПОМНИ!</b>",
+                        "ЕСТЕ САҚТА! / ЗАПОМНИ!",
                         clean_p,
                         bg_hex="#f5f3ff",
                         accent_hex="#7c3aed",
-                        title_color_hex="#5b21b6",
+                        header_bg_hex="#5b21b6",
                         base_styles=base_styles,
                     )
                 )
@@ -1202,11 +1435,11 @@ def export_pdf(notes: dict[str, Any], infographic_png: bytes | None = None) -> b
             ):
                 story.append(
                     make_callout_block(
-                        "<b>⚠️ ЖИІ ҚАТЕ / ЧАСТАЯ ОШИБКА:</b>",
+                        "ЖИІ ҚАТЕ / ЧАСТАЯ ОШИБКА",
                         clean_p,
                         bg_hex="#fef2f2",
                         accent_hex="#dc2626",
-                        title_color_hex="#991b1b",
+                        header_bg_hex="#991b1b",
                         base_styles=base_styles,
                     )
                 )
@@ -1214,29 +1447,29 @@ def export_pdf(notes: dict[str, Any], infographic_png: bytes | None = None) -> b
             elif any(k in clean_p for k in ("✍️", "Пример", "Мысал", "Шешуі", "Задача")):
                 story.append(
                     make_callout_block(
-                        "<b>✍️ ТИПТІК ЕСЕП ШЕШУІ МЕН БАЛЛ ҚОЮ [КРИТЕРИЙЛЕР]:</b>",
+                        "ТИПТІК ЕСЕП ШЕШУІ МЕН БАЛЛ ҚОЮ [КРИТЕРИЙЛЕР]",
                         clean_p,
                         bg_hex="#f0fdf4",
                         accent_hex="#16a34a",
-                        title_color_hex="#166534",
+                        header_bg_hex="#15803d",
                         base_styles=base_styles,
                     )
                 )
                 story.append(Spacer(1, 6))
             else:
-                story.append(Paragraph(_md_to_reportlab(clean_p), body_style))
+                story.append(Paragraph(clean_markup_to_reportlab_xml(clean_p), body_style))
 
     # 5. Flashcards / Self-Check Quiz
     if cards:
         story.append(Spacer(1, 8))
-        story.append(Paragraph("🎯 <b>ӨЗІҢДІ ТЕКСЕР / САМОПРОВЕРКА</b>", h1_style))
+        story.append(Paragraph("<b>ӨЗІҢДІ ТЕКСЕР / САМОПРОВЕРКА</b>", h1_style))
         quiz_lines = []
         for i, card in enumerate(cards, start=1):
             q_text = card.get("q", "")
             a_text = card.get("a", "")
             quiz_lines.append(
-                f"<b>{i}. {html.escape(q_text)}</b><br/>"
-                f"<i>💡 Дұрыс жауабы: {html.escape(a_text)}</i>"
+                f"<b>{i}. {html.escape(_strip_emojis(q_text))}</b><br/>"
+                f"<i>Дұрыс жауабы: {html.escape(_strip_emojis(a_text))}</i>"
             )
             quiz_lines.append("")
 

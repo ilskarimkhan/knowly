@@ -24,6 +24,14 @@ class SubjectCategory(str, Enum):
     GENERAL = "Общее"
 
 
+class HandbookTier(str, Enum):
+    """Adaptive depth tier of study guide or handbook."""
+
+    EXPRESS = "express"  # 4-8 pages (quick revision, single topic)
+    COMPREHENSIVE = "comprehensive"  # 8-16 pages (standard оқулық, ТЖБ/СОЧ)
+    MASTER_BOOK = "master_book"  # 20-40+ pages (complete course / МЭСК master book)
+
+
 class CalloutColor(str, Enum):
     BLUE = "blue"  # Анықтама / Определение / Concept
     PURPLE = "purple"  # Есте сақта! / Запомни! / Core Law
@@ -77,6 +85,10 @@ class HandbookMetadata(BaseModel):
     )
     target_tags: list[str] = Field(default_factory=list, description="Ключевые предметные теги")
     language: str = Field("kz", description="Негізгі тіл ('kz', 'ru', 'en', 'multilingual')")
+    tier: HandbookTier = Field(
+        HandbookTier.COMPREHENSIVE,
+        description="Пособие көлемі мен деңгейі (express / comprehensive / master_book)",
+    )
     estimated_pages: int = Field(32, description="Жоспарланған беттер саны")
 
 
@@ -314,6 +326,7 @@ class CompactHandbookSchema(BaseModel):
 
     title: str = Field(description="Тақырып атауы / Название темы")
     subject: str = Field(description="Пән / Предмет")
+    tier: str = Field("comprehensive", description="Деңгейі: express / comprehensive / master_book")
     target_tags: list[str] = Field(default_factory=list, description="Кілт сөздер тегтері")
     study_tips: list[str] = Field(
         default_factory=list, description="Қалай оқу керек бойынша 2-3 нұсқаулық"
@@ -322,7 +335,7 @@ class CompactHandbookSchema(BaseModel):
         default_factory=list,
         description="Анықтамалар: [{'term': '...', 'definition': '...'}]",
     )
-    theory_summary: str = Field(description="Теориялық негізгі түсінік (2-3 абзац)")
+    theory_summary: str = Field("", description="Теориялық негізгі түсінік (2-3 абзац)")
     formulas: list[dict[str, str]] = Field(
         default_factory=list,
         description="Формулалар: [{'name': '...', 'latex': '...', 'explanation': '...'}]",
@@ -361,6 +374,18 @@ def expand_compact_to_super_handbook(compact: CompactHandbookSchema) -> SuperHan
         "Әр бөлім: оқу мақсаты → анықтама мен ғылыми мағынасы → формула (қорытылуымен) → шешілген мысалдар.",
         "Формулаларды жаттап қана қоймай, өлшем бірліктерін ХБЖ жүйесінде міндетті түрде тексеріңіз.",
     ]
+
+    tier_enum = HandbookTier.COMPREHENSIVE
+    if compact.tier == "express":
+        tier_enum = HandbookTier.EXPRESS
+    elif compact.tier == "master_book":
+        tier_enum = HandbookTier.MASTER_BOOK
+
+    est_pages = (
+        8
+        if tier_enum == HandbookTier.EXPRESS
+        else (36 if tier_enum == HandbookTier.MASTER_BOOK else 16)
+    )
 
     # Convert formulas
     formula_items: list[FormulaItem] = []
@@ -415,28 +440,126 @@ def expand_compact_to_super_handbook(compact: CompactHandbookSchema) -> SuperHan
             )
         )
 
-    # Section
-    sec = HandbookSection(
-        section_number="1",
-        objective_code="10.1.1.1",
-        title=f"{compact.title} негіздері мен заңдылықтары",
-        definitions=compact.definitions
-        or [{"term": compact.title, "definition": compact.theory_summary[:120]}],
-        theory_text_md=compact.theory_summary or f"«{compact.title}» бойынша оқулық материалдары.",
-        formulas=formula_items,
-        key_laws_and_rules=compact.key_laws_and_rules
-        or ["Негізгі заңдылықтар мен қағидаларды есте сақтаңыз."],
-        pitfalls_and_traps=compact.pitfalls_and_traps
-        or ["Өлшем бірліктері мен таңбаларды шатастырмаңыз."],
-        worked_examples=[worked_ex],
-        self_check_questions=self_checks
-        or [
-            ExpressCheckQuestion(
-                question=f"«{compact.title}» дегеніміз не?",
-                correct_answer="Негізгі тақырыптық ұғым.",
+    # Sections construction
+    sections: list[HandbookSection] = []
+    spec_map: list[ExamSpecItem] = []
+
+    if tier_enum != HandbookTier.EXPRESS:
+        # 2 distinct subsections: Theory & Applied Problem Solving
+        sec1 = HandbookSection(
+            section_number="1.1",
+            objective_code="10.1.1.1",
+            title=f"{compact.title} негіздері мен заңдылықтары",
+            definitions=compact.definitions
+            or [
+                {
+                    "term": compact.title,
+                    "definition": (compact.theory_summary or compact.title)[:120],
+                }
+            ],
+            theory_text_md=compact.theory_summary
+            or f"«{compact.title}» бойынша оқулық материалдары.",
+            formulas=formula_items[: len(formula_items) // 2 + 1]
+            if len(formula_items) > 1
+            else formula_items,
+            key_laws_and_rules=compact.key_laws_and_rules
+            or ["Негізгі заңдылықтар мен қағидаларды есте сақтаңыз."],
+            pitfalls_and_traps=compact.pitfalls_and_traps
+            or ["Өлшем бірліктері мен таңбаларды шатастырмаңыз."],
+            worked_examples=[],
+            self_check_questions=self_checks[:1]
+            or [
+                ExpressCheckQuestion(
+                    question=f"«{compact.title}» ұғымының физикалық мағынасы қандай?",
+                    correct_answer="Негізгі теориялық тұжырым.",
+                )
+            ],
+        )
+
+        sec2 = HandbookSection(
+            section_number="1.2",
+            objective_code="10.1.1.2",
+            title="Есептер шығару әдістемесі және контекстік қолдану",
+            definitions=[],
+            theory_text_md="Емтиханда жоғары балл жинау үшін есептің берілгенін ХБЖ жүйесіне келтіріп, формулаларды ретімен қолдану қажет.",
+            formulas=formula_items[len(formula_items) // 2 + 1 :] if len(formula_items) > 1 else [],
+            key_laws_and_rules=[
+                "Әрбір сандық жауаптың соңында физикалық өлшем бірлігін міндетті түрде жазыңыз."
+            ],
+            pitfalls_and_traps=["Аралық есептеулерде сандарды ерте дөңгелектеуден аулақ болыңыз."],
+            worked_examples=[worked_ex],
+            self_check_questions=self_checks[1:]
+            if len(self_checks) > 1
+            else [
+                ExpressCheckQuestion(
+                    question="Шыққан жауаптың дұрыстығын өлшем бірлік арқылы қалай тексеруге болады?",
+                    correct_answer="Формула бойынша бірліктерді қысқарту арқылы.",
+                )
+            ],
+        )
+        sections = [sec1, sec2]
+
+        spec_map = [
+            ExamSpecItem(
+                objective_code="10.1.1.1",
+                description_kz=f"«{compact.title}» бойынша негізгі ұғымдарды түсіну және қолдану",
+                description_ru=f"Понимание сущности темы «{compact.title}»",
+                cognitive_level="Білу және түсіну",
+                question_ref="№1",
+                section_ref="Бөлім 1.1",
+                max_points=2,
+            ),
+            ExamSpecItem(
+                objective_code="10.1.1.2",
+                description_kz=f"«{compact.title}» формулаларын пайдаланып есептеулер жүргізу",
+                description_ru=f"Применение формул по теме «{compact.title}» для решения задач",
+                cognitive_level="Қолдану",
+                question_ref="№2",
+                section_ref="Бөлім 1.2",
+                max_points=3,
+            ),
+        ]
+    else:
+        # Express single section
+        sec = HandbookSection(
+            section_number="1",
+            objective_code="10.1.1.1",
+            title=f"{compact.title} негіздері мен заңдылықтары",
+            definitions=compact.definitions
+            or [
+                {
+                    "term": compact.title,
+                    "definition": (compact.theory_summary or compact.title)[:120],
+                }
+            ],
+            theory_text_md=compact.theory_summary
+            or f"«{compact.title}» бойынша оқулық материалдары.",
+            formulas=formula_items,
+            key_laws_and_rules=compact.key_laws_and_rules
+            or ["Негізгі заңдылықтар мен қағидаларды есте сақтаңыз."],
+            pitfalls_and_traps=compact.pitfalls_and_traps
+            or ["Өлшем бірліктері мен таңбаларды шатастырмаңыз."],
+            worked_examples=[worked_ex],
+            self_check_questions=self_checks
+            or [
+                ExpressCheckQuestion(
+                    question=f"«{compact.title}» дегеніміз не?",
+                    correct_answer="Негізгі тақырыптық ұғым.",
+                )
+            ],
+        )
+        sections = [sec]
+        spec_map = [
+            ExamSpecItem(
+                objective_code="10.1.1.1",
+                description_kz=f"«{compact.title}» бойынша негізгі ұғымдарды түсіну және қолдану",
+                description_ru=f"Понимание сущности темы «{compact.title}»",
+                cognitive_level="Қолдану",
+                question_ref="№1",
+                section_ref="Бөлім 1",
+                max_points=2,
             )
-        ],
-    )
+        ]
 
     # Exam simulator
     mcq_items: list[MultipleChoiceQuestion] = []
@@ -454,12 +577,48 @@ def expand_compact_to_super_handbook(compact: CompactHandbookSchema) -> SuperHan
             )
         )
 
+    # Structured question for Section B in exam simulator
+    struct_items: list[StructuredQuestion] = []
+    if compact.worked_problem_statement:
+        sub_qs: list[SubQuestion] = []
+        if compact.worked_steps:
+            for s_idx, st in enumerate(compact.worked_steps[:2], start=1):
+                sub_qs.append(
+                    SubQuestion(
+                        sub_label=f"{chr(96 + s_idx)})",
+                        text=f"{st} бойынша есептеуді орындаңыз.",
+                        allocated_marks=1,
+                        criteria=[f"{s_idx}-қадам бойынша шешімді дұрыс жазды"],
+                        model_answer=compact.worked_answer or "Дұрыс шешім орындалды.",
+                    )
+                )
+        if not sub_qs:
+            sub_qs.append(
+                SubQuestion(
+                    sub_label="a)",
+                    text="Есептің шартын жазып, формуланы қорытыңыз.",
+                    allocated_marks=1,
+                    criteria=["Формуланы дұрыс таңдады"],
+                    model_answer=compact.worked_answer or "Дұрыс шешім.",
+                )
+            )
+        struct_items.append(
+            StructuredQuestion(
+                number=len(mcq_items) + 1,
+                objective_code="10.1.1.2",
+                context_text=compact.worked_problem_statement,
+                sub_questions=sub_qs,
+                total_marks=len(sub_qs),
+            )
+        )
+
     simulator = ExamSimulator(
         exam_title=f"«{compact.title}» бойынша 1-тоқсандық ТЖБ бақылау нұсқасы (35 балл, 80 мин)",
         duration_minutes=80,
         total_marks=35,
         passing_score=20,
         section_a_mcq=mcq_items,
+        section_b_structured=struct_items,
     )
 
     # Glossary
@@ -485,21 +644,12 @@ def expand_compact_to_super_handbook(compact: CompactHandbookSchema) -> SuperHan
             academic_year="2026-2027",
             target_tags=tags,
             language="kz",
-            estimated_pages=32,
+            tier=tier_enum,
+            estimated_pages=est_pages,
         ),
         study_guide_tips=tips,
-        exam_spec_map=[
-            ExamSpecItem(
-                objective_code="10.1.1.1",
-                description_kz=f"«{compact.title}» бойынша негізгі ұғымдарды түсіну және қолдану",
-                description_ru=f"Понимание сущности темы «{compact.title}»",
-                cognitive_level="Қолдану",
-                question_ref="№1",
-                section_ref="Бөлім 1",
-                max_points=2,
-            )
-        ],
-        sections=[sec],
+        exam_spec_map=spec_map,
+        sections=sections,
         exam_simulator=simulator,
         formula_cheat_sheet=formula_items,
         trilingual_glossary=glossary,

@@ -663,7 +663,14 @@ class GenerateStudyArtifactTool(AgentTool):
                     )
                 except Exception:
                     pass
-            png_img = await _safe_png()
+            from app.presentation_generator import fetch_presentation_image_asset
+
+            png_task = asyncio.create_task(_safe_png())
+            wiki_task = asyncio.create_task(
+                fetch_presentation_image_asset(topic, subject=eff_subject)
+            )
+            png_img, wiki_img = await asyncio.gather(png_task, wiki_task)
+
             if on_status:
                 try:
                     await on_status(
@@ -671,7 +678,14 @@ class GenerateStudyArtifactTool(AgentTool):
                     )
                 except Exception:
                     pass
-            file_bytes = await asyncio.to_thread(export_super_handbook_pdf, super_hb, png_img)
+            cover_img = wiki_img or png_img
+            theory_img = wiki_img if png_img else None
+            file_bytes = await asyncio.to_thread(
+                export_super_handbook_pdf,
+                super_hb,
+                cover_chart_png=cover_img,
+                theory_image_bytes=theory_img,
+            )
             clean_hb_name = translit(super_hb.metadata.title)
             filename = f"Oqulyq_{clean_hb_name}.pdf"
             label = f"📚 **Учебное пособие (ТЖБ/СОЧ): {super_hb.metadata.title}**"

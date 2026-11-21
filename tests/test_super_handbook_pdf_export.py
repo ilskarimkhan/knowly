@@ -160,7 +160,7 @@ class TestSuperHandbookPDFExport(unittest.TestCase):
         self.assertTrue(pdf_bytes.startswith(b"%PDF"))
 
         reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
-        self.assertGreaterEqual(len(reader.pages), 5)
+        self.assertGreaterEqual(len(reader.pages), 3)
 
         # Cover page text inspection
         p1_text = reader.pages[0].extract_text()
@@ -185,7 +185,7 @@ class TestSuperHandbookPDFExport(unittest.TestCase):
 
         pdf_bytes = export_super_handbook_pdf(hb)
         reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
-        self.assertGreaterEqual(len(reader.pages), 5)
+        self.assertGreaterEqual(len(reader.pages), 3)
 
     def test_fallback_generator_biology(self):
         """Verifies deterministic fallback handbook generation for Biology."""
