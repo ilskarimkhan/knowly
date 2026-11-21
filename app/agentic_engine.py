@@ -163,7 +163,9 @@ class AgentTool:
     description: str = "Base tool description"
     parameters: dict[str, Any] = {"type": "object", "properties": {}}
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None
+    ) -> ToolResult:
         raise NotImplementedError
 
 
@@ -511,7 +513,9 @@ class GenerateStudyArtifactTool(AgentTool):
         "required": ["topic", "format"],
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None
+    ) -> ToolResult:
         from app.db import db
         from app.document_export import export_docx, export_html, export_pdf
         from app.infographics import generate_infographic_png, generate_infographic_svg
@@ -529,6 +533,14 @@ class GenerateStudyArtifactTool(AgentTool):
 
             subject = detect_subject_from_topic(topic)
         fmt = str(args.get("format") or "pdf").strip().lower()
+
+        if on_status:
+            try:
+                await on_status(
+                    f"Проектирую учебные материалы по теме «{topic}» ({fmt.upper()})..."
+                )
+            except Exception:
+                pass
 
         if fmt in ("bundle", "pack", "zip"):
             from app.study_pack import build_study_pack_bundle
@@ -624,6 +636,11 @@ class GenerateStudyArtifactTool(AgentTool):
             filename = f"Konspekt_{clean_name}.docx"
             label = f"📝 **Конспект Word (.docx): {notes['title']}**"
         elif fmt in ("pptx", "presentation_pdf"):
+            if on_status:
+                try:
+                    await on_status(f"🧠 ИИ проектирует слайды презентации по теме «{topic}»...")
+                except Exception:
+                    pass
             from app.presentation_generator import (
                 architect_presentation_deck,
                 export_presentation_pdf,
@@ -631,7 +648,29 @@ class GenerateStudyArtifactTool(AgentTool):
             )
 
             deck_analysis = await architect_presentation_deck(topic, subject=subject)
-            meta.update({k: v for k, v in deck_analysis.items() if k not in meta or not meta[k]})
+            # Authoritative deck override: bespoke LLM deck MUST override template fields
+            meta["slides"] = deck_analysis.get("slides") or meta.get("slides")
+            if deck_analysis.get("title"):
+                meta["title"] = deck_analysis["title"]
+            if deck_analysis.get("subject"):
+                meta["subject"] = deck_analysis["subject"]
+            if deck_analysis.get("theme"):
+                meta["theme"] = deck_analysis["theme"]
+            if deck_analysis.get("web_image_bytes"):
+                meta["web_image_bytes"] = deck_analysis["web_image_bytes"]
+            for k, v in deck_analysis.items():
+                if k not in meta or not meta[k]:
+                    meta[k] = v
+
+            prs_title = meta.get("title") or notes["title"]
+            prs_clean_name = translit(prs_title)
+
+            if on_status:
+                try:
+                    await on_status("🔍 Загружаю научные схемы и рендерю формулы LaTeX...")
+                except Exception:
+                    pass
+
             if not meta.get("web_image_bytes") and subject in (
                 "Биология",
                 "Химия",
@@ -639,32 +678,32 @@ class GenerateStudyArtifactTool(AgentTool):
                 "География",
                 "Информатика",
                 "Искусство",
+                "Психология",
+                "Физика",
             ):
                 try:
-                    from app.web_image_search import download_verified_image, search_web_image
+                    from app.presentation_generator import fetch_presentation_image_asset
 
-                    search_q = (
-                        meta.get("search_image_query") or f"{topic} схема структура иллюстрация"
-                    )
-                    imgs = await search_web_image(search_q, count=1)
-                    if imgs:
-                        img_b, _, _ = await download_verified_image(
-                            imgs[0]["url"], timeout_seconds=4.0
-                        )
-                        if img_b:
-                            meta["web_image_bytes"] = img_b
-                            meta["web_image_caption"] = imgs[0].get("title", topic)
+                    img_b = await fetch_presentation_image_asset(topic, subject=subject)
+                    if img_b:
+                        meta["web_image_bytes"] = img_b
+                        meta["web_image_caption"] = topic
                 except Exception:
                     pass
             png_img = await _safe_png()
+            if on_status:
+                try:
+                    await on_status("🎨 Верстаю слайды презентации в высоком разрешении...")
+                except Exception:
+                    pass
             if fmt == "presentation_pdf":
                 file_bytes = await asyncio.to_thread(export_presentation_pdf, meta, png_img)
-                filename = f"Prezentatsiya_{clean_name}.pdf"
-                label = f"📊 **Слайд-дек в PDF (16:9): {notes['title']}**"
+                filename = f"Prezentatsiya_{prs_clean_name}.pdf"
+                label = f"📊 **Слайд-дек в PDF (16:9): {prs_title}**"
             else:
                 file_bytes = await asyncio.to_thread(generate_presentation, meta, png_img)
-                filename = f"Prezentatsiya_{clean_name}.pptx"
-                label = f"📊 **Презентация PowerPoint (.pptx): {notes['title']}**"
+                filename = f"Prezentatsiya_{prs_clean_name}.pptx"
+                label = f"📊 **Презентация PowerPoint (.pptx): {prs_title}**"
         elif fmt == "xlsx":
             table_type = str(args.get("table_type") or meta.get("table_type") or "auto")
             file_bytes = await asyncio.to_thread(export_xlsx, meta, table_type=table_type)

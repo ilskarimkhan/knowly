@@ -54,9 +54,9 @@ class FreeAIRouter:
         # 2. Groq (Ultra-fast inference & reasoning)
         groq_key = os.getenv("GROQ_API_KEY")
         if groq_key:
-            default_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
-            fast_model = os.getenv("GROQ_FAST_MODEL", "llama-3.1-8b-instant")
-            reasoning_model = os.getenv("GROQ_REASONING_MODEL", "deepseek-r1-distill-llama-70b")
+            default_model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+            fast_model = os.getenv("GROQ_FAST_MODEL", "qwen/qwen3.8-27b")
+            reasoning_model = os.getenv("GROQ_REASONING_MODEL", "openai/gpt-oss-120b")
             chosen_model = (
                 fast_model
                 if role == "fast_nlu"
@@ -72,18 +72,20 @@ class FreeAIRouter:
                     "roles": ("fast_nlu", "reasoning_code"),
                 }
             )
-            if role == "reasoning_code":
-                # Resilient fallback within Groq to versatile 70B model if reasoning model hits rate limit
-                providers.append(
-                    {
-                        "name": "Groq (Llama 70B Fallback)",
-                        "api_key": groq_key,
-                        "base_url": "https://api.groq.com/openai/v1",
-                        "model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
-                        "supports_json_schema": True,
-                        "roles": ("reasoning_code",),
-                    }
-                )
+            # Resilient fallback within Groq to Qwen 27B if 120B hits rate limit or error
+            fallback_model = (
+                "qwen/qwen3.8-27b" if chosen_model != "qwen/qwen3.8-27b" else "openai/gpt-oss-20b"
+            )
+            providers.append(
+                {
+                    "name": "Groq (Fast Fallback)",
+                    "api_key": groq_key,
+                    "base_url": "https://api.groq.com/openai/v1",
+                    "model": fallback_model,
+                    "supports_json_schema": True,
+                    "roles": ("reasoning_code", "fast_nlu"),
+                }
+            )
 
         # 3. Cerebras (Ultra-fast Cerebras Inference)
         cerebras_key = os.getenv("CEREBRAS_API_KEY")
@@ -94,6 +96,16 @@ class FreeAIRouter:
                     "api_key": cerebras_key,
                     "base_url": "https://api.cerebras.ai/v1",
                     "model": os.getenv("CEREBRAS_MODEL", "gpt-oss-120b"),
+                    "supports_json_schema": False,
+                    "roles": ("fast_nlu", "reasoning_code"),
+                }
+            )
+            providers.append(
+                {
+                    "name": "Cerebras (Qwen Fallback)",
+                    "api_key": cerebras_key,
+                    "base_url": "https://api.cerebras.ai/v1",
+                    "model": "qwen-3.8-27b",
                     "supports_json_schema": False,
                     "roles": ("fast_nlu", "reasoning_code"),
                 }
@@ -305,7 +317,11 @@ class FreeAIRouter:
 
                     resp.raise_for_status()
                     data = resp.json()
-                    content = data["choices"][0]["message"]["content"]
+                    content = (data["choices"][0]["message"].get("content") or "").strip()
+                    if "```json" in content:
+                        content = content.split("```json", 1)[1].split("```", 1)[0].strip()
+                    elif "```" in content:
+                        content = content.split("```", 1)[1].split("```", 1)[0].strip()
                     result = schema.model_validate_json(content)
                     return result
 

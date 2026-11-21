@@ -355,19 +355,56 @@ def render_latex_formula(
 
 
 async def fetch_presentation_image_asset(query: str, subject: str = "") -> bytes:
-    """Searches Wikimedia Commons for educational/scientific diagram/photo, downloads and verifies bytes."""
+    """Searches Wikimedia Commons for educational/scientific diagram/photo,
+    using query cascade (cleaned topic -> translated domain -> subject fallback),
+    downloads and verifies bytes."""
     if not query:
         return b""
     try:
+        from app.reflex_gate import clean_research_topic
         from app.web_image_search import download_verified_image, search_wikimedia_commons
 
-        clean_q = re.sub(r"[^\w\s-]", " ", query, flags=re.UNICODE).strip()
-        results = await search_wikimedia_commons(clean_q, count=2)
-        if results:
-            url = results[0]["url"]
-            img_b, _, _ = await download_verified_image(url, timeout_seconds=8.0)
-            if img_b and len(img_b) > 1024:
-                return img_b
+        clean_q = clean_research_topic(query)
+        clean_q = re.sub(
+            r"\b(?:схема|структура|иллюстрация|рисунок|фото)\b", "", clean_q, flags=re.IGNORECASE
+        ).strip()
+        if not clean_q:
+            clean_q = re.sub(r"[^\w\s-]", " ", query, flags=re.UNICODE).strip()
+
+        queries = [clean_q]
+        # Domain keyword mapping for English search (higher coverage on Wikimedia Commons)
+        en_map = {
+            "квантов": "Quantum mechanics experiment",
+            "фотосинтез": "Photosynthesis chloroplast diagram",
+            "дыхани": "Cellular respiration mitochondria",
+            "относительност": "Theory of relativity spacetime",
+            "фокусиров": "Attention focus brain psychology",
+            "внимани": "Attention focus cognitive brain",
+            "электромагнит": "Electromagnetism physics field",
+            "термодинамик": "Thermodynamics heat cycle",
+            "днк": "DNA double helix molecular structure",
+            "нейросет": "Artificial neural network architecture diagram",
+            "машинн": "Machine learning algorithm diagram",
+            "алгоритм": "Computer science algorithm diagram",
+        }
+        for ru_key, en_val in en_map.items():
+            if ru_key in clean_q.lower():
+                queries.append(en_val)
+                break
+
+        if subject and subject != "Общее":
+            queries.append(f"{clean_q} {subject}")
+            queries.append(subject)
+
+        for q in queries:
+            results = await search_wikimedia_commons(q, count=2)
+            if results:
+                for item in results:
+                    url = item.get("url")
+                    if url:
+                        img_b, _, _ = await download_verified_image(url, timeout_seconds=6.0)
+                        if img_b and len(img_b) > 2048:
+                            return img_b
     except Exception as exc:
         _log.debug("Presentation image asset retrieval fallback for '%s': %s", query, exc)
     return b""
@@ -3122,7 +3159,7 @@ def build_domain_adaptive_deck_offline(
 
 
 async def architect_presentation_deck(
-    prompt: str, subject: str = "", timeout: float = 12.0
+    prompt: str, subject: str = "", timeout: float = 25.0
 ) -> dict[str, Any]:
     """Two-tier prompt-adaptive presentation engine:
     Tier 1: Analyzes prompt intent, audience, tone, theme, and layout archetypes.

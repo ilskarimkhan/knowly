@@ -393,6 +393,11 @@ async def process_user_request(
         topic_arg = (
             structured.attributes.get("topic") or structured.attributes.get("query") or clean_text
         )
+        if on_status:
+            try:
+                await on_status(f"Провожу глубокое исследование по теме «{topic_arg}»...")
+            except Exception:
+                pass
         res = await ResearchTopicTool().execute(
             {
                 "topic": topic_arg,
@@ -400,6 +405,7 @@ async def process_user_request(
                 "export_format": export_fmt,
             },
             user_id=user_id,
+            on_status=on_status,
         )
         return OrchestratorResult(
             text=res.output,
@@ -471,6 +477,7 @@ async def process_user_request(
                 "subject": structured.attributes.get("subject", "Общее"),
             },
             user_id=user_id,
+            on_status=on_status,
         )
         return OrchestratorResult(
             text=res.output,

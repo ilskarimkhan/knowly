@@ -353,16 +353,13 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
             await send_smart_message(client, chat_id, plugins_text, reply_markup=kb)
             return
 
-        # Send typing action
-        await tg_post(client, "sendChatAction", json={"chat_id": chat_id, "action": "typing"})
-
         status_msg_id = None
         last_status_time = 0.0
 
         async def _on_status_update(status_text: str) -> None:
             nonlocal status_msg_id, last_status_time
             now = asyncio.get_event_loop().time()
-            if now - last_status_time < 0.7:
+            if status_msg_id is not None and now - last_status_time < 0.6:
                 return
             last_status_time = now
             try:
@@ -372,7 +369,7 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                         "sendMessage",
                         json={
                             "chat_id": chat_id,
-                            "text": f"🤖 <b>Knowly Multi-Agent:</b>\n⏳ <i>{status_text}</i>",
+                            "text": f"🤖 <b>Knowly:</b>\n⏳ <i>{status_text}</i>",
                             "parse_mode": "HTML",
                         },
                     )
@@ -385,17 +382,40 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                         json={
                             "chat_id": chat_id,
                             "message_id": status_msg_id,
-                            "text": f"🤖 <b>Knowly Multi-Agent:</b>\n⏳ <i>{status_text}</i>",
+                            "text": f"🤖 <b>Knowly:</b>\n⏳ <i>{status_text}</i>",
                             "parse_mode": "HTML",
                         },
                     )
             except Exception:
                 pass
 
+        # Send immediate acknowledgment so the user never sees silence
+        await _on_status_update("Принято в работу! Анализирую задачу...")
+
+        stop_typing = asyncio.Event()
+
+        async def _typing_loop():
+            try:
+                while not stop_typing.is_set():
+                    await tg_post(
+                        client, "sendChatAction", json={"chat_id": chat_id, "action": "typing"}
+                    )
+                    try:
+                        await asyncio.wait_for(stop_typing.wait(), timeout=4.0)
+                    except asyncio.TimeoutError:
+                        pass
+            except Exception:
+                pass
+
         try:
-            res = await process_user_request(
-                text=text, user_id=user_id, on_status=_on_status_update
-            )
+            typing_task = asyncio.create_task(_typing_loop())
+            try:
+                res = await process_user_request(
+                    text=text, user_id=user_id, on_status=_on_status_update
+                )
+            finally:
+                stop_typing.set()
+                typing_task.cancel()
 
             if status_msg_id:
                 try:

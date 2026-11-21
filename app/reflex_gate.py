@@ -177,41 +177,71 @@ def _detect_subject(low: str) -> str:
 
 
 def clean_research_topic(raw_text: str) -> str:
-    """Strips conversational boilerplate, action requests, formats and prepositions,
-    leaving the pure educational/scientific topic.
-    e.g. 'Сделай комплексное исследование и презентацию по теме Фотосинтез и клеточное дыхание'
-    -> 'Фотосинтез и клеточное дыхание'
+    """Strips conversational boilerplate, action requests, formats, slide counts,
+    style wrappers, and talk prepositions, leaving the pure educational/scientific topic.
+    e.g. 'Сделай презентацию на 6 слайдов в минималистичном стиле по квантовой физике'
+    -> 'Квантовая физика'
+    e.g. 'Сделай презентацию в очень дизайнерском стиле по выступлению на тему Как фокусироваться'
+    -> 'Как фокусироваться'
     """
     if not raw_text:
         return ""
     topic = raw_text.strip()
     topic = re.sub(
-        r"^(?:пожалуйста\s+)?(?:сделай|создай|составь|подготовь|напиши|сгенерируй|проведи|выполни|организуй|покажи|дай|исследуй|расскажи)\s+",
+        r"^(?:пожалуйста\s+)?(?:сделай|создай|составь|подготовь|напиши|сгенерируй|проведи|выполни|организуй|покажи|дай|исследуй|расскажи|нарисуй|собери|оформи)\s+",
         "",
         topic,
         flags=re.IGNORECASE,
     )
+    # 2. Slide / page counts FIRST (e.g. "на 6 слайдов", "из 10 слайдов", "6 слайдов", "на 8 страниц")
     topic = re.sub(
-        r"\b(?:комплексн[а-я]*|глубок[а-я]*|подробн[а-я]*|полн[а-я]*|научн[а-я]*|академическ[а-я]*)\s+",
-        "",
-        topic,
-        flags=re.IGNORECASE,
-    )
-    topic = re.sub(
-        r"\b(?:исследовани[ея]|ресерч|презентаци[юя]|слайд[ыа-я]*|конспект[а-я]*|отч[её]т[а-я]*|доклад[а-я]*)\b",
+        r"\b(?:на|из)?\s*\d+\s*(?:слайд[а-я]*|страниц[а-я]*|стр)\b",
         " ",
         topic,
         flags=re.IGNORECASE,
     )
+    # 3. Modifiers and format words
+    topic = re.sub(
+        r"\b(?:комплексн[а-я]*|глубок[а-я]*|подробн[а-я]*|полн[а-я]*|научн[а-я]*|академическ[а-я]*|красив[а-я]*|классн[а-я]*)\s+",
+        "",
+        topic,
+        flags=re.IGNORECASE,
+    )
+    topic = re.sub(
+        r"\b(?:исследовани[ея]|ресерч|презентаци[юя]|слайд[ыа-я]*|конспект[а-я]*|отч[её]т[а-я]*|доклад[а-я]*|стать[юя]|шпаргалк[уа]|памятк[уа]|материал[ыа-я]*)\b",
+        " ",
+        topic,
+        flags=re.IGNORECASE,
+    )
+    # Style descriptions (e.g. "в минималистичном стиле", "в очень дизайнерском стиле", "в светлом стиле")
+    topic = re.sub(
+        r"\bв\s+(?:очень\s+)?(?:минималистичн[а-я]*|дизайнерск[а-я]*|современн[а-я]*|строг[а-я]*|темн[а-я]*|светл[а-я]*|академическ[а-я]*|бизнес|премиум|ярк[а-я]*|стильн[а-я]*)\s+стиле\b",
+        " ",
+        topic,
+        flags=re.IGNORECASE,
+    )
+    topic = re.sub(r"\bстил[еья]\s+[а-я]+\b", " ", topic, flags=re.IGNORECASE)
+    # Speech / presentation context (e.g. "по выступлению", "для выступления", "для доклада", "к уроку")
+    topic = re.sub(
+        r"\b(?:по|для|к|на)\s+(?:выступлени[юя]|вебинар[а-я]*|доклад[а-я]*|урок[а-я]*|лекци[юя]|заняти[ея]|семинар[а-я]*)\b",
+        " ",
+        topic,
+        flags=re.IGNORECASE,
+    )
+    # Leading connectors and topic prepositions
     topic = re.sub(r"^\s*(?:и\s+|а\s+также\s+|с\s+)", "", topic, flags=re.IGNORECASE)
-    topic = re.sub(r"^\s*(?:по\s+теме|на\s+тему|по|про|о|об)\s+", "", topic, flags=re.IGNORECASE)
+    topic = re.sub(r"\b(?:по\s+теме|на\s+тему|про|по|о|об)\b:?", " ", topic, flags=re.IGNORECASE)
+    # Formats and file extensions
     topic = re.sub(
-        r"\b(?:в\s+формате|в\s+виде|в\s+pptx|в\s+pdf|в\s+пдф|в\s+docx|в\s+xlsx|pptx|pdf|пдф|docx|xlsx)\b",
+        r"\b(?:в\s+формате|в\s+виде|в\s+pptx|в\s+pdf|в\s+пдф|в\s+docx|в\s+xlsx|pptx|powerpoint|pdf|пдф|docx|xlsx|html|mp3)\b",
         " ",
         topic,
         flags=re.IGNORECASE,
     )
-    topic = re.sub(r"\s+", " ", topic).strip(" :.,;!?\"'»«")
+    topic = re.sub(r"\s+", " ", topic).strip(" :.,;!?\"'»«-")
+    # Normalize common dative/prepositional endings to nominative
+    topic = re.sub(r"\b([а-яё]+)ой\s+([а-яё]+)(?:е|а)\b", r"\1ая \2а", topic, flags=re.IGNORECASE)
+    topic = re.sub(r"\b([а-яё]+)ому\s+([а-яё]+)ю\b", r"\1ое \2е", topic, flags=re.IGNORECASE)
     if topic:
         topic = topic[:1].upper() + topic[1:]
     return topic or raw_text.strip()[:100]
@@ -294,23 +324,7 @@ def _extract_study_artifact_attrs(clean: str) -> dict[str, Any]:
     else:
         fmt = "pdf"
 
-    topic = re.sub(
-        r"^(?:пожалуйста\s+)?(?:сделай|создай|составь|подготовь|напиши|сгенерируй|озвучь)\s+",
-        "",
-        clean,
-        flags=re.IGNORECASE,
-    )
-    topic = re.sub(
-        r"\b(?:презентаци[юя]|конспект[а-я]*|шпаргалк[уа]|памятк[уа]|интерактивн[а-я]*|"
-        r"расчетн[а-я]*|расчётн[а-я]*|таблиц[уа]|чек[- ]?лист[а-я]*|список\s+дел|"
-        r"аудио[- ]?урок[а-я]*|аудиоконспект[а-я]*|"
-        r"в\s+формате|в|pptx|powerpoint|pdf|пдф|docx|word|ворд|xlsx|excel|эксель|html|mp3|мп3)\b",
-        " ",
-        topic,
-        flags=re.IGNORECASE,
-    )
-    topic = re.sub(r"^\s*(?:по\s+теме|по|про|о|об|на\s+тему)\s+", "", topic, flags=re.IGNORECASE)
-    topic = re.sub(r"\s+", " ", topic).strip(" :.,;!?")
+    topic = clean_research_topic(clean)
     if not topic:
         topic = clean[:100]
 
