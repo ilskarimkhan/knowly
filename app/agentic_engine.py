@@ -685,18 +685,21 @@ class GenerateStudyArtifactTool(AgentTool):
                 except Exception:
                     pass
 
-            # Distinct image assets: avoid duplicate photos between cover and theory!
-            theory_caption = None
-            if academic_figs:
-                # Use programmatic vector plot on cover and/or in theory
-                cover_img = academic_figs[0][1]
-                if len(academic_figs) > 1:
-                    theory_caption, theory_img = academic_figs[1]
-                else:
-                    theory_img = wiki_img or png_img
-            else:
+            # Distinct image assets: dedicated cover overview + section topic diagrams
+            from app.academic_plotter import generate_cover_overview_image
+
+            cover_img = await asyncio.to_thread(
+                generate_cover_overview_image, eff_subject, topic, doc_lang
+            )
+            if not cover_img:
                 cover_img = wiki_img or png_img
-                theory_img = png_img if (wiki_img and png_img) else None
+
+            theory_caption = None
+            theory_img = None
+            if academic_figs:
+                theory_caption, theory_img = academic_figs[0]
+            else:
+                theory_img = wiki_img or png_img
 
             file_bytes = await asyncio.to_thread(
                 export_super_handbook_pdf,

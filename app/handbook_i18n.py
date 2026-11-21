@@ -103,19 +103,20 @@ I18N_HANDBOOK_STRINGS: dict[str, dict[str, str]] = {
         "cognitive_apply": "Қолдану",
         "cognitive_higher": "Жоғары деңгей дағдылары",
         # Section Headings & Callouts
-        "sec_label": "БӨЛІМ",
-        "def_title": "АНЫҚТАМА ЖӘНЕ ТЕОРИЯЛЫҚ МӘНІ",
-        "rule_title": "ЕСТЕ САҚТА! / НЕГІЗГІ ҚАҒИДА",
-        "trap_title": "ЖИІ ҚАТЕ / ЕМТИХАНДАҒЫ ТҰЗАҚТАР",
+        "sec_label": "Бөлім",
+        "def_title": "Анықтама.",
+        "rule_title": "Есте сақта!",
+        "trap_title": "Жиі қате.",
         "variables_label": "Шамалар мен өлшем бірліктер:",
         # Worked Examples
-        "worked_example_label": "ТИПТІК ЕСЕП",
+        "worked_example_label": "Мысал",
         "task_statement_label": "Тапсырма:",
+        "solution_label": "Шешуі.",
         "step_prefix": "Қадам",
         "final_answer_label": "Жауабы:",
         "pitfall_warning_label": "Ескерту (жиі қате):",
         # Self Check
-        "quiz_title": "ӨЗІҢДІ ТЕКСЕР",
+        "quiz_title": "Өзіңді тексер",
         "quiz_answer_label": "Жауабы:",
         "quiz_hint_label": "Нұсқау:",
         # Simulator
@@ -174,19 +175,20 @@ I18N_HANDBOOK_STRINGS: dict[str, dict[str, str]] = {
         "cognitive_apply": "Применение",
         "cognitive_higher": "Навыки высокого порядка",
         # Section Headings & Callouts
-        "sec_label": "РАЗДЕЛ",
-        "def_title": "ОПРЕДЕЛЕНИЕ И ТЕОРЕТИЧЕСКИЙ БАЗИС",
-        "rule_title": "ВАЖНОЕ ПРАВИЛО! / СУТЬ ЗАКОНА",
-        "trap_title": "ТИПИЧНЫЕ ОШИБКИ / ЛОВУШКИ НА ЭКЗАМЕНЕ",
+        "sec_label": "Раздел",
+        "def_title": "Определение.",
+        "rule_title": "Важное правило!",
+        "trap_title": "Типичная ошибка.",
         "variables_label": "Величины и единицы измерения:",
         # Worked Examples
-        "worked_example_label": "ТИПОВАЯ ЗАДАЧА",
+        "worked_example_label": "Пример",
         "task_statement_label": "Условие задачи:",
+        "solution_label": "Решение.",
         "step_prefix": "Шаг",
         "final_answer_label": "Ответ:",
         "pitfall_warning_label": "Предупреждение (ловушка):",
         # Self Check
-        "quiz_title": "ПРОВЕРЬ СЕБЯ (САМОПРОВЕРКА)",
+        "quiz_title": "Проверь себя",
         "quiz_answer_label": "Ответ:",
         "quiz_hint_label": "Подсказка:",
         # Simulator

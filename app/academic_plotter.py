@@ -471,7 +471,533 @@ def plot_kinematics_trajectory(
 
 
 # ---------------------------------------------------------------------------
-# 5. Scientific Figure Generator Dispatcher
+# 5. Side-by-Side Multi-Panel Function & Geometry Plots (Exemplar Standard)
+# ---------------------------------------------------------------------------
+def plot_side_by_side_monotonicity(
+    title: str | None = None,
+    dpi: int = 220,
+    lang: str = "kz",
+) -> bytes:
+    """Renders a 2-panel horizontal plot matching the 38-page exemplar.
+
+    Left: Parabola y = x^2 - 4x + 3 showing decrease on (-inf, 2] and increase on [2, +inf).
+    Right: Formal monotonicity definition x1 < x2 => f(x1) < f(x2).
+    """
+    pal = _get_palette("Математика")
+    fig = Figure(figsize=(7.6, 3.2), dpi=dpi)
+
+    # Panel 1: Parabola intervals
+    ax1 = fig.add_subplot(121)
+    x = np.linspace(-1, 5, 300)
+    y = x**2 - 4 * x + 3
+    ax1.plot(x, y, color=pal["primary"], lw=2.0, label=r"$y = x^2 - 4x + 3$")
+    ax1.axhline(0, color=pal["axis"], lw=0.8)
+    ax1.axvline(0, color=pal["axis"], lw=0.8)
+    ax1.grid(True, linestyle=":", color=pal["grid"], alpha=0.6)
+
+    # Vertex point (2, -1)
+    ax1.plot(2, -1, "o", color=pal["secondary"], markersize=5)
+    v_txt = "төбе (2; -1)" if lang == "kz" else "вершина (2; -1)"
+    ax1.annotate(
+        v_txt,
+        xy=(2, -1),
+        xytext=(2.2, -1.8),
+        arrowprops=dict(arrowstyle="->", color=pal["secondary"], lw=1.2),
+        fontsize=8.5,
+        fontweight="bold",
+        color=pal["secondary"],
+    )
+    t1 = "Параболаның өсу/кемуі" if lang == "kz" else "Возрастание/убывание параболы"
+    ax1.set_title(t1, fontsize=9.5, fontweight="bold", color=pal["text"], pad=6)
+    ax1.legend(loc="upper left", fontsize=8.0, frameon=True, facecolor="#ffffff")
+
+    # Panel 2: Monotonic function definition visual
+    ax2 = fig.add_subplot(122)
+    x2 = np.linspace(0.5, 4.0, 150)
+    y2 = np.sqrt(x2) * 1.8
+    lbl2 = r"$y = f(x)$ өспелі" if lang == "kz" else r"$y = f(x)$ возрастающая"
+    ax2.plot(x2, y2, color=pal["tertiary"], lw=2.0, label=lbl2)
+    ax2.axhline(0, color=pal["axis"], lw=0.8)
+    ax2.axvline(0, color=pal["axis"], lw=0.8)
+    ax2.grid(True, linestyle=":", color=pal["grid"], alpha=0.6)
+
+    p1_x, p2_x = 1.2, 3.0
+    p1_y, p2_y = np.sqrt(p1_x) * 1.8, np.sqrt(p2_x) * 1.8
+    ax2.plot([p1_x, p2_x], [p1_y, p2_y], "o", color=pal["tertiary"], markersize=4.5)
+    ax2.plot([p1_x, p1_x], [0, p1_y], ":", color=pal["axis"], lw=1.0)
+    ax2.plot([p2_x, p2_x], [0, p2_y], ":", color=pal["axis"], lw=1.0)
+    ax2.plot([0, p1_x], [p1_y, p1_y], ":", color=pal["axis"], lw=1.0)
+    ax2.plot([0, p2_x], [p2_y, p2_y], ":", color=pal["axis"], lw=1.0)
+
+    ax2.set_xticks([p1_x, p2_x])
+    ax2.set_xticklabels([r"$x_1$", r"$x_2$"], fontsize=9.0)
+    ax2.set_yticks([p1_y, p2_y])
+    ax2.set_yticklabels([r"$f(x_1)$", r"$f(x_2)$"], fontsize=9.0)
+
+    t2 = (
+        r"Анықтама: $x_1 < x_2 \Rightarrow f(x_1) < f(x_2)$"
+        if lang == "kz"
+        else r"Определение: $x_1 < x_2 \Rightarrow f(x_1) < f(x_2)$"
+    )
+    ax2.set_title(t2, fontsize=9.5, fontweight="bold", color=pal["text"], pad=6)
+    ax2.legend(loc="upper left", fontsize=8.0, frameon=True, facecolor="#ffffff")
+
+    fig.tight_layout()
+    return _fig_to_png_bytes(fig, dpi=dpi)
+
+
+def plot_parity_functions(
+    dpi: int = 220,
+    lang: str = "kz",
+) -> bytes:
+    """Renders a 2-panel plot showing Even vs Odd function symmetries."""
+    pal = _get_palette("Математика")
+    fig = Figure(figsize=(7.6, 3.2), dpi=dpi)
+
+    # Panel 1: Even Function
+    ax1 = fig.add_subplot(121)
+    x = np.linspace(-2.2, 2.2, 300)
+    ax1.plot(x, x**2, color=pal["primary"], lw=2.0, label=r"$y = x^2$")
+    ax1.plot(x, np.abs(x), color=pal["secondary"], lw=1.6, linestyle="--", label=r"$y = |x|$")
+    ax1.axhline(0, color=pal["axis"], lw=0.8)
+    ax1.axvline(0, color=pal["axis"], lw=0.8)
+    ax1.grid(True, linestyle=":", color=pal["grid"], alpha=0.6)
+    ax1.set_ylim(-0.5, 4.5)
+
+    t1 = (
+        r"Жұп: $f(-x) = f(x)$ ($Oy$-ке симметриялы)"
+        if lang == "kz"
+        else r"Четная: $f(-x) = f(x)$ (симметрия $Oy$)"
+    )
+    ax1.set_title(t1, fontsize=9.5, fontweight="bold", color=pal["text"], pad=6)
+    ax1.legend(loc="upper right", fontsize=8.0, frameon=True, facecolor="#ffffff")
+
+    # Panel 2: Odd Function
+    ax2 = fig.add_subplot(122)
+    x2 = np.linspace(-1.8, 1.8, 300)
+    ax2.plot(x2, x2**3, color=pal["tertiary"], lw=2.0, label=r"$y = x^3$")
+    ax2.plot(
+        x2,
+        np.sin(np.pi * x2 / 2),
+        color="#7c3aed",
+        lw=1.6,
+        linestyle="--",
+        label=r"$y = \sin(\frac{\pi x}{2})$",
+    )
+    ax2.axhline(0, color=pal["axis"], lw=0.8)
+    ax2.axvline(0, color=pal["axis"], lw=0.8)
+    ax2.grid(True, linestyle=":", color=pal["grid"], alpha=0.6)
+    ax2.set_ylim(-3.5, 3.5)
+
+    t2 = (
+        r"Тақ: $f(-x) = -f(x)$ ($O$-ға симметриялы)"
+        if lang == "kz"
+        else r"Нечетная: $f(-x) = -f(x)$ (симметрия $O$)"
+    )
+    ax2.set_title(t2, fontsize=9.5, fontweight="bold", color=pal["text"], pad=6)
+    ax2.legend(loc="upper left", fontsize=8.0, frameon=True, facecolor="#ffffff")
+
+    fig.tight_layout()
+    return _fig_to_png_bytes(fig, dpi=dpi)
+
+
+def plot_inverse_functions_triad(
+    dpi: int = 220,
+    lang: str = "kz",
+) -> bytes:
+    """Renders a 3-panel horizontal plot comparing 3 classic pairs of mutually inverse functions."""
+    pal = _get_palette("Математика")
+    fig = Figure(figsize=(8.8, 3.0), dpi=dpi)
+
+    # Panel 1: Linear
+    ax1 = fig.add_subplot(131)
+    x1 = np.linspace(-2, 3, 200)
+    ax1.plot(x1, x1, ":", color="#ea580c", lw=1.2, label=r"$y = x$")
+    ax1.plot(x1, 2 * x1 + 1, color=pal["primary"], lw=1.8, label=r"$y = 2x+1$")
+    ax1.plot(x1, (x1 - 1) / 2.0, color=pal["secondary"], lw=1.8, label=r"$y = \frac{x-1}{2}$")
+    ax1.axhline(0, color=pal["axis"], lw=0.8)
+    ax1.axvline(0, color=pal["axis"], lw=0.8)
+    ax1.grid(True, linestyle=":", color=pal["grid"], alpha=0.55)
+    ax1.set_xlim(-2.5, 3.5)
+    ax1.set_ylim(-2.5, 3.5)
+    ax1.set_aspect("equal")
+    ax1.set_title(
+        r"$y=2x+1 \leftrightarrow y=\frac{x-1}{2}$",
+        fontsize=8.5,
+        fontweight="bold",
+        color=pal["text"],
+    )
+    ax1.legend(loc="upper left", fontsize=7.0, frameon=True, facecolor="#ffffff")
+
+    # Panel 2: Quadratic / Radical
+    ax2 = fig.add_subplot(132)
+    x2_pos = np.linspace(0, 2.2, 150)
+    x2_full = np.linspace(0, 4.0, 150)
+    ax2.plot(x2_full, x2_full, ":", color="#ea580c", lw=1.2, label=r"$y = x$")
+    ax2.plot(x2_pos, x2_pos**2, color=pal["primary"], lw=1.8, label=r"$y = x^2 \ (x \geq 0)$")
+    ax2.plot(x2_full, np.sqrt(x2_full), color=pal["secondary"], lw=1.8, label=r"$y = \sqrt{x}$")
+    ax2.axhline(0, color=pal["axis"], lw=0.8)
+    ax2.axvline(0, color=pal["axis"], lw=0.8)
+    ax2.grid(True, linestyle=":", color=pal["grid"], alpha=0.55)
+    ax2.set_xlim(-0.5, 4.0)
+    ax2.set_ylim(-0.5, 4.0)
+    ax2.set_aspect("equal")
+    ax2.set_title(
+        r"$y=x^2 \longleftrightarrow y=\sqrt{x}$",
+        fontsize=8.5,
+        fontweight="bold",
+        color=pal["text"],
+    )
+    ax2.legend(loc="upper left", fontsize=7.0, frameon=True, facecolor="#ffffff")
+
+    # Panel 3: Exponential / Logarithmic
+    ax3 = fig.add_subplot(133)
+    x3 = np.linspace(-2.5, 2.5, 200)
+    x3_log = np.linspace(0.08, 4.0, 200)
+    ax3.plot(x3_log, x3_log, ":", color="#ea580c", lw=1.2, label=r"$y = x$")
+    ax3.plot(x3, 2.0**x3, color=pal["primary"], lw=1.8, label=r"$y = 2^x$")
+    ax3.plot(x3_log, np.log2(x3_log), color=pal["secondary"], lw=1.8, label=r"$y = \log_2 x$")
+    ax3.axhline(0, color=pal["axis"], lw=0.8)
+    ax3.axvline(0, color=pal["axis"], lw=0.8)
+    ax3.grid(True, linestyle=":", color=pal["grid"], alpha=0.55)
+    ax3.set_xlim(-2.5, 4.0)
+    ax3.set_ylim(-2.5, 4.0)
+    ax3.set_aspect("equal")
+    ax3.set_title(
+        r"$y=2^x \longleftrightarrow y=\log_2 x$",
+        fontsize=8.5,
+        fontweight="bold",
+        color=pal["text"],
+    )
+    ax3.legend(loc="upper left", fontsize=7.0, frameon=True, facecolor="#ffffff")
+
+    fig.tight_layout()
+    return _fig_to_png_bytes(fig, dpi=dpi)
+
+
+def plot_stereometry_sections_triad(
+    dpi: int = 220,
+    lang: str = "kz",
+) -> bytes:
+    """Renders a 3-panel stereometric diagram displaying 3 classical cube cross-sections."""
+    pal = _get_palette("Математика")
+    fig = Figure(figsize=(8.8, 3.2), dpi=dpi)
+
+    def proj(x_3d: float, y_3d: float, z_3d: float) -> tuple[float, float]:
+        ang = np.radians(45)
+        k = 0.5
+        return x_3d - k * y_3d * np.cos(ang), z_3d - k * y_3d * np.sin(ang)
+
+    pts_3d = {
+        "A": (0, 1, 0),
+        "B": (1, 1, 0),
+        "C": (1, 0, 0),
+        "D": (0, 0, 0),
+        "A1": (0, 1, 1),
+        "B1": (1, 1, 1),
+        "C1": (1, 0, 1),
+        "D1": (0, 0, 1),
+    }
+    pts_2d = {k: proj(*v) for k, v in pts_3d.items()}
+    vis_edges = [
+        ("A", "B"),
+        ("B", "C"),
+        ("A", "A1"),
+        ("B", "B1"),
+        ("C", "C1"),
+        ("A1", "B1"),
+        ("B1", "C1"),
+        ("C1", "D1"),
+        ("D1", "A1"),
+    ]
+    hid_edges = [("A", "D"), ("C", "D"), ("D", "D1")]
+
+    def draw_cube_wireframe(ax):
+        for u, v in vis_edges:
+            ax.plot(
+                [pts_2d[u][0], pts_2d[v][0]],
+                [pts_2d[u][1], pts_2d[v][1]],
+                color=pal["primary"],
+                lw=1.5,
+            )
+        for u, v in hid_edges:
+            ax.plot(
+                [pts_2d[u][0], pts_2d[v][0]],
+                [pts_2d[u][1], pts_2d[v][1]],
+                color=pal["axis"],
+                lw=1.0,
+                linestyle="--",
+            )
+        for name, (px, py) in pts_2d.items():
+            ax.plot(px, py, "o", color=pal["text"], markersize=2.5)
+            off_x, off_y = 0.03, 0.03
+            if "1" not in name:
+                off_y = -0.07
+            if name in ("A", "D"):
+                off_x = -0.07
+            ax.text(px + off_x, py + off_y, name, fontsize=7.5, color=pal["text"])
+
+    # Panel 1: Diagonal rectangle AA1C1C
+    ax1 = fig.add_subplot(131)
+    sx1 = [pts_2d["A"][0], pts_2d["A1"][0], pts_2d["C1"][0], pts_2d["C"][0]]
+    sy1 = [pts_2d["A"][1], pts_2d["A1"][1], pts_2d["C1"][1], pts_2d["C"][1]]
+    ax1.fill(sx1, sy1, color=pal["fill"], alpha=0.6)
+    ax1.plot(
+        [pts_2d["A"][0], pts_2d["C"][0]],
+        [pts_2d["A"][1], pts_2d["C"][1]],
+        color=pal["secondary"],
+        lw=1.6,
+        linestyle="--",
+    )
+    ax1.plot(
+        [pts_2d["A1"][0], pts_2d["C1"][0]],
+        [pts_2d["A1"][1], pts_2d["C1"][1]],
+        color=pal["secondary"],
+        lw=1.6,
+    )
+    draw_cube_wireframe(ax1)
+    ax1.set_aspect("equal")
+    ax1.axis("off")
+    t1 = "AA1C1C — диагональ қима" if lang == "kz" else "AA1C1C — диагональное сечение"
+    ax1.set_title(t1, fontsize=8.5, fontweight="bold", color=pal["text"])
+
+    # Panel 2: Triangular section A1BD
+    ax2 = fig.add_subplot(132)
+    sx2 = [pts_2d["A1"][0], pts_2d["B"][0], pts_2d["D"][0]]
+    sy2 = [pts_2d["A1"][1], pts_2d["B"][1], pts_2d["D"][1]]
+    ax2.fill(sx2, sy2, color="#fed7aa", alpha=0.65)
+    ax2.plot(
+        [pts_2d["A1"][0], pts_2d["B"][0]],
+        [pts_2d["A1"][1], pts_2d["B"][1]],
+        color="#ea580c",
+        lw=1.8,
+    )
+    ax2.plot(
+        [pts_2d["B"][0], pts_2d["D"][0]],
+        [pts_2d["B"][1], pts_2d["D"][1]],
+        color="#ea580c",
+        lw=1.5,
+        linestyle="--",
+    )
+    ax2.plot(
+        [pts_2d["D"][0], pts_2d["A1"][0]],
+        [pts_2d["D"][1], pts_2d["A1"][1]],
+        color="#ea580c",
+        lw=1.5,
+        linestyle="--",
+    )
+    draw_cube_wireframe(ax2)
+    ax2.set_aspect("equal")
+    ax2.axis("off")
+    t2 = "A1BD — үшбұрыш қима" if lang == "kz" else "A1BD — треугольное сечение"
+    ax2.set_title(t2, fontsize=8.5, fontweight="bold", color=pal["text"])
+
+    # Panel 3: Regular hexagon cross section
+    ax3 = fig.add_subplot(133)
+    m_pts = [
+        ("m1", (0.5, 1, 0)),
+        ("m2", (1, 0.5, 0)),
+        ("m3", (1, 0, 0.5)),
+        ("m4", (0.5, 0, 1)),
+        ("m5", (0, 0.5, 1)),
+        ("m6", (0, 1, 0.5)),
+    ]
+    m_2d = [proj(*coord) for _, coord in m_pts]
+    hx = [p[0] for p in m_2d]
+    hy = [p[1] for p in m_2d]
+    ax3.fill(hx, hy, color="#dcfce7", alpha=0.65)
+    for k in range(len(m_2d)):
+        nxt = (k + 1) % len(m_2d)
+        ax3.plot([m_2d[k][0], m_2d[nxt][0]], [m_2d[k][1], m_2d[nxt][1]], color="#16a34a", lw=1.6)
+    draw_cube_wireframe(ax3)
+    ax3.set_aspect("equal")
+    ax3.axis("off")
+    t3 = "Орталары арқылы алтыбұрыш" if lang == "kz" else "Правильный шестиугольник"
+    ax3.set_title(t3, fontsize=8.5, fontweight="bold", color=pal["text"])
+
+    fig.tight_layout()
+    return _fig_to_png_bytes(fig, dpi=dpi)
+
+
+def plot_cover_academic_grid(
+    subject: str = "Математика",
+    lang: str = "kz",
+    dpi: int = 240,
+) -> bytes:
+    """Renders a publishing-grade composite 2x3 overview grid matching Page 1 of the exemplar."""
+    fig = Figure(figsize=(8.8, 5.0), dpi=dpi)
+    pal = _get_palette("Математика")
+
+    def proj(x_3d: float, y_3d: float, z_3d: float) -> tuple[float, float]:
+        ang = np.radians(45)
+        k = 0.5
+        return x_3d - k * y_3d * np.cos(ang), z_3d - k * y_3d * np.sin(ang)
+
+    pts_3d = {
+        "A": (0, 1, 0),
+        "B": (1, 1, 0),
+        "C": (1, 0, 0),
+        "D": (0, 0, 0),
+        "A1": (0, 1, 1),
+        "B1": (1, 1, 1),
+        "C1": (1, 0, 1),
+        "D1": (0, 0, 1),
+    }
+    pts_2d = {k: proj(*v) for k, v in pts_3d.items()}
+    vis_edges = [
+        ("A", "B"),
+        ("B", "C"),
+        ("A", "A1"),
+        ("B", "B1"),
+        ("C", "C1"),
+        ("A1", "B1"),
+        ("B1", "C1"),
+        ("C1", "D1"),
+        ("D1", "A1"),
+    ]
+    hid_edges = [("A", "D"), ("C", "D"), ("D", "D1")]
+
+    def draw_cube(ax):
+        for u, v in vis_edges:
+            ax.plot(
+                [pts_2d[u][0], pts_2d[v][0]],
+                [pts_2d[u][1], pts_2d[v][1]],
+                color=pal["primary"],
+                lw=1.2,
+            )
+        for u, v in hid_edges:
+            ax.plot(
+                [pts_2d[u][0], pts_2d[v][0]],
+                [pts_2d[u][1], pts_2d[v][1]],
+                color=pal["axis"],
+                lw=0.8,
+                linestyle="--",
+            )
+        for name, (px, py) in pts_2d.items():
+            ax.plot(px, py, "o", color=pal["text"], markersize=2)
+            off_x, off_y = 0.03, 0.03
+            if "1" not in name:
+                off_y = -0.06
+            if name in ("A", "D"):
+                off_x = -0.06
+            ax.text(px + off_x, py + off_y, name, fontsize=6.5, color=pal["text"])
+
+    # Row 1, Col 1: Linear + Inverse
+    ax1 = fig.add_subplot(231)
+    x1 = np.linspace(-1.5, 3.5, 150)
+    ax1.plot(x1, x1, ":", color="#ea580c", lw=1.0)
+    ax1.plot(x1, 2 * x1 + 1, color=pal["primary"], lw=1.5)
+    ax1.plot(x1, (x1 - 1) / 2.0, color=pal["secondary"], lw=1.5)
+    ax1.axhline(0, color=pal["axis"], lw=0.6)
+    ax1.axvline(0, color=pal["axis"], lw=0.6)
+    ax1.grid(True, linestyle=":", color=pal["grid"], alpha=0.5)
+    ax1.set_xlim(-2, 4)
+    ax1.set_ylim(-2, 4)
+    ax1.set_aspect("equal")
+    t1_txt = (
+        r"$y = 2x+1$ және $y = \frac{x-1}{2}$"
+        if lang == "kz"
+        else r"$y = 2x+1$ и $y = \frac{x-1}{2}$"
+    )
+    ax1.set_title(t1_txt, fontsize=7.5, fontweight="bold", color=pal["text"])
+
+    # Row 1, Col 2: Parabola + Sqrt
+    ax2 = fig.add_subplot(232)
+    x2 = np.linspace(0, 3.5, 150)
+    ax2.plot(x2, x2, ":", color="#ea580c", lw=1.0)
+    ax2.plot(x2[:100], x2[:100] ** 2, color=pal["primary"], lw=1.5)
+    ax2.plot(x2, np.sqrt(x2), color=pal["secondary"], lw=1.5)
+    ax2.axhline(0, color=pal["axis"], lw=0.6)
+    ax2.axvline(0, color=pal["axis"], lw=0.6)
+    ax2.grid(True, linestyle=":", color=pal["grid"], alpha=0.5)
+    ax2.set_xlim(-0.5, 3.5)
+    ax2.set_ylim(-0.5, 3.5)
+    ax2.set_aspect("equal")
+    t2_txt = (
+        r"$y = x^2 \ (x \geq 0)$ және $y = \sqrt{x}$"
+        if lang == "kz"
+        else r"$y = x^2 \ (x \geq 0)$ и $y = \sqrt{x}$"
+    )
+    ax2.set_title(t2_txt, fontsize=7.5, fontweight="bold", color=pal["text"])
+
+    # Row 1, Col 3: Exp + Log
+    ax3 = fig.add_subplot(233)
+    x3 = np.linspace(-2, 3.5, 150)
+    x3_log = np.linspace(0.1, 3.5, 150)
+    ax3.plot(x3_log, x3_log, ":", color="#ea580c", lw=1.0)
+    ax3.plot(x3, 2.0**x3, color=pal["primary"], lw=1.5)
+    ax3.plot(x3_log, np.log2(x3_log), color=pal["secondary"], lw=1.5)
+    ax3.axhline(0, color=pal["axis"], lw=0.6)
+    ax3.axvline(0, color=pal["axis"], lw=0.6)
+    ax3.grid(True, linestyle=":", color=pal["grid"], alpha=0.5)
+    ax3.set_xlim(-2, 3.5)
+    ax3.set_ylim(-2, 3.5)
+    ax3.set_aspect("equal")
+    t3_txt = r"$y = 2^x$ және $y = \log_2 x$" if lang == "kz" else r"$y = 2^x$ и $y = \log_2 x$"
+    ax3.set_title(t3_txt, fontsize=7.5, fontweight="bold", color=pal["text"])
+
+    # Row 2, Col 1: Cube Diagonal Section
+    ax4 = fig.add_subplot(234)
+    sx1 = [pts_2d["A"][0], pts_2d["A1"][0], pts_2d["C1"][0], pts_2d["C"][0]]
+    sy1 = [pts_2d["A"][1], pts_2d["A1"][1], pts_2d["C1"][1], pts_2d["C"][1]]
+    ax4.fill(sx1, sy1, color=pal["fill"], alpha=0.55)
+    draw_cube(ax4)
+    ax4.set_aspect("equal")
+    ax4.axis("off")
+    ax4.set_title("AA1C1C қимасы", fontsize=7.5, fontweight="bold", color=pal["text"])
+
+    # Row 2, Col 2: Cube Triangular Section
+    ax5 = fig.add_subplot(235)
+    sx2 = [pts_2d["A1"][0], pts_2d["B"][0], pts_2d["D"][0]]
+    sy2 = [pts_2d["A1"][1], pts_2d["B"][1], pts_2d["D"][1]]
+    ax5.fill(sx2, sy2, color="#fed7aa", alpha=0.6)
+    draw_cube(ax5)
+    ax5.set_aspect("equal")
+    ax5.axis("off")
+    ax5.set_title("A1BD қимасы", fontsize=7.5, fontweight="bold", color=pal["text"])
+
+    # Row 2, Col 3: Cube Hexagon Section
+    ax6 = fig.add_subplot(236)
+    m_pts = [
+        (0.5, 1, 0),
+        (1, 0.5, 0),
+        (1, 0, 0.5),
+        (0.5, 0, 1),
+        (0, 0.5, 1),
+        (0, 1, 0.5),
+    ]
+    m_2d = [proj(*coord) for coord in m_pts]
+    hx = [p[0] for p in m_2d]
+    hy = [p[1] for p in m_2d]
+    ax6.fill(hx, hy, color="#dcfce7", alpha=0.6)
+    draw_cube(ax6)
+    ax6.set_aspect("equal")
+    ax6.axis("off")
+    ax6.set_title("Дұрыс алтыбұрыш қимасы", fontsize=7.5, fontweight="bold", color=pal["text"])
+
+    fig.tight_layout()
+    return _fig_to_png_bytes(fig, dpi=dpi)
+
+
+def generate_cover_overview_image(
+    subject: str = "Математика",
+    topic: str = "",
+    lang: str = "kz",
+) -> bytes:
+    """Generates an academic composite overview figure specifically for the textbook cover page."""
+    clean_s = (subject or "").lower()
+    clean_t = (topic or "").lower()
+    if "физик" in clean_s or "физик" in clean_t:
+        return plot_kinematics_trajectory(lang=lang)
+    elif "тригонометр" in clean_t:
+        return plot_trigonometric_waves(lang=lang)
+    else:
+        # High school math / general STEM
+        return plot_cover_academic_grid(subject="Математика", lang=lang)
+
+
+# ---------------------------------------------------------------------------
+# 6. Scientific Figure Generator Dispatcher
 # ---------------------------------------------------------------------------
 def generate_handbook_figures(
     topic: str,
@@ -517,16 +1043,56 @@ def generate_handbook_figures(
     # Stereometry / Geometry
     elif any(
         k in clean_t
-        for k in ("стереометр", "параллелеп", "призм", "пирамид", "жазықтық", "геометр")
+        for k in ("стереометр", "параллелеп", "призм", "пирамид", "жазықтық", "геометр", "қима")
     ):
-        title1 = "Куб және A1BD қима жазықтығы" if lang == "kz" else "Куб и плоскость сечения A1BD"
         cap1 = (
-            "Сурет 1: Кеңістіктегі фигураның параллельдік қасиеттері мен жазықтық қимасы"
+            "Сурет 1: Тетраэдр мен кубтың негізгі үш қимасы (диагональ, үшбұрыш, алтыбұрыш)"
             if lang == "kz"
-            else "Рис. 1: Сечение многогранника и пространственные соотношения параллельности"
+            else "Рис. 1: Основные сечения многогранников (диагональное, треугольное, шестиугольное)"
         )
-        fig1_bytes = plot_stereometry_axonometry(title=title1, lang=lang)
+        fig1_bytes = plot_stereometry_sections_triad(lang=lang)
         figures.append((cap1, fig1_bytes))
+
+        title2 = "Куб және A1BD қима жазықтығы" if lang == "kz" else "Куб и плоскость сечения A1BD"
+        cap2 = (
+            "Сурет 2: Кеңістіктегі фигураның параллельдік қасиеттері мен жазықтық қимасы"
+            if lang == "kz"
+            else "Рис. 2: Сечение многогранника и пространственные соотношения параллельности"
+        )
+        fig2_bytes = plot_stereometry_axonometry(title=title2, lang=lang)
+        figures.append((cap2, fig2_bytes))
+
+    # Functions, Monotonicity, Parity, Inverses
+    elif any(
+        k in clean_t
+        for k in (
+            "монотон",
+            "функци",
+            "жұп",
+            "тақ",
+            "кері",
+            "период",
+            "четн",
+            "нечетн",
+            "возраст",
+            "убыван",
+        )
+    ):
+        cap1 = (
+            "Сурет 1: Сол жақта: параболаның өсу/кему аралықтары. Оң жақта: өспелі функцияның анықтамасы"
+            if lang == "kz"
+            else "Рис. 1: Слева: промежутки монотонности параболы. Справа: определение возрастающей функции"
+        )
+        fig1_bytes = plot_side_by_side_monotonicity(lang=lang)
+        figures.append((cap1, fig1_bytes))
+
+        cap2 = (
+            "Сурет 2: Сол жақта: жұп функция (Oy-ке симметриялы). Оң жақта: тақ функция (O-ға симметриялы)"
+            if lang == "kz"
+            else "Рис. 2: Слева: четная функция (симметрия Oy). Справа: нечетная функция (симметрия O)"
+        )
+        fig2_bytes = plot_parity_functions(lang=lang)
+        figures.append((cap2, fig2_bytes))
 
     # Physics / Kinematics / Mechanics
     elif subject == "Физика" or any(
@@ -546,40 +1112,14 @@ def generate_handbook_figures(
         fig1_bytes = plot_kinematics_trajectory(title=title1, lang=lang)
         figures.append((cap1, fig1_bytes))
 
-    # Generic Math Functions (Parabola, Monotonicity)
+    # Generic Math Functions (Parabola, Monotonicity fallback)
     elif subject == "Математика":
-        # General parabola with extrema
-        pal = _get_palette("Математика")
-        fig = Figure(figsize=(6.0, 3.0), dpi=220)
-        ax = fig.add_subplot(111)
-        x = np.linspace(-3, 3, 300)
-        y = x**2 - 2
-        ax.plot(x, y, color=pal["primary"], lw=2.0, label=r"$y = x^2 - 2$")
-        ax.axhline(0, color=pal["axis"], lw=0.9)
-        ax.axvline(0, color=pal["axis"], lw=0.9)
-        ax.grid(True, linestyle=":", alpha=0.5, color=pal["grid"])
-        ax.plot(0, -2, "o", color=pal["secondary"], markersize=5)
-        ax.text(
-            0.15,
-            -2,
-            r"$(0, -2) \text{ минимум}$" if lang == "kz" else r"$(0, -2) \text{ минимум}$",
-            fontsize=8.5,
-            fontweight="bold",
-            color=pal["secondary"],
-        )
-        title = (
-            "Функцияның монотондылығы мен экстремумы"
+        cap1 = (
+            "Сурет 1: Сол жақта: параболаның өсу/кему аралықтары. Оң жақта: өспелі функцияның анықтамасы"
             if lang == "kz"
-            else "Монотонность и экстремумы функции"
+            else "Рис. 1: Слева: промежутки монотонности параболы. Справа: определение возрастающей функции"
         )
-        ax.set_title(title, fontsize=10, fontweight="bold", color=pal["text"], pad=6)
-        ax.legend(fontsize=8.5)
-        fig.tight_layout()
-        cap = (
-            "Сурет 1: Квадраттық функцияның өсу/кему аралықтары мен төбесі"
-            if lang == "kz"
-            else "Рис. 1: Интервалы возрастания/убывания и вершина параболы"
-        )
-        figures.append((cap, _fig_to_png_bytes(fig, dpi=220)))
+        fig1_bytes = plot_side_by_side_monotonicity(lang=lang)
+        figures.append((cap1, fig1_bytes))
 
     return figures

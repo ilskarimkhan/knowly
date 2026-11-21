@@ -171,8 +171,9 @@ class TestSuperHandbookPDFExport(unittest.TestCase):
         full_text = "".join([p.extract_text() for p in reader.pages])
         self.assertIn("Кинематика", full_text)
         self.assertIn("Үдеу", full_text)
-        self.assertIn("ЕСТЕ САҚТА", full_text)
-        self.assertIn("ЖИІ ҚАТЕ", full_text)
+        self.assertTrue("есте сақта" in full_text.lower())
+        self.assertTrue("жиі қате" in full_text.lower())
+        self.assertTrue("мысал" in full_text.lower() or "типтік есеп" in full_text.lower())
         self.assertIn("балл", full_text.lower())
 
     def test_fallback_generator_physics(self):
