@@ -244,6 +244,23 @@ class FreeAIRouter:
             f"Все AI-провайдеры ({[p['name'] for p in providers]}) недоступны. Последняя ошибка: {last_error}"
         )
 
+    async def chat_plain(
+        self,
+        prompt: str,
+        system_prompt: str = DEFAULT_CHAT_SYSTEM_PROMPT,
+        temperature: float = 0.4,
+        max_tokens: int = 4096,
+        role: str | None = None,
+    ) -> str:
+        """Alias for chat_or_code to support plain text completions."""
+        return await self.chat_or_code(
+            prompt=prompt,
+            system_prompt=system_prompt,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            role=role,
+        )
+
     async def chat_structured(
         self,
         schema: type[T],

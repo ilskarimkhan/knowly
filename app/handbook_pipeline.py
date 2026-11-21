@@ -156,6 +156,8 @@ def _execute_matplotlib_code(
 
     try:
         env = os.environ.copy()
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env["PYTHONPATH"] = repo_root + (os.pathsep + env["PYTHONPATH"] if "PYTHONPATH" in env else "")
         env["MPLBACKEND"] = "Agg"
         res = subprocess.run(
             [sys.executable, script_file],
@@ -220,7 +222,16 @@ async def run_visual_coder_stage(
                 role="reasoning_code",
                 temperature=0.1,
             )
-            last_code = res
+            # Strip markdown fences if LLM wrapped code
+            cleaned = res.strip()
+            if cleaned.startswith("```"):
+                lines = cleaned.splitlines()
+                if lines and lines[0].startswith("```"):
+                    lines = lines[1:]
+                if lines and lines[-1].startswith("```"):
+                    lines = lines[:-1]
+                cleaned = "\n".join(lines).strip()
+            last_code = cleaned
 
             success, err_msg = _execute_matplotlib_code(last_code, out_path)
             if success:
