@@ -322,6 +322,9 @@ class FreeAIRouter:
                         content = content.split("```json", 1)[1].split("```", 1)[0].strip()
                     elif "```" in content:
                         content = content.split("```", 1)[1].split("```", 1)[0].strip()
+                    from app.json_utils import sanitize_json_latex
+
+                    content = sanitize_json_latex(content)
                     result = schema.model_validate_json(content)
                     return result
 
@@ -517,3 +520,7 @@ class FreeAIRouter:
 
 
 ai_router = FreeAIRouter()
+
+
+def get_ai_router() -> FreeAIRouter:
+    return ai_router

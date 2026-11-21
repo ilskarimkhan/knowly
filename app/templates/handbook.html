@@ -1,0 +1,879 @@
+<!DOCTYPE html>
+<html lang="{{ language }}">
+<head>
+    <meta charset="utf-8">
+    <title>{{ title }}</title>
+    <style>
+        @page {
+            size: A4;
+            margin: 18mm 16mm 18mm 16mm;
+        }
+
+        *, *:before, *:after {
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            font-size: 10pt;
+            line-height: 1.55;
+            color: #1e293b;
+            background-color: #ffffff;
+            margin: 0;
+            padding: 0;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+        }
+
+        /* Headings & Structure */
+        h1, h2, h3, h4 {
+            color: #0f172a;
+            font-weight: 700;
+            line-height: 1.25;
+            break-after: avoid;
+            page-break-after: avoid;
+        }
+
+        h1 { font-size: 16pt; margin: 18px 0 10px 0; border-bottom: 2px solid #e2e8f0; padding-bottom: 6px; }
+        h2 { font-size: 13pt; margin: 16px 0 8px 0; }
+        h3 { font-size: 11pt; margin: 12px 0 6px 0; }
+        p { margin: 0 0 8px 0; }
+
+        /* KaTeX sizing */
+        .katex { font-size: 1.05em; }
+        .katex-display { margin: 8px 0 !important; }
+
+        /* Page Breaks */
+        .page-break {
+            page-break-before: always;
+            break-before: page;
+        }
+
+        .avoid-break {
+            break-inside: avoid;
+            page-break-inside: avoid;
+        }
+
+        /* 1. Cover Page */
+        .cover-container {
+            break-after: page;
+            page-break-after: always;
+            padding-top: 10px;
+        }
+
+        .hero-banner {
+            background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+            color: #ffffff;
+            border-radius: 8px;
+            padding: 24px 28px;
+            margin-bottom: 6px;
+        }
+
+        .hero-badge {
+            display: inline-block;
+            font-size: 8.5pt;
+            font-weight: 700;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+            color: #38bdf8;
+            margin-bottom: 10px;
+        }
+
+        .hero-title {
+            font-size: 21pt;
+            font-weight: 800;
+            line-height: 1.2;
+            color: #ffffff;
+            margin: 0 0 10px 0;
+            border: none;
+            padding: 0;
+        }
+
+        .hero-subtitle {
+            font-size: 11pt;
+            line-height: 1.45;
+            color: #cbd5e1;
+            margin: 0;
+        }
+
+        .accent-bar {
+            height: 4px;
+            background: #ea580c;
+            border-radius: 2px;
+            margin-bottom: 18px;
+        }
+
+        .cover-visual {
+            text-align: center;
+            margin: 16px 0 20px 0;
+        }
+
+        .cover-visual img {
+            max-width: 100%;
+            max-height: 250px;
+            border-radius: 6px;
+            border: 1px solid #cbd5e1;
+        }
+
+        .metadata-card {
+            background-color: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 6px;
+            padding: 14px 18px;
+            margin-top: 16px;
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px 20px;
+            font-size: 9pt;
+        }
+
+        .meta-item strong {
+            color: #334155;
+            display: block;
+            margin-bottom: 2px;
+        }
+
+        .meta-item span {
+            color: #64748b;
+        }
+
+        /* 2. Methodological Callouts */
+        .callout-box {
+            border-radius: 6px;
+            padding: 10px 14px;
+            margin: 10px 0;
+            font-size: 9.5pt;
+            break-inside: avoid;
+            page-break-inside: avoid;
+        }
+
+        .callout-definition {
+            background-color: #f0fdf4;
+            border-left: 3.5px solid #16a34a;
+            border-top: 1px solid #dcfce7;
+            border-right: 1px solid #dcfce7;
+            border-bottom: 1px solid #dcfce7;
+        }
+
+        .callout-remember {
+            background-color: #eff6ff;
+            border-left: 3.5px solid #2563eb;
+            border-top: 1px solid #dbeafe;
+            border-right: 1px solid #dbeafe;
+            border-bottom: 1px solid #dbeafe;
+        }
+
+        .callout-trap {
+            background-color: #fff1f2;
+            border-left: 3.5px solid #e11d48;
+            border-top: 1px solid #ffe4e6;
+            border-right: 1px solid #ffe4e6;
+            border-bottom: 1px solid #ffe4e6;
+        }
+
+        .callout-title {
+            font-weight: 700;
+            margin-bottom: 4px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .callout-definition .callout-title { color: #15803d; }
+        .callout-remember .callout-title { color: #1d4ed8; }
+        .callout-trap .callout-title { color: #be123c; }
+
+        /* 3. Section Headers */
+        .chapter-header {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin: 22px 0 10px 0;
+            border-bottom: 2px solid #e2e8f0;
+            padding-bottom: 6px;
+            break-after: avoid;
+            page-break-after: avoid;
+        }
+
+        .chapter-badge {
+            background-color: #1d4ed8;
+            color: #ffffff;
+            font-weight: 800;
+            font-size: 11pt;
+            padding: 4px 10px;
+            border-radius: 5px;
+        }
+
+        .chapter-title {
+            font-size: 14pt;
+            font-weight: 700;
+            color: #0f172a;
+            margin: 0;
+        }
+
+        .objective-tag {
+            display: inline-block;
+            background-color: #f1f5f9;
+            color: #475569;
+            font-size: 8.5pt;
+            font-weight: 600;
+            padding: 2px 8px;
+            border-radius: 4px;
+            border: 1px solid #cbd5e1;
+            margin-bottom: 10px;
+        }
+
+        /* 4. Worked Examples */
+        .worked-example {
+            background-color: #ffffff;
+            border: 1px solid #cbd5e1;
+            border-left: 3.5px solid #059669;
+            border-radius: 6px;
+            padding: 12px 16px;
+            margin: 12px 0;
+            break-inside: avoid;
+            page-break-inside: avoid;
+        }
+
+        .example-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 8px;
+            padding-bottom: 4px;
+            border-bottom: 1px solid #f1f5f9;
+        }
+
+        .example-title {
+            font-weight: 700;
+            color: #047857;
+            font-size: 10pt;
+        }
+
+        .example-marks {
+            background-color: #ffedd5;
+            color: #c2410c;
+            font-size: 8.5pt;
+            font-weight: 700;
+            padding: 2px 8px;
+            border-radius: 4px;
+        }
+
+        .example-problem {
+            font-size: 9.5pt;
+            margin-bottom: 10px;
+            color: #334155;
+        }
+
+        .example-solution-header {
+            font-size: 9pt;
+            font-weight: 700;
+            color: #059669;
+            margin-bottom: 6px;
+        }
+
+        .step-item {
+            font-size: 9pt;
+            margin-bottom: 6px;
+            padding-left: 8px;
+            border-left: 2px solid #e2e8f0;
+        }
+
+        .step-desc {
+            color: #1e293b;
+        }
+
+        .step-math {
+            margin: 3px 0;
+            color: #0f172a;
+        }
+
+        .step-mark {
+            color: #16a34a;
+            font-weight: 700;
+            font-size: 8.5pt;
+        }
+
+        .example-final-answer {
+            font-size: 9.5pt;
+            font-weight: 700;
+            color: #0f172a;
+            margin-top: 8px;
+            padding-top: 6px;
+            border-top: 1px dashed #e2e8f0;
+        }
+
+        /* 5. Figures & Plots */
+        .figure-card {
+            background-color: #f8fafc;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            padding: 10px 14px 8px 14px;
+            margin: 12px 0;
+            text-align: center;
+            break-inside: avoid;
+            page-break-inside: avoid;
+        }
+
+        .figure-card img {
+            max-width: 100%;
+            height: auto;
+            max-height: 220px;
+            border-radius: 4px;
+        }
+
+        .figure-caption {
+            font-size: 8.5pt;
+            font-weight: 600;
+            color: #334155;
+            margin-top: 6px;
+        }
+
+        .figure-source {
+            font-size: 7.5pt;
+            font-style: italic;
+            color: #64748b;
+            margin-top: 2px;
+        }
+
+        /* 6. Tables */
+        table.academic-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 8.5pt;
+            margin: 10px 0;
+            break-inside: avoid;
+            page-break-inside: avoid;
+        }
+
+        table.academic-table th {
+            background-color: #1e293b;
+            color: #ffffff;
+            font-weight: 700;
+            padding: 6px 10px;
+            text-align: left;
+            border: 1px solid #334155;
+        }
+
+        table.academic-table td {
+            padding: 5px 10px;
+            border: 1px solid #e2e8f0;
+            color: #1e293b;
+        }
+
+        table.academic-table tr:nth-child(even) td {
+            background-color: #f8fafc;
+        }
+
+        /* 7. Self-Check Box */
+        .quiz-card {
+            background-color: #f8fafc;
+            border: 1px solid #cbd5e1;
+            border-radius: 6px;
+            padding: 10px 14px;
+            margin: 12px 0;
+            break-inside: avoid;
+            page-break-inside: avoid;
+        }
+
+        .quiz-card-header {
+            font-size: 9.5pt;
+            font-weight: 700;
+            color: #1e293b;
+            margin-bottom: 6px;
+        }
+
+        .quiz-question {
+            font-size: 9pt;
+            margin-bottom: 6px;
+        }
+
+        .quiz-hint {
+            font-size: 8pt;
+            color: #64748b;
+            font-style: italic;
+            margin-left: 14px;
+        }
+
+        /* 8. Exam Section */
+        .exam-section {
+            break-before: page;
+            page-break-before: always;
+        }
+
+        .exam-title-card {
+            background-color: #1e293b;
+            color: #ffffff;
+            padding: 12px 18px;
+            border-radius: 6px;
+            margin-bottom: 14px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .mcq-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 6px 14px;
+            margin: 4px 0 8px 14px;
+            font-size: 9pt;
+        }
+
+        .structured-task {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 6px;
+            padding: 10px 14px;
+            margin: 10px 0;
+            break-inside: avoid;
+        }
+
+        /* 9. Formula Sheet (2-column) */
+        .formula-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            margin: 10px 0;
+        }
+
+        .formula-card {
+            background-color: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 5px;
+            padding: 8px 12px;
+            break-inside: avoid;
+        }
+
+        .formula-name {
+            font-size: 8.5pt;
+            font-weight: 700;
+            color: #1d4ed8;
+            margin-bottom: 2px;
+        }
+
+        /* 10. Glossary (3-column) */
+        .glossary-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 8.5pt;
+            margin: 12px 0;
+        }
+
+        .glossary-table th {
+            background-color: #1e293b;
+            color: #ffffff;
+            padding: 6px 10px;
+            text-align: left;
+        }
+
+        .glossary-table td {
+            padding: 5px 10px;
+            border: 1px solid #e2e8f0;
+        }
+
+        .glossary-table tr:nth-child(even) td {
+            background-color: #f8fafc;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- 1. COVER PAGE -->
+    <div class="cover-container">
+        <div class="hero-banner">
+            <div class="hero-badge">{{ subject.upper() }} · {{ grade }} СЫНЫП / КЛАСС · ТЖБ / СОЧ ОҚУЛЫҒЫ</div>
+            <h1 class="hero-title">{{ title }}</h1>
+            {% if subtitle %}
+            <p class="hero-subtitle">{{ subtitle }}</p>
+            {% endif %}
+        </div>
+        <div class="accent-bar"></div>
+
+        {% if cover_image_b64 %}
+        <div class="cover-visual">
+            <img src="data:image/png;base64,{{ cover_image_b64 }}" alt="Cover Infographic">
+        </div>
+        {% endif %}
+
+        <div class="metadata-card">
+            <div class="meta-item">
+                <strong>Оқу стандарты / Стандарт:</strong>
+                <span>{{ academic_standard }}</span>
+            </div>
+            <div class="meta-item">
+                <strong>Дайындық мақсаты / Цель:</strong>
+                <span>ТЖБ / СОЧ жиынтық бағалау және тереңдетілген курс</span>
+            </div>
+            <div class="meta-item">
+                <strong>Оқу жылы / Академический год:</strong>
+                <span>2026-2027 оқу жылы</span>
+            </div>
+            <div class="meta-item">
+                <strong>Баспагер / Издание:</strong>
+                <span>Knowly Academic Publishing & Educational Board</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- 2. SPECIFICATION & METHODOLOGY -->
+    <div class="page-break"></div>
+    <h1>{{ i18n.toc_title }}</h1>
+
+    <div class="callout-box callout-remember">
+        <div class="callout-title">
+            <span>{{ i18n.how_to_study_title }}</span>
+        </div>
+        <p>{{ i18n.how_to_study_default | safe }}</p>
+        {% if study_tips %}
+        <div style="margin-top: 6px;">
+            <strong>{{ i18n.guidelines_label }}</strong>
+            <ul style="margin: 4px 0 0 0; padding-left: 18px;">
+                {% for tip in study_tips %}
+                <li>{{ tip }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+    </div>
+
+    {% if spec_map %}
+    <h2>{{ i18n.spec_title }}</h2>
+    <table class="academic-table">
+        <thead>
+            <tr>
+                <th style="width: 15%;">{{ i18n.spec_col_code }}</th>
+                <th style="width: 45%;">{{ i18n.spec_col_skill }}</th>
+                <th style="width: 15%;">{{ i18n.sec_label }}</th>
+                <th style="width: 15%;">{{ i18n.spec_col_task }}</th>
+                <th style="width: 10%;">{{ i18n.spec_col_mark }}</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in spec_map %}
+            <tr>
+                <td><strong>{{ row.goal_code }}</strong></td>
+                <td>{{ row.skill }}</td>
+                <td>{{ i18n.sec_label }} {{ row.chapter_num }}</td>
+                <td>{{ row.task_numbers }}</td>
+                <td><strong>{{ row.points }}</strong></td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+
+    <!-- 3. CHAPTERS CONTENT -->
+    {% for chap in chapters %}
+    <div class="chapter-header">
+        <span class="chapter-badge">{{ chap.chapter_num }}</span>
+        <h2 class="chapter-title">{{ chap.title }}</h2>
+    </div>
+
+    <div class="objective-tag">
+        <strong>Оқу мақсаты / Цель:</strong> {{ chap.learning_goal }}
+    </div>
+
+    <!-- Definitions -->
+    {% if chap.definitions %}
+    <div class="callout-box callout-definition">
+        <div class="callout-title">
+            <span>{{ i18n.def_title }}</span>
+        </div>
+        {% for d in chap.definitions %}
+        <p style="margin-bottom: 4px;">• <strong>{{ d.term }}:</strong> {{ d.definition }}</p>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    <!-- Theory Subsections -->
+    {% for sec in chap.theory_sections %}
+    <h3>{{ sec.subheading }}</h3>
+    <p>{{ sec.explanation }}</p>
+
+    {% if sec.derivation %}
+    <div style="background: #f8fafc; border-left: 2.5px solid #64748b; padding: 6px 12px; margin: 6px 0; font-size: 9pt;">
+        <strong>Қорытып шығару / Вывод формулы:</strong><br/>
+        {{ sec.derivation }}
+    </div>
+    {% endif %}
+
+    {% if sec.formulas %}
+    <div class="formula-grid">
+        {% for f in sec.formulas %}
+        <div class="formula-card">
+            <div class="formula-name">{{ f.name }}</div>
+            <div style="text-align: center; margin: 4px 0;">$${{ f.latex }}$$</div>
+            {% if f.meaning %}<div style="font-size: 8pt; color: #64748b;">{{ f.meaning }}</div>{% endif %}
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    {% if sec.tables %}
+    {% for tbl in sec.tables %}
+    <div style="margin: 8px 0;">
+        <strong style="font-size: 9pt;">{{ tbl.title }}</strong>
+        <table class="academic-table">
+            <thead>
+                <tr>
+                    {% for h in tbl.headers %}
+                    <th>{{ h }}</th>
+                    {% endfor %}
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in tbl.rows %}
+                <tr>
+                    {% for cell in row %}
+                    <td>{{ cell }}</td>
+                    {% endfor %}
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endfor %}
+    {% endif %}
+    {% endfor %}
+
+    <!-- Visual Figure for Chapter -->
+    {% if chap.figure_b64 %}
+    <div class="figure-card">
+        <img src="data:image/png;base64,{{ chap.figure_b64 }}" alt="{{ chap.figure_caption }}">
+        <div class="figure-caption"><strong>{{ chap.figure_label }}:</strong> {{ chap.figure_caption }}</div>
+        <div class="figure-source">Дереккөз / Источник: Построено расчётным методом (Python / Matplotlib)</div>
+    </div>
+    {% endif %}
+
+    <!-- Remember Box -->
+    {% if chap.remember_box %}
+    <div class="callout-box callout-remember">
+        <div class="callout-title">
+            <span>{{ i18n.rule_title }}</span>
+        </div>
+        {% for r in chap.remember_box %}
+        <p style="margin-bottom: 4px;">• {{ r }}</p>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    <!-- Common Traps -->
+    {% if chap.common_traps %}
+    <div class="callout-box callout-trap">
+        <div class="callout-title">
+            <span>{{ i18n.pitfall_title }}</span>
+        </div>
+        {% for tr in chap.common_traps %}
+        <p style="margin-bottom: 4px;">• <strong>Қате / Ошибка:</strong> {{ tr.mistake }}<br/>
+           &nbsp;&nbsp;<strong>Дұрысы / Как правильно:</strong> {{ tr.correction }}</p>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    <!-- Worked Examples -->
+    {% for ex in chap.worked_examples %}
+    <div class="worked-example">
+        <div class="example-header">
+            <span class="example-title">{{ i18n.worked_example_label }} {{ loop.index }}: {{ ex.title }}</span>
+            <span class="example-marks">[{{ ex.points | format_points(language) }}]</span>
+        </div>
+        <div class="example-problem">
+            <strong>Тапсырма / Условие:</strong> {{ ex.problem }}
+        </div>
+        <div class="example-solution-header">{{ i18n.solution_label }}</div>
+        {% for st in ex.steps %}
+        <div class="step-item">
+            <div class="step-desc"><strong>{{ i18n.step_prefix }} {{ loop.index }}:</strong> {{ st.action }}</div>
+            <div class="step-math">$${{ st.math }}$$</div>
+            <div class="step-mark">[{{ st.point_award | format_points(language) }}]</div>
+        </div>
+        {% endfor %}
+        <div class="example-final-answer">
+            {{ i18n.final_answer_label }} {{ ex.final_answer }}
+        </div>
+    </div>
+    {% endfor %}
+
+    <!-- Self-Check Quiz -->
+    {% if chap.self_check %}
+    <div class="quiz-card">
+        <div class="quiz-card-header">{{ i18n.quiz_title }} ({{ i18n.sec_label }} {{ chap.chapter_num }})</div>
+        {% for q in chap.self_check %}
+        <div class="quiz-question">
+            <strong>{{ loop.index }}.</strong> {{ q.question }}
+            {% if q.hint %}<div class="quiz-hint">{{ i18n.quiz_hint_label }} {{ q.hint }}</div>{% endif %}
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    {% endfor %}
+
+    <!-- 4. EXAM SIMULATOR -->
+    {% if exam %}
+    <div class="exam-section">
+        <div class="exam-title-card">
+            <div>
+                <h2 style="color: #ffffff; margin: 0; font-size: 13pt;">{{ exam_title }}</h2>
+                <span style="font-size: 8.5pt; color: #94a3b8;">Уақыты / Время: {{ exam.duration_min }} мин</span>
+            </div>
+            <div style="background: #ea580c; color: #ffffff; font-weight: 700; padding: 4px 12px; border-radius: 4px; font-size: 10pt;">
+                {{ exam.total_points | format_points(language) }}
+            </div>
+        </div>
+
+        <!-- Section A: MCQ -->
+        <h3>{{ i18n.sim_sec_a_title }}</h3>
+        {% for q in exam.section_a %}
+        <div class="avoid-break" style="margin-bottom: 10px; font-size: 9pt;">
+            <div style="font-weight: 600;">№{{ q.num }}. {{ q.question }} <span style="color: #16a34a; font-weight: 700;">[1 балл]</span></div>
+            <div class="mcq-grid">
+                <div><strong>A)</strong> {{ q.options.A }}</div>
+                <div><strong>B)</strong> {{ q.options.B }}</div>
+                <div><strong>C)</strong> {{ q.options.C }}</div>
+                <div><strong>D)</strong> {{ q.options.D }}</div>
+            </div>
+        </div>
+        {% endfor %}
+
+        <!-- Section B: Structured Tasks -->
+        <h3 style="margin-top: 16px;">{{ i18n.sim_sec_b_title }}</h3>
+        {% for t in exam.section_b %}
+        <div class="structured-task">
+            <div style="font-weight: 700; font-size: 9.5pt; margin-bottom: 4px;">
+                №{{ t.num }}. {{ t.context }}
+            </div>
+            {% for sub in t.subtasks %}
+            <div style="margin-top: 6px; font-size: 9pt;">
+                <strong>{{ sub.label }}</strong> {{ sub.question }}
+                <span style="color: #ea580c; font-weight: 700;">[{{ sub.points | format_points(language) }}]</span>
+            </div>
+            {% endfor %}
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    <!-- 5. KEYS & SOLUTIONS (APPENDIX) -->
+    <div class="page-break"></div>
+    <h1>ЖАУАПТАР МЕН БАҒАЛАУ КРИТЕРИЙЛЕРІ / КЛЮЧИ И КРИТЕРИИ</h1>
+
+    <!-- 5.1. Self-Check Answers -->
+    <h2>1. Өзін-өзі тексеру тапсырмаларының жауаптары / Ответы «Проверь себя»</h2>
+    <table class="academic-table">
+        <thead>
+            <tr>
+                <th style="width: 15%;">{{ i18n.sec_label }}</th>
+                <th style="width: 15%;">№</th>
+                <th style="width: 70%;">Дұрыс жауабы / Правильный ответ</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for item in all_self_check_keys %}
+            <tr>
+                <td><strong>{{ i18n.sec_label }} {{ item.chapter_num }}</strong></td>
+                <td>{{ item.id }}</td>
+                <td>{{ item.answer }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    <!-- 5.2. Exam Mark Scheme -->
+    {% if exam %}
+    <h2 style="margin-top: 16px;">2. ТЖБ / СОЧ балл қою сызбасы / Критерии оценивания СОЧ</h2>
+    
+    <!-- Section A Keys -->
+    <h3>Секция A (Тест жауаптары / Ключи к тестам)</h3>
+    <table class="academic-table">
+        <thead>
+            <tr>
+                <th style="width: 10%;">№</th>
+                <th style="width: 20%;">Жауап / Ответ</th>
+                <th style="width: 15%;">Балл</th>
+                <th style="width: 55%;">Түсіндірме / Обоснование</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for q in exam.section_a %}
+            <tr>
+                <td><strong>№{{ q.num }}</strong></td>
+                <td><strong>{{ q.correct }}</strong></td>
+                <td>1</td>
+                <td>{{ q.explanation }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    <!-- Section B Mark Scheme -->
+    <h3>Секция B (Дескрипторлар мен эталонды шешімдер)</h3>
+    <table class="academic-table">
+        <thead>
+            <tr>
+                <th style="width: 10%;">№</th>
+                <th style="width: 35%;">Эталонды шешімі / Решение</th>
+                <th style="width: 45%;">Бағалау критерийі / Дескриптор</th>
+                <th style="width: 10%;">Балл</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for t in exam.section_b %}
+            {% for sub in t.subtasks %}
+            <tr>
+                <td><strong>№{{ t.num }} {{ sub.label }}</strong></td>
+                <td>{{ sub.solution }}</td>
+                <td>{{ sub.descriptor }}</td>
+                <td><strong>{{ sub.points }}</strong></td>
+            </tr>
+            {% endfor %}
+            {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+
+    <!-- 6. FORMULA CHEAT SHEET (2-COLUMN) -->
+    {% if formula_sheet %}
+    <div class="page-break"></div>
+    <h1>{{ i18n.cheat_sheet_title }}</h1>
+    {% for grp in formula_sheet %}
+    <h3 style="color: #1d4ed8; margin-top: 10px;">{{ grp.section if grp.section is defined else grp.get('section', '') }}</h3>
+    <div class="formula-grid">
+        {% set f_items = grp['items'] if grp['items'] is defined else (grp.items if grp.items is not callable else []) %}
+        {% for f in f_items %}
+        <div class="formula-card">
+            <div class="formula-name">{{ f.name }}</div>
+            <div style="text-align: center; margin: 4px 0;">$${{ f.latex }}$$</div>
+        </div>
+        {% endfor %}
+    </div>
+    {% endfor %}
+    {% endif %}
+
+    <!-- 7. TRILINGUAL GLOSSARY (3-COLUMN) -->
+    {% if glossary %}
+    <div class="page-break"></div>
+    <h1>{{ i18n.glossary_title }}</h1>
+    <table class="glossary-table">
+        <thead>
+            <tr>
+                <th style="width: 33%;">Қазақша (KZ)</th>
+                <th style="width: 33%;">Русский (RU)</th>
+                <th style="width: 34%;">English (EN)</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for g in glossary %}
+            <tr>
+                <td><strong>{{ g.kz }}</strong></td>
+                <td>{{ g.ru }}</td>
+                <td><em>{{ g.en }}</em></td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+
+</body>
+</html>

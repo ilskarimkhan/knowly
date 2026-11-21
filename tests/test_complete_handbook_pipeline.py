@@ -1,0 +1,575 @@
+"""tests/test_complete_handbook_pipeline.py - Verification suite for multi-stage handbook pipeline.
+
+Tests:
+1. Pydantic schema validation for Architect, Chapter Writer, and Exam Auditor.
+2. Math points sum reconciliation in validator.
+3. End-to-end HTML + Jinja2 + KaTeX + Playwright rendering.
+4. Text extraction auditing: zero raw LaTeX delimiters, zero physics leaks in math, zero tofu.
+"""
+
+import io
+import unittest
+
+import pypdf
+
+from app.handbook_pipeline import (
+    validate_and_reconcile_handbook,
+)
+from app.handbook_schema import (
+    ChapterContentSchema,
+    ChapterPlanItem,
+    CommonTrapItem,
+    DefinitionItem,
+    ExamAuditorSchema,
+    ExamBlueprint,
+    ExamBlueprintTask,
+    ExamMCQItem,
+    ExamStructuredTaskItem,
+    ExamSubtaskItem,
+    ExamVariantData,
+    HandbookPlanSchema,
+    PlannedVisualSpec,
+    SelfCheckItem,
+    SolutionStepItem,
+    SpecMapItem,
+    TheoryFormula,
+    TheorySection,
+    WorkedExampleItem,
+)
+from app.html_pdf_renderer import (
+    format_points,
+    normalize_latex_for_katex,
+    render_handbook_pdf_playwright,
+)
+
+
+class TestCompleteHandbookPipeline(unittest.IsolatedAsyncioTestCase):
+    def test_format_points_grammar(self):
+        # Russian declensions
+        self.assertEqual(format_points(1, "ru"), "1 балл")
+        self.assertEqual(format_points(2, "ru"), "2 балла")
+        self.assertEqual(format_points(4, "ru"), "4 балла")
+        self.assertEqual(format_points(5, "ru"), "5 баллов")
+        self.assertEqual(format_points(11, "ru"), "11 баллов")
+        self.assertEqual(format_points(14, "ru"), "14 баллов")
+        self.assertEqual(format_points(21, "ru"), "21 балл")
+        self.assertEqual(format_points(22, "ru"), "22 балла")
+        self.assertEqual(format_points(25, "ru"), "25 баллов")
+
+        # Kazakh (invariant)
+        self.assertEqual(format_points(1, "kz"), "1 балл")
+        self.assertEqual(format_points(2, "kz"), "2 балл")
+        self.assertEqual(format_points(5, "kz"), "5 балл")
+
+    def test_normalize_latex_delimiters(self):
+        raw = r"Пусть \(\sin 75^\circ = \sin(45^\circ + 30^\circ)\). Вычислим: \[\frac{\sqrt{6} + \sqrt{2}}{4}\]"
+        res = normalize_latex_for_katex(raw)
+        self.assertNotIn(r"\(", res)
+        self.assertNotIn(r"\)", res)
+        self.assertNotIn(r"\[", res)
+        self.assertNotIn(r"\]", res)
+        self.assertIn("$", res)
+        self.assertIn("$$", res)
+
+    def test_points_sum_reconciliation(self):
+        plan = HandbookPlanSchema(
+            title="Математика 10: Тригонометрия",
+            subtitle="Полный курс",
+            study_tips=["Учите формулы приведения", "Используйте единичную окружность"],
+            spec_map=[
+                SpecMapItem(
+                    goal_code="10.2.1.1",
+                    skill="Формулы сложения",
+                    chapter_num=1,
+                    task_numbers="№1",
+                    points=1,
+                ),
+                SpecMapItem(
+                    goal_code="10.2.1.2",
+                    skill="Формулы двойного угла",
+                    chapter_num=2,
+                    task_numbers="№2",
+                    points=4,
+                ),
+            ],
+            chapters=[
+                ChapterPlanItem(
+                    chapter_num=1,
+                    title="Тригонометрические функции числового аргумента",
+                    goal="Определение тригонометрических функций",
+                    subtopics=["Синус и косинус", "Тангенс и котангенс"],
+                    planned_visuals=[
+                        PlannedVisualSpec(
+                            visual_id="v1",
+                            description="Единичная окружность",
+                            caption="Единичная окружность",
+                        )
+                    ],
+                )
+            ],
+            exam_blueprint=ExamBlueprint(
+                duration_min=40,
+                total_points=35,  # Deliberately mismatched blueprint
+                section_a_count=1,
+                section_a_points_each=1,
+                section_b_tasks=[
+                    ExamBlueprintTask(task_num=2, chapter_num=1, topic="Тригонометрия", points=4)
+                ],
+            ),
+        )
+
+        chapters = [
+            ChapterContentSchema(
+                chapter_num=1,
+                title="Тригонометрические функции",
+                learning_goal="Изучение базовых понятий",
+                definitions=[
+                    DefinitionItem(
+                        term="Синус", definition="Отношение противолежащего катета к гипотенузе"
+                    )
+                ],
+                theory_sections=[
+                    TheorySection(
+                        subheading="1.1 Определение",
+                        explanation=r"Значения $\sin\alpha$ и $\cos\alpha$ на единичной окружности.",
+                        formulas=[
+                            TheoryFormula(
+                                name="Основное тождество",
+                                latex=r"\sin^2\alpha + \cos^2\alpha = 1",
+                                meaning="Связь",
+                            )
+                        ],
+                    )
+                ],
+                remember_box=["Радиус единичной окружности всегда равен 1."],
+                common_traps=[
+                    CommonTrapItem(
+                        mistake="Путаница знаков во 2 четверти",
+                        correction="Синус положителен, косинус отрицателен",
+                    )
+                ],
+                worked_examples=[
+                    WorkedExampleItem(
+                        title="Вычисление значений",
+                        points=2,
+                        problem="Вычислите $\\cos 120^\\circ$.",
+                        steps=[
+                            SolutionStepItem(
+                                action="Применим формулу приведения",
+                                math=r"\cos(180^\circ - 60^\circ) = -\cos 60^\circ",
+                                point_award=1,
+                            ),
+                            SolutionStepItem(
+                                action="Запишем табличное значение",
+                                math=r"-\frac{1}{2}",
+                                point_award=1,
+                            ),
+                        ],
+                        final_answer=r"-\frac{1}{2}",
+                    )
+                ],
+                self_check=[
+                    SelfCheckItem(
+                        id="1.1",
+                        question="Найдите $\\sin 90^\\circ$.",
+                        hint="Верхняя точка окружности",
+                        answer="1",
+                    )
+                ],
+                glossary_terms=[{"kz": "Синус", "ru": "Синус", "en": "Sine"}],
+            )
+        ]
+
+        auditor_res = ExamAuditorSchema(
+            exam=ExamVariantData(
+                duration_min=40,
+                total_points=5,  # Actual sum: 1 MCQ (1) + 1 Subtask (2) = 3 points
+                section_a=[
+                    ExamMCQItem(
+                        num=1,
+                        goal_code="10.2.1.1",
+                        question=r"Чему равен $\sin 30^\circ$?",
+                        options={
+                            "A": r"$\frac{1}{2}$",
+                            "B": r"$\frac{\sqrt{3}}{2}$",
+                            "C": "1",
+                            "D": "0",
+                        },
+                        points=1,
+                        correct="A",
+                        explanation="Табличное значение",
+                    )
+                ],
+                section_b=[
+                    ExamStructuredTaskItem(
+                        num=2,
+                        goal_code="10.2.1.2",
+                        context="Дано тригонометрическое уравнение.",
+                        subtasks=[
+                            ExamSubtaskItem(
+                                label="a)",
+                                question="Найдите корни уравнения на отрезке.",
+                                points=2,
+                                solution=r"x = \frac{\pi}{6}",
+                                descriptor="Верно применил формулу (1 б), нашел корень (1 б)",
+                            )
+                        ],
+                    )
+                ],
+            ),
+            corrected_formula_sheet=[
+                {
+                    "section": "Основные формулы",
+                    "items": [{"name": "Тождество", "latex": r"\sin^2\alpha+\cos^2\alpha=1"}],
+                }
+            ],
+            corrected_glossary=[{"kz": "Период", "ru": "Период", "en": "Period"}],
+        )
+
+        reconciled = validate_and_reconcile_handbook(plan, chapters, auditor_res, language="ru")
+
+        # Arithmetic check: 1 + 2 = 3
+        self.assertEqual(reconciled["exam"]["total_points"], 3)
+        self.assertIn("3 балла", reconciled["exam_title"])
+        self.assertNotIn("35 баллов", reconciled["exam_title"])
+
+    async def test_end_to_end_playwright_handbook_render(self):
+        plan = HandbookPlanSchema(
+            title="Тригонометрия: функции и свойства",
+            subtitle="Учебное пособие для подготовки к СОЧ",
+            study_tips=["Учите формулы приведения", "Применяйте единичную окружность"],
+            spec_map=[
+                SpecMapItem(
+                    goal_code="10.2.1.1",
+                    skill="Формулы сложения",
+                    chapter_num=1,
+                    task_numbers="№1",
+                    points=1,
+                ),
+                SpecMapItem(
+                    goal_code="10.2.1.2",
+                    skill="Формулы приведения",
+                    chapter_num=2,
+                    task_numbers="№2",
+                    points=2,
+                ),
+            ],
+            chapters=[
+                ChapterPlanItem(
+                    chapter_num=1,
+                    title="Тригонометрические функции",
+                    goal="Определение функций числового аргумента",
+                    subtopics=["Синус и косинус", "Тангенс и котангенс"],
+                ),
+                ChapterPlanItem(
+                    chapter_num=2,
+                    title="Формулы сложения и приведения",
+                    goal="Преобразование тригонометрических выражений",
+                    subtopics=["Формулы суммы", "Формулы двойного угла"],
+                ),
+            ],
+            exam_blueprint=ExamBlueprint(
+                duration_min=45,
+                total_points=3,
+                section_a_count=1,
+                section_a_points_each=1,
+                section_b_tasks=[
+                    ExamBlueprintTask(task_num=2, chapter_num=2, topic="Преобразования", points=2)
+                ],
+            ),
+        )
+
+        chapters = [
+            ChapterContentSchema(
+                chapter_num=1,
+                title="Тригонометрические функции",
+                learning_goal="Определение функций числового аргумента",
+                definitions=[
+                    DefinitionItem(
+                        term="Синус угла",
+                        definition=r"Ордината точки на единичной окружности: $y = \sin\alpha$.",
+                    ),
+                    DefinitionItem(
+                        term="Косинус угла",
+                        definition=r"Абсцисса точки на единичной окружности: $x = \cos\alpha$.",
+                    ),
+                ],
+                theory_sections=[
+                    TheorySection(
+                        subheading="1.1 Единичная тригонометрическая окружность",
+                        explanation=r"На окружности радиуса $R=1$ координаты точки задаются формулой $(\cos\alpha, \sin\alpha)$.",
+                        formulas=[
+                            TheoryFormula(
+                                name="Основное тождество",
+                                latex=r"\sin^2\alpha + \cos^2\alpha = 1",
+                                meaning="Связывает синус и косинус одного аргумента",
+                            ),
+                            TheoryFormula(
+                                name="Определение тангенса",
+                                latex=r"\tan\alpha = \frac{\sin\alpha}{\cos\alpha}",
+                                meaning=r"\cos\alpha \neq 0",
+                            ),
+                        ],
+                    )
+                ],
+                remember_box=[r"Область значений синуса и косинуса: $[-1; 1]$."],
+                common_traps=[
+                    CommonTrapItem(
+                        mistake=r"\sin(\alpha+\beta) = \sin\alpha + \sin\beta",
+                        correction=r"Синус суммы: \sin\alpha\cos\beta + \cos\alpha\sin\beta",
+                    )
+                ],
+                worked_examples=[
+                    WorkedExampleItem(
+                        title="Вычисление значения функции",
+                        points=2,
+                        problem=r"Найдите значение $\cos 150^\circ$.",
+                        steps=[
+                            SolutionStepItem(
+                                action="Разложим аргумент через смежный угол",
+                                math=r"\cos(180^\circ - 30^\circ) = -\cos 30^\circ",
+                                point_award=1,
+                            ),
+                            SolutionStepItem(
+                                action="Подставим табличное значение",
+                                math=r"-\frac{\sqrt{3}}{2}",
+                                point_award=1,
+                            ),
+                        ],
+                        final_answer=r"-\frac{\sqrt{3}}{2}",
+                    )
+                ],
+                self_check=[
+                    SelfCheckItem(
+                        id="1.1",
+                        question=r"Чему равен $\tan 45^\circ$?",
+                        hint="Табличный угол",
+                        answer="1",
+                    ),
+                ],
+                glossary_terms=[
+                    {"kz": "Синус", "ru": "Синус", "en": "Sine"},
+                    {"kz": "Косинус", "ru": "Косинус", "en": "Cosine"},
+                ],
+            ),
+            ChapterContentSchema(
+                chapter_num=2,
+                title="Формулы сложения и приведения",
+                learning_goal="Преобразование тригонометрических выражений",
+                definitions=[
+                    DefinitionItem(
+                        term="Формулы приведения",
+                        definition="Правила упрощения тригонометрических функций углов вида $\\frac{\\pi k}{2} \\pm \\alpha$.",
+                    ),
+                ],
+                theory_sections=[
+                    TheorySection(
+                        subheading="2.1 Синус и косинус суммы и разности",
+                        explanation=r"Формулы сложения позволяют находить точные значения функций нестандартных углов, например $75^\circ = 45^\circ + 30^\circ$.",
+                        formulas=[
+                            TheoryFormula(
+                                name="Синус суммы",
+                                latex=r"\sin(\alpha + \beta) = \sin\alpha\cos\beta + \cos\alpha\sin\beta",
+                                meaning="Для любых вещественных углов",
+                            ),
+                            TheoryFormula(
+                                name="Косинус суммы",
+                                latex=r"\cos(\alpha + \beta) = \cos\alpha\cos\beta - \sin\alpha\sin\beta",
+                                meaning="Знак меняется на противоположный",
+                            ),
+                        ],
+                    )
+                ],
+                remember_box=[r"При переходе через $\frac{\pi}{2}$ функция меняется на кофункцию."],
+                common_traps=[
+                    CommonTrapItem(
+                        mistake=r"Забывание смены знака в косинусе суммы",
+                        correction=r"\cos(\alpha+\beta) содержит знак минус!",
+                    )
+                ],
+                worked_examples=[
+                    WorkedExampleItem(
+                        title="Вычисление нестандартного угла",
+                        points=2,
+                        problem=r"Вычислите $\sin 75^\circ$.",
+                        steps=[
+                            SolutionStepItem(
+                                action="Представим аргумент как сумму табличных углов",
+                                math=r"\sin(45^\circ + 30^\circ) = \sin 45^\circ\cos 30^\circ + \cos 45^\circ\sin 30^\circ",
+                                point_award=1,
+                            ),
+                            SolutionStepItem(
+                                action="Подставим табличные значения и приведем подобные",
+                                math=r"\frac{\sqrt{2}}{2}\cdot\frac{\sqrt{3}}{2} + \frac{\sqrt{2}}{2}\cdot\frac{1}{2} = \frac{\sqrt{6} + \sqrt{2}}{4}",
+                                point_award=1,
+                            ),
+                        ],
+                        final_answer=r"\frac{\sqrt{6} + \sqrt{2}}{4}",
+                    )
+                ],
+                self_check=[
+                    SelfCheckItem(
+                        id="2.1",
+                        question=r"Упростите выражение $\cos(\pi - \alpha)$.",
+                        hint="Вторая четверть",
+                        answer=r"-\cos\alpha",
+                    ),
+                ],
+                glossary_terms=[
+                    {"kz": "Тангенс", "ru": "Тангенс", "en": "Tangent"},
+                    {"kz": "Аргумент", "ru": "Аргумент", "en": "Argument"},
+                ],
+            ),
+        ]
+
+        auditor_res = ExamAuditorSchema(
+            exam=ExamVariantData(
+                duration_min=45,
+                total_points=3,
+                section_a=[
+                    ExamMCQItem(
+                        num=1,
+                        goal_code="10.2.1.1",
+                        question=r"Чему равен $\cos 60^\circ$?",
+                        options={
+                            "A": r"$\frac{1}{2}$",
+                            "B": r"$\frac{\sqrt{3}}{2}$",
+                            "C": r"$\frac{\sqrt{2}}{2}$",
+                            "D": "1",
+                        },
+                        points=1,
+                        correct="A",
+                        explanation="Табличное значение косинуса",
+                    )
+                ],
+                section_b=[
+                    ExamStructuredTaskItem(
+                        num=2,
+                        goal_code="10.2.1.2",
+                        context=r"Упростите тригонометрическое выражение $\frac{\sin 2\alpha}{2\cos\alpha}$.",
+                        subtasks=[
+                            ExamSubtaskItem(
+                                label="a)",
+                                question="Примените формулу двойного угла и сократите дробь.",
+                                points=2,
+                                solution=r"\frac{2\sin\alpha\cos\alpha}{2\cos\alpha} = \sin\alpha",
+                                descriptor="Верно разложил синус двойного угла (1 балл), выполнил сокращение (1 балл)",
+                            )
+                        ],
+                    )
+                ],
+            ),
+            corrected_formula_sheet=[
+                {
+                    "section": "1. Основные тождества",
+                    "items": [
+                        {
+                            "name": "Основное тригонометрическое тождество",
+                            "latex": r"\sin^2\alpha + \cos^2\alpha = 1",
+                        },
+                        {
+                            "name": "Тангенс через синус и косинус",
+                            "latex": r"\tan\alpha = \frac{\sin\alpha}{\cos\alpha}",
+                        },
+                    ],
+                },
+                {
+                    "section": "2. Формулы сложения",
+                    "items": [
+                        {
+                            "name": "Синус суммы",
+                            "latex": r"\sin(\alpha+\beta) = \sin\alpha\cos\beta + \cos\alpha\sin\beta",
+                        },
+                        {
+                            "name": "Косинус суммы",
+                            "latex": r"\cos(\alpha+\beta) = \cos\alpha\cos\beta - \sin\alpha\sin\beta",
+                        },
+                    ],
+                },
+            ],
+            corrected_glossary=[
+                {"kz": "Синус", "ru": "Синус", "en": "Sine"},
+                {"kz": "Косинус", "ru": "Косинус", "en": "Cosine"},
+                {"kz": "Тангенс", "ru": "Тангенс", "en": "Tangent"},
+                {"kz": "Котангенс", "ru": "Котангенс", "en": "Cotangent"},
+                {"kz": "Бұрыш", "ru": "Угол", "en": "Angle"},
+                {"kz": "Радиан", "ru": "Радиан", "en": "Radian"},
+                {"kz": "Период", "ru": "Период", "en": "Period"},
+                {"kz": "Амплитуда", "ru": "Амплитуда", "en": "Amplitude"},
+                {"kz": "Анықталу облысы", "ru": "Область определения", "en": "Domain"},
+                {"kz": "Мәндер жиыны", "ru": "Множество значений", "en": "Range"},
+                {"kz": "Формула", "ru": "Формула", "en": "Formula"},
+                {"kz": "Теңдеу", "ru": "Уравнение", "en": "Equation"},
+            ],
+        )
+
+        assembled = validate_and_reconcile_handbook(plan, chapters, auditor_res, language="ru")
+
+        # Generate cover overview image
+        from app.academic_plotter import (
+            generate_cover_overview_image,
+            plot_trigonometric_waves,
+            plot_unit_circle,
+        )
+
+        cover_img = generate_cover_overview_image("Математика", "Тригонометрия", lang="ru")
+        chap1_img = plot_unit_circle(lang="ru")
+        chap2_img = plot_trigonometric_waves(lang="ru")
+
+        chapter_figures = {
+            1: ("Единичная тригонометрическая окружность и проекции", chap1_img),
+            2: ("Графики функций sin x и cos x на периоде", chap2_img),
+        }
+
+        # Render PDF via Playwright
+        pdf_bytes = await render_handbook_pdf_playwright(
+            assembled,
+            cover_image_bytes=cover_img,
+            chapter_figures_bytes=chapter_figures,
+            language="ru",
+        )
+
+        self.assertGreater(len(pdf_bytes), 10000)
+
+        # Audit PDF with pypdf
+        reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
+        total_pages = len(reader.pages)
+        self.assertGreaterEqual(total_pages, 5)
+
+        full_text = ""
+        for p in reader.pages:
+            full_text += p.extract_text() + "\n"
+
+        # Check absence of raw LaTeX delimiters in visible text
+        self.assertNotIn(r"\(", full_text, "Found raw \\( in rendered PDF text!")
+        self.assertNotIn(r"\)", full_text, "Found raw \\) in rendered PDF text!")
+        self.assertNotIn(r"\[", full_text, "Found raw \\[ in rendered PDF text!")
+        self.assertNotIn(r"\]", full_text, "Found raw \\] in rendered PDF text!")
+
+        # Check absence of leaked physics boilerplate in math handbook
+        self.assertNotIn(
+            "систему СИ", full_text, "Found leaked 'систему СИ' in mathematics handbook!"
+        )
+        self.assertNotIn(
+            "физический смысл",
+            full_text,
+            "Found leaked 'физический смысл' in mathematics handbook!",
+        )
+        self.assertNotIn(
+            "Wikimedia", full_text, "Found fake 'Wikimedia' source under matplotlib plot!"
+        )
+        self.assertNotIn(
+            "Вычисления по шагу",
+            full_text,
+            "Found placeholder 'Вычисления по шагу' in worked examples!",
+        )
+
+        # Check arithmetic and scores
+        self.assertIn("3 балла", full_text, "Exam total marks should be 3 балла")
+
+        # Check figures have honest source
+        self.assertIn("Построено расчётным методом (Python / Matplotlib)", full_text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -539,8 +539,14 @@ class EducationalNumberedCanvas(canvas.Canvas):
         max_left = max(avail_w - w_right - min_gap, 100.0)
         subj_clean = _strip_emojis(self.doc_subject)
         topic_clean = _strip_emojis(self.doc_topic)
+        topic_clean = re.sub(
+            rf"^{re.escape(subj_clean)}\s*[:·-]?\s*", "", topic_clean, flags=re.IGNORECASE
+        ).strip()
         header_left = truncate_str_to_width(
-            f"{subj_clean} · {topic_clean}", _FONT_BOLD, 8.5, max_left
+            f"{subj_clean} · {topic_clean}" if topic_clean else subj_clean,
+            _FONT_BOLD,
+            8.5,
+            max_left,
         )
 
         self.setFont(_FONT_BOLD, 8.5)
@@ -842,9 +848,22 @@ def make_worked_example_card(
         st_desc = getattr(st, "description", None) or str(st)
         st_desc_clean = clean_markup_to_reportlab_xml(st_desc)
         st_grad = getattr(st, "grading_descriptor", "")
+        if re.search(
+            r"^(?:вычисления по шагу|қадам бойынша есептеу)\s*\d*", st_grad, flags=re.IGNORECASE
+        ):
+            st_grad = ""
         st_mark = getattr(st, "allocated_marks", None)
+        step_pts_word = "балл"
+        if language == "ru" and st_mark:
+            if st_mark == 1:
+                step_pts_word = "балл"
+            elif 2 <= st_mark <= 4:
+                step_pts_word = "балла"
+            else:
+                step_pts_word = "баллов"
+
         mark_badge = (
-            f' <font color="#16a34a"><b>[{st_mark} {points_word}]</b></font>' if st_mark else ""
+            f' <font color="#16a34a"><b>[{st_mark} {step_pts_word}]</b></font>' if st_mark else ""
         )
         grad_txt = f" <i>({html.escape(st_grad)})</i>" if st_grad else ""
         step_word = i18n.get("step_prefix", "Қадам")
@@ -1129,7 +1148,7 @@ def make_quiz_callout(
 def build_scientific_figure_block(
     img_bytes: bytes,
     caption: str = "",
-    source: str = "Wikimedia Commons / Academic Open Archive",
+    source: str | None = None,
     width: float = USABLE_WIDTH,
     language: str = "kz",
 ) -> Table | None:
@@ -1167,17 +1186,25 @@ def build_scientific_figure_block(
 
         fig_prefix = "Рис. 1:" if language == "ru" else "Сурет 1:"
         src_prefix = "Источник:" if language == "ru" else "Дереккөз:"
-        eff_caption = caption or (
+        raw_cap = caption or (
             "научная схема и модель явления"
             if language == "ru"
             else "ғылыми сұлбасы мен құбылыс моделі"
+        )
+        eff_caption = re.sub(
+            r"^(?:рис(?:унок)?|сурет)\s*\d*\s*[:.]\s*", "", raw_cap, flags=re.IGNORECASE
+        ).strip()
+        eff_source = source or (
+            "Построено расчётным методом (Python / Matplotlib)"
+            if language == "ru"
+            else "Есептеу әдісімен салынған (Python / Matplotlib)"
         )
 
         content = [
             img_flowable,
             Spacer(1, 4),
             Paragraph(f"<b>{fig_prefix}</b> {html.escape(_strip_emojis(eff_caption))}", caption_s),
-            Paragraph(f"<i>{src_prefix} {html.escape(_strip_emojis(source))}</i>", src_s),
+            Paragraph(f"<i>{src_prefix} {html.escape(_strip_emojis(eff_source))}</i>", src_s),
         ]
         t = Table([[content]], colWidths=[width])
         t.setStyle(
@@ -1332,17 +1359,17 @@ def build_cover_page(
         clean_grade = _strip_emojis(grade_str).upper()
     badge_text = f"{clean_subj} · {clean_grade} · {exam_type.upper()} {i18n['cover_badge_label']}"
 
-    default_tags = (
-        "#Оқулық #Дайындық #Емтихан" if language == "kz" else "#Учебник #Подготовка #Экзамен"
-    )
-    tag_str = "  ".join([f"#{t.strip('# ')}" for t in tags[:6]]) if tags else default_tags
+    tag_items = [t.strip("# ") for t in tags[:6]] if tags else []
+    tag_str = " · ".join(tag_items)
 
     hero_cell_flowables = [
         Paragraph(html.escape(badge_text), badge_style),
         Paragraph(html.escape(_strip_emojis(title)), title_style),
-        Paragraph(html.escape(_strip_emojis(subtitle)), sub_style),
-        Paragraph(html.escape(tag_str), tag_style),
     ]
+    if subtitle:
+        hero_cell_flowables.append(Paragraph(html.escape(_strip_emojis(subtitle)), sub_style))
+    if tag_str:
+        hero_cell_flowables.append(Paragraph(html.escape(tag_str), tag_style))
 
     hero_table = Table([[hero_cell_flowables]], colWidths=[USABLE_WIDTH])
     hero_table.setStyle(
@@ -1760,10 +1787,7 @@ def export_super_handbook_pdf(
         if sec.self_check_questions:
             q_parts = []
             for q_idx, sc in enumerate(sec.self_check_questions, start=1):
-                q_parts.append(
-                    f"<b>{q_idx}. {_strip_emojis(sc.question)}</b><br/>"
-                    f"<i>{i18n['quiz_answer_label']} {_strip_emojis(sc.correct_answer)}</i>"
-                )
+                q_parts.append(f"<b>{q_idx}. {_strip_emojis(sc.question)}</b>")
                 if sc.hint:
                     q_parts.append(f"<i>{i18n['quiz_hint_label']} {_strip_emojis(sc.hint)}</i>")
                 q_parts.append("")

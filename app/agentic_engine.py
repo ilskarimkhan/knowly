@@ -645,73 +645,46 @@ class GenerateStudyArtifactTool(AgentTool):
         file_bytes: bytes = b""
         filename = f"Konspekt_{clean_name}.{fmt}"
         if fmt in ("pdf", "handbook_pdf", "soch_pdf", "uchebnik_pdf"):
-            if on_status:
-                try:
-                    await on_status(
-                        f"📚 Проектирую структуру учебного пособия и цели обучения (ТЖБ / СОЧ) по теме «{topic}»..."
-                    )
-                except Exception:
-                    pass
-            from app.academic_plotter import generate_handbook_figures
             from app.document_export import export_super_handbook_pdf
             from app.handbook_i18n import detect_document_language
-            from app.study_notes import generate_deep_super_handbook
+            from app.handbook_pipeline import generate_complete_handbook_pipeline
+            from app.study_notes import generate_fallback_super_handbook
 
             doc_lang = detect_document_language(topic)
-            super_hb = await generate_deep_super_handbook(
-                topic, subject=eff_subject, timeout=12.0, lang=doc_lang
-            )
-            if on_status:
-                try:
-                    await on_status("📐 Рендерю формулы LaTeX 300 DPI, графики и тренажер...")
-                except Exception:
-                    pass
-            from app.presentation_generator import fetch_presentation_image_asset
-
-            png_task = asyncio.create_task(_safe_png())
-            wiki_task = asyncio.create_task(
-                fetch_presentation_image_asset(topic, subject=eff_subject)
-            )
-            plot_task = asyncio.create_task(
-                asyncio.to_thread(generate_handbook_figures, topic, eff_subject, doc_lang)
-            )
-            png_img, wiki_img, academic_figs = await asyncio.gather(png_task, wiki_task, plot_task)
-
             if on_status:
                 try:
                     await on_status(
-                        "🎨 Верстаю многостраничное PDF-пособие полиграфического качества..."
+                        f"📚 Запускаю многошаговый пайплайн пособия (Architect ➔ Chapters ➔ Visuals ➔ Auditor): «{topic}»..."
                     )
                 except Exception:
                     pass
 
-            # Distinct image assets: dedicated cover overview + section topic diagrams
-            from app.academic_plotter import generate_cover_overview_image
+            try:
+                file_bytes = await generate_complete_handbook_pipeline(
+                    topic=topic,
+                    subject=eff_subject,
+                    grade=10,
+                    language=doc_lang,
+                )
+            except Exception as pipe_err:
+                _log.warning(
+                    "[GenerateStudyArtifactTool] Pipeline failed, using robust fallback: %s",
+                    pipe_err,
+                )
+                if on_status:
+                    try:
+                        await on_status("⚠️ Сборка через резервный движок пособий...")
+                    except Exception:
+                        pass
+                fallback_hb = generate_fallback_super_handbook(
+                    topic, subject=eff_subject, lang=doc_lang
+                )
+                file_bytes = await asyncio.to_thread(export_super_handbook_pdf, fallback_hb)
 
-            cover_img = await asyncio.to_thread(
-                generate_cover_overview_image, eff_subject, topic, doc_lang
-            )
-            if not cover_img:
-                cover_img = wiki_img or png_img
-
-            theory_caption = None
-            theory_img = None
-            if academic_figs:
-                theory_caption, theory_img = academic_figs[0]
-            else:
-                theory_img = wiki_img or png_img
-
-            file_bytes = await asyncio.to_thread(
-                export_super_handbook_pdf,
-                super_hb,
-                cover_chart_png=cover_img,
-                theory_image_bytes=theory_img,
-                theory_image_caption=theory_caption,
-            )
-            clean_hb_name = translit(super_hb.metadata.title)
+            clean_hb_name = translit(topic)
             prefix = "Uchebnik" if doc_lang == "ru" else "Oqulyq"
             filename = f"{prefix}_{clean_hb_name}.pdf"
-            label = f"📚 **{'Учебное пособие (СОЧ/ТЖБ)' if doc_lang == 'ru' else 'Оқулық (ТЖБ/СОЧ)'}: {super_hb.metadata.title}**"
+            label = f"📚 **{'Учебное пособие (СОЧ/ТЖБ)' if doc_lang == 'ru' else 'Оқулық (ТЖБ/СОЧ)'}: {topic}**"
         elif fmt == "docx":
             png_img = await _safe_png()
             file_bytes = await asyncio.to_thread(export_docx, meta, png_img)

@@ -9,7 +9,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class SubjectCategory(str, Enum):
@@ -503,14 +503,14 @@ def expand_compact_to_super_handbook(
             else ["Негізгі заңдылықтар мен қағидаларды есте сақтаңыз."]
         )
         sec1_pitfalls_default = (
-            ["Не путайте единицы измерения и математические знаки величин."]
+            ["Обращайте внимание на условия применимости формул и знаки выражений."]
             if clean_lang == "ru"
-            else ["Өлшем бірліктері мен таңбаларды шатастырмаңыз."]
+            else ["Формулалардың қолданылу шарттары мен таңбаларына мұқият болыңыз."]
         )
         sec1_q_default = (
-            f"В чем заключается физический смысл понятия «{compact.title}»?"
+            f"В чем заключается ключевой смысл понятия «{compact.title}»?"
             if clean_lang == "ru"
-            else f"«{compact.title}» ұғымының физикалық мағынасы қандай?"
+            else f"«{compact.title}» ұғымының негізгі мәні қандай?"
         )
         sec1_ans_default = (
             "Ключевое теоретическое положение."
@@ -551,29 +551,33 @@ def expand_compact_to_super_handbook(
             else "Есептер шығару әдістемесі және контекстік қолдану"
         )
         sec2_theory = (
-            "Для получения максимального балла на экзамене переводите все величины в систему СИ и последовательно обосновывайте каждый шаг решения."
+            f"Для успешного решения задач по теме «{compact.title}» последовательно применяйте базовые алгоритмы и обосновывайте каждый шаг преобразований."
             if clean_lang == "ru"
-            else "Емтиханда жоғары балл жинау үшін есептің берілгенін ХБЖ жүйесіне келтіріп, формулаларды ретімен қолдану қажет."
+            else f"«{compact.title}» тақырыбы бойынша есептерді шешу үшін базалық алгоритмдерді ретімен қолданып, әрбір қадамды негіздеңіз."
         )
         sec2_laws = (
-            ["Обязательно указывайте единицы измерения величин после каждого числового ответа."]
+            [
+                "Четко проверяйте промежуточные вычисления и соответствие полученного ответа вопросу задачи."
+            ]
             if clean_lang == "ru"
-            else ["Әрбір сандық жауаптың соңында физикалық өлшем бірлігін міндетті түрде жазыңыз."]
+            else ["Аралық есептеулер мен алынған жауаптың есеп шартына сәйкестігін тексеріңіз."]
         )
         sec2_pitfalls = (
-            ["Избегайте преждевременного округления промежуточных результатов вычислений."]
+            [
+                "Внимательно проверяйте допустимые значения переменных и промежуточные преобразования."
+            ]
             if clean_lang == "ru"
-            else ["Аралық есептеулерде сандарды ерте дөңгелектеуден аулақ болыңыз."]
+            else ["Айнымалылардың анықталу облысы мен аралық түрлендірулерді мұқият тексеріңіз."]
         )
         sec2_q = (
-            "Как проверить правильность полученного ответа с помощью размерностей?"
+            f"Как проверить корректность решения задачи по теме «{compact.title}»?"
             if clean_lang == "ru"
-            else "Шыққан жауаптың дұрыстығын өлшем бірлік арқылы қалай тексеруге болады?"
+            else f"«{compact.title}» тақырыбындағы есептің шешімін қалай тексеруге болады?"
         )
         sec2_ans = (
-            "Путем сокращения единиц измерения по рабочей формуле."
+            "Путем обратной подстановки и проверки граничных условий."
             if clean_lang == "ru"
-            else "Формула бойынша бірліктерді қысқарту арқылы."
+            else "Кері қою және шекаралық мәндерді тексеру арқылы."
         )
 
         sec2 = HandbookSection(
@@ -655,9 +659,9 @@ def expand_compact_to_super_handbook(
             ),
             pitfalls_and_traps=compact.pitfalls_and_traps
             or (
-                ["Не путайте знаки и единицы измерения."]
+                ["Не путайте знаки и математические свойства выражений."]
                 if clean_lang == "ru"
-                else ["Өлшем бірліктері мен таңбаларды шатастырмаңыз."]
+                else ["Өрнектердің таңбалары мен қасиеттерін шатастырмаңыз."]
             ),
             worked_examples=[worked_ex],
             self_check_questions=self_checks
@@ -832,4 +836,211 @@ def expand_compact_to_super_handbook(
         exam_simulator=simulator,
         formula_cheat_sheet=formula_items,
         trilingual_glossary=glossary,
+    )
+
+
+# ===========================================================================
+# Multi-Stage Pipeline Schemas (Architect -> Chapter -> Visual -> Auditor)
+# ===========================================================================
+
+
+class PlannedVisualSpec(BaseModel):
+    visual_id: str = Field(..., description="Уникальный идентификатор графика (напр. 'fig_1_1')")
+    type: str = Field("matplotlib", description="Тип визуализации ('matplotlib' / 'image')")
+    description: str = Field(..., description="Подробное ТЗ для Visual Coder")
+    caption: str = Field(..., description="Подпись к рисунку БЕЗ префикса 'Рис. N:'")
+
+
+class ChapterPlanItem(BaseModel):
+    chapter_num: int = Field(..., description="Порядковый номер главы (1, 2, ...)")
+    title: str = Field(..., description="Название главы")
+    goal: str = Field(..., description="Конкретная академическая цель обучения")
+    subtopics: list[str] = Field(default_factory=list, description="Список ключевых подтем")
+    required_tables: list[str] = Field(
+        default_factory=list, description="Требуемые таблицы и сводки"
+    )
+    planned_visuals: list[PlannedVisualSpec] = Field(
+        default_factory=list, description="Запланированные уникальные графики"
+    )
+    example_types: list[str] = Field(default_factory=list, description="Типы разбираемых примеров")
+
+
+class ExamBlueprintTask(BaseModel):
+    task_num: int = Field(..., description="Номер задания")
+    chapter_num: int = Field(..., description="Номер связанной главы")
+    topic: str = Field(..., description="Тематика задания")
+    points: int = Field(..., description="Балл за задачу")
+
+
+class ExamBlueprint(BaseModel):
+    duration_min: int = Field(40, description="Длительность экзамена в минутах")
+    total_points: int = Field(30, description="Суммарный балл за экзамен")
+    section_a_count: int = Field(10, description="Количество заданий с выбором ответа")
+    section_a_points_each: int = Field(1, description="Балл за каждое задание секции A")
+    section_b_tasks: list[ExamBlueprintTask] = Field(
+        default_factory=list, description="Структурированные задания секции B"
+    )
+
+
+class SpecMapItem(BaseModel):
+    goal_code: str = Field(..., description="Код цели обучения")
+    skill: str = Field(..., description="Проверяемый навык")
+    chapter_num: int = Field(..., description="Номер главы")
+    task_numbers: str = Field(..., description="Номера задач на экзамене")
+    points: int = Field(..., description="Суммарный балл по цели")
+
+
+class HandbookPlanSchema(BaseModel):
+    """Этап 1: Архитектурный план учебного пособия."""
+
+    title: str = Field(..., description="Академический заголовок пособия")
+    subtitle: str = Field("", description="Подзаголовок / описание")
+    study_tips: list[str] = Field(default_factory=list, description="Методические советы")
+    spec_map: list[SpecMapItem] = Field(
+        default_factory=list, description="Карта спецификации экзамена"
+    )
+    chapters: list[ChapterPlanItem] = Field(..., description="Список глав пособия (минимум 5-8)")
+    exam_blueprint: ExamBlueprint = Field(..., description="Чертёж экзаменационного варианта")
+
+
+# --- Этап 2: Схемы для Chapter Writer ---
+
+
+class TheoryFormula(BaseModel):
+    name: str = Field(..., description="Точное название формулы")
+    latex: str = Field(..., description="Формула в LaTeX без знаков доллара")
+    meaning: str = Field("", description="Назначение и условия применения")
+
+
+class TheoryTable(BaseModel):
+    title: str = Field(..., description="Название таблицы")
+    headers: list[str] = Field(..., description="Заголовки столбцов")
+    rows: list[list[str]] = Field(..., description="Строки таблицы")
+
+
+class TheorySection(BaseModel):
+    subheading: str = Field(..., description="Подзаголовок параграфа (напр. '1.1 ...')")
+    explanation: str = Field(..., description="Глубокое объяснение теории с $LaTeX$ формулами")
+    derivation: str | None = Field(None, description="Пошаговый вывод формулы (если применимо)")
+    formulas: list[TheoryFormula] = Field(default_factory=list, description="Формулы")
+    tables: list[TheoryTable] = Field(default_factory=list, description="Справочные таблицы")
+
+
+class DefinitionItem(BaseModel):
+    term: str = Field(..., description="Термин")
+    definition: str = Field(..., description="Определение")
+
+
+class CommonTrapItem(BaseModel):
+    mistake: str = Field(..., description="Типичная ошибка на экзамене")
+    correction: str = Field(..., description="Как правильно и почему")
+
+
+class SolutionStepItem(BaseModel):
+    action: str = Field(..., description="Описание действия и обоснование")
+    math: str = Field(..., description="Математическая выкладка в LaTeX без $")
+    point_award: int = Field(1, description="Присуждаемый балл")
+
+
+class WorkedExampleItem(BaseModel):
+    title: str = Field(..., description="Название примера (базовый / формат СОЧ / олимпиадный)")
+    points: int = Field(..., description="Суммарный балл")
+    problem: str = Field(..., description="Условие задачи")
+    steps: list[SolutionStepItem] = Field(..., description="Пошаговое решение")
+    final_answer: str = Field(..., description="Окончательный ответ в $LaTeX$")
+
+
+class SelfCheckItem(BaseModel):
+    id: str = Field(..., description="Номер вопроса (напр. '1.1')")
+    question: str = Field(..., description="Текст вопроса БЕЗ ответа")
+    hint: str = Field("", description="Краткая подсказка")
+    answer: str = Field(..., description="Правильный ответ для блока ключей в конце книги")
+
+
+class ChapterContentSchema(BaseModel):
+    """Этап 2: Полное содержание одной главы."""
+
+    chapter_num: int = Field(1, description="Номер главы")
+    title: str = Field("Теоретический раздел", description="Название главы")
+    learning_goal: str = Field("Изучение теоретического материала", description="Цель обучения")
+    definitions: list[DefinitionItem] = Field(default_factory=list, description="Определения")
+    theory_sections: list[TheorySection] = Field(
+        default_factory=list, description="Теоретические подразделы"
+    )
+    remember_box: list[str] = Field(default_factory=list, description="Блок «Важное правило»")
+    common_traps: list[CommonTrapItem] = Field(
+        default_factory=list, description="Блок «Типичные ошибки»"
+    )
+    worked_examples: list[WorkedExampleItem] = Field(
+        default_factory=list, description="Разобранные примеры с баллами"
+    )
+    self_check: list[SelfCheckItem] = Field(
+        default_factory=list, description="Вопросы для самопроверки"
+    )
+    glossary_terms: list[dict[str, str]] = Field(
+        default_factory=list, description="Термины для глоссария (kz, ru, en)"
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def populate_defaults(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            if not data.get("title") and data.get("chapter_title"):
+                data["title"] = data["chapter_title"]
+            if not data.get("title"):
+                data["title"] = f"Раздел {data.get('chapter_num', 1)}"
+            if not data.get("learning_goal") and data.get("goal"):
+                data["learning_goal"] = data["goal"]
+        return data
+
+
+# --- Этап 4: Схемы для Exam & Auditor ---
+
+
+class ExamMCQItem(BaseModel):
+    num: int = Field(..., description="Номер задания")
+    goal_code: str = Field(..., description="Код цели обучения")
+    question: str = Field(..., description="Текст вопроса с формулами в $LaTeX$")
+    options: dict[str, str] = Field(..., description="Варианты A, B, C, D")
+    points: int = Field(1, description="Балл")
+    correct: str = Field(..., description="Верный вариант ('A', 'B', 'C', 'D')")
+    explanation: str = Field("", description="Обоснование ответа")
+
+
+class ExamSubtaskItem(BaseModel):
+    label: str = Field(..., description="Подпункт ('a)', 'b)', 'c)')")
+    question: str = Field(..., description="Условие подпункта БЕЗ спойлеров")
+    points: int = Field(..., description="Балл за подпункт")
+    solution: str = Field(..., description="Полное эталонное решение")
+    descriptor: str = Field(..., description="Критерий оценивания")
+
+
+class ExamStructuredTaskItem(BaseModel):
+    num: int = Field(..., description="Номер задания")
+    goal_code: str = Field(..., description="Код цели")
+    context: str = Field(..., description="Общий контекст задачи")
+    subtasks: list[ExamSubtaskItem] = Field(..., description="Подпункты задачи")
+
+
+class ExamVariantData(BaseModel):
+    duration_min: int = Field(40, description="Время в минутах")
+    total_points: int = Field(30, description="Суммарный балл")
+    section_a: list[ExamMCQItem] = Field(default_factory=list, description="Секция A (тесты)")
+    section_b: list[ExamStructuredTaskItem] = Field(
+        default_factory=list, description="Секция B (развернутые задания)"
+    )
+
+
+class ExamAuditorSchema(BaseModel):
+    """Этап 4: Результат работы Exam & Auditor."""
+
+    exam: ExamVariantData = Field(..., description="Новый экзаменационный вариант")
+    corrected_formula_sheet: list[dict[str, Any]] = Field(
+        default_factory=list, description="Проверенная шпаргалка формул по темам"
+    )
+    corrected_glossary: list[dict[str, str]] = Field(
+        default_factory=list, description="Проверенный трехъязычный глоссарий"
+    )
+    qa_flags: list[str] = Field(
+        default_factory=list, description="Замеченные и исправленные огрехи"
     )

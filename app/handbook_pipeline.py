@@ -1,0 +1,461 @@
+"""app/handbook_pipeline.py - Multi-Stage Publishing-Grade Handbook Generation Pipeline.
+
+Orchestrates:
+1. Architect: Rigorous curriculum plan, specification map, and visual blueprint.
+2. Chapter Writer: Loop generating deep chapter content (theory, examples, traps, quizzes).
+3. Visual Coder: Executable Python Matplotlib generator with automated subprocess self-correction.
+4. Exam & Auditor: Brand-new exam variant, arithmetic validator, and audited glossary.
+5. Deterministic Validator: Verifies points sum, cleans math delimiters, and renders via Playwright.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from typing import Any
+
+from app.ai_router import get_ai_router
+from app.handbook_schema import (
+    ChapterContentSchema,
+    ExamAuditorSchema,
+    HandbookPlanSchema,
+)
+from app.html_pdf_renderer import normalize_latex_for_katex, render_handbook_pdf_playwright
+from app.prompts import (
+    ARCHITECT_PROMPT,
+    CHAPTER_WRITER_PROMPT,
+    EXAM_AUDITOR_PROMPT,
+    VISUAL_CODER_PROMPT,
+)
+
+_logger = logging.getLogger(__name__)
+
+
+async def _retry_chat_structured(
+    schema: Any,
+    prompt: str,
+    system_prompt: str,
+    max_retries: int = 3,
+    role: str = "reasoning_code",
+) -> Any:
+    """Invokes router.chat_structured with exponential backoff on 429 rate limits or timeouts."""
+    router = get_ai_router()
+    last_err: Exception | None = None
+
+    for attempt in range(1, max_retries + 1):
+        try:
+            res = await router.chat_structured(
+                schema=schema,
+                prompt=prompt,
+                system_prompt=system_prompt,
+                role=role,
+            )
+            return res
+        except Exception as e:
+            last_err = e
+            _logger.warning(
+                "[Handbook Pipeline] Attempt %d/%d failed for %s: %s",
+                attempt,
+                max_retries,
+                schema.__name__,
+                e,
+            )
+            if attempt < max_retries:
+                # Exponential backoff: 2s, 4s...
+                await asyncio.sleep(2.0 * attempt)
+
+    raise RuntimeError(
+        f"Failed to generate structured {schema.__name__} after {max_retries} attempts: {last_err}"
+    )
+
+
+# ===========================================================================
+# Stage 1: Architect
+# ===========================================================================
+async def run_architect_stage(
+    topic: str,
+    subject: str = "Математика",
+    grade: int = 10,
+    language: str = "ru",
+) -> HandbookPlanSchema:
+    """Stage 1: Generates strict curriculum plan and visual blueprints."""
+    prompt = ARCHITECT_PROMPT.format(
+        topic=topic,
+        subject=subject,
+        grade=grade,
+        language="русский" if language == "ru" else "қазақша",
+    )
+    sys_prompt = "You are an elite academic curriculum architect. Return ONLY valid JSON adhering to the schema."
+    return await _retry_chat_structured(HandbookPlanSchema, prompt, sys_prompt)
+
+
+# ===========================================================================
+# Stage 2: Chapter Writer
+# ===========================================================================
+async def run_chapter_writer_stage(
+    chapter_plan: dict[str, Any],
+    subject: str,
+    grade: int,
+    language: str,
+    teacher_context: str = "",
+) -> ChapterContentSchema:
+    """Stage 2: Generates a single comprehensive chapter."""
+    c_num = chapter_plan.get("chapter_num", 1)
+    c_title = chapter_plan.get("title", f"Глава {c_num}")
+
+    prompt = CHAPTER_WRITER_PROMPT.format(
+        subject=subject,
+        grade=grade,
+        chapter_num=c_num,
+        chapter_title=c_title,
+        language="русский" if language == "ru" else "қазақша",
+        chapter_json=str(chapter_plan),
+        teacher_context=teacher_context or "Отсутствует",
+    )
+    sys_prompt = f"You are a master teacher in {subject}. Write deeply rigorous, textbook-quality content in JSON."
+    return await _retry_chat_structured(ChapterContentSchema, prompt, sys_prompt)
+
+
+# ===========================================================================
+# Stage 3: Visual Coder (Python + Matplotlib with automated self-healing)
+# ===========================================================================
+def _execute_matplotlib_code(
+    code_str: str, output_png_path: str, timeout: int = 15
+) -> tuple[bool, str]:
+    """Executes a standalone Matplotlib script in an isolated subprocess."""
+    # Ensure script imports agg and plot style
+    preamble = (
+        "import matplotlib as mpl\n"
+        "mpl.use('Agg')\n"
+        "import matplotlib.pyplot as plt\n"
+        "import numpy as np\n"
+        "from app.plot_style import apply_academic_style, PALETTE\n"
+        "apply_academic_style()\n"
+    )
+
+    clean_code = code_str.strip()
+    if clean_code.startswith("```python"):
+        clean_code = clean_code[9:]
+    elif clean_code.startswith("```"):
+        clean_code = clean_code[3:]
+    if clean_code.endswith("```"):
+        clean_code = clean_code[:-3]
+    clean_code = clean_code.strip()
+
+    # Prepend preamble if not already present
+    full_script = preamble + "\n" + clean_code
+
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as f:
+        f.write(full_script)
+        script_file = f.name
+
+    try:
+        env = os.environ.copy()
+        env["MPLBACKEND"] = "Agg"
+        res = subprocess.run(
+            [sys.executable, script_file],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+        )
+        if (
+            res.returncode == 0
+            and os.path.exists(output_png_path)
+            and os.path.getsize(output_png_path) > 1000
+        ):
+            return True, ""
+        return False, res.stderr or res.stdout or "Script failed to produce valid PNG image"
+    except Exception as e:
+        return False, str(e)
+    finally:
+        try:
+            if os.path.exists(script_file):
+                os.remove(script_file)
+        except Exception:
+            pass
+
+
+async def run_visual_coder_stage(
+    visual_desc: str,
+    subject: str,
+    language: str,
+    max_attempts: int = 3,
+) -> bytes | None:
+    """Stage 3: Generates and executes a clean Matplotlib plot with auto-fix loop."""
+    router = get_ai_router()
+
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp_png:
+        out_path = tmp_png.name
+
+    try:
+        prompt = VISUAL_CODER_PROMPT.format(
+            output_path=out_path.replace("\\", "/"),
+            visual_description=visual_desc,
+            language="русский" if language == "ru" else "қазақша",
+        )
+        sys_prompt = "You are an expert Python scientific plotting developer. Return ONLY valid, executable Python code without markdown."
+
+        last_code = ""
+        last_error = ""
+
+        for attempt in range(1, max_attempts + 1):
+            if attempt == 1:
+                cur_prompt = prompt
+            else:
+                cur_prompt = (
+                    f"Previous Python script failed with stderr:\n{last_error}\n\n"
+                    f"Fix the code and output the corrected Python script that saves the plot to {out_path}:\n"
+                    f"{last_code}"
+                )
+
+            res = await router.chat_plain(
+                prompt=cur_prompt,
+                system_prompt=sys_prompt,
+                role="reasoning_code",
+                temperature=0.1,
+            )
+            last_code = res
+
+            success, err_msg = _execute_matplotlib_code(last_code, out_path)
+            if success:
+                with open(out_path, "rb") as f:
+                    return f.read()
+
+            last_error = err_msg
+            _logger.warning("[Visual Coder] Attempt %d failed: %s", attempt, err_msg)
+            await asyncio.sleep(1.0)
+
+        _logger.error(
+            "[Visual Coder] Failed all %d attempts for visual: %s", max_attempts, visual_desc
+        )
+        return None
+    finally:
+        try:
+            if os.path.exists(out_path):
+                os.remove(out_path)
+        except Exception:
+            pass
+
+
+# ===========================================================================
+# Stage 4: Exam & Auditor
+# ===========================================================================
+async def run_exam_auditor_stage(
+    blueprint: dict[str, Any],
+    chapters: list[ChapterContentSchema],
+    subject: str,
+    grade: int,
+    language: str,
+) -> ExamAuditorSchema:
+    """Stage 4: Synthesizes a completely new exam variant and audits formulas/glossary."""
+    # Collect summary of used examples to prevent duplication
+    used_examples = []
+    collected_formulas = []
+    collected_glossary = []
+
+    for c in chapters:
+        for ex in c.worked_examples:
+            used_examples.append(f"Глава {c.chapter_num}: {ex.title} | {ex.problem[:100]}")
+        for sec in c.theory_sections:
+            if sec.formulas:
+                collected_formulas.append(
+                    {
+                        "section": f"{c.chapter_num}. {c.title}",
+                        "items": [{"name": f.name, "latex": f.latex} for f in sec.formulas],
+                    }
+                )
+        collected_glossary.extend(c.glossary_terms)
+
+    prompt = EXAM_AUDITOR_PROMPT.format(
+        subject=subject,
+        grade=grade,
+        language="русский" if language == "ru" else "қазақша",
+        exam_blueprint_json=str(blueprint),
+        used_examples_summary="\n".join(used_examples[:15]),
+        formulas_and_glossary_json=str(
+            {
+                "formula_sheet": collected_formulas,
+                "glossary": collected_glossary,
+            }
+        ),
+        total_points=blueprint.get("total_points", 30),
+    )
+    sys_prompt = "You are a senior exam auditor and chief editor. Return ONLY valid JSON adhering to the schema."
+    return await _retry_chat_structured(ExamAuditorSchema, prompt, sys_prompt)
+
+
+# ===========================================================================
+# Stage 5: Deterministic Validator & PDF Assembly
+# ===========================================================================
+def validate_and_reconcile_handbook(
+    plan: HandbookPlanSchema,
+    chapters: list[ChapterContentSchema],
+    auditor_res: ExamAuditorSchema,
+    language: str = "ru",
+) -> dict[str, Any]:
+    """Stage 5: Deterministically validates scores, reconciles math delimiters, and cleans labels."""
+    clean_lang = (language or "ru").lower().strip()
+
+    # 1. Reconcile Exam Points Arithmetics
+    exam_data = auditor_res.exam.model_dump()
+    calc_total = 0
+
+    for q in exam_data.get("section_a", []):
+        calc_total += q.get("points", 1)
+
+    for st in exam_data.get("section_b", []):
+        for sub in st.get("subtasks", []):
+            calc_total += sub.get("points", 1)
+
+    # Force exact match
+    exam_data["total_points"] = calc_total
+
+    # 2. Sanitize and Normalize LaTeX Math Delimiters
+    clean_chapters = []
+    for c in chapters:
+        c_dict = c.model_dump()
+        # Normalize theory explanations
+        for sec in c_dict.get("theory_sections", []):
+            sec["explanation"] = normalize_latex_for_katex(sec.get("explanation", ""))
+            if sec.get("derivation"):
+                sec["derivation"] = normalize_latex_for_katex(sec.get("derivation", ""))
+        for ex in c_dict.get("worked_examples", []):
+            ex["problem"] = normalize_latex_for_katex(ex.get("problem", ""))
+            ex["final_answer"] = normalize_latex_for_katex(ex.get("final_answer", ""))
+            for st in ex.get("steps", []):
+                st["action"] = normalize_latex_for_katex(st.get("action", ""))
+        for q in c_dict.get("self_check", []):
+            q["question"] = normalize_latex_for_katex(q.get("question", ""))
+            q["answer"] = normalize_latex_for_katex(q.get("answer", ""))
+        clean_chapters.append(c_dict)
+
+    # 3. Assemble formula sheet and glossary
+    f_sheet = auditor_res.corrected_formula_sheet or []
+    glossary = auditor_res.corrected_glossary or []
+
+    from app.html_pdf_renderer import format_points
+
+    # Title cleanup: no hashtags, no duplicate subject
+    title_clean = plan.title
+    title_clean = re.sub(r"#\S+", "", title_clean).strip()
+    title_clean = re.sub(
+        r"^(?:математика|физика|биология|химия)\s*\d*\s*[:·-]?\s*",
+        "",
+        title_clean,
+        flags=re.IGNORECASE,
+    ).strip()
+
+    formatted_score = format_points(calc_total, clean_lang)
+    exam_title = (
+        f"Тренировочный вариант СОЧ по теме «{title_clean}» ({formatted_score}, {exam_data.get('duration_min', 40)} мин)"
+        if clean_lang == "ru"
+        else f"«{title_clean}» бойынша ТЖБ бақылау нұсқасы ({formatted_score}, {exam_data.get('duration_min', 40)} мин)"
+    )
+
+    return {
+        "title": title_clean,
+        "subtitle": plan.subtitle,
+        "subject": "Математика",
+        "grade": 10,
+        "language": clean_lang,
+        "study_tips": plan.study_tips,
+        "spec_map": [s.model_dump() for s in plan.spec_map],
+        "chapters": clean_chapters,
+        "exam": exam_data,
+        "exam_title": exam_title,
+        "formula_sheet": f_sheet,
+        "glossary": glossary,
+    }
+
+
+# ===========================================================================
+# Main End-to-End Orchestrator
+# ===========================================================================
+async def generate_complete_handbook_pipeline(
+    topic: str,
+    subject: str = "Математика",
+    grade: int = 10,
+    language: str = "ru",
+    teacher_context: str = "",
+) -> bytes:
+    """Runs the 5-stage publishing pipeline end-to-end and outputs KaTeX-rendered PDF."""
+    _logger.info("[Handbook Pipeline] Starting Stage 1: Architect for %s (%s)", topic, language)
+    plan = await run_architect_stage(topic, subject=subject, grade=grade, language=language)
+
+    # Stage 2: Chapters loop with delay
+    _logger.info(
+        "[Handbook Pipeline] Starting Stage 2: Chapter Writer for %d chapters", len(plan.chapters)
+    )
+    generated_chapters: list[ChapterContentSchema] = []
+    chapter_figures_bytes: dict[int, tuple[str, bytes]] = {}
+
+    for chap_plan in plan.chapters:
+        # Rate-limit safety pause between LLM calls
+        await asyncio.sleep(1.5)
+        c_dict = chap_plan.model_dump()
+        chapter_content = await run_chapter_writer_stage(
+            c_dict,
+            subject=subject,
+            grade=grade,
+            language=language,
+            teacher_context=teacher_context,
+        )
+        generated_chapters.append(chapter_content)
+
+        # Stage 3: Visual coder for planned visual in this chapter
+        if chap_plan.planned_visuals:
+            vis_spec = chap_plan.planned_visuals[0]
+            _logger.info("[Handbook Pipeline] Generating visual: %s", vis_spec.description)
+            png_bytes = await run_visual_coder_stage(
+                vis_spec.description,
+                subject=subject,
+                language=language,
+            )
+            if png_bytes:
+                chapter_figures_bytes[chap_plan.chapter_num] = (vis_spec.caption, png_bytes)
+
+    # Cover Overview Visual (generate distinct overview)
+    cover_png_bytes: bytes | None = None
+    try:
+        from app.academic_plotter import generate_cover_overview_image
+
+        cover_png_bytes = generate_cover_overview_image(subject, topic, lang=language)
+    except Exception as e:
+        _logger.warning("Cover visual generation skipped: %s", e)
+
+    # Stage 4: Exam & Auditor
+    await asyncio.sleep(1.5)
+    _logger.info("[Handbook Pipeline] Starting Stage 4: Exam & Auditor")
+    auditor_res = await run_exam_auditor_stage(
+        plan.exam_blueprint.model_dump(),
+        generated_chapters,
+        subject=subject,
+        grade=grade,
+        language=language,
+    )
+
+    # Stage 5: Deterministic Validator
+    _logger.info("[Handbook Pipeline] Starting Stage 5: Validation & PDF Assembly")
+    assembled_data = validate_and_reconcile_handbook(
+        plan,
+        generated_chapters,
+        auditor_res,
+        language=language,
+    )
+
+    # Render via Playwright + KaTeX
+    pdf_bytes = await render_handbook_pdf_playwright(
+        assembled_data,
+        cover_image_bytes=cover_png_bytes,
+        chapter_figures_bytes=chapter_figures_bytes,
+        language=language,
+    )
+
+    _logger.info("[Handbook Pipeline] Successfully generated PDF (%d bytes)", len(pdf_bytes))
+    return pdf_bytes

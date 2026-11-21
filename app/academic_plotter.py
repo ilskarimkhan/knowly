@@ -86,11 +86,17 @@ def _fig_to_png_bytes(fig: Figure, dpi: int = 220) -> bytes:
 def plot_trigonometric_waves(
     wave_types: tuple[str, ...] = ("sin", "cos"),
     x_range: tuple[float, float] = (-2 * np.pi, 2 * np.pi),
-    title: str = "Тригонометриялық функциялардың графиктері",
+    title: str | None = None,
     dpi: int = 220,
     lang: str = "kz",
 ) -> bytes:
     """Renders y = sin(x), cos(x), or tan(x) with exact pi-based radian ticks."""
+    if not title:
+        title = (
+            "Тригонометриялық функциялардың графиктері"
+            if lang == "kz"
+            else "Графики тригонометрических функций"
+        )
     pal = _get_palette("Математика")
     fig = Figure(figsize=(6.4, 3.2), dpi=dpi)
     ax = fig.add_subplot(111)
@@ -989,10 +995,8 @@ def generate_cover_overview_image(
     clean_t = (topic or "").lower()
     if "физик" in clean_s or "физик" in clean_t:
         return plot_kinematics_trajectory(lang=lang)
-    elif "тригонометр" in clean_t:
-        return plot_trigonometric_waves(lang=lang)
     else:
-        # High school math / general STEM
+        # High school math / general STEM composite grid (functions + sections)
         return plot_cover_academic_grid(subject="Математика", lang=lang)
 
 
