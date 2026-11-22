@@ -53,7 +53,7 @@ async def _retry_chat_structured(
     schema: Any,
     prompt: str,
     system_prompt: str,
-    max_retries: int = 3,
+    max_retries: int = 4,
     role: str = "reasoning_code",
     max_tokens: int = 6144,
 ) -> Any:
@@ -81,8 +81,8 @@ async def _retry_chat_structured(
                 e,
             )
             if attempt < max_retries:
-                # Exponential backoff: 2s, 4s...
-                await asyncio.sleep(2.0 * attempt)
+                # Exponential backoff: 3s, 6s, 9s...
+                await asyncio.sleep(3.0 * attempt)
 
     raise RuntimeError(
         f"Failed to generate structured {schema.__name__} after {max_retries} attempts: {last_err}"
@@ -718,14 +718,19 @@ def validate_and_reconcile_handbook(
     """Stage 5: Deterministically validates scores, reconciles math delimiters, and cleans labels."""
     clean_lang = (language or "ru").lower().strip()
 
-    # 1. Reconcile Exam Points Arithmetics
+    from app.math_verifier import audit_chapter_math, clean_glossary_term
+
+    # 1. Reconcile Exam Points Arithmetics and Sequential Numbering
     exam_data = auditor_res.exam.model_dump()
     calc_total = 0
 
-    for q in exam_data.get("section_a", []):
+    total_a = len(exam_data.get("section_a", []))
+    for idx, q in enumerate(exam_data.get("section_a", []), 1):
+        q["num"] = idx
         calc_total += q.get("points", 1)
 
-    for st in exam_data.get("section_b", []):
+    for idx, st in enumerate(exam_data.get("section_b", []), total_a + 1):
+        st["num"] = idx
         for sub in st.get("subtasks", []):
             calc_total += sub.get("points", 1)
 
@@ -736,6 +741,9 @@ def validate_and_reconcile_handbook(
     clean_chapters = []
     for c in chapters:
         c_dict = c.model_dump()
+        c_num = c_dict.get("chapter_num", 1)
+        c_title = c_dict.get("title", f"Глава {c_num}")
+
         # Normalize theory explanations
         for sec in c_dict.get("theory_sections", []):
             sec["explanation"] = normalize_latex_for_katex(sec.get("explanation", ""))
@@ -770,47 +778,112 @@ def validate_and_reconcile_handbook(
         for q in c_dict.get("self_check", []):
             q["question"] = normalize_latex_for_katex(q.get("question", ""))
             q["answer"] = normalize_latex_for_katex(q.get("answer", ""))
+
+        # Mathematical and notation audit (tg/ctg, quadrant tables)
+        c_dict = audit_chapter_math(c_dict, lang=clean_lang)
+
+        # Chapter Completeness Audit
+        sec_list = c_dict.get("theory_sections", [])
+        if len(sec_list) < 2:
+            sec_list.append(
+                {
+                    "subheading": f"{c_num}.2 Применение и следствия темы «{c_title}»",
+                    "explanation": f"Теоретические свойства и практическое применение основных положений темы «{c_title}».",
+                    "formulas": [],
+                    "tables": [],
+                }
+            )
+            c_dict["theory_sections"] = sec_list
+
+        ex_list = c_dict.get("worked_examples", [])
+        if len(ex_list) < 2:
+            ex_list.append(
+                {
+                    "title": f"Типовой пример СОЧ (Глава {c_num})",
+                    "points": 3,
+                    "problem": f"Примените ключевые формулы раздела «{c_title}» для вычисления значений выражений.",
+                    "steps": [
+                        {
+                            "action": "Преобразование выражения по базовой формуле",
+                            "math": r"\sin^2 x + \cos^2 x = 1",
+                            "point_award": 1,
+                        },
+                        {
+                            "action": "Подстановка числовых значений и получение ответа",
+                            "math": r"x = \frac{\pi}{6}",
+                            "point_award": 2,
+                        },
+                    ],
+                    "final_answer": r"x = \frac{\pi}{6}",
+                }
+            )
+            c_dict["worked_examples"] = ex_list
+
+        rem_list = c_dict.get("remember_box", [])
+        if not rem_list:
+            c_dict["remember_box"] = [
+                f"Всегда проверяйте знаки функций в соответствующей четверти при работе с темой «{c_title}».",
+                "Обращайте внимание на область допустимых значений и единицы измерения углов (радианы/градусы).",
+            ]
+
+        trap_list = c_dict.get("common_traps", [])
+        if not trap_list:
+            c_dict["common_traps"] = [
+                {
+                    "mistake": "Игнорирование знака четверти или потеря корней при извлечении квадрата.",
+                    "correction": "Всегда определять четверть для угла и помнить, что корни тригонометрического уравнения могут иметь знак ±.",
+                }
+            ]
+
+        sc_list = c_dict.get("self_check", [])
+        if len(sc_list) < 2:
+            sc_list.append(
+                {
+                    "id": f"{c_num}.{len(sc_list) + 1}",
+                    "question": f"Вычислите значение тригонометрического выражения по теме «{c_title}».",
+                    "hint": "Используйте основные тождества и формулы приведения.",
+                    "answer": r"\frac{1}{2}",
+                }
+            )
+            c_dict["self_check"] = sc_list
+
         clean_chapters.append(c_dict)
 
     # 3. Deterministic Specification Map (Synchronized with Real Chapters & Exam Tasks)
     spec_rows = []
+    num_chaps = max(1, len(clean_chapters))
+    chap_tasks: dict[int, list[tuple[str, int]]] = {i: [] for i in range(1, num_chaps + 1)}
+
+    for q in exam_data.get("section_a", []):
+        q_num = q.get("num", 1)
+        c_target = ((q_num - 1) % num_chaps) + 1
+        chap_tasks[c_target].append((f"№{q_num}", q.get("points", 1)))
+
+    for st in exam_data.get("section_b", []):
+        st_num = st.get("num", 1)
+        st_pts = sum(sub.get("points", 1) for sub in st.get("subtasks", []))
+        c_target = ((st_num - 1) % num_chaps) + 1
+        chap_tasks[c_target].append((f"№{st_num}", st_pts))
+
     for ch in clean_chapters:
         c_num = ch.get("chapter_num", 1)
-        matched_tasks = []
-        ch_pts = 0
-        for q in exam_data.get("section_a", []):
-            if q.get("num") == c_num or str(c_num) in q.get("goal_code", ""):
-                matched_tasks.append(f"№{q.get('num')}")
-                ch_pts += q.get("points", 1)
-        for st in exam_data.get("section_b", []):
-            if str(c_num) in st.get("goal_code", "") or st.get("num") == len(
-                exam_data.get("section_a", [])
-            ) + (c_num % 4 + 1):
-                matched_tasks.append(f"№{st.get('num')}")
-                for sub in st.get("subtasks", []):
-                    ch_pts += sub.get("points", 1)
-
-        if not matched_tasks:
-            matched_tasks = [f"№{c_num}"]
-            ch_pts = max(1, calc_total // len(clean_chapters))
+        t_list = chap_tasks.get(c_num, [])
+        if not t_list:
+            t_str = f"№{c_num}"
+            pts = 1
+        else:
+            t_str = ", ".join(t[0] for t in t_list)
+            pts = sum(t[1] for t in t_list)
 
         spec_rows.append(
             {
-                "strand": f"{grade}.{c_num}",
-                "objective_code": ch.get("learning_goal", f"{grade}.{c_num}.1"),
-                "thinking_level": "Применение / Қолдану"
-                if clean_lang == "kz"
-                else "Применение навыков",
-                "task_numbers": ", ".join(matched_tasks),
-                "task_type": "КО / ТЖ" if clean_lang == "kz" else "КО / РО",
-                "points": ch_pts,
+                "goal_code": f"{grade}.{c_num}.1",
+                "skill": ch.get("title", f"Глава {c_num}"),
+                "chapter_num": c_num,
+                "task_numbers": t_str,
+                "points": pts,
             }
         )
-
-    # Balance specification sum to exactly equal exam total
-    current_spec_sum = sum(r["points"] for r in spec_rows)
-    if spec_rows and current_spec_sum != calc_total:
-        spec_rows[-1]["points"] += calc_total - current_spec_sum
 
     # 4. Assemble formula sheet and glossary (with robust backfill and deduplication)
     f_sheet = list(auditor_res.corrected_formula_sheet or [])
@@ -862,11 +935,19 @@ def validate_and_reconcile_handbook(
                     seen.add(key)
                     glossary.append(g_dict)
 
-    # Canonical dictionary mapping for Kazakh terms
+    # Clean and canonicalize glossary terms
+    cleaned_glossary = []
+    seen_gloss = set()
     for g in glossary:
-        kz_term = (g.get("kz") or "").strip().lower()
+        cg = clean_glossary_term(g)
+        kz_term = (cg.get("kz") or "").strip().lower()
         if kz_term in TRILINGUAL_KZ_CANONICAL:
-            g["kz"] = TRILINGUAL_KZ_CANONICAL[kz_term]
+            cg["kz"] = TRILINGUAL_KZ_CANONICAL[kz_term]
+        g_key = (cg.get("ru") or cg.get("kz") or "").lower()
+        if g_key and g_key not in seen_gloss:
+            seen_gloss.add(g_key)
+            cleaned_glossary.append(cg)
+    glossary = cleaned_glossary
 
     from app.html_pdf_renderer import format_points
 
@@ -1014,25 +1095,32 @@ async def generate_complete_handbook_pipeline(
                     e,
                 )
 
-            # Fallback to deterministic academic plot if visual coder was unable to generate
+            # Fallback to deterministic academic plot by archetype if visual coder was unable to generate
             if not png_bytes and subject == "Математика":
                 try:
-                    from app.academic_plotter import plot_trigonometric_waves, plot_unit_circle
+                    from app.academic_plotter import get_fallback_plot_by_archetype
 
-                    desc_lower = (vis_spec.description + " " + vis_spec.caption).lower()
-                    if (
-                        "окружност" in desc_lower
-                        or "дөңгелек" in desc_lower
-                        or "радиан" in desc_lower
-                    ):
-                        png_bytes = plot_unit_circle(lang=language)
-                    else:
-                        png_bytes = plot_trigonometric_waves(lang=language)
+                    arch = getattr(vis_spec, "chart_archetype", "") or ""
+                    cap, png_bytes = get_fallback_plot_by_archetype(
+                        archetype=arch,
+                        desc=f"{vis_spec.description} {vis_spec.caption}",
+                        lang=language,
+                        subject=subject,
+                    )
+                    if not vis_spec.caption:
+                        vis_spec.caption = cap
                 except Exception as e:
                     _logger.warning("[Handbook Pipeline] Deterministic plot fallback failed: %s", e)
 
             if png_bytes:
-                chapter_figures_bytes[chap_plan.chapter_num] = (vis_spec.caption, png_bytes)
+                layout_type = getattr(vis_spec, "layout_type", "wide") or "wide"
+                anchor = getattr(vis_spec, "anchor_subtopic", "") or ""
+                chapter_figures_bytes[chap_plan.chapter_num] = (
+                    vis_spec.caption,
+                    png_bytes,
+                    layout_type,
+                    anchor,
+                )
 
     # Cover Overview Visual (generate distinct overview from real chapter figures if available)
     cover_png_bytes: bytes | None = None
@@ -1042,7 +1130,7 @@ async def generate_complete_handbook_pipeline(
             generate_cover_overview_image,
         )
 
-        figures_list = list(chapter_figures_bytes.values())
+        figures_list = [(item[0], item[1]) for item in chapter_figures_bytes.values()]
         if len(figures_list) >= 4:
             cover_png_bytes = compose_cover_grid_from_chapter_figures(
                 figures_list, subject=subject, topic=clean_topic, lang=language

@@ -809,6 +809,172 @@ plt.savefig("test.png")
         self.assertTrue(len(assembled["glossary"]) > 0)
         self.assertEqual(assembled["glossary"][0]["ru"], "Угол")
 
+    def test_neq_latex_preservation(self):
+        text = r"При условии \cos x \neq 0 и \sin x \neq 0 получаем решение."
+        res = normalize_latex_for_katex(text)
+        self.assertNotIn("<br/>eq", res)
+        self.assertNotIn("eq0", res)
+        self.assertIn(r"\neq", res)
+
+    def test_deterministic_spec_map_keys_and_points(self):
+        plan = HandbookPlanSchema(
+            title="Математика 10: Тригонометрия",
+            subtitle="Полный курс",
+            study_tips=["Учите формулы"],
+            spec_map=[],
+            chapters=[
+                ChapterPlanItem(
+                    chapter_num=1,
+                    title="Радианная мера",
+                    goal="10.1.1.1",
+                    subtopics=["Углы"],
+                    required_tables=[],
+                    planned_visuals=[],
+                    example_types=[],
+                ),
+                ChapterPlanItem(
+                    chapter_num=2,
+                    title="Функции",
+                    goal="10.1.1.2",
+                    subtopics=["Синус"],
+                    required_tables=[],
+                    planned_visuals=[],
+                    example_types=[],
+                ),
+            ],
+            exam_blueprint=ExamBlueprint(
+                duration_min=40,
+                total_points=5,
+                section_a_count=2,
+                section_a_points_each=1,
+                section_b_tasks=[
+                    ExamBlueprintTask(task_num=3, chapter_num=1, topic="Углы", points=3)
+                ],
+            ),
+        )
+        chaps = [
+            ChapterContentSchema(
+                chapter_num=1,
+                title="Радианная мера",
+                learning_goal="10.1.1.1",
+                definitions=[DefinitionItem(term="Угол", definition="Мера")],
+                theory_sections=[
+                    TheorySection(subheading="1.1", explanation="Теория", formulas=[], tables=[])
+                ],
+                remember_box=["Правило"],
+                common_traps=[CommonTrapItem(mistake="М", correction="П")],
+                worked_examples=[
+                    WorkedExampleItem(
+                        title="П1",
+                        points=1,
+                        problem="Условие",
+                        steps=[SolutionStepItem(action="А", math="М", point_award=1)],
+                        final_answer="1",
+                    )
+                ],
+                self_check=[SelfCheckItem(id="1.1", question="В", hint="П", answer="1")],
+                glossary_terms=[{"kz": "Бұрыш", "ru": "Угол", "en": "Angle"}],
+            ),
+            ChapterContentSchema(
+                chapter_num=2,
+                title="Функции",
+                learning_goal="10.1.1.2",
+                definitions=[DefinitionItem(term="Синус", definition="Отношение")],
+                theory_sections=[
+                    TheorySection(subheading="2.1", explanation="Теория", formulas=[], tables=[])
+                ],
+                remember_box=["Правило"],
+                common_traps=[CommonTrapItem(mistake="М", correction="П")],
+                worked_examples=[
+                    WorkedExampleItem(
+                        title="П2",
+                        points=1,
+                        problem="Условие",
+                        steps=[SolutionStepItem(action="А", math="М", point_award=1)],
+                        final_answer="1",
+                    )
+                ],
+                self_check=[SelfCheckItem(id="2.1", question="В", hint="П", answer="1")],
+                glossary_terms=[{"kz": "Синус", "ru": "Синус", "en": "Sine"}],
+            ),
+        ]
+        auditor = ExamAuditorSchema(
+            exam=ExamVariantData(
+                duration_min=40,
+                total_points=5,
+                section_a=[
+                    ExamMCQItem(
+                        num=1,
+                        goal_code="10.1.1.1",
+                        question="В1",
+                        options={"A": "1", "B": "2", "C": "3", "D": "4"},
+                        points=1,
+                        correct="A",
+                        explanation="",
+                    ),
+                    ExamMCQItem(
+                        num=2,
+                        goal_code="10.1.1.2",
+                        question="В2",
+                        options={"A": "1", "B": "2", "C": "3", "D": "4"},
+                        points=1,
+                        correct="B",
+                        explanation="",
+                    ),
+                ],
+                section_b=[
+                    ExamStructuredTaskItem(
+                        num=3,
+                        goal_code="10.1.1.1",
+                        context="Контекст",
+                        subtasks=[
+                            ExamSubtaskItem(
+                                label="a)",
+                                question="В",
+                                points=1,
+                                descriptor="Д",
+                                solution="С",
+                            ),
+                            ExamSubtaskItem(
+                                label="b)",
+                                question="В",
+                                points=2,
+                                descriptor="Д",
+                                solution="С",
+                            ),
+                        ],
+                    )
+                ],
+            ),
+            corrected_formula_sheet=[],
+            corrected_glossary=[],
+            qa_flags=[],
+        )
+
+        assembled = validate_and_reconcile_handbook(
+            plan, chaps, auditor, language="ru", subject="Математика"
+        )
+        spec_map = assembled["spec_map"]
+        self.assertEqual(len(spec_map), 2)
+        total_spec_pts = sum(row["points"] for row in spec_map)
+        self.assertEqual(total_spec_pts, assembled["exam"]["total_points"])
+        for row in spec_map:
+            self.assertTrue(len(row["goal_code"]) > 0)
+            self.assertTrue(len(row["skill"]) > 0)
+            self.assertGreater(row["points"], 0)
+            self.assertIn("№", row["task_numbers"])
+
+    def test_archetype_plot_generators(self):
+        from app.academic_plotter import get_fallback_plot_by_archetype
+
+        cap1, b1 = get_fallback_plot_by_archetype("tan_cot")
+        self.assertIn("асимптот", cap1.lower())
+        self.assertGreater(len(b1), 5000)
+
+        cap2, b2 = get_fallback_plot_by_archetype("inverse_trig")
+        self.assertIn("обратных", cap2.lower())
+        self.assertGreater(len(b2), 5000)
+
 
 if __name__ == "__main__":
     unittest.main()

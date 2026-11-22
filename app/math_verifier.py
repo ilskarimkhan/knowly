@@ -156,14 +156,60 @@ def verify_identity_numerically(latex_eq: str) -> tuple[bool, str]:
     return True, "Evaluation skipped due to domain issues"
 
 
-def verify_and_fix_quadrant_table(table_data: dict[str, Any]) -> dict[str, Any]:
+# Kazakh mathematical glossary canonical overrides
+KZ_MATH_GLOSSARY_OVERRIDES: dict[str, str] = {
+    "угол": "бұрыш",
+    "четверть": "ширек",
+    "приведение": "келтіру",
+    "формулы приведения": "келтіру формулалары",
+    "преобразование суммы в произведение": "қосындыны көбейтіндіге түрлендіру",
+    "преобразование произведения в сумму": "көбейтіндіні қосындыға түрлендіру",
+    "длина дуги": "доға ұзындығы",
+    "радиан": "радиан",
+    "единичная окружность": "бірлік шеңбер",
+    "тождество": "тепе-теңдік",
+    "обратные тригонометрические функции": "кері тригонометриялық функциялар",
+    "периодичность": "периодтылық",
+    "четность": "жұптылық",
+    "нечетность": "тақтылық",
+    "область определения": "анықталу облысы",
+    "множество значений": "мәндер жиыны",
+    "жыйынтыктоо": "қосындыны көбейтіндіге түрлендіру",
+    "өндіріс": "көбейтіндіні қосындыға түрлендіру",
+    "жол ұзындығы": "доға ұзындығы",
+    "формуласı": "формуласы",
+}
+
+
+def clean_glossary_term(term_dict: dict[str, str]) -> dict[str, str]:
+    """Cleans up bad translations and loan-words in academic glossary items."""
+    kz = term_dict.get("kz", "").strip()
+    ru = term_dict.get("ru", "").strip().lower()
+    en = term_dict.get("en", "").strip()
+
+    # Apply overrides
+    if ru in KZ_MATH_GLOSSARY_OVERRIDES:
+        kz = KZ_MATH_GLOSSARY_OVERRIDES[ru]
+    else:
+        for bad_k, good_k in KZ_MATH_GLOSSARY_OVERRIDES.items():
+            if bad_k in kz.lower():
+                kz = good_k
+                break
+
+    return {"kz": kz, "ru": term_dict.get("ru", "").strip(), "en": en}
+
+
+def verify_and_fix_quadrant_table(table_data: dict[str, Any], lang: str = "ru") -> dict[str, Any]:
     """Ensures quadrant sign table contains all 4 quadrants (I, II, III, IV) with correct signs."""
     title = table_data.get("title", "")
     if not any(k in title.lower() for k in ["знак", "четверт", "ширек", "таңба"]):
         return table_data
 
-    # Reconstruct headers and rows deterministically
-    headers = ["Четверть / Ширек", "sin", "cos", "tg", "ctg"]
+    # Reconstruct headers and rows deterministically without bilingual leaks
+    is_kz = lang == "kz"
+    headers = (
+        ["Ширек", "sin", "cos", "tg", "ctg"] if is_kz else ["Четверть", "sin", "cos", "tg", "ctg"]
+    )
     rows = [
         ["I", "+", "+", "+", "+"],
         ["II", "+", "-", "-", "-"],
@@ -171,31 +217,41 @@ def verify_and_fix_quadrant_table(table_data: dict[str, Any]) -> dict[str, Any]:
         ["IV", "-", "+", "-", "-"],
     ]
 
+    default_title = (
+        "Тригонометриялық функциялардың ширектер бойынша таңбалары"
+        if is_kz
+        else "Знаки тригонометрических функций по координатным четвертям"
+    )
     return {
-        "title": title or "Знаки тригонометрических функций по четвертям",
+        "title": title or default_title,
         "headers": headers,
         "rows": rows,
     }
 
 
-def verify_and_fix_deg_rad_table(table_data: dict[str, Any]) -> dict[str, Any]:
+def verify_and_fix_deg_rad_table(table_data: dict[str, Any], lang: str = "ru") -> dict[str, Any]:
     """Ensures degree to radian conversion table is fully populated without missing cells."""
     title = table_data.get("title", "")
     if not any(k in title.lower() for k in ["градус", "радиан", "бұрыш", "сәйкес", "таблица"]):
         return table_data
 
-    # Ensure all rows have both values
-    headers = ["Градусы (°)", "Радианы (рад)"]
+    is_kz = lang == "kz"
+    headers = ["Градус (°)", "Радиан (рад)"] if is_kz else ["Градусы (°)", "Радианы (рад)"]
     rows = [[deg, f"${rad}$" if rad != "0" else "0"] for deg, rad in CANONICAL_DEG_RAD_TABLE]
 
+    default_title = (
+        "Градустар мен радиандардың сәйкестік кестесі"
+        if is_kz
+        else "Таблица соответствия градусов и радианов"
+    )
     return {
-        "title": title or "Таблица соответствия градусов и радианов",
+        "title": title or default_title,
         "headers": headers,
         "rows": rows,
     }
 
 
-def audit_chapter_math(chapter_dict: dict[str, Any]) -> dict[str, Any]:
+def audit_chapter_math(chapter_dict: dict[str, Any], lang: str = "ru") -> dict[str, Any]:
     """Runs full mathematical audit on a chapter dictionary, normalizing notation and fixing tables."""
     # 1. Normalize notation in theory sections
     for sec in chapter_dict.get("theory_sections", []):
@@ -211,9 +267,9 @@ def audit_chapter_math(chapter_dict: dict[str, Any]) -> dict[str, Any]:
         for tbl in sec.get("tables", []):
             t_title = (tbl.get("title") or "").lower()
             if "четверт" in t_title or "ширек" in t_title or "знак" in t_title:
-                fixed_tables.append(verify_and_fix_quadrant_table(tbl))
+                fixed_tables.append(verify_and_fix_quadrant_table(tbl, lang=lang))
             elif "радиан" in t_title or "градус" in t_title:
-                fixed_tables.append(verify_and_fix_deg_rad_table(tbl))
+                fixed_tables.append(verify_and_fix_deg_rad_table(tbl, lang=lang))
             else:
                 # Normalize notation in generic tables
                 tbl_copy = dict(tbl)

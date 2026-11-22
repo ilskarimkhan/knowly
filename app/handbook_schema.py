@@ -849,6 +849,17 @@ class PlannedVisualSpec(BaseModel):
     type: str = Field("matplotlib", description="Тип визуализации ('matplotlib' / 'image')")
     description: str = Field(..., description="Подробное ТЗ для Visual Coder")
     caption: str = Field(..., description="Подпись к рисунку БЕЗ префикса 'Рис. N:'")
+    layout_type: str = Field(
+        "wide",
+        description="Тип расположения: 'wide' (на всю ширину, 100%) или 'square' (в 2 колонки, 44%)",
+    )
+    anchor_subtopic: str = Field(
+        "", description="Подраздел/подтема, к которой привязан график (напр. '1.4')"
+    )
+    chart_archetype: str = Field(
+        "",
+        description="Канонический архетип графика ('unit_circle', 'quadrant_signs', 'pythagorean', 'reduction_mnemonic', 'waves', 'frequency_compare', 'beats', 'tan_cot', 'inverse_trig')",
+    )
 
 
 class ChapterPlanItem(BaseModel):

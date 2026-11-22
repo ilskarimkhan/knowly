@@ -58,6 +58,11 @@ def normalize_latex_for_katex(text: Any) -> str:
     if not t:
         return ""
 
+    # Clean raw LaTeX references, CJK leaks, and convert markdown bold
+    t = re.sub(r"\\ref\{[^{}]*\}", "рисунке ниже", t)
+    t = t.replace("полупр差ом", "полуразностью").replace("差", "разностью")
+    t = re.sub(r"\*\*(.*?)\*\*", r"<strong>\1</strong>", t)
+
     # Convert \\[ ... \\] to $$ ... $$ and \\( ... \\) to $ ... $
     t = re.sub(r"\\\[(.*?)\\\]", r"$$\1$$", t, flags=re.DOTALL)
     t = re.sub(r"\\\((.*?)\\\)", r"$\1$", t, flags=re.DOTALL)
@@ -121,8 +126,9 @@ def normalize_latex_for_katex(text: Any) -> str:
     bare_math_re = re.compile(
         r"([-+]?\s*\\(?:d?frac\{(?:[^{}]*|\{[^{}]*\})*\}\{(?:[^{}]*|\{[^{}]*\})*\}|"
         r"sqrt\{(?:[^{}]*|\{[^{}]*\})*\}|sqrt\[[^{}]*\]\{(?:[^{}]*|\{[^{}]*\})*\}|"
-        r"operatorname\{(?:tg|ctg)\}\s*[a-zA-Z0-9\\_^{}]*|"
-        r"(?:sin|cos|tg|ctg|alpha|beta|theta|pi|gamma|lambda|cdot|pm|times|leftrightarrow|rightarrow|leftarrow)\b\s*[a-zA-Z0-9\\_^{}]*))"
+        r"operatorname\{(?:tg|ctg|arcsin|arccos|arctg|arcctg)\}\s*[a-zA-Z0-9\\_^{}]*|"
+        r"(?:neq|le|ge|approx|times|cdot|pm|mp|leftrightarrow|rightarrow|leftarrow)\b|"
+        r"(?:sin|cos|tg|ctg|arcsin|arccos|arctg|arcctg|alpha|beta|theta|pi|gamma|lambda)\b\s*[a-zA-Z0-9\\_^{}]*))"
     )
 
     for part in parts:
@@ -132,8 +138,9 @@ def normalize_latex_for_katex(text: Any) -> str:
             new_parts.append(f"${inner}$")
         else:
             p = part
-            # Convert literal \n or \\n into <br/>
-            p = p.replace(r"\n", "<br/>").replace("\n", "<br/>")
+            # Convert literal \n or \\n into <br/> ONLY if not part of a LaTeX command like \neq
+            p = re.sub(r"\\n(?![a-zA-Z])", "<br/>", p)
+            p = p.replace("\n", "<br/>")
             # Wrap bare math without nesting
             p = bare_math_re.sub(lambda m: "$" + m.group(0).strip() + "$", p)
             new_parts.append(p)
@@ -257,7 +264,12 @@ async def render_handbook_pdf_playwright(
     for chap in chapters:
         c_num = chap.get("chapter_num", 1)
         if chapter_figures_bytes and c_num in chapter_figures_bytes:
-            cap, bts = chapter_figures_bytes[c_num]
+            fig_item = chapter_figures_bytes[c_num]
+            cap = fig_item[0]
+            bts = fig_item[1]
+            layout_type = fig_item[2] if len(fig_item) > 2 else "wide"
+            anchor_subtopic = fig_item[3] if len(fig_item) > 3 else ""
+
             clean_cap = re.sub(
                 r"^(?:рис(?:унок)?|сурет)\s*\d*\s*[:.]\s*", "", cap, flags=re.IGNORECASE
             ).strip()
@@ -266,6 +278,8 @@ async def render_handbook_pdf_playwright(
             chap["figure_label"] = (
                 f"Рис. {fig_counter}" if clean_lang == "ru" else f"Сурет {fig_counter}"
             )
+            chap["figure_layout_type"] = layout_type
+            chap["figure_anchor_subtopic"] = anchor_subtopic
             fig_counter += 1
 
     # Extract all self-check keys for the appendix
@@ -410,7 +424,7 @@ async def render_handbook_pdf_playwright(
         initial_html = _render_html()
         pass1_pdf, _ = await _render_to_pdf(initial_html)
 
-        # Detect page numbers via PyMuPDF
+        # Detect page numbers via PyMuPDF (prioritizing unique anchor tokens)
         detected_pages: dict[str, Any] = {}
         try:
             import pymupdf
@@ -419,12 +433,28 @@ async def render_handbook_pdf_playwright(
             for pno in range(len(doc1)):
                 text = doc1[pno].get_text()
                 actual_page = pno + 1
-                if actual_page >= 3:
+
+                # 1. High-precision Anchor Token Detection
+                for ch in chapters:
+                    c_num = ch.get("chapter_num")
+                    if c_num not in detected_pages and f"[[TOC_ANCHOR_CHAP_{c_num}]]" in text:
+                        detected_pages[c_num] = actual_page
+                if "exam_page_num" not in detected_pages and "[[TOC_ANCHOR_EXAM]]" in text:
+                    detected_pages["exam_page_num"] = actual_page
+                if "answers_page_num" not in detected_pages and "[[TOC_ANCHOR_ANSWERS]]" in text:
+                    detected_pages["answers_page_num"] = actual_page
+                if "formulas_page_num" not in detected_pages and "[[TOC_ANCHOR_FORMULAS]]" in text:
+                    detected_pages["formulas_page_num"] = actual_page
+                if "glossary_page_num" not in detected_pages and "[[TOC_ANCHOR_GLOSSARY]]" in text:
+                    detected_pages["glossary_page_num"] = actual_page
+
+                # 2. Fallback heuristic detection (avoiding TOC page itself)
+                is_toc_page = "Мазмұны" in text or "Оглавление" in text
+                if not is_toc_page and actual_page >= 3:
                     for ch in chapters:
                         c_num = ch.get("chapter_num")
                         c_title = ch.get("title", "")
                         if c_num not in detected_pages:
-                            # Match chapter heading
                             if (f"{c_num}. " in text and c_title[:12].lower() in text.lower()) or (
                                 f"Глава {c_num}" in text or f"{c_num}-тарау" in text
                             ):
@@ -444,7 +474,7 @@ async def render_handbook_pdf_playwright(
                         detected_pages["formulas_page_num"] = actual_page
                     if "glossary_page_num" not in detected_pages and (
                         "Трёхъязычный академический словарь" in text
-                        or "Үштілді академиялық сөздік" in text
+                        or "Үштілді академический сөздік" in text
                     ):
                         detected_pages["glossary_page_num"] = actual_page
             doc1.close()

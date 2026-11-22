@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import math
+from typing import Any
 
 import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -271,6 +272,694 @@ def plot_unit_circle(
 
     fig.tight_layout()
     return _fig_to_png_bytes(fig, dpi=dpi)
+
+
+# ---------------------------------------------------------------------------
+# 2a. Parametric Trigonometric Archetype Generators
+# ---------------------------------------------------------------------------
+def plot_unit_circle_angles(
+    title: str | None = None,
+    dpi: int = 220,
+    lang: str = "ru",
+) -> bytes:
+    """Renders a 4.2x4.2 square unit circle with all canonical radian and degree angle points."""
+    pal = _get_palette("Математика")
+    if not title:
+        title = (
+            "Бірлік шеңбердегі стандартты бұрыштар"
+            if lang == "kz"
+            else "Стандартные углы на единичной окружности"
+        )
+    fig = Figure(figsize=(4.2, 4.2), dpi=dpi)
+    ax = fig.add_subplot(111)
+
+    theta = np.linspace(0, 2 * np.pi, 500)
+    ax.plot(np.cos(theta), np.sin(theta), color=pal["primary"], lw=2.0)
+    ax.axhline(0, color=pal["axis"], lw=0.9)
+    ax.axvline(0, color=pal["axis"], lw=0.9)
+    ax.grid(True, linestyle=":", alpha=0.45, color=pal["grid"])
+
+    angles = [
+        (0, r"$0$", (0.12, 0.05)),
+        (30, r"$\frac{\pi}{6}$", (0.08, 0.06)),
+        (45, r"$\frac{\pi}{4}$", (0.08, 0.06)),
+        (60, r"$\frac{\pi}{3}$", (0.06, 0.08)),
+        (90, r"$\frac{\pi}{2}$", (0.05, 0.12)),
+        (120, r"$\frac{2\pi}{3}$", (-0.15, 0.08)),
+        (135, r"$\frac{3\pi}{4}$", (-0.18, 0.06)),
+        (150, r"$\frac{5\pi}{6}$", (-0.18, 0.04)),
+        (180, r"$\pi$", (-0.22, 0.05)),
+        (210, r"$\frac{7\pi}{6}$", (-0.20, -0.08)),
+        (225, r"$\frac{5\pi}{4}$", (-0.18, -0.12)),
+        (240, r"$\frac{4\pi}{3}$", (-0.14, -0.15)),
+        (270, r"$\frac{3\pi}{2}$", (0.05, -0.18)),
+        (300, r"$\frac{5\pi}{3}$", (0.06, -0.15)),
+        (315, r"$\frac{7\pi}{4}$", (0.08, -0.12)),
+        (330, r"$\frac{11\pi}{6}$", (0.10, -0.08)),
+    ]
+
+    for deg, rad_lbl, (ox, oy) in angles:
+        rad = np.radians(deg)
+        x = np.cos(rad)
+        y = np.sin(rad)
+        ax.plot([0, x], [0, y], color=pal["grid"], lw=0.6, linestyle="--")
+        ax.plot(x, y, "o", color=pal["secondary"], markersize=3.5)
+        ax.text(x + ox, y + oy, rad_lbl, fontsize=7.5, color=pal["text"], ha="center", va="center")
+
+    ax.set_xlim(-1.45, 1.55)
+    ax.set_ylim(-1.45, 1.55)
+    ax.set_aspect("equal")
+    x_lbl = "cos (x)" if lang == "kz" else "cos (x)"
+    y_lbl = "sin (y)" if lang == "kz" else "sin (y)"
+    ax.set_xlabel(x_lbl, fontsize=8, color=pal["axis"], labelpad=2)
+    ax.set_ylabel(y_lbl, fontsize=8, color=pal["axis"], labelpad=2)
+    ax.set_title(title, fontsize=9.5, fontweight="bold", color=pal["text"], pad=6)
+
+    fig.tight_layout()
+    return _fig_to_png_bytes(fig, dpi=dpi)
+
+
+def plot_quadrant_signs(
+    title: str | None = None,
+    dpi: int = 220,
+    lang: str = "ru",
+) -> bytes:
+    """Renders a 4.2x4.2 square diagram showing signs of sin, cos, tg, ctg across quadrants I-IV."""
+    pal = _get_palette("Математика")
+    if not title:
+        title = (
+            "Ширектер бойынша функциялар таңбалары"
+            if lang == "kz"
+            else "Знаки тригонометрических функций по четвертям"
+        )
+    fig = Figure(figsize=(4.2, 4.2), dpi=dpi)
+    ax = fig.add_subplot(111)
+
+    # Shaded backgrounds for the 4 quadrants
+    ax.fill_between([0, 1.5], 0, 1.5, color="#eff6ff", alpha=0.9)
+    ax.fill_between([-1.5, 0], 0, 1.5, color="#fef2f2", alpha=0.9)
+    ax.fill_between([-1.5, 0], -1.5, 0, color="#f0fdf4", alpha=0.9)
+    ax.fill_between([0, 1.5], -1.5, 0, color="#fffbeb", alpha=0.9)
+
+    ax.axhline(0, color=pal["axis"], lw=1.2)
+    ax.axvline(0, color=pal["axis"], lw=1.2)
+    ax.grid(False)
+
+    q_labels = {
+        "I": "I ширек" if lang == "kz" else "I четверть",
+        "II": "II ширек" if lang == "kz" else "II четверть",
+        "III": "III ширек" if lang == "kz" else "III четверть",
+        "IV": "IV ширек" if lang == "kz" else "IV четверть",
+    }
+
+    quads = [
+        (
+            0.75,
+            0.75,
+            q_labels["I"],
+            r"$\sin > 0$"
+            + "\n"
+            + r"$\cos > 0$"
+            + "\n"
+            + r"$\operatorname{tg} > 0, \operatorname{ctg} > 0$",
+            "#1d4ed8",
+        ),
+        (
+            -0.75,
+            0.75,
+            q_labels["II"],
+            r"$\sin > 0$"
+            + "\n"
+            + r"$\cos < 0$"
+            + "\n"
+            + r"$\operatorname{tg} < 0, \operatorname{ctg} < 0$",
+            "#dc2626",
+        ),
+        (
+            -0.75,
+            -0.75,
+            q_labels["III"],
+            r"$\sin < 0$"
+            + "\n"
+            + r"$\cos < 0$"
+            + "\n"
+            + r"$\operatorname{tg} > 0, \operatorname{ctg} > 0$",
+            "#15803d",
+        ),
+        (
+            0.75,
+            -0.75,
+            q_labels["IV"],
+            r"$\sin < 0$"
+            + "\n"
+            + r"$\cos > 0$"
+            + "\n"
+            + r"$\operatorname{tg} < 0, \operatorname{ctg} < 0$",
+            "#b45309",
+        ),
+    ]
+
+    for cx, cy, q_name, q_signs, color in quads:
+        ax.text(cx, cy + 0.35, q_name, fontsize=8.5, fontweight="bold", color=color, ha="center")
+        ax.text(cx, cy - 0.15, q_signs, fontsize=7.5, color="#1e293b", ha="center", va="center")
+
+    ax.set_xlim(-1.5, 1.5)
+    ax.set_ylim(-1.5, 1.5)
+    ax.set_aspect("equal")
+    ax.set_xticks([])
+    ax.set_yticks([])
+    ax.set_title(title, fontsize=9.5, fontweight="bold", color=pal["text"], pad=6)
+
+    fig.tight_layout()
+    return _fig_to_png_bytes(fig, dpi=dpi)
+
+
+def plot_pythagorean_identity(
+    title: str | None = None,
+    dpi: int = 220,
+    lang: str = "ru",
+) -> bytes:
+    """Renders a 4.2x4.2 square diagram illustrating sin^2 alpha + cos^2 alpha = 1 via right triangle."""
+    pal = _get_palette("Математика")
+    if not title:
+        title = (
+            r"Негізгі тепе-теңдік: $\sin^2\alpha + \cos^2\alpha = 1$"
+            if lang == "kz"
+            else r"Основное тождество: $\sin^2\alpha + \cos^2\alpha = 1$"
+        )
+    fig = Figure(figsize=(4.2, 4.2), dpi=dpi)
+    ax = fig.add_subplot(111)
+
+    theta = np.linspace(0, np.pi / 2, 200)
+    ax.plot(np.cos(theta), np.sin(theta), color=pal["primary"], lw=2.0)
+    ax.axhline(0, color=pal["axis"], lw=0.9)
+    ax.axvline(0, color=pal["axis"], lw=0.9)
+
+    alpha_rad = np.radians(38)
+    px = np.cos(alpha_rad)
+    py = np.sin(alpha_rad)
+
+    # Shaded right triangle
+    ax.fill([0, px, px, 0], [0, 0, py, 0], color=pal["fill"], alpha=0.7)
+    ax.plot([0, px], [0, 0], color=pal["primary"], lw=2.2, label=r"$|\cos\alpha|$")
+    ax.plot([px, px], [0, py], color=pal["secondary"], lw=2.2, label=r"$|\sin\alpha|$")
+    ax.plot([0, px], [0, py], color=pal["tertiary"], lw=2.0, label=r"$R = 1$")
+
+    # Right angle marker
+    sq_size = 0.08
+    ax.plot([px - sq_size, px - sq_size, px], [0, sq_size, sq_size], color=pal["axis"], lw=1.0)
+
+    # Labels
+    ax.text(
+        px / 2,
+        -0.12,
+        r"$\cos\alpha$",
+        fontsize=8.5,
+        color=pal["primary"],
+        ha="center",
+        fontweight="bold",
+    )
+    ax.text(
+        px + 0.08,
+        py / 2,
+        r"$\sin\alpha$",
+        fontsize=8.5,
+        color=pal["secondary"],
+        va="center",
+        fontweight="bold",
+    )
+    ax.text(
+        px / 2 - 0.08,
+        py / 2 + 0.08,
+        r"$1$",
+        fontsize=9,
+        color=pal["tertiary"],
+        fontweight="bold",
+    )
+
+    # Arc for alpha
+    arc = np.linspace(0, alpha_rad, 40)
+    ax.plot(0.22 * np.cos(arc), 0.22 * np.sin(arc), color=pal["text"], lw=1.0)
+    ax.text(
+        0.28 * np.cos(alpha_rad / 2),
+        0.28 * np.sin(alpha_rad / 2),
+        r"$\alpha$",
+        fontsize=8.5,
+        color=pal["text"],
+    )
+
+    ax.set_xlim(-0.15, 1.25)
+    ax.set_ylim(-0.15, 1.25)
+    ax.set_aspect("equal")
+    ax.set_title(title, fontsize=9.5, fontweight="bold", color=pal["text"], pad=6)
+    ax.legend(loc="upper left", fontsize=7.5, frameon=True)
+
+    fig.tight_layout()
+    return _fig_to_png_bytes(fig, dpi=dpi)
+
+
+def plot_reduction_mnemonic(
+    title: str | None = None,
+    dpi: int = 220,
+    lang: str = "ru",
+) -> bytes:
+    """Renders a 4.2x4.2 square diagram illustrating the horse mnemonic rule for reduction formulas."""
+    pal = _get_palette("Математика")
+    if not title:
+        title = (
+            "Келтіру формулалары («ат ережесі»)"
+            if lang == "kz"
+            else "Правило приведения («правило лошади»)"
+        )
+    fig = Figure(figsize=(4.2, 4.2), dpi=dpi)
+    ax = fig.add_subplot(111)
+
+    theta = np.linspace(0, 2 * np.pi, 300)
+    ax.plot(np.cos(theta), np.sin(theta), color="#cbd5e1", lw=1.2, linestyle=":")
+    ax.axhline(0, color=pal["axis"], lw=1.1)
+    ax.axvline(0, color=pal["axis"], lw=1.1)
+
+    # Vertical axis points: pi/2, 3pi/2
+    ax.plot([0, 0], [1, -1], "o", color="#dc2626", markersize=5)
+    ax.annotate(
+        "",
+        xy=(0, 1.25),
+        xytext=(0, -1.25),
+        arrowprops=dict(arrowstyle="<->", color="#dc2626", lw=2.0),
+    )
+    ax.text(0.08, 1.05, r"$\frac{\pi}{2}$", fontsize=9, color="#dc2626", fontweight="bold")
+    ax.text(0.08, -1.15, r"$\frac{3\pi}{2}$", fontsize=9, color="#dc2626", fontweight="bold")
+
+    # Horizontal axis points: pi, 2pi
+    ax.plot([-1, 1], [0, 0], "o", color="#1d4ed8", markersize=5)
+    ax.annotate(
+        "",
+        xy=(1.3, 0),
+        xytext=(-1.3, 0),
+        arrowprops=dict(arrowstyle="<->", color="#1d4ed8", lw=2.0),
+    )
+    ax.text(-1.18, 0.08, r"$\pi$", fontsize=9, color="#1d4ed8", fontweight="bold")
+    ax.text(1.08, 0.08, r"$2\pi$", fontsize=9, color="#1d4ed8", fontweight="bold")
+
+    # Explanation boxes
+    box_vert = (
+        "Тік ось (Oy):\nКивок: «ИӘ»\nФункция өзгереді:\n"
+        + r"$\sin \leftrightarrow \cos$"
+        + "\n"
+        + r"$\operatorname{tg} \leftrightarrow \operatorname{ctg}$"
+        if lang == "kz"
+        else "Вертикаль (Oy):\nКивок: «ДА»\nФункция меняется:\n"
+        + r"$\sin \leftrightarrow \cos$"
+        + "\n"
+        + r"$\operatorname{tg} \leftrightarrow \operatorname{ctg}$"
+    )
+    ax.text(
+        0.8,
+        0.9,
+        box_vert,
+        fontsize=7,
+        color="#dc2626",
+        bbox=dict(boxstyle="round,pad=0.3", facecolor="#fef2f2", edgecolor="#fca5a5", lw=0.8),
+        ha="center",
+    )
+
+    box_horiz = (
+        "Көлденең (Ox):\nШайқау: «ЖОҚ»\nФункция\nсақталады!"
+        if lang == "kz"
+        else "Горизонталь (Ox):\nЖест: «НЕТ»\nФункция\nсохраняется!"
+    )
+    ax.text(
+        -0.8,
+        -0.9,
+        box_horiz,
+        fontsize=7,
+        color="#1d4ed8",
+        bbox=dict(boxstyle="round,pad=0.3", facecolor="#eff6ff", edgecolor="#93c5fd", lw=0.8),
+        ha="center",
+    )
+
+    ax.set_xlim(-1.45, 1.45)
+    ax.set_ylim(-1.45, 1.45)
+    ax.set_aspect("equal")
+    ax.set_xticks([])
+    ax.set_yticks([])
+    ax.set_title(title, fontsize=9.5, fontweight="bold", color=pal["text"], pad=6)
+
+    fig.tight_layout()
+    return _fig_to_png_bytes(fig, dpi=dpi)
+
+
+def plot_frequency_compare(
+    title: str | None = None,
+    dpi: int = 220,
+    lang: str = "ru",
+) -> bytes:
+    """Renders an 8.0x2.9 wide 2-panel figure comparing sin(x)/sin(2x) and cos(x)/cos(2x)."""
+    pal = _get_palette("Математика")
+    fig = Figure(figsize=(8.0, 2.9), dpi=dpi)
+    ax1 = fig.add_subplot(121)
+    ax2 = fig.add_subplot(122)
+
+    x = np.linspace(-np.pi, 2 * np.pi, 800)
+    ticks = [-np.pi, -np.pi / 2, 0, np.pi / 2, np.pi, 3 * np.pi / 2, 2 * np.pi]
+    tick_lbls = [
+        r"$-\pi$",
+        r"$-\frac{\pi}{2}$",
+        "$0$",
+        r"$\frac{\pi}{2}$",
+        r"$\pi$",
+        r"$\frac{3\pi}{2}$",
+        r"$2\pi$",
+    ]
+
+    # Panel 1: sin(x) vs sin(2x)
+    ax1.plot(x, np.sin(x), color=pal["primary"], lw=1.8, label=r"$y = \sin x\ (T=2\pi)$")
+    ax1.plot(
+        x,
+        np.sin(2 * x),
+        color="#ea580c",
+        lw=1.6,
+        linestyle="--",
+        label=r"$y = \sin 2x\ (T=\pi)$",
+    )
+    ax1.axhline(0, color=pal["axis"], lw=0.8)
+    ax1.axvline(0, color=pal["axis"], lw=0.8)
+    ax1.grid(True, linestyle=":", alpha=0.5, color=pal["grid"])
+    ax1.set_xticks(ticks)
+    ax1.set_xticklabels(tick_lbls, fontsize=7.5)
+    ax1.set_ylim(-1.4, 1.4)
+    t1 = (
+        r"$y = \sin x$ және $y = \sin 2x$"
+        if lang == "kz"
+        else r"Сжатие периода: $\sin x$ и $\sin 2x$"
+    )
+    ax1.set_title(t1, fontsize=8.5, fontweight="bold", color=pal["text"], pad=5)
+    ax1.legend(fontsize=7, loc="upper right", framealpha=0.9)
+
+    # Panel 2: cos(x) vs cos(2x)
+    ax2.plot(x, np.cos(x), color=pal["primary"], lw=1.8, label=r"$y = \cos x\ (T=2\pi)$")
+    ax2.plot(
+        x,
+        np.cos(2 * x),
+        color="#059669",
+        lw=1.6,
+        linestyle="--",
+        label=r"$y = \cos 2x\ (T=\pi)$",
+    )
+    ax2.axhline(0, color=pal["axis"], lw=0.8)
+    ax2.axvline(0, color=pal["axis"], lw=0.8)
+    ax2.grid(True, linestyle=":", alpha=0.5, color=pal["grid"])
+    ax2.set_xticks(ticks)
+    ax2.set_xticklabels(tick_lbls, fontsize=7.5)
+    ax2.set_ylim(-1.4, 1.4)
+    t2 = (
+        r"$y = \cos x$ және $y = \cos 2x$"
+        if lang == "kz"
+        else r"Сжатие периода: $\cos x$ и $\cos 2x$"
+    )
+    ax2.set_title(t2, fontsize=8.5, fontweight="bold", color=pal["text"], pad=5)
+    ax2.legend(fontsize=7, loc="upper right", framealpha=0.9)
+
+    fig.tight_layout()
+    return _fig_to_png_bytes(fig, dpi=dpi)
+
+
+def plot_sum_to_product_beats(
+    title: str | None = None,
+    dpi: int = 220,
+    lang: str = "ru",
+) -> bytes:
+    """Renders an 8.0x2.9 wide 2-panel figure showing sum to product transformation and modulation."""
+    pal = _get_palette("Математика")
+    fig = Figure(figsize=(8.0, 2.9), dpi=dpi)
+    ax1 = fig.add_subplot(121)
+    ax2 = fig.add_subplot(122)
+
+    x = np.linspace(-np.pi, 2 * np.pi, 900)
+    ticks = [-np.pi, 0, np.pi, 2 * np.pi]
+    tick_lbls = [r"$-\pi$", "$0$", r"$\pi$", r"$2\pi$"]
+
+    # Panel 1: Components sin(x) and sin(3x)
+    ax1.plot(x, np.sin(x), color=pal["primary"], lw=1.6, label=r"$y_1 = \sin x$")
+    ax1.plot(x, np.sin(3 * x), color="#ea580c", lw=1.4, linestyle="--", label=r"$y_2 = \sin 3x$")
+    ax1.axhline(0, color=pal["axis"], lw=0.8)
+    ax1.axvline(0, color=pal["axis"], lw=0.8)
+    ax1.grid(True, linestyle=":", alpha=0.5, color=pal["grid"])
+    ax1.set_xticks(ticks)
+    ax1.set_xticklabels(tick_lbls, fontsize=7.5)
+    ax1.set_ylim(-1.5, 1.5)
+    t1 = "Қосылғыштар" if lang == "kz" else "Слагаемые функции"
+    ax1.set_title(t1, fontsize=8.5, fontweight="bold", color=pal["text"], pad=5)
+    ax1.legend(fontsize=7, loc="upper right", framealpha=0.9)
+
+    # Panel 2: Sum sin(x) + sin(3x) = 2 sin(2x) cos(x) with envelope
+    y_sum = np.sin(x) + np.sin(3 * x)
+    envelope = 2 * np.abs(np.cos(x))
+    ax2.plot(x, y_sum, color=pal["primary"], lw=1.8, label=r"$y = 2\sin 2x\cos x$")
+    ax2.plot(x, envelope, color="#dc2626", lw=1.1, linestyle=":", label=r"$\pm 2\cos x$")
+    ax2.plot(x, -envelope, color="#dc2626", lw=1.1, linestyle=":")
+    ax2.axhline(0, color=pal["axis"], lw=0.8)
+    ax2.axvline(0, color=pal["axis"], lw=0.8)
+    ax2.grid(True, linestyle=":", alpha=0.5, color=pal["grid"])
+    ax2.set_xticks(ticks)
+    ax2.set_xticklabels(tick_lbls, fontsize=7.5)
+    ax2.set_ylim(-2.5, 2.5)
+    t2 = r"$\sin x + \sin 3x = 2\sin 2x\cos x$"
+    ax2.set_title(t2, fontsize=8.5, fontweight="bold", color=pal["text"], pad=5)
+    ax2.legend(fontsize=7, loc="upper right", framealpha=0.9)
+
+    fig.tight_layout()
+    return _fig_to_png_bytes(fig, dpi=dpi)
+
+
+def plot_tan_cot_asymptotes(
+    title: str | None = None,
+    dpi: int = 220,
+    lang: str = "ru",
+) -> bytes:
+    """Renders an 8.0x2.9 wide 2-panel figure of tg(x) and ctg(x) with asymptotes."""
+    pal = _get_palette("Математика")
+    fig = Figure(figsize=(8.0, 2.9), dpi=dpi)
+    ax1 = fig.add_subplot(121)
+    ax2 = fig.add_subplot(122)
+
+    # Panel 1: tg(x)
+    for k in [-1, 0, 1]:
+        x_branch = np.linspace(-np.pi / 2 + k * np.pi + 0.08, np.pi / 2 + k * np.pi - 0.08, 120)
+        ax1.plot(x_branch, np.tan(x_branch), color=pal["primary"], lw=1.8)
+    for asymp in [-1.5 * np.pi, -0.5 * np.pi, 0.5 * np.pi, 1.5 * np.pi]:
+        ax1.axvline(asymp, color="#dc2626", linestyle="--", lw=1.0)
+    ax1.axhline(0, color=pal["axis"], lw=0.8)
+    ax1.axvline(0, color=pal["axis"], lw=0.8)
+    ax1.grid(True, linestyle=":", alpha=0.5, color=pal["grid"])
+    ax1.set_xticks([-np.pi, -np.pi / 2, 0, np.pi / 2, np.pi])
+    ax1.set_xticklabels(
+        [r"$-\pi$", r"$-\frac{\pi}{2}$", "$0$", r"$\frac{\pi}{2}$", r"$\pi$"], fontsize=7.5
+    )
+    ax1.set_ylim(-3.8, 3.8)
+    t1 = (
+        r"$y = \operatorname{tg} x$ тангенсоидасы"
+        if lang == "kz"
+        else r"График $y = \operatorname{tg} x$ (асимптоты $x = \frac{\pi}{2} + \pi k$)"
+    )
+    ax1.set_title(t1, fontsize=8, fontweight="bold", color=pal["text"], pad=5)
+
+    # Panel 2: ctg(x)
+    for k in [-1, 0, 1]:
+        x_branch = np.linspace(k * np.pi + 0.08, (k + 1) * np.pi - 0.08, 120)
+        y_ctg = 1.0 / np.tan(x_branch)
+        ax2.plot(x_branch, y_ctg, color="#059669", lw=1.8)
+    for asymp in [-np.pi, 0, np.pi, 2 * np.pi]:
+        ax2.axvline(asymp, color="#dc2626", linestyle="--", lw=1.0)
+    ax2.axhline(0, color=pal["axis"], lw=0.8)
+    ax2.axvline(0, color=pal["axis"], lw=0.8)
+    ax2.grid(True, linestyle=":", alpha=0.5, color=pal["grid"])
+    ax2.set_xticks([-np.pi, -np.pi / 2, 0, np.pi / 2, np.pi])
+    ax2.set_xticklabels(
+        [r"$-\pi$", r"$-\frac{\pi}{2}$", "$0$", r"$\frac{\pi}{2}$", r"$\pi$"], fontsize=7.5
+    )
+    ax2.set_ylim(-3.8, 3.8)
+    t2 = (
+        r"$y = \operatorname{ctg} x$ котангенсоидасы"
+        if lang == "kz"
+        else r"График $y = \operatorname{ctg} x$ (асимптоты $x = \pi k$)"
+    )
+    ax2.set_title(t2, fontsize=8, fontweight="bold", color=pal["text"], pad=5)
+
+    fig.tight_layout()
+    return _fig_to_png_bytes(fig, dpi=dpi)
+
+
+def plot_inverse_trig_grid(
+    title: str | None = None,
+    dpi: int = 220,
+    lang: str = "ru",
+) -> bytes:
+    """Renders an 8.0x2.9 wide 2-panel figure of arcsin/arccos and arctg/arcctg."""
+    pal = _get_palette("Математика")
+    fig = Figure(figsize=(8.0, 2.9), dpi=dpi)
+    ax1 = fig.add_subplot(121)
+    ax2 = fig.add_subplot(122)
+
+    # Panel 1: arcsin and arccos
+    x = np.linspace(-1.0, 1.0, 250)
+    ax1.plot(x, np.arcsin(x), color=pal["primary"], lw=1.8, label=r"$\arcsin x$")
+    ax1.plot(x, np.arccos(x), color="#ea580c", lw=1.8, linestyle="--", label=r"$\arccos x$")
+    ax1.plot([-1, 1], [-np.pi / 2, np.pi / 2], "o", color=pal["primary"], markersize=4)
+    ax1.plot([-1, 1], [np.pi, 0], "o", color="#ea580c", markersize=4)
+    ax1.axhline(0, color=pal["axis"], lw=0.8)
+    ax1.axvline(0, color=pal["axis"], lw=0.8)
+    ax1.grid(True, linestyle=":", alpha=0.5, color=pal["grid"])
+    ax1.set_yticks([-np.pi / 2, 0, np.pi / 2, np.pi])
+    ax1.set_yticklabels([r"$-\frac{\pi}{2}$", "$0$", r"$\frac{\pi}{2}$", r"$\pi$"], fontsize=7.5)
+    ax1.set_xlim(-1.3, 1.3)
+    ax1.set_ylim(-np.pi / 2 - 0.3, np.pi + 0.3)
+    t1 = r"$\arcsin x$ және $\arccos x$" if lang == "kz" else r"Графики $\arcsin x$ и $\arccos x$"
+    ax1.set_title(t1, fontsize=8.5, fontweight="bold", color=pal["text"], pad=5)
+    ax1.legend(fontsize=7, loc="lower right", framealpha=0.9)
+
+    # Panel 2: arctg and arcctg
+    xt = np.linspace(-4.0, 4.0, 300)
+    ax2.plot(xt, np.arctan(xt), color=pal["primary"], lw=1.8, label=r"$\operatorname{arctg} x$")
+    ax2.plot(
+        xt,
+        np.pi / 2 - np.arctan(xt),
+        color="#059669",
+        lw=1.8,
+        linestyle="--",
+        label=r"$\operatorname{arcctg} x$",
+    )
+    ax2.axhline(np.pi / 2, color="#dc2626", linestyle=":", lw=1.0)
+    ax2.axhline(-np.pi / 2, color="#dc2626", linestyle=":", lw=1.0)
+    ax2.axhline(np.pi, color="#059669", linestyle=":", lw=1.0)
+    ax2.axhline(0, color=pal["axis"], lw=0.8)
+    ax2.axvline(0, color=pal["axis"], lw=0.8)
+    ax2.grid(True, linestyle=":", alpha=0.5, color=pal["grid"])
+    ax2.set_yticks([-np.pi / 2, 0, np.pi / 2, np.pi])
+    ax2.set_yticklabels([r"$-\frac{\pi}{2}$", "$0$", r"$\frac{\pi}{2}$", r"$\pi$"], fontsize=7.5)
+    ax2.set_ylim(-np.pi / 2 - 0.4, np.pi + 0.4)
+    t2 = (
+        r"$\operatorname{arctg} x$ және $\operatorname{arcctg} x$"
+        if lang == "kz"
+        else r"Графики $\operatorname{arctg} x$ и $\operatorname{arcctg} x$"
+    )
+    ax2.set_title(t2, fontsize=8.5, fontweight="bold", color=pal["text"], pad=5)
+    ax2.legend(fontsize=7, loc="center right", framealpha=0.9)
+
+    fig.tight_layout()
+    return _fig_to_png_bytes(fig, dpi=dpi)
+
+
+CHART_ARCHETYPE_GENERATORS: dict[str, Any] = {
+    "unit_circle": plot_unit_circle_angles,
+    "quadrant_signs": plot_quadrant_signs,
+    "pythagorean": plot_pythagorean_identity,
+    "reduction_mnemonic": plot_reduction_mnemonic,
+    "frequency_compare": plot_frequency_compare,
+    "beats": plot_sum_to_product_beats,
+    "tan_cot": plot_tan_cot_asymptotes,
+    "inverse_trig": plot_inverse_trig_grid,
+    "waves": plot_trigonometric_waves,
+}
+
+
+def get_fallback_plot_by_archetype(
+    archetype: str = "",
+    desc: str = "",
+    lang: str = "ru",
+    subject: str = "Математика",
+) -> tuple[str, bytes]:
+    """Selects and generates the best matching vector diagram by archetype or text analysis."""
+    arch_key = (archetype or "").lower().strip()
+    desc_lower = (desc or "").lower()
+
+    if not arch_key or arch_key not in CHART_ARCHETYPE_GENERATORS:
+        if any(k in desc_lower for k in ("асимптот", "тангенс", "котангенс", "tg", "ctg")):
+            arch_key = "tan_cot"
+        elif any(
+            k in desc_lower
+            for k in (
+                "арксинус",
+                "арккосинус",
+                "обратн",
+                "кері",
+                "arcsin",
+                "arccos",
+                "arctg",
+                "arcctg",
+            )
+        ):
+            arch_key = "inverse_trig"
+        elif any(
+            k in desc_lower
+            for k in ("биени", "произведен", "модуляц", "көбейтінді", "қосынды", "сумм")
+        ):
+            arch_key = "beats"
+        elif any(
+            k in desc_lower for k in ("период", "частот", "жиілік", "sin 2x", "cos 2x", "сжати")
+        ):
+            arch_key = "frequency_compare"
+        elif any(k in desc_lower for k in ("приведен", "лошад", "келтіру", "ат ережесі")):
+            arch_key = "reduction_mnemonic"
+        elif any(k in desc_lower for k in ("тождеств", "пифагор", "тепе-теңдік", "үшбұрыш")):
+            arch_key = "pythagorean"
+        elif any(k in desc_lower for k in ("знак", "четверт", "ширек", "таңба")):
+            arch_key = "quadrant_signs"
+        elif any(k in desc_lower for k in ("бұрыш", "шеңбер", "окружност", "радиан", "градус")):
+            arch_key = "unit_circle"
+        else:
+            arch_key = "waves"
+
+    gen_func = CHART_ARCHETYPE_GENERATORS.get(arch_key, plot_trigonometric_waves)
+    caption_map = {
+        "unit_circle": (
+            "Сурет: Бірлік шеңбердегі стандартты бұрыштар мен координаталар"
+            if lang == "kz"
+            else "Рис.: Стандартные углы и радианы на единичной окружности"
+        ),
+        "quadrant_signs": (
+            "Сурет: Тригонометриялық функциялардың ширектер бойынша таңбалары"
+            if lang == "kz"
+            else "Рис.: Знаки тригонометрических функций по координатным четвертям"
+        ),
+        "pythagorean": (
+            "Сурет: Негізгі тригонометриялық тепе-теңдік және тікбұрышты үшбұрыш"
+            if lang == "kz"
+            else "Рис.: Основное тригонометрическое тождество и прямоугольный треугольник"
+        ),
+        "reduction_mnemonic": (
+            "Сурет: Келтіру формулаларын есте сақтау («ат ережесі»)"
+            if lang == "kz"
+            else "Рис.: Мнемоническое «правило лошади» для формул приведения"
+        ),
+        "frequency_compare": (
+            "Сурет: Функциялар периодының өзгеруі (y = sin x және y = sin 2x)"
+            if lang == "kz"
+            else "Рис.: Сжатие периода и трансформация графиков (sin x и sin 2x)"
+        ),
+        "beats": (
+            "Сурет: Қосындыны көбейтіндіге түрлендіру және тербелістердің тоғысуы"
+            if lang == "kz"
+            else "Рис.: Преобразование суммы в произведение и модуляция гармонических колебаний"
+        ),
+        "tan_cot": (
+            "Сурет: Тангенс пен котангенс графиктері және тік асимптоталар"
+            if lang == "kz"
+            else "Рис.: Графики тангенса и котангенса и вертикальные асимптоты"
+        ),
+        "inverse_trig": (
+            "Сурет: Кері тригонометриялық функциялардың графиктері"
+            if lang == "kz"
+            else "Рис.: Графики обратных тригонометрических функций"
+        ),
+        "waves": (
+            "Сурет: y = sin x және y = cos x функцияларының графиктері"
+            if lang == "kz"
+            else "Рис.: Графики тригонометрических функций y = sin x и y = cos x"
+        ),
+    }
+    cap = caption_map.get(arch_key, "Рис.: График функции")
+    return cap, gen_func(lang=lang, dpi=220)
 
 
 # ---------------------------------------------------------------------------
@@ -1137,25 +1826,52 @@ def compose_cover_grid_from_chapter_figures(
     topic: str = "",
     lang: str = "ru",
 ) -> bytes:
-    """Creates a 2x2 cover composite using the real figures generated in the textbook chapters."""
+    """Creates a 2x2 cover composite ensuring 4 strictly unique images with uniform 16:10 cards."""
+    import hashlib
+
     from PIL import Image
 
-    valid_imgs = []
-    for cap, b in chapter_figures:
+    valid_imgs: list[Image.Image] = []
+    seen_hashes: set[str] = set()
+
+    for _cap, b in chapter_figures:
         if b and len(b) > 1000:
-            try:
+            h = hashlib.md5(b).hexdigest()
+            if h not in seen_hashes:
+                try:
+                    img = Image.open(io.BytesIO(b)).convert("RGB")
+                    valid_imgs.append(img)
+                    seen_hashes.add(h)
+                except Exception:
+                    pass
+
+    # If fewer than 4 unique images, supplement from archetype generators
+    supplemental_archetypes = [
+        plot_unit_circle_angles,
+        plot_tan_cot_asymptotes,
+        plot_inverse_trig_grid,
+        plot_reduction_mnemonic,
+        plot_frequency_compare,
+        plot_sum_to_product_beats,
+    ]
+    for gen in supplemental_archetypes:
+        if len(valid_imgs) >= 4:
+            break
+        try:
+            b = gen(lang=lang, dpi=220)
+            h = hashlib.md5(b).hexdigest()
+            if h not in seen_hashes:
                 img = Image.open(io.BytesIO(b)).convert("RGB")
-                valid_imgs.append((cap, img))
-            except Exception:
-                pass
+                valid_imgs.append(img)
+                seen_hashes.add(h)
+        except Exception:
+            pass
 
     if len(valid_imgs) < 4:
-        # Fall back to subject-specific high-res cover grid
         return generate_cover_overview_image(subject=subject, topic=topic, lang=lang)
 
-    # Take first 4 distinct images
     selected = valid_imgs[:4]
-    cell_w, cell_h = 700, 500
+    cell_w, cell_h = 720, 450  # 16:10 aspect ratio
     border = 20
     canvas_w = cell_w * 2 + border * 3
     canvas_h = cell_h * 2 + border * 3
@@ -1169,13 +1885,17 @@ def compose_cover_grid_from_chapter_figures(
         (border * 2 + cell_w, border * 2 + cell_h),
     ]
 
-    for idx, (_cap, img) in enumerate(selected):
-        # Resize preserving aspect ratio into (cell_w, cell_h)
-        img.thumbnail((cell_w, cell_h), Image.Resampling.LANCZOS)
-        # Center in cell
-        pos_x = positions[idx][0] + (cell_w - img.width) // 2
-        pos_y = positions[idx][1] + (cell_h - img.height) // 2
-        canvas.paste(img, (pos_x, pos_y))
+    for idx, img in enumerate(selected):
+        # Create a card with #F8FAFC background and subtle border
+        card = Image.new("RGB", (cell_w, cell_h), "#f8fafc")
+        img_copy = img.copy()
+        img_copy.thumbnail((cell_w - 24, cell_h - 24), Image.Resampling.LANCZOS)
+        paste_x = (cell_w - img_copy.width) // 2
+        paste_y = (cell_h - img_copy.height) // 2
+        card.paste(img_copy, (paste_x, paste_y))
+
+        pos_x, pos_y = positions[idx]
+        canvas.paste(card, (pos_x, pos_y))
 
     buf = io.BytesIO()
     canvas.save(buf, format="PNG", dpi=(300, 300))

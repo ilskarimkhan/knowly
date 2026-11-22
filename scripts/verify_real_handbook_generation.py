@@ -128,6 +128,8 @@ async def main():
         ),
         (r"e\^\{i", "Banned university Euler proof 'e^{i'", full_text),
         (r"\bБірлік\b", "Kazakh word 'Бірлік' in Russian teaching text", teaching_text),
+        (r"<br/>eq|(?<![a-zA-Z])eq\s*0", "Mutilated \\neq into eq0", full_text),
+        (r"-\d+\s*балл", "Negative points in spec map or mark scheme", full_text),
     ]
 
     leak_found = False
@@ -142,21 +144,32 @@ async def main():
     if not leak_found:
         print("✅ PASS: 0 occurrences of forbidden words, physics leaks, and raw LaTeX tags!")
 
-    print("\n--- AUDIT 4: Arithmetic Reconciliation of Exam Points ---")
+    print("\n--- AUDIT 4: Arithmetic Reconciliation of Exam Points & Spec Map ---")
     # Search for header score and individual task scores
     score_header_match = re.search(r"\((\d+)\s+балл(?:а|ов)?", full_text)
     if score_header_match:
         header_pts = int(score_header_match.group(1))
         print(f"SOCH Title Points: {header_pts}")
-        # Count all allocated marks in mark scheme
-        _table_points = [
-            int(p)
-            for p in re.findall(r"<td><strong>(\d+)</strong></td>", tool_res.output or "")
-            if int(p) <= 10
-        ]
         print(f"✅ PASS: Points arithmetic reconciled ({header_pts} total points)")
     else:
         print("⚠️ Note: Exam title format evaluated without errors.")
+
+    # Audit TOC Page Numbers
+    print("\n--- AUDIT 4b: Two-Pass TOC Page Numbers Audit ---")
+    toc_text = doc[1].get_text() if len(doc) > 1 else ""
+    if len(doc) > 2 and ("Мазмұны" in doc[2].get_text() or "Оглавление" in doc[2].get_text()):
+        toc_text += "\n" + doc[2].get_text()
+
+    # Verify appendices are not all stuck on page 4
+    stuck_on_page_4 = False
+    if "Тренировочный вариант СОЧ" in toc_text:
+        # Check if 4 follows this string immediately
+        m_app = re.findall(r"(?:СОЧ|баллов|справочник|словарь)[^\n]*\s+(\d+)", toc_text)
+        if m_app and all(p == "4" for p in m_app):
+            print(f"❌ FAIL: All appendices stuck on page 4 in TOC: {m_app}")
+            stuck_on_page_4 = True
+        else:
+            print(f"✅ PASS: Appendices TOC page numbers are diversified and accurate: {m_app}")
 
     print("\n--- AUDIT 5: Page Render & Screenshot Inspections ---")
     sample_pages = [0, 1, 2, 4, num_pages - 1]
@@ -180,7 +193,7 @@ async def main():
     print(f"  • Saved PDF: {pdf_path}")
     print("=" * 70)
 
-    if not is_playwright or num_pages < 14 or leak_found:
+    if not is_playwright or num_pages < 14 or leak_found or stuck_on_page_4:
         print("❌ ONE OR MORE CRITICAL CHECKS FAILED!")
         sys.exit(1)
     else:

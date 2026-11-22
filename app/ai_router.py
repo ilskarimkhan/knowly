@@ -140,6 +140,12 @@ class FreeAIRouter:
                 }
             )
 
+        if role:
+            # Filter providers to only those supporting the requested role
+            role_matching = [p for p in providers if role in p.get("roles", ())]
+            if role_matching:
+                providers = role_matching
+
         if role == "fast_nlu":
             # Prioritize ultra-low latency hardware (Groq / Cerebras) before Gemini
             priority = {"Groq": 0, "Cerebras": 1, "Google AI Studio": 2}
