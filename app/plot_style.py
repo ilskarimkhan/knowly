@@ -5,29 +5,61 @@ Provides standardized fonts, palette, axis spines, and high-DPI rasterization.
 
 from typing import Any
 
-PALETTE: dict[str, str] = {
-    # Primary accent lines
-    "primary": "#1d4ed8",  # Royal Blue / Sapphire
-    "secondary": "#059669",  # Emerald Green
-    "tertiary": "#ea580c",  # Deep Orange
-    "quaternary": "#7c3aed",  # Deep Violet
-    "crimson": "#dc2626",  # Alert / Highlight
-    # Background and Canvas
-    "bg": "#ffffff",
-    "card_bg": "#f8fafc",
-    # Text and labels
-    "text": "#0f172a",  # Slate 900
-    "subtext": "#475569",  # Slate 600
-    "muted": "#94a3b8",  # Slate 400
-    # Axes, Spines and Grids
-    "axis": "#334155",  # Slate 700
-    "grid": "#cbd5e1",  # Slate 300
-    "zero_line": "#64748b",  # Slate 500
-    # Shading and fills
-    "fill_primary": "#dbeafe",  # Blue 100
-    "fill_secondary": "#d1fae5",  # Emerald 100
-    "fill_tertiary": "#ffedd5",  # Orange 100
-}
+
+class AcademicPalette(dict):
+    """Palette dictionary that supports key lookup, integer indexing, and fallback defaults."""
+
+    _INDEX_KEYS = ("primary", "secondary", "tertiary", "quaternary", "crimson")
+
+    def __getitem__(self, key: Any) -> str:
+        if isinstance(key, int):
+            color_key = self._INDEX_KEYS[key % len(self._INDEX_KEYS)]
+            return super().get(color_key, "#1d4ed8")
+        skey = str(key).lower().strip()
+        if skey in self:
+            return super().__getitem__(skey)
+        # Friendly aliases
+        alias_map = {
+            "black": "#0f172a",
+            "white": "#ffffff",
+            "blue": "#1d4ed8",
+            "green": "#059669",
+            "orange": "#ea580c",
+            "purple": "#7c3aed",
+            "red": "#dc2626",
+            "gray": "#64748b",
+            "grey": "#64748b",
+            "dark": "#0f172a",
+            "light": "#f8fafc",
+        }
+        return alias_map.get(skey, super().get("primary", "#1d4ed8"))
+
+
+PALETTE: dict[str, str] = AcademicPalette(
+    {
+        # Primary accent lines
+        "primary": "#1d4ed8",  # Royal Blue / Sapphire
+        "secondary": "#059669",  # Emerald Green
+        "tertiary": "#ea580c",  # Deep Orange
+        "quaternary": "#7c3aed",  # Deep Violet
+        "crimson": "#dc2626",  # Alert / Highlight
+        # Background and Canvas
+        "bg": "#ffffff",
+        "card_bg": "#f8fafc",
+        # Text and labels
+        "text": "#0f172a",  # Slate 900
+        "subtext": "#475569",  # Slate 600
+        "muted": "#94a3b8",  # Slate 400
+        # Axes, Spines and Grids
+        "axis": "#334155",  # Slate 700
+        "grid": "#cbd5e1",  # Slate 300
+        "zero_line": "#64748b",  # Slate 500
+        # Shading and fills
+        "fill_primary": "#dbeafe",  # Blue 100
+        "fill_secondary": "#d1fae5",  # Emerald 100
+        "fill_tertiary": "#ffedd5",  # Orange 100
+    }
+)
 
 
 def apply_academic_style() -> None:

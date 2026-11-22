@@ -360,7 +360,7 @@ async def process_user_request(
             code=code_or_src if track == "code" else prev_code,
             caption=caption,
         )
-        color = structured.attributes.get("color", "")
+        color = structured.attributes.get("color_hex") or structured.attributes.get("color", "")
         action_name = "modify_visual" if is_mod else "generate_visual"
         return OrchestratorResult(
             text=caption,

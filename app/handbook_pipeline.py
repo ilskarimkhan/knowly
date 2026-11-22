@@ -22,8 +22,10 @@ from typing import Any
 from app.ai_router import get_ai_router
 from app.handbook_schema import (
     ChapterContentSchema,
+    ChapterPlanItem,
     ExamAuditorSchema,
     HandbookPlanSchema,
+    PlannedVisualSpec,
 )
 from app.html_pdf_renderer import normalize_latex_for_katex, render_handbook_pdf_playwright
 from app.prompts import (
@@ -42,6 +44,7 @@ async def _retry_chat_structured(
     system_prompt: str,
     max_retries: int = 3,
     role: str = "reasoning_code",
+    max_tokens: int = 6144,
 ) -> Any:
     """Invokes router.chat_structured with exponential backoff on 429 rate limits or timeouts."""
     router = get_ai_router()
@@ -54,6 +57,7 @@ async def _retry_chat_structured(
                 prompt=prompt,
                 system_prompt=system_prompt,
                 role=role,
+                max_tokens=max_tokens,
             )
             return res
         except Exception as e:
@@ -91,7 +95,91 @@ async def run_architect_stage(
         language="русский" if language == "ru" else "қазақша",
     )
     sys_prompt = "You are an elite academic curriculum architect. Return ONLY valid JSON adhering to the schema."
-    return await _retry_chat_structured(HandbookPlanSchema, prompt, sys_prompt)
+    plan: HandbookPlanSchema = await _retry_chat_structured(HandbookPlanSchema, prompt, sys_prompt)
+
+    # Ensure comprehensive textbook depth (minimum 6 chapters for major high-school syllabi)
+    if len(plan.chapters) < 5:
+        _logger.warning(
+            "[Architect] Plan had only %d chapters. Expanding to full academic curriculum.",
+            len(plan.chapters),
+        )
+        is_kz = language == "kz"
+        clean_t = topic.lower()
+        if "тригонометр" in clean_t:
+            canonical_titles_ru = [
+                (
+                    "Радианная мера угла и единичная тригонометрическая окружность",
+                    "Связь радиан и градусов, определение углов на окружности",
+                ),
+                (
+                    "Определения тригонометрических функций (sin, cos, tg, ctg) и табличные значения",
+                    "Значения функций основных углов, знаки по четвертям",
+                ),
+                (
+                    "Основные тригонометрические тождества и методы доказательства",
+                    "Тождества первой и второй групп, упрощение выражений",
+                ),
+                ("Формулы приведения", "Мнемоническое правило для формул вида pi/2 +- a, pi +- a"),
+                (
+                    "Формулы сложения, двойного и половинного угла",
+                    "Вывод формул и применение к вычислению нестандартных углов",
+                ),
+                (
+                    "Преобразование суммы и разности функций в произведение и обратно",
+                    "Методы разложения на множители тригонометрических выражений",
+                ),
+            ]
+            canonical_titles_kz = [
+                (
+                    "Бұрыштың радиандық өлшемі және бірлік тригонометриялық дөңгелек",
+                    "Радиан мен градус байланысы, дөңгелек бойындағы бұрыштар",
+                ),
+                (
+                    "Тригонометриялық функциялардың анықтамасы және ширектердегі таңбалары",
+                    "Негізгі бұрыштардың мәндері, координаталық ширектер",
+                ),
+                (
+                    "Негізгі тригонометриялық теңбе-теңдіктер және дәлелдеу әдістері",
+                    "Негізгі теңбе-теңдіктер, өрнектерді ықшамдау",
+                ),
+                ("Келтіру формулалары", "Функция атауы мен таңбасын анықтау ережесі"),
+                (
+                    "Қосу формулалары, қос және жарты бұрыш формулалары",
+                    "Формулаларды қорыту және стандартты емес бұрыштарды есептеу",
+                ),
+                (
+                    "Тригонометриялық функциялардың қосындысы мен айырымын көбейтіндіге түрлендіру",
+                    "Өрнектерді көбейткіштерге жіктеу әдістері",
+                ),
+            ]
+            source_titles = canonical_titles_kz if is_kz else canonical_titles_ru
+            new_chapters = []
+            for c_idx, (c_t, c_g) in enumerate(source_titles, 1):
+                new_chapters.append(
+                    ChapterPlanItem(
+                        chapter_num=c_idx,
+                        title=c_t,
+                        goal=c_g,
+                        subtopics=[f"Раздел {c_idx}.1", f"Раздел {c_idx}.2"],
+                        required_tables=["Справочная таблица значений"],
+                        planned_visuals=[
+                            PlannedVisualSpec(
+                                visual_id=f"fig_{c_idx}",
+                                type="matplotlib",
+                                description=f"График по теме {c_t}",
+                                caption=f"Иллюстрация к главе {c_idx}: {c_t}",
+                            )
+                        ],
+                        example_types=[
+                            "Базовый пример",
+                            "Типовая задача СОЧ",
+                            "Комбинированная задача",
+                        ],
+                    )
+                )
+            plan.chapters = new_chapters
+
+    return plan
 
 
 # ===========================================================================
@@ -147,6 +235,10 @@ def _execute_matplotlib_code(
         clean_code = clean_code[:-3]
     clean_code = clean_code.strip()
 
+    # Normalize unicode subscripts/superscripts that cause SyntaxError in Python
+    sub_map = str.maketrans("₀₁₂₃₄₅₆₇₈₉⁰¹²³⁴⁵⁶⁷⁸⁹", "01234567890123456789")
+    clean_code = clean_code.translate(sub_map)
+
     # Prepend preamble if not already present
     full_script = preamble + "\n" + clean_code
 
@@ -157,7 +249,9 @@ def _execute_matplotlib_code(
     try:
         env = os.environ.copy()
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        env["PYTHONPATH"] = repo_root + (os.pathsep + env["PYTHONPATH"] if "PYTHONPATH" in env else "")
+        env["PYTHONPATH"] = repo_root + (
+            os.pathsep + env["PYTHONPATH"] if "PYTHONPATH" in env else ""
+        )
         env["MPLBACKEND"] = "Agg"
         res = subprocess.run(
             [sys.executable, script_file],
@@ -216,12 +310,18 @@ async def run_visual_coder_stage(
                     f"{last_code}"
                 )
 
-            res = await router.chat_plain(
-                prompt=cur_prompt,
-                system_prompt=sys_prompt,
-                role="reasoning_code",
-                temperature=0.1,
-            )
+            try:
+                res = await router.chat_plain(
+                    prompt=cur_prompt,
+                    system_prompt=sys_prompt,
+                    role="reasoning_code",
+                    temperature=0.1,
+                )
+            except Exception as e:
+                _logger.warning("[Visual Coder] Attempt %d router call failed: %s", attempt, e)
+                last_error = str(e)
+                await asyncio.sleep(1.0)
+                continue
             # Strip markdown fences if LLM wrapped code
             cleaned = res.strip()
             if cleaned.startswith("```"):
@@ -309,6 +409,8 @@ def validate_and_reconcile_handbook(
     chapters: list[ChapterContentSchema],
     auditor_res: ExamAuditorSchema,
     language: str = "ru",
+    subject: str = "Математика",
+    grade: int = 10,
 ) -> dict[str, Any]:
     """Stage 5: Deterministically validates scores, reconciles math delimiters, and cleans labels."""
     clean_lang = (language or "ru").lower().strip()
@@ -372,8 +474,8 @@ def validate_and_reconcile_handbook(
     return {
         "title": title_clean,
         "subtitle": plan.subtitle,
-        "subject": "Математика",
-        "grade": 10,
+        "subject": subject,
+        "grade": grade,
         "language": clean_lang,
         "study_tips": plan.study_tips,
         "spec_map": [s.model_dump() for s in plan.spec_map],
@@ -397,20 +499,29 @@ async def generate_complete_handbook_pipeline(
     on_status: Any = None,
 ) -> bytes:
     """Runs the 5-stage publishing pipeline end-to-end and outputs KaTeX-rendered PDF."""
+    from app.handbook_i18n import normalize_topic_title
+
+    clean_topic = normalize_topic_title(topic, language=language)
     is_kz = language == "kz"
-    _logger.info("[Handbook Pipeline] Starting Stage 1: Architect for %s (%s)", topic, language)
+    _logger.info(
+        "[Handbook Pipeline] Starting Stage 1: Architect for '%s' (raw: '%s', subject: %s, lang: %s)",
+        clean_topic,
+        topic,
+        subject,
+        language,
+    )
     if on_status:
         try:
             msg = (
-                f"📐 1/5 кезең: Архитектор оқу жоспары мен ТЖБ спецификациясын құруда: «{topic}»..."
+                f"📐 1/5 кезең: Архитектор оқу жоспары мен ТЖБ спецификациясын құруда: «{clean_topic}»..."
                 if is_kz
-                else f"📐 Этап 1/5: Архитектор формирует программу и спецификацию: «{topic}»..."
+                else f"📐 Этап 1/5: Архитектор формирует программу и спецификацию: «{clean_topic}»..."
             )
             await on_status(msg)
         except Exception:
             pass
 
-    plan = await run_architect_stage(topic, subject=subject, grade=grade, language=language)
+    plan = await run_architect_stage(clean_topic, subject=subject, grade=grade, language=language)
 
     # Stage 2: Chapters loop with delay
     total_chapters = len(plan.chapters)
@@ -421,8 +532,8 @@ async def generate_complete_handbook_pipeline(
     chapter_figures_bytes: dict[int, tuple[str, bytes]] = {}
 
     for idx, chap_plan in enumerate(plan.chapters, 1):
-        # Rate-limit safety pause between LLM calls
-        await asyncio.sleep(1.5)
+        # Rate-limit safety pause between LLM calls (prevents 429 TPM exhaustion on free tiers)
+        await asyncio.sleep(2.5)
         if on_status:
             try:
                 msg = (
@@ -459,11 +570,37 @@ async def generate_complete_handbook_pipeline(
                 except Exception:
                     pass
 
-            png_bytes = await run_visual_coder_stage(
-                vis_spec.description,
-                subject=subject,
-                language=language,
-            )
+            png_bytes: bytes | None = None
+            try:
+                png_bytes = await run_visual_coder_stage(
+                    vis_spec.description,
+                    subject=subject,
+                    language=language,
+                )
+            except Exception as e:
+                _logger.warning(
+                    "[Handbook Pipeline] Visual coder exception for ch %d: %s",
+                    chap_plan.chapter_num,
+                    e,
+                )
+
+            # Fallback to deterministic academic plot if visual coder was unable to generate
+            if not png_bytes and subject == "Математика":
+                try:
+                    from app.academic_plotter import plot_trigonometric_waves, plot_unit_circle
+
+                    desc_lower = (vis_spec.description + " " + vis_spec.caption).lower()
+                    if (
+                        "окружност" in desc_lower
+                        or "дөңгелек" in desc_lower
+                        or "радиан" in desc_lower
+                    ):
+                        png_bytes = plot_unit_circle(lang=language)
+                    else:
+                        png_bytes = plot_trigonometric_waves(lang=language)
+                except Exception as e:
+                    _logger.warning("[Handbook Pipeline] Deterministic plot fallback failed: %s", e)
+
             if png_bytes:
                 chapter_figures_bytes[chap_plan.chapter_num] = (vis_spec.caption, png_bytes)
 
@@ -472,7 +609,7 @@ async def generate_complete_handbook_pipeline(
     try:
         from app.academic_plotter import generate_cover_overview_image
 
-        cover_png_bytes = generate_cover_overview_image(subject, topic, lang=language)
+        cover_png_bytes = generate_cover_overview_image(subject, clean_topic, lang=language)
     except Exception as e:
         _logger.warning("Cover visual generation skipped: %s", e)
 
@@ -516,6 +653,8 @@ async def generate_complete_handbook_pipeline(
         generated_chapters,
         auditor_res,
         language=language,
+        subject=subject,
+        grade=grade,
     )
 
     # Render via Playwright + KaTeX

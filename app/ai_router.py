@@ -334,7 +334,19 @@ class FreeAIRouter:
 
                     resp.raise_for_status()
                     data = resp.json()
-                    content = (data["choices"][0]["message"].get("content") or "").strip()
+                    choice = data["choices"][0]
+                    finish_reason = choice.get("finish_reason")
+                    if finish_reason == "length":
+                        _log.warning(
+                            "[AI Router Structured] %s output truncated (finish_reason=length). Переключение...",
+                            p["name"],
+                        )
+                        last_error = RuntimeError(
+                            f"{p['name']} output truncated (finish_reason=length)"
+                        )
+                        continue
+
+                    content = (choice["message"].get("content") or "").strip()
                     if "```json" in content:
                         content = content.split("```json", 1)[1].split("```", 1)[0].strip()
                     elif "```" in content:

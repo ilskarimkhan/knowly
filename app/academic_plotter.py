@@ -15,6 +15,8 @@ import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
+from app.plot_style import setup_math_axes
+
 # ---------------------------------------------------------------------------
 # Subject Color Accents for Plotting
 # ---------------------------------------------------------------------------
@@ -985,6 +987,121 @@ def plot_cover_academic_grid(
     return _fig_to_png_bytes(fig, dpi=dpi)
 
 
+def plot_trigonometry_cover_grid(
+    lang: str = "kz",
+    dpi: int = 300,
+) -> bytes:
+    """Generates a bespoke 2x2 high-DPI academic grid of trigonometric models for textbook covers.
+
+    Panels:
+        1. Unit circle with projections (cos alpha, sin alpha) and angle arc.
+        2. Periodic wave functions y = sin(x) and y = cos(x).
+        3. Tangent curves y = tan(x) with vertical asymptotes.
+        4. Inverse trigonometric functions y = arcsin(x) and y = arccos(x).
+    """
+    pal = dict(PLOT_PALETTES["Математика"])
+    pal["accent"] = "#ea580c"
+    fig = Figure(figsize=(7.2, 5.0), dpi=dpi, facecolor="#ffffff")
+    FigureCanvasAgg(fig)
+
+    # 1. Unit Circle (Top-Left)
+    ax1 = fig.add_subplot(221)
+    setup_math_axes(ax1, (-1.35, 1.35), (-1.35, 1.35), pal)
+    theta = np.linspace(0, 2 * np.pi, 200)
+    ax1.plot(np.cos(theta), np.sin(theta), color=pal["primary"], lw=1.6)
+
+    # Angle alpha = pi/4
+    alpha = np.pi / 4
+    px, py = np.cos(alpha), np.sin(alpha)
+    ax1.plot([0, px], [0, py], color=pal["accent"], lw=1.5)
+    ax1.plot([px, px], [0, py], color=pal["secondary"], linestyle="--", lw=1.1)
+    ax1.plot([0, px], [py, py], color=pal["secondary"], linestyle="--", lw=1.1)
+    ax1.plot(px, py, "o", color=pal["accent"], markersize=4)
+
+    # Arc for alpha
+    arc_theta = np.linspace(0, alpha, 40)
+    ax1.plot(0.25 * np.cos(arc_theta), 0.25 * np.sin(arc_theta), color=pal["accent"], lw=1.0)
+    ax1.text(0.32, 0.12, r"$\alpha$", fontsize=8, color=pal["accent"], fontweight="bold")
+    ax1.text(
+        px + 0.05,
+        py + 0.05,
+        r"$P(\cos\alpha, \sin\alpha)$",
+        fontsize=7,
+        color=pal["text"],
+        fontweight="bold",
+    )
+    ax1.text(px / 2, -0.22, r"$\cos\alpha$", fontsize=7.5, color=pal["primary"], ha="center")
+    ax1.text(-0.35, py / 2, r"$\sin\alpha$", fontsize=7.5, color=pal["secondary"], va="center")
+
+    t1 = "Бірлік тригонометриялық шеңбер" if lang == "kz" else "Единичная окружность"
+    ax1.set_title(t1, fontsize=8, fontweight="bold", color=pal["text"], pad=6)
+
+    # 2. Waves: sin(x) and cos(x) (Top-Right)
+    ax2 = fig.add_subplot(222)
+    setup_math_axes(ax2, (-np.pi - 0.2, 2 * np.pi + 0.4), (-1.4, 1.4), pal)
+    xw = np.linspace(-np.pi, 2 * np.pi, 300)
+    ax2.plot(xw, np.sin(xw), color=pal["primary"], lw=1.6, label=r"$\sin x$")
+    ax2.plot(xw, np.cos(xw), color=pal["secondary"], lw=1.4, linestyle="--", label=r"$\cos x$")
+    ax2.set_xticks([-np.pi, -np.pi / 2, 0, np.pi / 2, np.pi, 3 * np.pi / 2, 2 * np.pi])
+    ax2.set_xticklabels(
+        [
+            r"$-\pi$",
+            r"$-\frac{\pi}{2}$",
+            "0",
+            r"$\frac{\pi}{2}$",
+            r"$\pi$",
+            r"$\frac{3\pi}{2}$",
+            r"$2\pi$",
+        ],
+        fontsize=6,
+    )
+    ax2.set_yticks([-1, 0, 1])
+    ax2.legend(fontsize=7, loc="upper right", framealpha=0.85)
+    t2 = (
+        r"$y = \sin x$ және $y = \cos x$ толқындары"
+        if lang == "kz"
+        else r"Волны $y = \sin x$ и $y = \cos x$"
+    )
+    ax2.set_title(t2, fontsize=8, fontweight="bold", color=pal["text"], pad=6)
+
+    # 3. Tangent curves y = tan(x) (Bottom-Left)
+    ax3 = fig.add_subplot(223)
+    setup_math_axes(ax3, (-np.pi - 0.2, np.pi + 0.2), (-3.5, 3.5), pal)
+    xt1 = np.linspace(-np.pi / 2 + 0.05, np.pi / 2 - 0.05, 120)
+    xt2 = np.linspace(-np.pi + 0.05, -np.pi / 2 - 0.05, 60)
+    xt3 = np.linspace(np.pi / 2 + 0.05, np.pi - 0.05, 60)
+    ax3.plot(xt1, np.tan(xt1), color=pal["primary"], lw=1.6, label=r"$\tan x$")
+    ax3.plot(xt2, np.tan(xt2), color=pal["primary"], lw=1.6)
+    ax3.plot(xt3, np.tan(xt3), color=pal["primary"], lw=1.6)
+    ax3.axvline(-np.pi / 2, color=pal["axis"], linestyle=":", lw=1.0)
+    ax3.axvline(np.pi / 2, color=pal["axis"], linestyle=":", lw=1.0)
+    ax3.set_xticks([-np.pi, -np.pi / 2, 0, np.pi / 2, np.pi])
+    ax3.set_xticklabels(
+        [r"$-\pi$", r"$-\frac{\pi}{2}$", "0", r"$\frac{\pi}{2}$", r"$\pi$"], fontsize=6
+    )
+    t3 = r"$y = \tan x$ тангенсоидасы" if lang == "kz" else r"Тангенсоида $y = \tan x$"
+    ax3.set_title(t3, fontsize=8, fontweight="bold", color=pal["text"], pad=6)
+
+    # 4. Inverse Trig: arcsin(x) & arccos(x) (Bottom-Right)
+    ax4 = fig.add_subplot(224)
+    setup_math_axes(ax4, (-1.3, 1.3), (-np.pi / 2 - 0.2, np.pi + 0.2), pal)
+    xi = np.linspace(-1.0, 1.0, 150)
+    ax4.plot(xi, np.arcsin(xi), color=pal["primary"], lw=1.6, label=r"$\arcsin x$")
+    ax4.plot(xi, np.arccos(xi), color=pal["accent"], lw=1.4, linestyle="-.", label=r"$\arccos x$")
+    ax4.set_yticks([-np.pi / 2, 0, np.pi / 2, np.pi])
+    ax4.set_yticklabels([r"$-\frac{\pi}{2}$", "0", r"$\frac{\pi}{2}$", r"$\pi$"], fontsize=6)
+    ax4.legend(fontsize=7, loc="lower right", framealpha=0.85)
+    t4 = (
+        r"Кері тригонометриялық функциялар"
+        if lang == "kz"
+        else "Обратные тригонометрические функции"
+    )
+    ax4.set_title(t4, fontsize=8, fontweight="bold", color=pal["text"], pad=6)
+
+    fig.tight_layout()
+    return _fig_to_png_bytes(fig, dpi=dpi)
+
+
 def generate_cover_overview_image(
     subject: str = "Математика",
     topic: str = "",
@@ -993,8 +1110,12 @@ def generate_cover_overview_image(
     """Generates an academic composite overview figure specifically for the textbook cover page."""
     clean_s = (subject or "").lower()
     clean_t = (topic or "").lower()
-    if "физик" in clean_s or "физик" in clean_t:
+    if any(k in clean_t for k in ("тригонометр", "синус", "косинус", "тангенс", "trig")):
+        return plot_trigonometry_cover_grid(lang=lang)
+    elif "физик" in clean_s or "физик" in clean_t or "кинемат" in clean_t:
         return plot_kinematics_trajectory(lang=lang)
+    elif any(k in clean_t for k in ("стереометр", "сечени", "көпжақ", "многогранник")):
+        return plot_stereometry_sections_triad(lang=lang)
     else:
         # High school math / general STEM composite grid (functions + sections)
         return plot_cover_academic_grid(subject="Математика", lang=lang)

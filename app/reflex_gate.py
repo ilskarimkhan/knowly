@@ -145,15 +145,6 @@ def _extract_schedule_attrs(clean: str) -> dict[str, Any]:
 
 
 def _detect_subject(low: str) -> str:
-    try:
-        from app.study_notes import detect_subject_from_topic
-
-        subj = detect_subject_from_topic(low)
-        if subj and subj != "Общее":
-            return subj
-    except Exception:
-        pass
-
     for prefix, label in (
         ("математик", "Математика"),
         ("алгебр", "Математика"),

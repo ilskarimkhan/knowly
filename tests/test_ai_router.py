@@ -29,7 +29,17 @@ class TestAIRouter(unittest.TestCase):
             router = FreeAIRouter()
             providers = router.get_providers()
             names = [p["name"] for p in providers]
-            self.assertEqual(names, ["Google AI Studio", "Groq", "Cerebras", "OpenRouter"])
+            self.assertEqual(
+                names,
+                [
+                    "Google AI Studio",
+                    "Groq",
+                    "Groq (Fast Fallback)",
+                    "Cerebras",
+                    "Cerebras (Qwen Fallback)",
+                    "OpenRouter",
+                ],
+            )
 
     def test_fallback_on_429(self):
         async def run_test():

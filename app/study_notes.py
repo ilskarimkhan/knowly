@@ -308,9 +308,14 @@ def detect_subject_from_topic(topic: str) -> str:
     if not topic:
         return "Общее"
     low = topic.lower()
+    words = set(re.findall(r"\b\w+\b", low))
     for subj, keywords in ACADEMIC_SUBJECT_KEYWORDS.items():
-        if any(kw in low for kw in keywords):
-            return subj
+        for kw in keywords:
+            if len(kw) <= 3:
+                if kw in words:
+                    return subj
+            elif kw in low:
+                return subj
     return "Общее"
 
 

@@ -28,3 +28,4 @@ package.json
 package-lock.json
 scratch/
 .superpowers/
+output_test/

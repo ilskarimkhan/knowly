@@ -645,47 +645,40 @@ class GenerateStudyArtifactTool(AgentTool):
         file_bytes: bytes = b""
         filename = f"Konspekt_{clean_name}.{fmt}"
         if fmt in ("pdf", "handbook_pdf", "soch_pdf", "uchebnik_pdf"):
-            from app.document_export import export_super_handbook_pdf
-            from app.handbook_i18n import detect_document_language
+            from app.handbook_i18n import detect_document_language, normalize_topic_title
             from app.handbook_pipeline import generate_complete_handbook_pipeline
-            from app.study_notes import generate_fallback_super_handbook
 
             doc_lang = detect_document_language(topic)
+            clean_topic = normalize_topic_title(topic, language=doc_lang)
             if on_status:
                 try:
                     await on_status(
-                        f"📚 Запускаю многошаговый пайплайн пособия (Architect ➔ Chapters ➔ Visuals ➔ Auditor): «{topic}»..."
+                        f"📚 Запускаю академический пайплайн пособия (LaTeX/KaTeX): «{clean_topic}»..."
                     )
                 except Exception:
                     pass
 
             try:
                 file_bytes = await generate_complete_handbook_pipeline(
-                    topic=topic,
+                    topic=clean_topic,
                     subject=eff_subject,
                     grade=10,
                     language=doc_lang,
                     on_status=on_status,
                 )
             except Exception as pipe_err:
-                _log.warning(
-                    "[GenerateStudyArtifactTool] Pipeline failed, using robust fallback: %s",
+                _log.exception(
+                    "[GenerateStudyArtifactTool] Complete handbook pipeline failed: %s",
                     pipe_err,
                 )
-                if on_status:
-                    try:
-                        await on_status("⚠️ Сборка через резервный движок пособий...")
-                    except Exception:
-                        pass
-                fallback_hb = generate_fallback_super_handbook(
-                    topic, subject=eff_subject, lang=doc_lang
-                )
-                file_bytes = await asyncio.to_thread(export_super_handbook_pdf, fallback_hb)
+                raise RuntimeError(
+                    f"Ошибка генерации академического пособия по теме «{clean_topic}»: {pipe_err}"
+                ) from pipe_err
 
-            clean_hb_name = translit(topic)
+            clean_hb_name = translit(clean_topic)
             prefix = "Uchebnik" if doc_lang == "ru" else "Oqulyq"
             filename = f"{prefix}_{clean_hb_name}.pdf"
-            label = f"📚 **{'Учебное пособие (СОЧ/ТЖБ)' if doc_lang == 'ru' else 'Оқулық (ТЖБ/СОЧ)'}: {topic}**"
+            label = f"📚 **{'Учебное пособие (СОЧ/ТЖБ)' if doc_lang == 'ru' else 'Оқулық (ТЖБ/СОЧ)'}: {clean_topic}**"
         elif fmt == "docx":
             png_img = await _safe_png()
             file_bytes = await asyncio.to_thread(export_docx, meta, png_img)
