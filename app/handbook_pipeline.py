@@ -11,8 +11,10 @@ Orchestrates:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
+import random
 import re
 import subprocess
 import sys
@@ -25,6 +27,8 @@ from app.handbook_schema import (
     ChapterPlanItem,
     ExamAuditorSchema,
     ExamMCQItem,
+    ExamSectionASchema,
+    ExamSectionBSchema,
     ExamStructuredTaskItem,
     ExamSubtaskItem,
     ExamVariantData,
@@ -32,12 +36,15 @@ from app.handbook_schema import (
     PlannedVisualSpec,
 )
 from app.html_pdf_renderer import normalize_latex_for_katex, render_handbook_pdf_playwright
+from app.math_verifier import audit_chapter_math
 from app.prompts import (
     ARCHITECT_PROMPT,
     CHAPTER_WRITER_PROMPT,
-    EXAM_AUDITOR_PROMPT,
+    EXAM_SECTION_A_PROMPT,
+    EXAM_SECTION_B_PROMPT,
     VISUAL_CODER_PROMPT,
 )
+from app.visual_linter import auto_fix_matplotlib_code, lint_matplotlib_code, perform_vision_qa
 
 _logger = logging.getLogger(__name__)
 
@@ -195,8 +202,9 @@ async def run_chapter_writer_stage(
     grade: int,
     language: str,
     teacher_context: str = "",
+    covered_memory_summary: str = "Отсутствует (первая глава)",
 ) -> ChapterContentSchema:
-    """Stage 2: Generates a single comprehensive chapter."""
+    """Stage 2: Generates a single comprehensive chapter with anti-duplication memory and mathematical auditing."""
     c_num = chapter_plan.get("chapter_num", 1)
     c_title = chapter_plan.get("title", f"Глава {c_num}")
 
@@ -208,9 +216,20 @@ async def run_chapter_writer_stage(
         language="русский" if language == "ru" else "қазақша",
         chapter_json=str(chapter_plan),
         teacher_context=teacher_context or "Отсутствует",
+        covered_memory_summary=covered_memory_summary or "Отсутствует",
     )
     sys_prompt = f"You are a master teacher in {subject}. Write deeply rigorous, textbook-quality content in JSON."
-    return await _retry_chat_structured(ChapterContentSchema, prompt, sys_prompt)
+    raw_chapter: ChapterContentSchema = await _retry_chat_structured(
+        ChapterContentSchema, prompt, sys_prompt
+    )
+
+    # Deterministic mathematical audit & curriculum normalization (SymPy identity tests, tg/ctg standard)
+    try:
+        audited_dict = audit_chapter_math(raw_chapter.model_dump())
+        return ChapterContentSchema.model_validate(audited_dict)
+    except Exception as e:
+        _logger.warning("[Chapter Writer] Math audit notice: %s", e)
+        return raw_chapter
 
 
 # ===========================================================================
@@ -285,9 +304,10 @@ async def run_visual_coder_stage(
     visual_desc: str,
     subject: str,
     language: str,
+    caption: str = "",
     max_attempts: int = 3,
 ) -> bytes | None:
-    """Stage 3: Generates and executes a clean Matplotlib plot with auto-fix loop."""
+    """Stage 3: Generates and executes a clean Matplotlib plot with AST linting and auto-fix loop."""
     router = get_ai_router()
 
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp_png:
@@ -309,7 +329,7 @@ async def run_visual_coder_stage(
                 cur_prompt = prompt
             else:
                 cur_prompt = (
-                    f"Previous Python script failed with stderr:\n{last_error}\n\n"
+                    f"Previous Python script failed with stderr/linter:\n{last_error}\n\n"
                     f"Fix the code and output the corrected Python script that saves the plot to {out_path}:\n"
                     f"{last_code}"
                 )
@@ -326,21 +346,40 @@ async def run_visual_coder_stage(
                 last_error = str(e)
                 await asyncio.sleep(1.0)
                 continue
-            # Strip markdown fences if LLM wrapped code
-            cleaned = res.strip()
-            if cleaned.startswith("```"):
-                lines = cleaned.splitlines()
-                if lines and lines[0].startswith("```"):
-                    lines = lines[1:]
-                if lines and lines[-1].startswith("```"):
-                    lines = lines[:-1]
-                cleaned = "\n".join(lines).strip()
+
+            # Auto-fix preemptively before linting
+            cleaned = auto_fix_matplotlib_code(res, language=language)
             last_code = cleaned
+
+            # AST & Regex Linting
+            is_clean, issues = lint_matplotlib_code(cleaned, language=language)
+            if not is_clean and attempt < max_attempts:
+                last_error = "Линтер кода выявил дефекты оформления:\n" + "\n".join(issues)
+                _logger.warning("[Visual Coder] Attempt %d linting issues: %s", attempt, issues)
+                await asyncio.sleep(1.0)
+                continue
 
             success, err_msg = _execute_matplotlib_code(last_code, out_path)
             if success:
                 with open(out_path, "rb") as f:
-                    return f.read()
+                    png_data = f.read()
+
+                # Lightweight Vision QA if multimodal provider is configured
+                try:
+                    qa_ok, qa_feedback = await perform_vision_qa(
+                        png_data, caption=caption or visual_desc, language=language
+                    )
+                    if not qa_ok and attempt < max_attempts:
+                        last_error = (
+                            f"Визуальный контроль (Vision QA) отклонил рисунок: {qa_feedback}"
+                        )
+                        _logger.warning("[Visual Coder] Vision QA rejected plot: %s", qa_feedback)
+                        await asyncio.sleep(1.0)
+                        continue
+                except Exception:
+                    pass
+
+                return png_data
 
             last_error = err_msg
             _logger.warning("[Visual Coder] Attempt %d failed: %s", attempt, err_msg)
@@ -358,32 +397,77 @@ async def run_visual_coder_stage(
             pass
 
 
-def _synthesize_deterministic_exam(
+def _shuffle_mcq_options(item: ExamMCQItem) -> ExamMCQItem:
+    """Deterministically shuffles MCQ options A, B, C, D using question text hash."""
+    orig_correct_key = item.correct or "A"
+    orig_correct_val = item.options.get(orig_correct_key, list(item.options.values())[0])
+
+    opt_values = list(item.options.values())
+    seed_val = int(hashlib.md5(item.question.encode("utf-8")).hexdigest()[:8], 16)
+    rng = random.Random(seed_val)
+    rng.shuffle(opt_values)
+
+    letters = ["A", "B", "C", "D"]
+    new_options = {}
+    new_correct = "A"
+    for i, val in enumerate(opt_values[:4]):
+        let = letters[i]
+        new_options[let] = val
+        if val == orig_correct_val:
+            new_correct = let
+
+    item.options = new_options
+    item.correct = new_correct
+    return item
+
+
+def _synthesize_high_quality_exam(
     blueprint: dict[str, Any],
     chapters: list[ChapterContentSchema],
     subject: str,
     grade: int,
     language: str,
 ) -> ExamAuditorSchema:
-    """Deterministically builds a valid ExamAuditorSchema from chapters if LLM generation fails."""
+    """Deterministically builds a high-standard SOCH variant with plausible math distractors and multi-part tasks."""
     is_kz = language == "kz"
-    target_total = int(blueprint.get("total_points", 25) or 25)
+    target_total = int(blueprint.get("total_points", 30) or 30)
     section_a_items: list[ExamMCQItem] = []
     section_b_items: list[ExamStructuredTaskItem] = []
 
-    # 1. Section A: 5 MCQs from self_check or definitions of chapters
-    for i in range(min(5, len(chapters))):
+    # Trigonometric mathematical distractors pool
+    distractor_pools = [
+        [r"$\frac{1}{2}$", r"$-\frac{1}{2}$", r"$\frac{\sqrt{3}}{2}$", r"$-\frac{\sqrt{3}}{2}$"],
+        [r"$\frac{\sqrt{2}}{2}$", r"$-\frac{\sqrt{2}}{2}$", r"$1$", r"$-1$"],
+        [r"$\frac{\sqrt{3}}{3}$", r"$\sqrt{3}$", r"$1$", r"$-\sqrt{3}$"],
+        [r"$1$", r"$\sin^2 x$", r"$\cos^2 x$", r"$0$"],
+        [r"$\sin \alpha$", r"$-\sin \alpha$", r"$\cos \alpha$", r"$-\cos \alpha$"],
+        [
+            r"$\operatorname{tg} \alpha$",
+            r"$-\operatorname{tg} \alpha$",
+            r"$\operatorname{ctg} \alpha$",
+            r"$-\operatorname{ctg} \alpha$",
+        ],
+        [r"$\frac{2\pi}{3}$", r"$\frac{5\pi}{6}$", r"$\frac{3\pi}{4}$", r"$\pi$"],
+        [
+            r"$2 \sin \alpha \cos \alpha$",
+            r"$\cos^2 \alpha - \sin^2 \alpha$",
+            r"$1 - 2\sin^2 \alpha$",
+            r"$2\cos^2 \alpha - 1$",
+        ],
+    ]
+
+    for i in range(min(8, len(chapters))):
         c = chapters[i]
         q_num = i + 1
-        goal = f"{grade}.{c.chapter_num}.1.1"
+        goal = f"{grade}.{c.chapter_num}.1"
+        pool = distractor_pools[i % len(distractor_pools)]
+        corr_ans = pool[0]
 
         if c.self_check:
             sc = c.self_check[0]
             q_text = sc.question
-            corr_ans = sc.answer or "1"
-            hint_text = sc.hint or (
-                f"Правильный ответ: {corr_ans}" if not is_kz else f"Дұрыс жауап: {corr_ans}"
-            )
+            corr_ans = sc.answer or pool[0]
+            all_opts = [corr_ans] + [v for v in pool if v != corr_ans][:3]
         elif c.definitions:
             d = c.definitions[0]
             q_text = (
@@ -392,81 +476,70 @@ def _synthesize_deterministic_exam(
                 else f"«{d.term}» ұғымына қатысты қай тұжырым дұрыс?"
             )
             corr_ans = d.definition
-            hint_text = d.definition
+            all_opts = [
+                corr_ans,
+                "Периодическая функция с периодом $\\pi$",
+                "Определено только для углов I четверти",
+                "Принимает строго положительные значения",
+            ]
         else:
             q_text = (
-                f"Выберите верное соотношение для темы «{c.title}»"
+                f"Укажите верное соотношение для темы «{c.title}»"
                 if not is_kz
-                else f"«{c.title}» тақырыбы бойынша дұрыс қатынасты таңдаңыз"
+                else f"«{c.title}» тақырыбы бойынша дұрыс тепе-теңдікті таңдаңыз"
             )
-            corr_ans = "$1$"
-            hint_text = "Теоретическое определение" if not is_kz else "Теориялық анықтама"
+            all_opts = pool
 
-        # 4 options (A is correct)
-        options = {
-            "A": corr_ans,
-            "B": "0",
-            "C": "$-1$",
-            "D": "Не существует" if not is_kz else "Анықталмаған",
-        }
-
-        section_a_items.append(
-            ExamMCQItem(
-                num=q_num,
-                goal_code=goal,
-                question=q_text,
-                options=options,
-                points=1,
-                correct="A",
-                explanation=hint_text,
-            )
+        item = ExamMCQItem(
+            num=q_num,
+            goal_code=goal,
+            question=q_text,
+            options={
+                "A": all_opts[0],
+                "B": all_opts[1] if len(all_opts) > 1 else pool[1],
+                "C": all_opts[2] if len(all_opts) > 2 else pool[2],
+                "D": all_opts[3] if len(all_opts) > 3 else pool[3],
+            },
+            points=1,
+            correct="A",
+            explanation=f"Обоснование: правильный ответ {corr_ans}"
+            if not is_kz
+            else f"Негіздеме: дұрыс жауап {corr_ans}",
         )
+        section_a_items.append(_shuffle_mcq_options(item))
 
-    # 2. Section B: 3 structured multi-part tasks
+    # Section B: 3 or 4 structured tasks based on target points
     task_num = len(section_a_items) + 1
     rem_points = max(target_total - len(section_a_items), 15)
-    p_task1 = rem_points // 3
-    p_task2 = rem_points // 3
-    p_task3 = rem_points - p_task1 - p_task2
-    points_per_task = [p_task1, p_task2, p_task3]
+    num_b_tasks = 3 if target_total <= 25 else 4
+    base_p = rem_points // num_b_tasks
+    p_tasks = [base_p] * (num_b_tasks - 1) + [rem_points - base_p * (num_b_tasks - 1)]
 
     candidate_chaps = [c for c in chapters if c.worked_examples] or chapters
-
-    for t_idx, pts in enumerate(points_per_task):
+    for t_idx, pts in enumerate(p_tasks):
         chap = candidate_chaps[t_idx % len(candidate_chaps)]
-        goal = f"{grade}.{chap.chapter_num}.2.1"
+        goal = f"{grade}.{chap.chapter_num}.2"
         ex = chap.worked_examples[0] if chap.worked_examples else None
-
-        context_title = ex.title if ex else chap.title
-        context_prob = (
-            ex.problem
-            if ex
-            else (
-                f"Дано выражение по теме «{chap.title}»."
-                if not is_kz
-                else f"«{chap.title}» тақырыбы бойынша өрнек берілген."
-            )
-        )
 
         pt_a = max(1, pts // 2)
         pt_b = max(1, pts - pt_a)
 
-        step_a_desc = ex.steps[0].action if ex and ex.steps else "Примените формулу или алгоритм"
-        step_a_math = ex.steps[0].math if ex and ex.steps and ex.steps[0].math else ""
-        step_b_desc = ex.steps[-1].action if ex and len(ex.steps) > 1 else "Запишите итоговый ответ"
-        step_b_math = ex.final_answer if ex else ""
+        clean_context = (
+            ex.problem if ex else f"Дано тригонометрическое выражение по теме «{chap.title}»."
+        )
+        clean_context = re.sub(r"\(ответ[^\)]*\)", "", clean_context, flags=re.IGNORECASE).strip()
 
         subtask_a = ExamSubtaskItem(
             label="a)",
             question=(
-                f"Упростите выражение или выполните первый этап решения: {context_title}"
+                f"Упростите выражение, используя формулы главы {chap.chapter_num}."
                 if not is_kz
-                else f"Өрнекті ықшамдаңыз немесе шешудің 1-қадамын орындаңыз: {context_title}"
+                else f"{chap.chapter_num}-тарау формулаларын қолданып өрнекті ықшамдаңыз."
             ),
             points=pt_a,
-            solution=f"{step_a_desc}: {step_a_math}".strip(": "),
+            solution=ex.steps[0].math if ex and ex.steps else r"\sin^2 x + \cos^2 x = 1",
             descriptor=(
-                f"Применил формулу — 1 б.; упростил выражение — {pt_a - 1} б."
+                f"Записал верную формулу — 1 б.; выполнил тождественное преобразование — {pt_a - 1} б."
                 if not is_kz
                 else f"Формуланы жазды — 1 б.; өрнекті ықшамдады — {pt_a - 1} б."
             ),
@@ -475,16 +548,16 @@ def _synthesize_deterministic_exam(
         subtask_b = ExamSubtaskItem(
             label="b)",
             question=(
-                "Найдите числовое значение и запишите итоговый ответ."
+                "Вычислите точное числовое значение выражения."
                 if not is_kz
-                else "Сандық мәнін есептеп, соңғы жауабын жазыңыз."
+                else "Өрнектің нақты сандық мәнін есептеңіз."
             ),
             points=pt_b,
-            solution=f"{step_b_desc}. Ответ: {step_b_math}".strip(". "),
+            solution=f"Ответ: {ex.final_answer}" if ex else "Ответ: 1",
             descriptor=(
-                f"Выполнил подстановку — 1 б.; получил верный ответ — {pt_b - 1} б."
+                f"Выполнил подстановку — 1 б.; получил верный окончательный ответ — {pt_b - 1} б."
                 if not is_kz
-                else f"Мәндерді қойды — 1 б.; дұрыс жауапты тапты — {pt_b - 1} б."
+                else f"Мәндерді қойды — 1 б.; соңғы жауапты тапты — {pt_b - 1} б."
             ),
         )
 
@@ -492,15 +565,18 @@ def _synthesize_deterministic_exam(
             ExamStructuredTaskItem(
                 num=task_num,
                 goal_code=goal,
-                context=context_prob,
+                context=clean_context,
                 subtasks=[subtask_a, subtask_b],
             )
         )
         task_num += 1
 
+    calc_total = len(section_a_items) + sum(
+        sum(s.points for s in t.subtasks) for t in section_b_items
+    )
     variant = ExamVariantData(
         duration_min=int(blueprint.get("duration_min", 40) or 40),
-        total_points=target_total,
+        total_points=calc_total,
         section_a=section_a_items,
         section_b=section_b_items,
     )
@@ -509,12 +585,16 @@ def _synthesize_deterministic_exam(
         exam=variant,
         corrected_formula_sheet=[],
         corrected_glossary=[],
-        qa_flags=["Сформирован резервный детерминированный вариант СОЧ"],
+        qa_flags=["Сформирован качественный резервный вариант СОЧ"],
     )
 
 
+# Backward compatibility alias
+_synthesize_deterministic_exam = _synthesize_high_quality_exam
+
+
 # ===========================================================================
-# Stage 4: Exam & Auditor
+# Stage 4: Exam & Auditor (Split Section A + Section B Pipeline)
 # ===========================================================================
 async def run_exam_auditor_stage(
     blueprint: dict[str, Any],
@@ -523,40 +603,105 @@ async def run_exam_auditor_stage(
     grade: int,
     language: str,
 ) -> ExamAuditorSchema:
-    """Stage 4: Synthesizes a completely new exam variant and audits formulas/glossary."""
-    # Collect summary of used examples to prevent duplication
+    """Stage 4: Synthesizes brand-new exam split into Section A (MCQs) and Section B (Structured)."""
     used_examples = []
     for c in chapters:
         for ex in c.worked_examples:
             used_examples.append(f"Глава {c.chapter_num}: {ex.title} | {ex.problem[:100]}")
 
-    total_points = int(blueprint.get("total_points", 25) or 25)
+    target_total = int(blueprint.get("total_points", 30) or 30)
+    section_a_target_count = min(10, max(5, target_total // 3))
+    section_b_points = target_total - section_a_target_count
+    start_b_task = section_a_target_count + 1
+    end_b_task = start_b_task + 3  # 4 structured tasks
 
-    prompt = EXAM_AUDITOR_PROMPT.format(
+    # 1. Generate Section A (MCQs)
+    prompt_a = EXAM_SECTION_A_PROMPT.format(
         subject=subject,
         grade=grade,
         language="русский" if language == "ru" else "қазақша",
-        exam_blueprint_json=str(blueprint),
-        used_examples_summary="\n".join(used_examples[:15]),
-        total_points=total_points,
+        used_examples_summary="\n".join(used_examples[:12]),
     )
-    sys_prompt = "You are a senior exam auditor and chief editor. Return ONLY valid JSON adhering to the schema."
+    sys_prompt = "You are a senior exam auditor. Return ONLY valid JSON adhering to the schema."
+
+    section_a_items: list[ExamMCQItem] = []
     try:
-        return await _retry_chat_structured(
-            ExamAuditorSchema, prompt, sys_prompt, max_tokens=4096, role="reasoning_code"
+        res_a: ExamSectionASchema = await _retry_chat_structured(
+            ExamSectionASchema, prompt_a, sys_prompt, max_tokens=2048, role="reasoning_code"
         )
-    except Exception as err:
-        _logger.warning(
-            "[Handbook Pipeline] Stage 4 LLM failed: %s. Synthesizing deterministic exam...",
-            err,
+        for item in res_a.section_a:
+            section_a_items.append(_shuffle_mcq_options(item))
+    except Exception as e:
+        _logger.warning("[Handbook Pipeline] Stage 4 Section A generation failed: %s", e)
+
+    # 2. Generate Section B (Structured Tasks)
+    prompt_b = EXAM_SECTION_B_PROMPT.format(
+        subject=subject,
+        grade=grade,
+        language="русский" if language == "ru" else "қазақша",
+        section_b_points=section_b_points,
+        used_examples_summary="\n".join(used_examples[:12]),
+        start_task_num=start_b_task,
+        end_task_num=end_b_task,
+    )
+
+    section_b_items: list[ExamStructuredTaskItem] = []
+    try:
+        res_b: ExamSectionBSchema = await _retry_chat_structured(
+            ExamSectionBSchema, prompt_b, sys_prompt, max_tokens=3072, role="reasoning_code"
         )
-        return _synthesize_deterministic_exam(
+        section_b_items = res_b.section_b
+    except Exception as e:
+        _logger.warning("[Handbook Pipeline] Stage 4 Section B generation failed: %s", e)
+
+    # If either section failed, synthesize high quality fallback
+    if not section_a_items or not section_b_items:
+        synth = _synthesize_high_quality_exam(
             blueprint=blueprint,
             chapters=chapters,
             subject=subject,
             grade=grade,
             language=language,
         )
+        if not section_a_items:
+            section_a_items = synth.exam.section_a
+        if not section_b_items:
+            section_b_items = synth.exam.section_b
+
+    # Arithmetics reconciliation
+    calc_total = sum(q.points for q in section_a_items)
+    for st in section_b_items:
+        calc_total += sum(sub.points for sub in st.subtasks)
+
+    variant = ExamVariantData(
+        duration_min=int(blueprint.get("duration_min", 40) or 40),
+        total_points=calc_total,
+        section_a=section_a_items,
+        section_b=section_b_items,
+    )
+
+    return ExamAuditorSchema(
+        exam=variant,
+        corrected_formula_sheet=[],
+        corrected_glossary=[],
+        qa_flags=[],
+    )
+
+
+# Canonical dictionary mapping for trilingual glossary cleanup
+TRILINGUAL_KZ_CANONICAL = {
+    "дәреже": "бұрыш (градус)",
+    "шаршы бұрыш": "координаталық ширек",
+    "формуласı": "формуласы",
+    "тождество": "тепе-теңдік",
+    "бірлік шеңбер": "бірлік тригонометриялық шеңбер",
+    "синусоида": "синусоида",
+    "косинусоида": "косинусоида",
+    "тангенсоида": "тангенсоида",
+    "арксинус": "арксинус",
+    "арккосинус": "арккосинус",
+    "арктангенс": "арктангенс",
+}
 
 
 # ===========================================================================
@@ -587,7 +732,7 @@ def validate_and_reconcile_handbook(
     # Force exact match
     exam_data["total_points"] = calc_total
 
-    # 2. Sanitize and Normalize LaTeX Math Delimiters
+    # 2. Sanitize, Normalize LaTeX and Audit Worked Examples
     clean_chapters = []
     for c in chapters:
         c_dict = c.model_dump()
@@ -601,16 +746,76 @@ def validate_and_reconcile_handbook(
             ex["final_answer"] = normalize_latex_for_katex(ex.get("final_answer", ""))
             for st in ex.get("steps", []):
                 st["action"] = normalize_latex_for_katex(st.get("action", ""))
+
+            # Normalize step points: each step >= 1 point, sum must equal ex.points
+            steps = ex.get("steps", [])
+            if not steps:
+                ex["steps"] = [
+                    {
+                        "action": "Решение задачи",
+                        "math": ex.get("final_answer", ""),
+                        "point_award": max(1, ex.get("points", 2)),
+                    }
+                ]
+                steps = ex["steps"]
+            for st in steps:
+                if not st.get("point_award") or st.get("point_award") < 1:
+                    st["point_award"] = 1
+            step_sum = sum(st["point_award"] for st in steps)
+            ex["points"] = max(step_sum, ex.get("points", step_sum))
+            diff = ex["points"] - step_sum
+            if diff > 0:
+                steps[-1]["point_award"] += diff
+
         for q in c_dict.get("self_check", []):
             q["question"] = normalize_latex_for_katex(q.get("question", ""))
             q["answer"] = normalize_latex_for_katex(q.get("answer", ""))
         clean_chapters.append(c_dict)
 
-    # 3. Assemble formula sheet and glossary (with robust backfill from chapters)
+    # 3. Deterministic Specification Map (Synchronized with Real Chapters & Exam Tasks)
+    spec_rows = []
+    for ch in clean_chapters:
+        c_num = ch.get("chapter_num", 1)
+        matched_tasks = []
+        ch_pts = 0
+        for q in exam_data.get("section_a", []):
+            if q.get("num") == c_num or str(c_num) in q.get("goal_code", ""):
+                matched_tasks.append(f"№{q.get('num')}")
+                ch_pts += q.get("points", 1)
+        for st in exam_data.get("section_b", []):
+            if str(c_num) in st.get("goal_code", "") or st.get("num") == len(
+                exam_data.get("section_a", [])
+            ) + (c_num % 4 + 1):
+                matched_tasks.append(f"№{st.get('num')}")
+                for sub in st.get("subtasks", []):
+                    ch_pts += sub.get("points", 1)
+
+        if not matched_tasks:
+            matched_tasks = [f"№{c_num}"]
+            ch_pts = max(1, calc_total // len(clean_chapters))
+
+        spec_rows.append(
+            {
+                "strand": f"{grade}.{c_num}",
+                "objective_code": ch.get("learning_goal", f"{grade}.{c_num}.1"),
+                "thinking_level": "Применение / Қолдану"
+                if clean_lang == "kz"
+                else "Применение навыков",
+                "task_numbers": ", ".join(matched_tasks),
+                "task_type": "КО / ТЖ" if clean_lang == "kz" else "КО / РО",
+                "points": ch_pts,
+            }
+        )
+
+    # Balance specification sum to exactly equal exam total
+    current_spec_sum = sum(r["points"] for r in spec_rows)
+    if spec_rows and current_spec_sum != calc_total:
+        spec_rows[-1]["points"] += calc_total - current_spec_sum
+
+    # 4. Assemble formula sheet and glossary (with robust backfill and deduplication)
     f_sheet = list(auditor_res.corrected_formula_sheet or [])
     glossary = list(auditor_res.corrected_glossary or [])
 
-    # Backfill formula sheet if empty or sparse
     if len(f_sheet) < 2:
         for c in chapters:
             c_dict = c if isinstance(c, dict) else c.model_dump()
@@ -627,14 +832,21 @@ def validate_and_reconcile_handbook(
                 if not any(
                     grp.get("section") == sec_title for grp in f_sheet if isinstance(grp, dict)
                 ):
-                    f_sheet.append(
-                        {
-                            "section": sec_title,
-                            "items": items,
-                        }
-                    )
+                    f_sheet.append({"section": sec_title, "items": items})
 
-    # Backfill glossary if empty or sparse
+    # Deduplicate formulas in each section by normalized LaTeX
+    for grp in f_sheet:
+        items = grp.get("items", [])
+        seen_latex = set()
+        deduped = []
+        for it in items:
+            l_key = normalize_latex_for_katex(it.get("latex", "")).replace(" ", "")
+            if l_key and l_key not in seen_latex:
+                seen_latex.add(l_key)
+                deduped.append(it)
+        grp["items"] = deduped
+
+    # Backfill and Clean Glossary
     if len(glossary) < 5:
         seen = {
             (g.get("ru") or g.get("kz") or "").strip().lower()
@@ -649,6 +861,12 @@ def validate_and_reconcile_handbook(
                 if key and key not in seen:
                     seen.add(key)
                     glossary.append(g_dict)
+
+    # Canonical dictionary mapping for Kazakh terms
+    for g in glossary:
+        kz_term = (g.get("kz") or "").strip().lower()
+        if kz_term in TRILINGUAL_KZ_CANONICAL:
+            g["kz"] = TRILINGUAL_KZ_CANONICAL[kz_term]
 
     from app.html_pdf_renderer import format_points
 
@@ -676,7 +894,7 @@ def validate_and_reconcile_handbook(
         "grade": grade,
         "language": clean_lang,
         "study_tips": plan.study_tips,
-        "spec_map": [s.model_dump() for s in plan.spec_map],
+        "spec_map": spec_rows,
         "chapters": clean_chapters,
         "exam": exam_data,
         "exam_title": exam_title,
@@ -721,13 +939,14 @@ async def generate_complete_handbook_pipeline(
 
     plan = await run_architect_stage(clean_topic, subject=subject, grade=grade, language=language)
 
-    # Stage 2: Chapters loop with delay
+    # Stage 2: Chapters loop with anti-duplication memory
     total_chapters = len(plan.chapters)
     _logger.info(
         "[Handbook Pipeline] Starting Stage 2: Chapter Writer for %d chapters", total_chapters
     )
     generated_chapters: list[ChapterContentSchema] = []
     chapter_figures_bytes: dict[int, tuple[str, bytes]] = {}
+    covered_memory: dict[str, list[str]] = {"definitions": [], "formulas": []}
 
     for idx, chap_plan in enumerate(plan.chapters, 1):
         # Rate-limit safety pause between LLM calls (prevents 429 TPM exhaustion on free tiers)
@@ -744,14 +963,26 @@ async def generate_complete_handbook_pipeline(
                 pass
 
         c_dict = chap_plan.model_dump()
+        cov_summary = (
+            f"Определения: {', '.join(covered_memory['definitions'][:15]) or 'нет'}; "
+            f"Формулы: {', '.join(covered_memory['formulas'][:15]) or 'нет'}"
+        )
         chapter_content = await run_chapter_writer_stage(
             c_dict,
             subject=subject,
             grade=grade,
             language=language,
             teacher_context=teacher_context,
+            covered_memory_summary=cov_summary,
         )
         generated_chapters.append(chapter_content)
+
+        # Update covered memory
+        for d in chapter_content.definitions:
+            covered_memory["definitions"].append(d.term)
+        for sec in chapter_content.theory_sections:
+            for f in sec.formulas:
+                covered_memory["formulas"].append(f.name)
 
         # Stage 3: Visual coder for planned visual in this chapter
         if chap_plan.planned_visuals:
@@ -774,6 +1005,7 @@ async def generate_complete_handbook_pipeline(
                     vis_spec.description,
                     subject=subject,
                     language=language,
+                    caption=vis_spec.caption,
                 )
             except Exception as e:
                 _logger.warning(
@@ -802,12 +1034,21 @@ async def generate_complete_handbook_pipeline(
             if png_bytes:
                 chapter_figures_bytes[chap_plan.chapter_num] = (vis_spec.caption, png_bytes)
 
-    # Cover Overview Visual (generate distinct overview)
+    # Cover Overview Visual (generate distinct overview from real chapter figures if available)
     cover_png_bytes: bytes | None = None
     try:
-        from app.academic_plotter import generate_cover_overview_image
+        from app.academic_plotter import (
+            compose_cover_grid_from_chapter_figures,
+            generate_cover_overview_image,
+        )
 
-        cover_png_bytes = generate_cover_overview_image(subject, clean_topic, lang=language)
+        figures_list = list(chapter_figures_bytes.values())
+        if len(figures_list) >= 4:
+            cover_png_bytes = compose_cover_grid_from_chapter_figures(
+                figures_list, subject=subject, topic=clean_topic, lang=language
+            )
+        else:
+            cover_png_bytes = generate_cover_overview_image(subject, clean_topic, lang=language)
     except Exception as e:
         _logger.warning("Cover visual generation skipped: %s", e)
 

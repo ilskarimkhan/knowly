@@ -90,7 +90,7 @@ def plot_trigonometric_waves(
     x_range: tuple[float, float] = (-2 * np.pi, 2 * np.pi),
     title: str | None = None,
     dpi: int = 220,
-    lang: str = "kz",
+    lang: str = "ru",
 ) -> bytes:
     """Renders y = sin(x), cos(x), or tan(x) with exact pi-based radian ticks."""
     if not title:
@@ -171,12 +171,18 @@ def plot_trigonometric_waves(
 # ---------------------------------------------------------------------------
 def plot_unit_circle(
     highlight_angles: tuple[int, ...] = (0, 30, 45, 60, 90, 180, 270),
-    title: str = "Бірлік тригонометриялық шеңбер",
+    title: str | None = None,
     dpi: int = 220,
-    lang: str = "kz",
+    lang: str = "ru",
 ) -> bytes:
     """Renders a clean unit circle with sine/cosine projections and radian angles."""
     pal = _get_palette("Математика")
+    if not title:
+        title = (
+            "Бірлік тригонометриялық шеңбер"
+            if lang == "kz"
+            else "Единичная тригонометрическая окружность"
+        )
     fig = Figure(figsize=(4.8, 4.4), dpi=dpi)
     ax = fig.add_subplot(111)
 
@@ -1079,7 +1085,11 @@ def plot_trigonometry_cover_grid(
     ax3.set_xticklabels(
         [r"$-\pi$", r"$-\frac{\pi}{2}$", "0", r"$\frac{\pi}{2}$", r"$\pi$"], fontsize=6
     )
-    t3 = r"$y = \tan x$ тангенсоидасы" if lang == "kz" else r"Тангенсоида $y = \tan x$"
+    t3 = (
+        r"$y = \operatorname{tg} x$ тангенсоидасы"
+        if lang == "kz"
+        else r"Тангенсоида $y = \operatorname{tg} x$"
+    )
     ax3.set_title(t3, fontsize=8, fontweight="bold", color=pal["text"], pad=6)
 
     # 4. Inverse Trig: arcsin(x) & arccos(x) (Bottom-Right)
@@ -1105,7 +1115,7 @@ def plot_trigonometry_cover_grid(
 def generate_cover_overview_image(
     subject: str = "Математика",
     topic: str = "",
-    lang: str = "kz",
+    lang: str = "ru",
 ) -> bytes:
     """Generates an academic composite overview figure specifically for the textbook cover page."""
     clean_s = (subject or "").lower()
@@ -1119,6 +1129,57 @@ def generate_cover_overview_image(
     else:
         # High school math / general STEM composite grid (functions + sections)
         return plot_cover_academic_grid(subject="Математика", lang=lang)
+
+
+def compose_cover_grid_from_chapter_figures(
+    chapter_figures: list[tuple[str, bytes]],
+    subject: str = "Математика",
+    topic: str = "",
+    lang: str = "ru",
+) -> bytes:
+    """Creates a 2x2 cover composite using the real figures generated in the textbook chapters."""
+    from PIL import Image
+
+    valid_imgs = []
+    for cap, b in chapter_figures:
+        if b and len(b) > 1000:
+            try:
+                img = Image.open(io.BytesIO(b)).convert("RGB")
+                valid_imgs.append((cap, img))
+            except Exception:
+                pass
+
+    if len(valid_imgs) < 4:
+        # Fall back to subject-specific high-res cover grid
+        return generate_cover_overview_image(subject=subject, topic=topic, lang=lang)
+
+    # Take first 4 distinct images
+    selected = valid_imgs[:4]
+    cell_w, cell_h = 700, 500
+    border = 20
+    canvas_w = cell_w * 2 + border * 3
+    canvas_h = cell_h * 2 + border * 3
+
+    canvas = Image.new("RGB", (canvas_w, canvas_h), "#ffffff")
+
+    positions = [
+        (border, border),
+        (border * 2 + cell_w, border),
+        (border, border * 2 + cell_h),
+        (border * 2 + cell_w, border * 2 + cell_h),
+    ]
+
+    for idx, (_cap, img) in enumerate(selected):
+        # Resize preserving aspect ratio into (cell_w, cell_h)
+        img.thumbnail((cell_w, cell_h), Image.Resampling.LANCZOS)
+        # Center in cell
+        pos_x = positions[idx][0] + (cell_w - img.width) // 2
+        pos_y = positions[idx][1] + (cell_h - img.height) // 2
+        canvas.paste(img, (pos_x, pos_y))
+
+    buf = io.BytesIO()
+    canvas.save(buf, format="PNG", dpi=(300, 300))
+    return buf.getvalue()
 
 
 # ---------------------------------------------------------------------------

@@ -72,6 +72,17 @@ class TestCompleteHandbookPipeline(unittest.IsolatedAsyncioTestCase):
         self.assertIn("$", res)
         self.assertIn("$$", res)
 
+        # Test nested fractions outside math mode
+        nested_bare = r"Обоснование: правильный ответ -\frac{\sqrt{2}}{2}"
+        res_nested = normalize_latex_for_katex(nested_bare)
+        self.assertIn(r"$-\frac{\sqrt{2}}{2}$", res_nested)
+
+        # Test dangling dollar at the end
+        dangling = r"Обоснование: правильный ответ -2\sin\frac{3x}{2}$"
+        res_dangling = normalize_latex_for_katex(dangling)
+        self.assertIn(r"$-2\sin\frac{3x}{2}$", res_dangling)
+        self.assertEqual(res_dangling.count("$") % 2, 0)
+
     def test_points_sum_reconciliation(self):
         plan = HandbookPlanSchema(
             title="Математика 10: Тригонометрия",
@@ -546,6 +557,8 @@ class TestCompleteHandbookPipeline(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(r"\)", full_text, "Found raw \\) in rendered PDF text!")
         self.assertNotIn(r"\[", full_text, "Found raw \\[ in rendered PDF text!")
         self.assertNotIn(r"\]", full_text, "Found raw \\] in rendered PDF text!")
+        self.assertNotIn(r"\frac{", full_text, "Found raw \\frac{ in rendered PDF text!")
+        self.assertNotIn(r"\sqrt{", full_text, "Found raw \\sqrt{ in rendered PDF text!")
 
         # Check absence of leaked physics boilerplate in math handbook
         self.assertNotIn(
@@ -631,9 +644,87 @@ class TestCompleteHandbookPipeline(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(res, ExamAuditorSchema)
         self.assertEqual(len(res.exam.section_a), 1)
         self.assertEqual(res.exam.section_a[0].points, 1)
-        self.assertEqual(res.exam.section_a[0].correct, "A")
-        self.assertIn("1", res.exam.section_a[0].options["A"])
+        corr_key = res.exam.section_a[0].correct
+        self.assertIn(corr_key, ["A", "B", "C", "D"])
+        self.assertIn("1", res.exam.section_a[0].options[corr_key])
         self.assertEqual(len(res.exam.section_b), 3)
+
+    def test_math_verifier_and_trig_notation(self):
+        """Verifies SymPy identity checking and RK/NIS trig notation normalization."""
+        from app.math_verifier import (
+            normalize_trig_notation,
+            verify_and_fix_deg_rad_table,
+            verify_and_fix_quadrant_table,
+            verify_identity_numerically,
+        )
+
+        # 1. Notation normalization: tan -> tg, cot -> ctg
+        raw_eq = r"\tan^2\alpha + 1 = \cot\beta"
+        norm_eq = normalize_trig_notation(raw_eq)
+        self.assertIn(r"\operatorname{tg}", norm_eq)
+        self.assertIn(r"\operatorname{ctg}", norm_eq)
+        self.assertNotIn(r"\tan", norm_eq)
+        self.assertNotIn(r"\cot", norm_eq)
+
+        # 2. SymPy identity checking
+        valid_id = r"\sin^2\alpha + \cos^2\alpha = 1"
+        is_ok, reason = verify_identity_numerically(valid_id)
+        self.assertTrue(is_ok, reason)
+
+        # Invalid identity
+        invalid_id = r"\sin^2\alpha - \cos^2\alpha = 1"
+        is_ok_inv, _ = verify_identity_numerically(invalid_id)
+        self.assertFalse(is_ok_inv)
+
+        # 3. Quadrant signs repair
+        bad_quad = {"title": "Знаки функций", "headers": [], "rows": []}
+        fixed_quad = verify_and_fix_quadrant_table(bad_quad)
+        self.assertEqual(len(fixed_quad["rows"]), 4)
+        self.assertEqual(fixed_quad["rows"][0][0], "I")
+
+        # 4. Deg-Rad table completion
+        empty_tbl = {"title": "Таблица градусов и радианов", "headers": [], "rows": []}
+        fixed_deg = verify_and_fix_deg_rad_table(empty_tbl)
+        self.assertTrue(len(fixed_deg["rows"]) >= 10)
+
+    def test_visual_linter_and_auto_fix(self):
+        """Verifies AST and regex linter detects raw LaTeX and auto-fixes common blunders."""
+        from app.visual_linter import auto_fix_matplotlib_code, lint_matplotlib_code
+
+        # Bad code with raw frac and unescaped \pi
+        bad_code = """
+import matplotlib.pyplot as plt
+plt.title("frac{pi}{4}")
+plt.savefig("test.png")
+"""
+        fixed = auto_fix_matplotlib_code(bad_code, language="ru")
+        self.assertIn(r'r"$\frac{\pi}{4}$"', fixed)
+        self.assertIn("bbox_inches", fixed)
+
+        # Linter detects Kazakh in Russian doc
+        kz_code = 'plt.title("Бірлік шеңбер")'
+        is_clean, issues = lint_matplotlib_code(kz_code, language="ru")
+        self.assertFalse(is_clean)
+        self.assertTrue(any("Kazakh" in iss for iss in issues))
+
+    def test_mcq_option_shuffling(self):
+        """Verifies deterministic shuffling evenly distributes correct answers without losing answer data."""
+        from app.handbook_pipeline import _shuffle_mcq_options
+
+        item = ExamMCQItem(
+            num=1,
+            goal_code="10.1",
+            question="Чему равен $\\cos 0$?",
+            options={"A": "1", "B": "0", "C": "-1", "D": "2"},
+            points=1,
+            correct="A",
+            explanation="cos(0) = 1",
+        )
+        shuffled = _shuffle_mcq_options(item)
+        corr_letter = shuffled.correct
+        # Correct answer must still point to "1"
+        self.assertEqual(shuffled.options[corr_letter], "1")
+        self.assertEqual(len(shuffled.options), 4)
 
     def test_formula_and_glossary_backfill(self):
         """Verifies that empty auditor formula sheet and glossary are backfilled from chapters."""

@@ -7,6 +7,7 @@ dynamic running headers/footers, and clean page-break mechanics.
 from __future__ import annotations
 
 import base64
+import logging
 import os
 import re
 from typing import Any
@@ -15,6 +16,7 @@ from jinja2 import Environment, FileSystemLoader
 
 from app.handbook_i18n import get_i18n_strings
 
+_logger = logging.getLogger(__name__)
 _TEMPLATES_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "templates"))
 _KATEX_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "static", "katex"))
 
@@ -65,7 +67,7 @@ def normalize_latex_for_katex(text: Any) -> str:
     display_blocks: list[str] = []
 
     def _save_display(m: re.Match) -> str:
-        content = m.group(0)[2:-2].strip()
+        content = m.group(0)[2:-2].strip().replace("$", "")
         diff = content.count("{") - content.count("}")
         if diff > 0:
             content += "}" * diff
@@ -74,9 +76,14 @@ def normalize_latex_for_katex(text: Any) -> str:
 
     t = re.sub(r"\$\$.*?\$\$", _save_display, t, flags=re.DOTALL)
 
-    # Fix unclosed curly braces inside inline math $...$
+    # Preemptively repair common broken fraction syntax from LLM output
+    # e.g. \frac{3}\pi}{2} -> \frac{3\pi}{2}, \frac{}\pi}{2} -> \frac{\pi}{2}
+    t = re.sub(r"\\frac\{(\d+)\}\\*([a-zA-Z]+)\}", r"\\frac{\1\\\2}", t)
+    t = re.sub(r"\\frac\{\}\s*\\*([a-zA-Z0-9]+)\}", r"\\frac{\\\1}", t)
+
+    # Fix unclosed curly braces inside existing inline math $...$ and strip accidental inner dollars
     def _fix_inline_braces(m: re.Match) -> str:
-        content = m.group(1)
+        content = m.group(1).replace("$", "")
         diff = content.count("{") - content.count("}")
         if diff > 0:
             content += "}" * diff
@@ -88,30 +95,58 @@ def normalize_latex_for_katex(text: Any) -> str:
     if not _CYRILLIC_RE.search(t) and "\\" in t and "$" not in t:
         t = f"${t}$"
 
-    # If there is an odd number of $ left, auto-close it
+    # If there is an odd number of $ left, auto-close or repair dangling closing dollar
     unescaped_dollars = len(re.findall(r"(?<!\\)\$", t))
     if unescaped_dollars % 2 != 0:
-        last_d = t.rfind("$")
-        tail = t[last_d + 1 :]
-        diff = tail.count("{") - tail.count("}")
-        if diff > 0:
-            t += "}" * diff
-        t += "$"
+        if t.count("$") == 1 and t.endswith("$"):
+            # Dangling closing dollar at the end of string, e.g. "Обоснование: правильный ответ -2\sin\frac{3x}{2}$"
+            m_cyr = list(re.finditer(r"[а-яА-ЯёЁәіңғүұқөһӘІҢҒҮҰҚӨҺ][\s:,]*", t))
+            if m_cyr:
+                last_end = m_cyr[-1].end()
+                t = t[:last_end].rstrip() + " $" + t[last_end:-1].strip() + "$"
+            else:
+                t = "$" + t
+        else:
+            last_d = t.rfind("$")
+            tail = t[last_d + 1 :]
+            diff = tail.count("{") - tail.count("}")
+            if diff > 0:
+                t += "}" * diff
+            t += "$"
 
-    # Wrap bare \frac and \sqrt outside of math mode into $...$
+    # Wrap bare LaTeX expressions outside of math mode into $...$
     parts = re.split(r"(\$.*?\$)", t, flags=re.DOTALL)
     new_parts: list[str] = []
+
+    bare_math_re = re.compile(
+        r"([-+]?\s*\\(?:d?frac\{(?:[^{}]*|\{[^{}]*\})*\}\{(?:[^{}]*|\{[^{}]*\})*\}|"
+        r"sqrt\{(?:[^{}]*|\{[^{}]*\})*\}|sqrt\[[^{}]*\]\{(?:[^{}]*|\{[^{}]*\})*\}|"
+        r"operatorname\{(?:tg|ctg)\}\s*[a-zA-Z0-9\\_^{}]*|"
+        r"(?:sin|cos|tg|ctg|alpha|beta|theta|pi|gamma|lambda|cdot|pm|times|leftrightarrow|rightarrow|leftarrow)\b\s*[a-zA-Z0-9\\_^{}]*))"
+    )
+
     for part in parts:
-        if part.startswith("$"):
-            new_parts.append(part)
+        if part.startswith("$") and part.endswith("$"):
+            # Strip any accidental inner dollars
+            inner = part[1:-1].replace("$", "").strip()
+            new_parts.append(f"${inner}$")
         else:
-            p = re.sub(
-                r"(\\(?:d?frac\{[^{}]*\}\{[^{}]*\}|sqrt\{[^{}]*\}|sqrt\[[^{}]*\]\{[^{}]*\}))",
-                r"$\1$",
-                part,
-            )
+            p = part
+            # Convert literal \n or \\n into <br/>
+            p = p.replace(r"\n", "<br/>").replace("\n", "<br/>")
+            # Wrap bare math without nesting
+            p = bare_math_re.sub(lambda m: "$" + m.group(0).strip() + "$", p)
             new_parts.append(p)
     t = "".join(new_parts)
+
+    # Clean empty math pairs $ $ and clean any inner dollars inside frac/sqrt
+    t = re.sub(r"\$\s*\$", "", t)
+    t = re.sub(
+        r"(\\d?frac\{(?:[^{}]*|\{[^{}]*\})*\}\{(?:[^{}]*|\{[^{}]*\})*\})",
+        lambda m: m.group(0).replace("$", ""),
+        t,
+    )
+    t = re.sub(r"(\\sqrt\{(?:[^{}]*|\{[^{}]*\})*\})", lambda m: m.group(0).replace("$", ""), t)
 
     # Restore display blocks
     for idx, block in enumerate(display_blocks):
@@ -154,7 +189,7 @@ def format_table_cell(cell: Any) -> str:
     s = str(cell).strip()
     if not s:
         return ""
-    if "\\" in s and "$" not in s:
+    if "\\" in s and "$" not in s and not _CYRILLIC_RE.search(s):
         diff = s.count("{") - s.count("}")
         if diff > 0:
             s += "}" * diff
@@ -169,7 +204,7 @@ def format_key_answer(ans: Any) -> str:
     s = str(ans).strip()
     if not s:
         return ""
-    if "\\" in s and "$" not in s:
+    if "\\" in s and "$" not in s and not _CYRILLIC_RE.search(s):
         diff = s.count("{") - s.count("}")
         if diff > 0:
             s += "}" * diff
@@ -258,29 +293,41 @@ async def render_handbook_pdf_playwright(
         else "Государственный стандарт Минпросвещения РК (профиль НИШ / БИЛ)",
     )
 
-    rendered_html = template.render(
-        title=doc_title,
-        subtitle=handbook_data.get("subtitle", ""),
-        subject=doc_subject,
-        grade=handbook_data.get("grade", 10),
-        language=clean_lang,
-        academic_standard=doc_standard,
-        cover_image_b64=cover_b64,
-        study_tips=handbook_data.get("study_tips", []),
-        spec_map=handbook_data.get("spec_map", []),
-        chapters=chapters,
-        exam=handbook_data.get("exam"),
-        exam_title=handbook_data.get(
-            "exam_title",
-            f"Тренировочный вариант СОЧ по теме «{doc_title}»"
-            if clean_lang == "ru"
-            else f"«{doc_title}» бойынша 1-тоқсандық ТЖБ бақылау нұсқасы",
-        ),
-        all_self_check_keys=all_self_check_keys,
-        formula_sheet=handbook_data.get("formula_sheet", []),
-        glossary=handbook_data.get("glossary", []),
-        i18n=i18n,
-    )
+    def _render_html(page_nums: dict[str, Any] | None = None) -> str:
+        p_nums = page_nums or {}
+        # Update chapter page numbers if detected
+        for ch in chapters:
+            c_num = ch.get("chapter_num")
+            if c_num in p_nums:
+                ch["page_num"] = p_nums[c_num]
+
+        return template.render(
+            title=doc_title,
+            subtitle=handbook_data.get("subtitle", ""),
+            subject=doc_subject,
+            grade=handbook_data.get("grade", 10),
+            language=clean_lang,
+            academic_standard=doc_standard,
+            cover_image_b64=cover_b64,
+            study_tips=handbook_data.get("study_tips", []),
+            spec_map=handbook_data.get("spec_map", []),
+            chapters=chapters,
+            exam=handbook_data.get("exam"),
+            exam_title=handbook_data.get(
+                "exam_title",
+                f"Тренировочный вариант СОЧ по теме «{doc_title}»"
+                if clean_lang == "ru"
+                else f"«{doc_title}» бойынша 1-тоқсандық ТЖБ бақылау нұсқасы",
+            ),
+            all_self_check_keys=all_self_check_keys,
+            formula_sheet=handbook_data.get("formula_sheet", []),
+            glossary=handbook_data.get("glossary", []),
+            exam_page_num=p_nums.get("exam_page_num"),
+            answers_page_num=p_nums.get("answers_page_num"),
+            formulas_page_num=p_nums.get("formulas_page_num"),
+            glossary_page_num=p_nums.get("glossary_page_num"),
+            i18n=i18n,
+        )
 
     # Native running header and footer templates (LaTeX/Cambridge academic style)
     prep_label = "ТЖБ-ға дайындық" if clean_lang == "kz" else "Подготовка к СОЧ"
@@ -310,48 +357,109 @@ async def render_handbook_pdf_playwright(
 
         page = await browser.new_page()
 
-        # Load content into page
-        await page.set_content(rendered_html)
+        async def _render_to_pdf(html_text: str) -> tuple[bytes, list[str]]:
+            await page.set_content(html_text)
 
-        # Inject local KaTeX CSS and JS files
-        css_path = os.path.join(_KATEX_DIR, "katex.min.css")
-        js_path = os.path.join(_KATEX_DIR, "katex.min.js")
-        auto_js_path = os.path.join(_KATEX_DIR, "contrib", "auto-render.min.js")
-        mhchem_js_path = os.path.join(_KATEX_DIR, "contrib", "mhchem.min.js")
+            # Inject local KaTeX CSS and JS files
+            css_path = os.path.join(_KATEX_DIR, "katex.min.css")
+            js_path = os.path.join(_KATEX_DIR, "katex.min.js")
+            auto_js_path = os.path.join(_KATEX_DIR, "contrib", "auto-render.min.js")
+            mhchem_js_path = os.path.join(_KATEX_DIR, "contrib", "mhchem.min.js")
 
-        if os.path.exists(css_path):
-            await page.add_style_tag(path=css_path)
-        if os.path.exists(js_path):
-            await page.add_script_tag(path=js_path)
-        if os.path.exists(mhchem_js_path):
-            await page.add_script_tag(path=mhchem_js_path)
-        if os.path.exists(auto_js_path):
-            await page.add_script_tag(path=auto_js_path)
+            if os.path.exists(css_path):
+                await page.add_style_tag(path=css_path)
+            if os.path.exists(js_path):
+                await page.add_script_tag(path=js_path)
+            if os.path.exists(mhchem_js_path):
+                await page.add_script_tag(path=mhchem_js_path)
+            if os.path.exists(auto_js_path):
+                await page.add_script_tag(path=auto_js_path)
 
-        # Execute KaTeX auto-render across all elements
-        await page.evaluate("""() => {
-            if (typeof renderMathInElement === 'function') {
-                renderMathInElement(document.body, {
-                    delimiters: [
-                        {left: '$$', right: '$$', display: true},
-                        {left: '$', right: '$', display: false}
-                    ],
-                    throwOnError: false
-                });
-            }
-        }""")
+            # Execute KaTeX auto-render across all elements
+            await page.evaluate("""() => {
+                if (typeof renderMathInElement === 'function') {
+                    renderMathInElement(document.body, {
+                        delimiters: [
+                            {left: '$$', right: '$$', display: true},
+                            {left: '$', right: '$', display: false}
+                        ],
+                        throwOnError: false
+                    });
+                }
+            }""")
 
-        # Wait for all web fonts and KaTeX symbols to settle
-        await page.evaluate("() => document.fonts.ready")
+            # Wait for all web fonts and KaTeX symbols to settle
+            await page.evaluate("() => document.fonts.ready")
 
-        pdf_bytes = await page.pdf(
-            format="A4",
-            print_background=True,
-            display_header_footer=True,
-            header_template=header_html,
-            footer_template=footer_html,
-            margin={"top": "18mm", "bottom": "16mm", "left": "16mm", "right": "16mm"},
-        )
+            # Check for KaTeX errors in DOM
+            katex_errs = await page.evaluate("""() => {
+                return Array.from(document.querySelectorAll('.katex-error')).map(e => e.textContent);
+            }""")
+
+            pdf_out = await page.pdf(
+                format="A4",
+                print_background=True,
+                display_header_footer=True,
+                header_template=header_html,
+                footer_template=footer_html,
+                margin={"top": "18mm", "bottom": "16mm", "left": "16mm", "right": "16mm"},
+            )
+            return pdf_out, katex_errs
+
+        # Pass 1: Render initial layout to discover actual page numbers
+        initial_html = _render_html()
+        pass1_pdf, _ = await _render_to_pdf(initial_html)
+
+        # Detect page numbers via PyMuPDF
+        detected_pages: dict[str, Any] = {}
+        try:
+            import pymupdf
+
+            doc1 = pymupdf.open(stream=pass1_pdf, filetype="pdf")
+            for pno in range(len(doc1)):
+                text = doc1[pno].get_text()
+                actual_page = pno + 1
+                if actual_page >= 3:
+                    for ch in chapters:
+                        c_num = ch.get("chapter_num")
+                        c_title = ch.get("title", "")
+                        if c_num not in detected_pages:
+                            # Match chapter heading
+                            if (f"{c_num}. " in text and c_title[:12].lower() in text.lower()) or (
+                                f"Глава {c_num}" in text or f"{c_num}-тарау" in text
+                            ):
+                                detected_pages[c_num] = actual_page
+                    if "exam_page_num" not in detected_pages and (
+                        "Тренировочный вариант СОЧ" in text or "ТЖБ бақылау нұсқасы" in text
+                    ):
+                        detected_pages["exam_page_num"] = actual_page
+                    if "answers_page_num" not in detected_pages and (
+                        "Ответы и схема выставления баллов" in text
+                        or "Жауаптар мен бағалау сызбасы" in text
+                    ):
+                        detected_pages["answers_page_num"] = actual_page
+                    if "formulas_page_num" not in detected_pages and (
+                        "Шпаргалка формул" in text or "Формулалар жинағы" in text
+                    ):
+                        detected_pages["formulas_page_num"] = actual_page
+                    if "glossary_page_num" not in detected_pages and (
+                        "Трёхъязычный академический словарь" in text
+                        or "Үштілді академиялық сөздік" in text
+                    ):
+                        detected_pages["glossary_page_num"] = actual_page
+            doc1.close()
+        except Exception as e:
+            _logger.warning("[Two-Pass TOC] Page number detection warning: %s", e)
+
+        # Pass 2: Re-render with exact page numbers injected
+        final_html = _render_html(detected_pages)
+        pdf_bytes, final_katex_errs = await _render_to_pdf(final_html)
+        if final_katex_errs:
+            _logger.warning(
+                "[KaTeX] Detected %d KaTeX errors in final PDF: %s",
+                len(final_katex_errs),
+                final_katex_errs[:5],
+            )
 
         await browser.close()
 

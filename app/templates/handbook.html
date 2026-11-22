@@ -597,9 +597,10 @@
     <table class="booktabs-table" style="margin-bottom: 14px;">
         <thead>
             <tr>
-                <th style="width: 12%;">№</th>
-                <th style="width: 68%;">{% if is_kz %}Тарау атауы мен тақырыптары{% else %}Название главы и темы{% endif %}</th>
+                <th style="width: 8%;">№</th>
+                <th style="width: 62%;">{% if is_kz %}Тарау атауы мен тақырыптары{% else %}Название главы и темы{% endif %}</th>
                 <th style="width: 20%;">{% if is_kz %}Оқу мақсаты{% else %}Цель обучения{% endif %}</th>
+                <th style="width: 10%; text-align: right;">{% if is_kz %}Бет{% else %}Стр.{% endif %}</th>
             </tr>
         </thead>
         <tbody>
@@ -615,6 +616,7 @@
                     {% endif %}
                 </td>
                 <td style="font-size: 7.5pt; color: #475569;">{{ chap.learning_goal }}</td>
+                <td style="text-align: right; font-weight: bold; color: #1E293B;">{{ chap.page_num or '' }}</td>
             </tr>
             {% endfor %}
             {% if exam %}
@@ -622,18 +624,21 @@
                 <td><strong>★</strong></td>
                 <td><strong>{% if is_kz %}ТЖБ бақылау нұсқасы (Секция A және Секция B){% else %}Тренировочный вариант СОЧ (Секция A и Секция B){% endif %}</strong></td>
                 <td style="font-size: 7.5pt; color: #475569;">{% if is_kz %}Суммативті бағалау{% else %}Суммативное оценивание{% endif %}</td>
+                <td style="text-align: right; font-weight: bold; color: #1E293B;">{{ exam_page_num or '' }}</td>
             </tr>
             {% endif %}
             <tr>
                 <td><strong>★</strong></td>
                 <td><strong>{% if is_kz %}Жауаптар мен бағалау сызбасы (Қосымша){% else %}Ответы и схема выставления баллов (Приложение){% endif %}</strong></td>
                 <td style="font-size: 7.5pt; color: #475569;">{% if is_kz %}Өзін-өзі бағалау{% else %}Самопроверка и аудит{% endif %}</td>
+                <td style="text-align: right; font-weight: bold; color: #1E293B;">{{ answers_page_num or '' }}</td>
             </tr>
             {% if formula_sheet %}
             <tr>
                 <td><strong>★</strong></td>
                 <td><strong>{% if is_kz %}Формулалар жинағы (Емтихан шпаргалкасы){% else %}Шпаргалка формул (Экзаменационный справочник){% endif %}</strong></td>
                 <td style="font-size: 7.5pt; color: #475569;">{% if is_kz %}Формулалар{% else %}Сводка формул{% endif %}</td>
+                <td style="text-align: right; font-weight: bold; color: #1E293B;">{{ formulas_page_num or '' }}</td>
             </tr>
             {% endif %}
             {% if glossary %}
@@ -641,6 +646,7 @@
                 <td><strong>★</strong></td>
                 <td><strong>{% if is_kz %}Үштілді академиялық сөздік (KZ / RU / EN){% else %}Трёхъязычный академический словарь (KZ / RU / EN){% endif %}</strong></td>
                 <td style="font-size: 7.5pt; color: #475569;">{% if is_kz %}Терминология{% else %}Терминология{% endif %}</td>
+                <td style="text-align: right; font-weight: bold; color: #1E293B;">{{ glossary_page_num or '' }}</td>
             </tr>
             {% endif %}
         </tbody>
@@ -799,7 +805,7 @@
         <div class="solution-step-item">
             <div class="solution-step-desc"><strong>{{ loop.index }}.</strong> {{ st.action | normalize_latex }}</div>
             <div class="solution-step-math">{{ st.math | format_math_block }}</div>
-            <div class="solution-step-mark">[{{ st.point_award | format_points(language) }}]</div>
+            {% if st.point_award and st.point_award > 0 %}<div class="solution-step-mark">[{{ st.point_award | format_points(language) }}]</div>{% endif %}
         </div>
         {% endfor %}
         <div class="worked-example-final">
@@ -811,7 +817,7 @@
     <!-- Self-Check (Questions Only, NO answers here!) -->
     {% if chap.self_check %}
     <div class="self-check-card">
-        <div class="self-check-header">{% if is_kz %}Өзіңді тексер{% else %}Проверь себя{% endif %} ({{ chap.chapter_num }}-тарау)</div>
+        <div class="self-check-header">{% if is_kz %}Өзіңді тексер ({{ chap.chapter_num }}-тарау){% else %}Проверь себя (Глава {{ chap.chapter_num }}){% endif %}</div>
         {% for q in chap.self_check %}
         <div class="self-check-q">
             <strong>{{ chap.chapter_num }}.{{ loop.index }}.</strong> {{ q.question | normalize_latex }}

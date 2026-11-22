@@ -7,6 +7,7 @@ Supports:
 - Image Generation: Cloudflare Workers AI (Flux 1 Schnell)
 """
 
+import asyncio
 import base64
 import json
 import logging
@@ -169,6 +170,7 @@ class FreeAIRouter:
         temperature: float = 0.4,
         max_tokens: int = 4096,
         role: str | None = None,
+        image_b64: str | None = None,
     ) -> str:
         """Sends chat completion with automatic fallback across free providers on 429/5xx."""
         providers = self.get_providers(role=role)
@@ -185,11 +187,22 @@ class FreeAIRouter:
                 "Authorization": f"Bearer {p['api_key']}",
                 "Content-Type": "application/json",
             }
+
+            user_content: Any = prompt
+            if image_b64:
+                user_content = [
+                    {"type": "text", "text": prompt},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/png;base64,{image_b64}"},
+                    },
+                ]
+
             body = {
                 "model": p["model"],
                 "messages": [
                     {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": prompt},
+                    {"role": "user", "content": user_content},
                 ],
                 "temperature": temperature,
                 "max_tokens": max_tokens,
@@ -197,9 +210,11 @@ class FreeAIRouter:
 
             try:
                 async with httpx.AsyncClient(
-                    transport=self.transport, timeout=httpx.Timeout(60.0, connect=10.0)
+                    transport=self.transport, timeout=httpx.Timeout(40.0, connect=10.0)
                 ) as client:
-                    resp = await client.post(url, headers=headers, json=body)
+                    resp = await asyncio.wait_for(
+                        client.post(url, headers=headers, json=body), timeout=40.0
+                    )
 
                     if resp.status_code == 429:
                         _log.warning(
@@ -227,9 +242,11 @@ class FreeAIRouter:
                         content = _math(content)
                     return content or ""
 
-            except (httpx.TimeoutException, httpx.NetworkError) as err:
+            except (httpx.TimeoutException, httpx.NetworkError, asyncio.TimeoutError) as err:
                 _log.warning(
-                    "[AI Router Network] Сбой сети для %s: %s. Переключение...", p["name"], err
+                    "[AI Router Network] Сбой сети или таймаут для %s: %s. Переключение...",
+                    p["name"],
+                    err,
                 )
                 last_error = err
                 continue
@@ -251,6 +268,7 @@ class FreeAIRouter:
         temperature: float = 0.4,
         max_tokens: int = 4096,
         role: str | None = None,
+        image_b64: str | None = None,
     ) -> str:
         """Alias for chat_or_code to support plain text completions."""
         return await self.chat_or_code(
@@ -259,6 +277,7 @@ class FreeAIRouter:
             temperature=temperature,
             max_tokens=max_tokens,
             role=role,
+            image_b64=image_b64,
         )
 
     async def chat_structured(
@@ -311,9 +330,11 @@ class FreeAIRouter:
 
             try:
                 async with httpx.AsyncClient(
-                    transport=self.transport, timeout=httpx.Timeout(60.0, connect=10.0)
+                    transport=self.transport, timeout=httpx.Timeout(45.0, connect=10.0)
                 ) as client:
-                    resp = await client.post(url, headers=headers, json=body)
+                    resp = await asyncio.wait_for(
+                        client.post(url, headers=headers, json=body), timeout=45.0
+                    )
 
                     if resp.status_code == 429:
                         _log.warning(
@@ -366,6 +387,14 @@ class FreeAIRouter:
                             continue
                         raise val_err
 
+            except (httpx.TimeoutException, httpx.NetworkError, asyncio.TimeoutError) as err:
+                _log.warning(
+                    "[AI Router Structured Timeout] Таймаут сети/ответа для %s: %s. Переключение...",
+                    p["name"],
+                    err,
+                )
+                last_error = err
+                continue
             except Exception as err:
                 _log.warning(
                     "[AI Router Structured Error] Ошибка %s: %s. Переключение...", p["name"], err

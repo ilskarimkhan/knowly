@@ -196,7 +196,9 @@ class ResearchTopicTool(AgentTool):
         "required": ["topic"],
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         raw_top = args.get("topic", "") or "Учебная тема"
         subject = args.get("subject", "Общее")
         export_fmt = args.get("export_format") or args.get("format", "")
@@ -258,7 +260,9 @@ class RenderTextbookInfographicTool(AgentTool):
         "required": ["topic"],
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         topic = args.get("topic", "") or "Учебная схема"
         entity = args.get("entity", "")
         color = args.get("color", "")
@@ -308,7 +312,9 @@ class WebWatchTargetTool(AgentTool):
         "required": ["url"],
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         from app.ssrf_guard import async_validate_public_http_url
 
         raw_url = str(args.get("url") or "").strip()
@@ -372,7 +378,9 @@ class CompareOptionsMCDATool(AgentTool):
         "required": ["query"],
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         query = args.get("query", "") or "Сравнение вариантов"
         cat = args.get("category", "auto")
         try:
@@ -422,7 +430,9 @@ class StageTaskProposalTool(AgentTool):
         "required": ["title"],
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         title = str(args.get("title") or "Учебная задача").strip()[:100]
         subject = str(args.get("subject") or "Общее").strip()[:60]
         try:
@@ -845,7 +855,9 @@ class ManageTasksTool(AgentTool):
         "required": ["operation"],
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         from app.chat_actions import task_matches
         from app.db import db
         from app.telegram_ui import button, inline
@@ -949,7 +961,9 @@ class FsrsReviewTool(AgentTool):
     )
     parameters = {"type": "object", "properties": {}}
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         from app.db import db
         from app.learning import due_fsrs_review_summary
         from app.telegram_ui import button, inline
@@ -1009,7 +1023,9 @@ class SocraticTutorTool(AgentTool):
         "required": ["problem_text"],
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         from app.socratic_tutor import handle_socratic_turn
 
         eff_user = user_id or "default_user"
@@ -1057,7 +1073,9 @@ class IntegrationsHubTool(AgentTool):
         },
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         from app.auth_hub import list_user_integrations
         from app.db import db
         from app.google_connector import is_google_connected
@@ -1264,7 +1282,9 @@ class ProactiveDigestTool(AgentTool):
         },
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         from app.db import db
         from app.followup_engine import build_evening_digest
         from app.proactive_agent import build_morning_briefing
@@ -1297,7 +1317,9 @@ class CuratedNewsDigestTool(AgentTool):
         },
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         from app.db import db
         from app.news import CuratedNewsStore, rank_news_for_user
         from app.telegram_ui import button, inline
@@ -1412,7 +1434,9 @@ class UniversalMCPTool(AgentTool):
         "required": ["tool_name"],
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         tool_name = args.get("tool_name", "")
         call_args = args.get("arguments", {})
         try:
@@ -1444,7 +1468,9 @@ class PluginAgentTool(AgentTool):
         self.parameters = mcp_def.input_schema or {"type": "object", "properties": {}}
         self.server_name = mcp_def.server_name
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         try:
             from app.universal_plugins import global_plugin_registry
 

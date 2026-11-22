@@ -85,31 +85,54 @@ async def main():
 
     print("\n--- AUDIT 3: Forbidden Words & Leaks Audit ---")
     full_text = ""
+    teaching_text = ""
     for i, p in enumerate(doc):
-        full_text += f"\n--- Page {i + 1} ---\n" + p.get_text()
+        p_txt = p.get_text()
+        full_text += f"\n--- Page {i + 1} ---\n" + p_txt
+        # Teaching text excludes trilingual dictionary page where Kazakh column is expected
+        if "Үштілді" not in p_txt and "Трёхъязычный" not in p_txt:
+            teaching_text += f"\n--- Page {i + 1} ---\n" + p_txt
 
     forbidden_patterns = [
-        (r"\bСИ\b|\bсистеме\s+СИ\b|\bв\s+СИ\b", "Physics 'СИ' (SI units) leak"),
-        (r"физическая\s+величина", "Physics term 'физическая величина' leak"),
-        (r"y\s*=\s*3x\s*-\s*5", "Hardcoded mock example 'y = 3x - 5' leak"),
-        (r"скрещивающимися", "Stereometry mock line 'скрещивающимися' leak"),
-        (r"айқас\s+түзулер", "Stereometry mock line 'айқас түзулер' leak"),
-        (r"Knowly\s+AI\s+Education\s+Council", "Bureaucratic 'Knowly AI Education Council' text"),
+        (r"\bСИ\b|\bсистеме\s+СИ\b|\bв\s+СИ\b", "Physics 'СИ' (SI units) leak", full_text),
+        (r"физическая\s+величина", "Physics term 'физическая величина' leak", full_text),
+        (r"y\s*=\s*3x\s*-\s*5", "Hardcoded mock example 'y = 3x - 5' leak", full_text),
+        (r"скрещивающимися", "Stereometry mock line 'скрещивающимися' leak", full_text),
+        (r"айқас\s+түзулер", "Stereometry mock line 'айқас түзулер' leak", full_text),
+        (
+            r"Knowly\s+AI\s+Education\s+Council",
+            "Bureaucratic 'Knowly AI Education Council' text",
+            full_text,
+        ),
         (
             r"Официальное\s+учебно-методическое",
             "Bureaucratic 'Официальное учебно-методическое' text",
+            full_text,
         ),
-        (r"Uchebnik_razdelu", "Unnormalized filename 'razdelu' leak"),
-        (r"Разделу\s+тригонометрии", "Unnormalized title 'Разделу тригонометрии' leak"),
-        (r"Вычисления\s+по\s+шагу", "Unfinished placeholder 'Вычисления по шагу' leak"),
-        (r"Wikimedia", "Fake source 'Wikimedia' leak"),
-        (r"\\\(|\\\)", "Raw unrendered LaTeX delimiters \\( or \\)"),
-        (r"\\frac\{|\\sqrt\{", "Raw unrendered LaTeX commands \\frac or \\sqrt in visible text"),
+        (r"Uchebnik_razdelu", "Unnormalized filename 'razdelu' leak", full_text),
+        (r"Разделу\s+тригонометрии", "Unnormalized title 'Разделу тригонометрии' leak", full_text),
+        (r"Вычисления\s+по\s+шагу", "Unfinished placeholder 'Вычисления по шагу' leak", full_text),
+        (r"Wikimedia", "Fake source 'Wikimedia' leak", full_text),
+        (r"\\\(|\\\)", "Raw unrendered LaTeX delimiters \\( or \\)", full_text),
+        (
+            r"\\frac\{|\\sqrt\{",
+            "Raw unrendered LaTeX commands \\frac or \\sqrt in visible text",
+            full_text,
+        ),
+        (r"\b\d+-тарау\b", "Kazakh chapter label 'тарау' in Russian document", full_text),
+        (r"\[0\s+баллов\]", "Invalid zero-point step '[0 баллов]' badge", full_text),
+        (
+            r"(?:[ABCD]\)\s*Не\s+существует|['\"]D['\"]:\s*['\"]Не\s+существует['\"])",
+            "Fake fallback distractor 'Не существует'",
+            full_text,
+        ),
+        (r"e\^\{i", "Banned university Euler proof 'e^{i'", full_text),
+        (r"\bБірлік\b", "Kazakh word 'Бірлік' in Russian teaching text", teaching_text),
     ]
 
     leak_found = False
-    for pat, desc in forbidden_patterns:
-        matches = re.findall(pat, full_text, flags=re.IGNORECASE)
+    for pat, desc, target_str in forbidden_patterns:
+        matches = re.findall(pat, target_str, flags=re.IGNORECASE)
         if matches:
             print(f"❌ FAIL: Found forbidden pattern '{desc}': matches={matches[:3]}")
             leak_found = True

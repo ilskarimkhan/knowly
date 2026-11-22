@@ -1031,6 +1031,22 @@ class ExamVariantData(BaseModel):
     )
 
 
+class ExamSectionASchema(BaseModel):
+    """Секция A: Тестовые задания СОЧ (8-10 вопросов)."""
+
+    section_a: list[ExamMCQItem] = Field(
+        ..., description="Список тестовых вопросов с выбором ответа"
+    )
+
+
+class ExamSectionBSchema(BaseModel):
+    """Секция B: Структурированные задачи СОЧ (4-5 задач)."""
+
+    section_b: list[ExamStructuredTaskItem] = Field(
+        ..., description="Список структурированных контекстных задач"
+    )
+
+
 class ExamAuditorSchema(BaseModel):
     """Этап 4: Результат работы Exam & Auditor."""
 
