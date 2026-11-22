@@ -13,6 +13,7 @@ import unittest
 import pypdf
 
 from app.handbook_pipeline import (
+    _synthesize_deterministic_exam,
     validate_and_reconcile_handbook,
 )
 from app.handbook_schema import (
@@ -569,6 +570,153 @@ class TestCompleteHandbookPipeline(unittest.IsolatedAsyncioTestCase):
 
         # Check figures have honest source
         self.assertIn("Построено расчётным методом (Python / Matplotlib)", full_text)
+
+    def test_deterministic_exam_synthesis(self):
+        """Verifies fallback deterministic exam synthesis produces a valid, balanced exam."""
+        blueprint = {"duration_min": 40, "total_points": 25}
+        chap = ChapterContentSchema(
+            chapter_num=1,
+            title="Тригонометрические функции",
+            learning_goal="Определение функций",
+            definitions=[
+                DefinitionItem(
+                    term="Синус", definition="Отношение противолежащего катета к гипотенузе"
+                )
+            ],
+            theory_sections=[
+                TheorySection(
+                    subheading="1.1 Определение",
+                    explanation="Теория синуса",
+                    derivation=None,
+                    formulas=[
+                        TheoryFormula(
+                            name="Основное тождество",
+                            latex=r"\sin^2\alpha + \cos^2\alpha = 1",
+                            meaning="Для всех углов",
+                        )
+                    ],
+                )
+            ],
+            remember_box=["Помни знаки четвертей"],
+            common_traps=[
+                CommonTrapItem(mistake="Знак во 2 четверти", correction="Синус положителен")
+            ],
+            worked_examples=[
+                WorkedExampleItem(
+                    title="Вычисление синуса",
+                    points=3,
+                    problem="Дано $\\cos\\alpha = 0.6$. Найдите $\\sin\\alpha$.",
+                    steps=[
+                        SolutionStepItem(
+                            action="Применим формулу",
+                            math=r"\sin^2\alpha = 1 - 0.36 = 0.64",
+                            point_award=2,
+                        )
+                    ],
+                    final_answer=r"\sin\alpha = 0.8",
+                )
+            ],
+            self_check=[
+                SelfCheckItem(
+                    id="1.1",
+                    question="Чему равен $\\sin 90^\\circ$?",
+                    hint="Единичная окружность",
+                    answer="1",
+                )
+            ],
+            glossary_terms=[{"kz": "Синус", "ru": "Синус", "en": "Sine"}],
+        )
+
+        res = _synthesize_deterministic_exam(blueprint, [chap], "Математика", 10, "ru")
+        self.assertIsInstance(res, ExamAuditorSchema)
+        self.assertEqual(len(res.exam.section_a), 1)
+        self.assertEqual(res.exam.section_a[0].points, 1)
+        self.assertEqual(res.exam.section_a[0].correct, "A")
+        self.assertIn("1", res.exam.section_a[0].options["A"])
+        self.assertEqual(len(res.exam.section_b), 3)
+
+    def test_formula_and_glossary_backfill(self):
+        """Verifies that empty auditor formula sheet and glossary are backfilled from chapters."""
+        plan = HandbookPlanSchema(
+            title="Математика 10: Тригонометрия",
+            subtitle="Полный курс",
+            study_tips=["Совет 1"],
+            spec_map=[],
+            chapters=[
+                ChapterPlanItem(
+                    chapter_num=1,
+                    title="Функции",
+                    goal="Цель",
+                    subtopics=["Подтема 1"],
+                    planned_visuals=[],
+                )
+            ],
+            exam_blueprint=ExamBlueprint(
+                duration_min=40,
+                total_points=5,
+                section_a_count=1,
+                section_a_points_each=1,
+                section_b_tasks=[],
+            ),
+        )
+
+        chap = ChapterContentSchema(
+            chapter_num=1,
+            title="Функции",
+            learning_goal="Цель",
+            definitions=[],
+            theory_sections=[
+                TheorySection(
+                    subheading="1.1 Свойства",
+                    explanation="Объяснение",
+                    derivation=None,
+                    formulas=[
+                        TheoryFormula(
+                            name="Формула приведения",
+                            latex=r"\sin(\pi-\alpha)=\sin\alpha",
+                            meaning="Угол",
+                        )
+                    ],
+                )
+            ],
+            remember_box=[],
+            common_traps=[],
+            worked_examples=[],
+            self_check=[],
+            glossary_terms=[{"kz": "Бұрыш", "ru": "Угол", "en": "Angle"}],
+        )
+
+        empty_auditor = ExamAuditorSchema(
+            exam=ExamVariantData(
+                duration_min=40,
+                total_points=1,
+                section_a=[
+                    ExamMCQItem(
+                        num=1,
+                        goal_code="10.1",
+                        question="Тест",
+                        options={"A": "1", "B": "2", "C": "3", "D": "4"},
+                        points=1,
+                        correct="A",
+                        explanation="",
+                    )
+                ],
+                section_b=[],
+            ),
+            corrected_formula_sheet=[],
+            corrected_glossary=[],
+            qa_flags=[],
+        )
+
+        assembled = validate_and_reconcile_handbook(
+            plan, [chap], empty_auditor, language="ru", subject="Математика"
+        )
+        # Formula sheet backfilled
+        self.assertTrue(len(assembled["formula_sheet"]) > 0)
+        self.assertEqual(assembled["formula_sheet"][0]["items"][0]["name"], "Формула приведения")
+        # Glossary backfilled
+        self.assertTrue(len(assembled["glossary"]) > 0)
+        self.assertEqual(assembled["glossary"][0]["ru"], "Угол")
 
 
 if __name__ == "__main__":

@@ -24,6 +24,10 @@ from app.handbook_schema import (
     ChapterContentSchema,
     ChapterPlanItem,
     ExamAuditorSchema,
+    ExamMCQItem,
+    ExamStructuredTaskItem,
+    ExamSubtaskItem,
+    ExamVariantData,
     HandbookPlanSchema,
     PlannedVisualSpec,
 )
@@ -354,6 +358,161 @@ async def run_visual_coder_stage(
             pass
 
 
+def _synthesize_deterministic_exam(
+    blueprint: dict[str, Any],
+    chapters: list[ChapterContentSchema],
+    subject: str,
+    grade: int,
+    language: str,
+) -> ExamAuditorSchema:
+    """Deterministically builds a valid ExamAuditorSchema from chapters if LLM generation fails."""
+    is_kz = language == "kz"
+    target_total = int(blueprint.get("total_points", 25) or 25)
+    section_a_items: list[ExamMCQItem] = []
+    section_b_items: list[ExamStructuredTaskItem] = []
+
+    # 1. Section A: 5 MCQs from self_check or definitions of chapters
+    for i in range(min(5, len(chapters))):
+        c = chapters[i]
+        q_num = i + 1
+        goal = f"{grade}.{c.chapter_num}.1.1"
+
+        if c.self_check:
+            sc = c.self_check[0]
+            q_text = sc.question
+            corr_ans = sc.answer or "1"
+            hint_text = sc.hint or (
+                f"Правильный ответ: {corr_ans}" if not is_kz else f"Дұрыс жауап: {corr_ans}"
+            )
+        elif c.definitions:
+            d = c.definitions[0]
+            q_text = (
+                f"Какое утверждение верно относительно понятия «{d.term}»?"
+                if not is_kz
+                else f"«{d.term}» ұғымына қатысты қай тұжырым дұрыс?"
+            )
+            corr_ans = d.definition
+            hint_text = d.definition
+        else:
+            q_text = (
+                f"Выберите верное соотношение для темы «{c.title}»"
+                if not is_kz
+                else f"«{c.title}» тақырыбы бойынша дұрыс қатынасты таңдаңыз"
+            )
+            corr_ans = "$1$"
+            hint_text = "Теоретическое определение" if not is_kz else "Теориялық анықтама"
+
+        # 4 options (A is correct)
+        options = {
+            "A": corr_ans,
+            "B": "0",
+            "C": "$-1$",
+            "D": "Не существует" if not is_kz else "Анықталмаған",
+        }
+
+        section_a_items.append(
+            ExamMCQItem(
+                num=q_num,
+                goal_code=goal,
+                question=q_text,
+                options=options,
+                points=1,
+                correct="A",
+                explanation=hint_text,
+            )
+        )
+
+    # 2. Section B: 3 structured multi-part tasks
+    task_num = len(section_a_items) + 1
+    rem_points = max(target_total - len(section_a_items), 15)
+    p_task1 = rem_points // 3
+    p_task2 = rem_points // 3
+    p_task3 = rem_points - p_task1 - p_task2
+    points_per_task = [p_task1, p_task2, p_task3]
+
+    candidate_chaps = [c for c in chapters if c.worked_examples] or chapters
+
+    for t_idx, pts in enumerate(points_per_task):
+        chap = candidate_chaps[t_idx % len(candidate_chaps)]
+        goal = f"{grade}.{chap.chapter_num}.2.1"
+        ex = chap.worked_examples[0] if chap.worked_examples else None
+
+        context_title = ex.title if ex else chap.title
+        context_prob = (
+            ex.problem
+            if ex
+            else (
+                f"Дано выражение по теме «{chap.title}»."
+                if not is_kz
+                else f"«{chap.title}» тақырыбы бойынша өрнек берілген."
+            )
+        )
+
+        pt_a = max(1, pts // 2)
+        pt_b = max(1, pts - pt_a)
+
+        step_a_desc = ex.steps[0].action if ex and ex.steps else "Примените формулу или алгоритм"
+        step_a_math = ex.steps[0].math if ex and ex.steps and ex.steps[0].math else ""
+        step_b_desc = ex.steps[-1].action if ex and len(ex.steps) > 1 else "Запишите итоговый ответ"
+        step_b_math = ex.final_answer if ex else ""
+
+        subtask_a = ExamSubtaskItem(
+            label="a)",
+            question=(
+                f"Упростите выражение или выполните первый этап решения: {context_title}"
+                if not is_kz
+                else f"Өрнекті ықшамдаңыз немесе шешудің 1-қадамын орындаңыз: {context_title}"
+            ),
+            points=pt_a,
+            solution=f"{step_a_desc}: {step_a_math}".strip(": "),
+            descriptor=(
+                f"Применил формулу — 1 б.; упростил выражение — {pt_a - 1} б."
+                if not is_kz
+                else f"Формуланы жазды — 1 б.; өрнекті ықшамдады — {pt_a - 1} б."
+            ),
+        )
+
+        subtask_b = ExamSubtaskItem(
+            label="b)",
+            question=(
+                "Найдите числовое значение и запишите итоговый ответ."
+                if not is_kz
+                else "Сандық мәнін есептеп, соңғы жауабын жазыңыз."
+            ),
+            points=pt_b,
+            solution=f"{step_b_desc}. Ответ: {step_b_math}".strip(". "),
+            descriptor=(
+                f"Выполнил подстановку — 1 б.; получил верный ответ — {pt_b - 1} б."
+                if not is_kz
+                else f"Мәндерді қойды — 1 б.; дұрыс жауапты тапты — {pt_b - 1} б."
+            ),
+        )
+
+        section_b_items.append(
+            ExamStructuredTaskItem(
+                num=task_num,
+                goal_code=goal,
+                context=context_prob,
+                subtasks=[subtask_a, subtask_b],
+            )
+        )
+        task_num += 1
+
+    variant = ExamVariantData(
+        duration_min=int(blueprint.get("duration_min", 40) or 40),
+        total_points=target_total,
+        section_a=section_a_items,
+        section_b=section_b_items,
+    )
+
+    return ExamAuditorSchema(
+        exam=variant,
+        corrected_formula_sheet=[],
+        corrected_glossary=[],
+        qa_flags=["Сформирован резервный детерминированный вариант СОЧ"],
+    )
+
+
 # ===========================================================================
 # Stage 4: Exam & Auditor
 # ===========================================================================
@@ -367,21 +526,11 @@ async def run_exam_auditor_stage(
     """Stage 4: Synthesizes a completely new exam variant and audits formulas/glossary."""
     # Collect summary of used examples to prevent duplication
     used_examples = []
-    collected_formulas = []
-    collected_glossary = []
-
     for c in chapters:
         for ex in c.worked_examples:
             used_examples.append(f"Глава {c.chapter_num}: {ex.title} | {ex.problem[:100]}")
-        for sec in c.theory_sections:
-            if sec.formulas:
-                collected_formulas.append(
-                    {
-                        "section": f"{c.chapter_num}. {c.title}",
-                        "items": [{"name": f.name, "latex": f.latex} for f in sec.formulas],
-                    }
-                )
-        collected_glossary.extend(c.glossary_terms)
+
+    total_points = int(blueprint.get("total_points", 25) or 25)
 
     prompt = EXAM_AUDITOR_PROMPT.format(
         subject=subject,
@@ -389,16 +538,25 @@ async def run_exam_auditor_stage(
         language="русский" if language == "ru" else "қазақша",
         exam_blueprint_json=str(blueprint),
         used_examples_summary="\n".join(used_examples[:15]),
-        formulas_and_glossary_json=str(
-            {
-                "formula_sheet": collected_formulas,
-                "glossary": collected_glossary,
-            }
-        ),
-        total_points=blueprint.get("total_points", 30),
+        total_points=total_points,
     )
     sys_prompt = "You are a senior exam auditor and chief editor. Return ONLY valid JSON adhering to the schema."
-    return await _retry_chat_structured(ExamAuditorSchema, prompt, sys_prompt)
+    try:
+        return await _retry_chat_structured(
+            ExamAuditorSchema, prompt, sys_prompt, max_tokens=4096, role="reasoning_code"
+        )
+    except Exception as err:
+        _logger.warning(
+            "[Handbook Pipeline] Stage 4 LLM failed: %s. Synthesizing deterministic exam...",
+            err,
+        )
+        return _synthesize_deterministic_exam(
+            blueprint=blueprint,
+            chapters=chapters,
+            subject=subject,
+            grade=grade,
+            language=language,
+        )
 
 
 # ===========================================================================
@@ -448,9 +606,49 @@ def validate_and_reconcile_handbook(
             q["answer"] = normalize_latex_for_katex(q.get("answer", ""))
         clean_chapters.append(c_dict)
 
-    # 3. Assemble formula sheet and glossary
-    f_sheet = auditor_res.corrected_formula_sheet or []
-    glossary = auditor_res.corrected_glossary or []
+    # 3. Assemble formula sheet and glossary (with robust backfill from chapters)
+    f_sheet = list(auditor_res.corrected_formula_sheet or [])
+    glossary = list(auditor_res.corrected_glossary or [])
+
+    # Backfill formula sheet if empty or sparse
+    if len(f_sheet) < 2:
+        for c in chapters:
+            c_dict = c if isinstance(c, dict) else c.model_dump()
+            items = []
+            for sec in c_dict.get("theory_sections", []):
+                for f in sec.get("formulas", []):
+                    f_name = f.get("name", "") if isinstance(f, dict) else f.name
+                    f_latex = f.get("latex", "") if isinstance(f, dict) else f.latex
+                    items.append({"name": f_name, "latex": f_latex})
+            if items:
+                ch_num = c_dict.get("chapter_num")
+                ch_title = c_dict.get("title")
+                sec_title = f"{ch_num}. {ch_title}"
+                if not any(
+                    grp.get("section") == sec_title for grp in f_sheet if isinstance(grp, dict)
+                ):
+                    f_sheet.append(
+                        {
+                            "section": sec_title,
+                            "items": items,
+                        }
+                    )
+
+    # Backfill glossary if empty or sparse
+    if len(glossary) < 5:
+        seen = {
+            (g.get("ru") or g.get("kz") or "").strip().lower()
+            for g in glossary
+            if isinstance(g, dict)
+        }
+        for c in chapters:
+            c_dict = c if isinstance(c, dict) else c.model_dump()
+            for g in c_dict.get("glossary_terms", []):
+                g_dict = g if isinstance(g, dict) else g.model_dump()
+                key = (g_dict.get("ru") or g_dict.get("kz") or "").strip().lower()
+                if key and key not in seen:
+                    seen.add(key)
+                    glossary.append(g_dict)
 
     from app.html_pdf_renderer import format_points
 

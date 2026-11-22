@@ -336,15 +336,6 @@ class FreeAIRouter:
                     data = resp.json()
                     choice = data["choices"][0]
                     finish_reason = choice.get("finish_reason")
-                    if finish_reason == "length":
-                        _log.warning(
-                            "[AI Router Structured] %s output truncated (finish_reason=length). Переключение...",
-                            p["name"],
-                        )
-                        last_error = RuntimeError(
-                            f"{p['name']} output truncated (finish_reason=length)"
-                        )
-                        continue
 
                     content = (choice["message"].get("content") or "").strip()
                     if "```json" in content:
@@ -354,8 +345,26 @@ class FreeAIRouter:
                     from app.json_utils import sanitize_json_latex
 
                     content = sanitize_json_latex(content)
-                    result = schema.model_validate_json(content)
-                    return result
+                    try:
+                        result = schema.model_validate_json(content)
+                        if finish_reason == "length":
+                            _log.info(
+                                "[AI Router Structured] %s output had finish_reason=length, but was successfully repaired and validated!",
+                                p["name"],
+                            )
+                        return result
+                    except Exception as val_err:
+                        if finish_reason == "length":
+                            _log.warning(
+                                "[AI Router Structured] %s output truncated (finish_reason=length) and could not be repaired: %s. Переключение...",
+                                p["name"],
+                                val_err,
+                            )
+                            last_error = RuntimeError(
+                                f"{p['name']} output truncated (finish_reason=length)"
+                            )
+                            continue
+                        raise val_err
 
             except Exception as err:
                 _log.warning(

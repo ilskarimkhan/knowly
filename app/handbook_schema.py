@@ -933,28 +933,28 @@ class DefinitionItem(BaseModel):
 
 class CommonTrapItem(BaseModel):
     mistake: str = Field(..., description="Типичная ошибка на экзамене")
-    correction: str = Field(..., description="Как правильно и почему")
+    correction: str = Field("", description="Как правильно и почему")
 
 
 class SolutionStepItem(BaseModel):
     action: str = Field(..., description="Описание действия и обоснование")
-    math: str = Field(..., description="Математическая выкладка в LaTeX без $")
+    math: str = Field("", description="Математическая выкладка в LaTeX без $")
     point_award: int = Field(1, description="Присуждаемый балл")
 
 
 class WorkedExampleItem(BaseModel):
     title: str = Field(..., description="Название примера (базовый / формат СОЧ / олимпиадный)")
-    points: int = Field(..., description="Суммарный балл")
+    points: int = Field(3, description="Суммарный балл")
     problem: str = Field(..., description="Условие задачи")
-    steps: list[SolutionStepItem] = Field(..., description="Пошаговое решение")
-    final_answer: str = Field(..., description="Окончательный ответ в $LaTeX$")
+    steps: list[SolutionStepItem] = Field(default_factory=list, description="Пошаговое решение")
+    final_answer: str = Field("", description="Окончательный ответ в $LaTeX$")
 
 
 class SelfCheckItem(BaseModel):
     id: str = Field(..., description="Номер вопроса (напр. '1.1')")
     question: str = Field(..., description="Текст вопроса БЕЗ ответа")
     hint: str = Field("", description="Краткая подсказка")
-    answer: str = Field(..., description="Правильный ответ для блока ключей в конце книги")
+    answer: str = Field("", description="Правильный ответ для блока ключей в конце книги")
 
 
 class ChapterContentSchema(BaseModel):
