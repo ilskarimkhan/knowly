@@ -1146,9 +1146,15 @@ def get_fallback_plot_by_archetype(
         elif any(k in desc_lower for k in ("бұрыш", "шеңбер", "окружност", "радиан", "градус")):
             arch_key = "unit_circle"
         else:
-            arch_key = "action_potential" if "биолог" in (subject or "").lower() else "waves"
+            # Never default to waves/sin(x) for non-trigonometric topics!
+            if any(k in desc_lower for k in ("волна", "гармон", "периодич", "тербеліс", "толқын")):
+                arch_key = "waves"
+            else:
+                return "", b""
 
-    gen_func = CHART_ARCHETYPE_GENERATORS.get(arch_key, plot_trigonometric_waves)
+    gen_func = CHART_ARCHETYPE_GENERATORS.get(arch_key)
+    if not gen_func:
+        return "", b""
     caption_map = {
         "action_potential": (
             "Сурет: Жүйке талшығының әрекет потенциалының фазалары"
@@ -2069,8 +2075,8 @@ def generate_cover_overview_image(
     elif any(k in clean_t for k in ("стереометр", "сечени", "көпжақ", "многогранник")):
         return plot_stereometry_sections_triad(lang=lang)
     else:
-        # High school math / general STEM composite grid (functions + sections)
-        return plot_cover_academic_grid(subject="Математика", lang=lang)
+        # Never leak cubic sections or math plots into other subjects! Return empty for clean cover.
+        return b""
 
 
 def compose_cover_grid_from_chapter_figures(

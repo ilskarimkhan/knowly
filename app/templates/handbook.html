@@ -4,21 +4,42 @@
     <meta charset="utf-8">
     <title>{{ title }}</title>
     {% set subj_lower = subject|lower %}
-    {% if 'физик' in subj_lower %}
+    {% if design_theme and design_theme.primary_hex %}
+        {% set theme_color = design_theme.primary_hex %}
+        {% set theme_accent = design_theme.accent_hex %}
+        {% set theme_light = design_theme.soft_bg_hex %}
+        {% set theme_callout = design_theme.callout_bg_hex %}
+        {% set cover_bg = design_theme.cover_gradient_or_bg %}
+    {% elif 'физик' in subj_lower %}
         {% set theme_color = '#1B4F72' %}
+        {% set theme_accent = '#0284C7' %}
         {% set theme_light = '#F0F7FA' %}
+        {% set theme_callout = '#F1F5F9' %}
+        {% set cover_bg = 'linear-gradient(135deg, #1B4F72 0%, #0F172A 100%)' %}
     {% elif 'биолог' in subj_lower %}
-        {% set theme_color = '#1E6B52' %}
-        {% set theme_light = '#F0F9F5' %}
-    {% elif 'хим' in subj_lower %}
-        {% set theme_color = '#165B33' %}
+        {% set theme_color = '#166534' %}
+        {% set theme_accent = '#0D9488' %}
         {% set theme_light = '#F0FDF4' %}
+        {% set theme_callout = '#DCFCE7' %}
+        {% set cover_bg = 'linear-gradient(135deg, #166534 0%, #14532D 100%)' %}
+    {% elif 'географ' in subj_lower %}
+        {% set theme_color = '#0F4C75' %}
+        {% set theme_accent = '#D97706' %}
+        {% set theme_light = '#F8FAFC' %}
+        {% set theme_callout = '#F1F5F9' %}
+        {% set cover_bg = 'linear-gradient(135deg, #0F4C75 0%, #1B262C 100%)' %}
     {% elif 'истор' in subj_lower or 'тарих' in subj_lower %}
-        {% set theme_color = '#7B241C' %}
-        {% set theme_light = '#FDF2F2' %}
+        {% set theme_color = '#831843' %}
+        {% set theme_accent = '#B45309' %}
+        {% set theme_light = '#FFFBEB' %}
+        {% set theme_callout = '#FEF3C7' %}
+        {% set cover_bg = 'linear-gradient(135deg, #831843 0%, #4C0519 100%)' %}
     {% else %}
-        {% set theme_color = '#1E3A5F' %}
-        {% set theme_light = '#F4F7FB' %}
+        {% set theme_color = '#1E3A8A' %}
+        {% set theme_accent = '#0284C7' %}
+        {% set theme_light = '#F8FAFC' %}
+        {% set theme_callout = '#F1F5F9' %}
+        {% set cover_bg = 'linear-gradient(135deg, #1E3A8A 0%, #0F172A 100%)' %}
     {% endif %}
     {% set is_kz = (language == 'kz') %}
     <style>
@@ -645,12 +666,20 @@
         </div>
         <p>
             {% if is_kz %}
-            Әрбір тарау төрт негізгі компоненттен тұрады: нақты оқу мақсаты, ғылыми анықтамалар мен формулалар, шешуі қадам-қадаммен жазылған үлгі есептер және типтік қателіктер сараптамасы.
+            Әрбір тарау бірыңғай жүйемен құрылған: оқу мақсаты, жүйеленген теориялық негіз, қадамдық талдау мысалдары және емтихандық қателіктер сараптамасы.
             {% else %}
-            Каждый раздел построен по единому стандарту: точная цель обучения, фундаментальная теория с выводом формул, разобранные типовые примеры СОЧ с дескрипторами баллов и анализ экзаменационных ловушек.
+            Каждый раздел построен по единому стандарту: точная цель обучения, фундаментальная теория{% if section_modules and section_modules.include_formulas %} с выводом формул{% endif %}, разобранные типовые примеры с дескрипторами баллов и анализ экзаменационных ловушек.
             {% endif %}
         </p>
-        {% if study_tips %}
+        {% if how_to_use_items %}
+        <div style="margin-top: 4px;">
+            <ul style="margin: 2px 0 0 0; padding-left: 16px;">
+                {% for tip in how_to_use_items %}
+                <li>{{ tip }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% elif study_tips %}
         <div style="margin-top: 4px;">
             <ul style="margin: 2px 0 0 0; padding-left: 16px;">
                 {% for tip in study_tips %}
@@ -702,6 +731,12 @@
             <tr>
                 <td><strong>★</strong></td>
                 <td><strong>{% if is_kz %}Формулалар жинағы (Емтихан шпаргалкасы){% else %}Шпаргалка формул (Экзаменационный справочник){% endif %}</strong></td>
+                <td style="text-align: right; font-weight: bold; color: #1E293B;">{{ formulas_page_num or '' }}</td>
+            </tr>
+            {% elif synthesis_matrix %}
+            <tr>
+                <td><strong>★</strong></td>
+                <td><strong>{% if is_kz %}Негізгі заңдылықтардың экспресс-синтезі (Сводка){% else %}Экспресс-синтез ключевых закономерностей (Сводка){% endif %}</strong></td>
                 <td style="text-align: right; font-weight: bold; color: #1E293B;">{{ formulas_page_num or '' }}</td>
             </tr>
             {% elif structures_sheet %}
@@ -1144,6 +1179,86 @@
         {% endfor %}
     </div>
     {% endfor %}
+    {% elif synthesis_matrix %}
+    <div class="page-break"></div>
+    <h1><span class="toc-token" style="font-size:1pt; color:#ffffff; opacity:0.01; user-select:none;">@@TOC:formulas@@</span>{% if is_kz %}Негізгі заңдылықтар мен процестердің экспресс-синтезі{% else %}Экспресс-синтез ключевых закономерностей (Сводка){% endif %}</h1>
+    <div class="synthesis-container" style="display:flex; flex-direction:column; gap:10px; margin-top:8px;">
+        {% if synthesis_matrix.key_metrics %}
+        <div class="avoid-break" style="background:#FFFFFF; border:1px solid #CBD5E1; border-top:3px solid {{ theme_color }}; border-radius:6px; padding:8px 12px;">
+            <div style="font-size:10.5pt; font-weight:bold; color:{{ theme_color }}; margin-bottom:4px;">
+                📊 {% if is_kz %}Негізгі көрсеткіштер мен параметрлер{% else %}Ключевые показатели и параметры темы{% endif %}
+            </div>
+            <table class="booktabs-table" style="margin-top:2px; font-size:8.5pt;">
+                <thead>
+                    <tr>
+                        <th style="width:30%;">{% if is_kz %}Параметр{% else %}Параметр{% endif %}</th>
+                        <th style="width:25%;">{% if is_kz %}Мәні / Диапазоны{% else %}Значение / Диапазон{% endif %}</th>
+                        <th style="width:45%;">{% if is_kz %}Ғылыми мәні мен рөлі{% else %}Научный смысл и роль в системе{% endif %}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for m in synthesis_matrix.key_metrics %}
+                    <tr>
+                        <td><strong>{{ m.parameter }}</strong></td>
+                        <td><span style="font-weight:700; color:{{ theme_accent }};">{{ m.value }}</span></td>
+                        <td>{{ m.significance }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+
+        {% if synthesis_matrix.cause_effect_chains %}
+        <div class="avoid-break" style="background:#FFFFFF; border:1px solid #CBD5E1; border-top:3px solid {{ theme_color }}; border-radius:6px; padding:8px 12px;">
+            <div style="font-size:10.5pt; font-weight:bold; color:{{ theme_color }}; margin-bottom:4px;">
+                🔄 {% if is_kz %}Себеп-салдарлық байланыстар тізбегі{% else %}Причинно-следственные связи и механизмы{% endif %}
+            </div>
+            <div style="display:flex; flex-direction:column; gap:5px;">
+                {% for chain in synthesis_matrix.cause_effect_chains %}
+                <div style="display:flex; align-items:center; gap:8px; background:{{ theme_light }}; border:1px solid #E2E8F0; border-radius:4px; padding:5px 8px; font-size:8.5pt;">
+                    <div style="flex:1; font-weight:700; color:#0F172A;">{{ chain.trigger }}</div>
+                    <div style="color:{{ theme_accent }}; font-weight:bold; font-size:10pt;">→</div>
+                    <div style="flex:1.2; color:#334155;">{{ chain.mechanism }}</div>
+                    <div style="color:{{ theme_accent }}; font-weight:bold; font-size:10pt;">→</div>
+                    <div style="flex:1.2; font-weight:700; color:{{ theme_color }};">{{ chain.outcome }}</div>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
+
+        {% if synthesis_matrix.critical_distinctions %}
+        <div class="avoid-break" style="background:#FFFFFF; border:1px solid #CBD5E1; border-top:3px solid {{ theme_color }}; border-radius:6px; padding:8px 12px;">
+            <div style="font-size:10.5pt; font-weight:bold; color:{{ theme_color }}; margin-bottom:4px;">
+                ⚖️ {% if is_kz %}Ұғымдарды ажырату: Негізгі айырмашылықтар{% else %}Критические различия: «Не путай понятия»{% endif %}
+            </div>
+            <div style="display:grid; grid-template-columns:1fr; gap:5px;">
+                {% for d in synthesis_matrix.critical_distinctions %}
+                <div style="background:#FFFFFF; border:1px solid #E2E8F0; border-left:4px solid {{ theme_accent }}; border-radius:4px; padding:5px 8px; font-size:8.5pt;">
+                    <div style="font-weight:700; color:#0F172A; margin-bottom:1px;">
+                        {{ d.concept_a }} <span style="color:#64748B; font-weight:normal;">vs</span> {{ d.concept_b }}
+                    </div>
+                    <div style="color:#334155;">{{ d.key_difference }}</div>
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
+
+        {% if synthesis_matrix.rapid_checklist %}
+        <div class="avoid-break" style="background:{{ theme_light }}; border:1px dashed {{ theme_color }}; border-radius:6px; padding:8px 12px;">
+            <div style="font-size:10pt; font-weight:bold; color:{{ theme_color }}; margin-bottom:4px;">
+                ⏱️ {% if is_kz %}2 минуттық экспресс-өзін-өзі тексеру парағы{% else %}Чек-лист экспресс-самопроверки (2 минуты перед СОЧ){% endif %}
+            </div>
+            <ul style="margin:0; padding-left:16px; font-size:8.5pt; line-height:1.35; color:#1E293B;">
+                {% for item in synthesis_matrix.rapid_checklist %}
+                <li style="margin-bottom:2px;">{{ item }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+    </div>
     {% elif structures_sheet %}
     <div class="page-break"></div>
     <h1><span class="toc-token" style="font-size:1pt; color:#ffffff; opacity:0.01; user-select:none;">@@TOC:formulas@@</span>{% if is_kz %}Негізгі құрылымдар мен салыстырулар жиынтығы{% else %}Сводка ключевых структур, процессов и сравнений{% endif %}</h1>

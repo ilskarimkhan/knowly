@@ -22,6 +22,7 @@ import tempfile
 from typing import Any
 
 from app.ai_router import get_ai_router
+from app.coherence_gate import audit_and_heal_handbook_coherence
 from app.handbook_schema import (
     ChapterContentSchema,
     ChapterPlanItem,
@@ -33,10 +34,15 @@ from app.handbook_schema import (
     ExamSubtaskItem,
     ExamVariantData,
     HandbookPlanSchema,
+    OnePageSynthesisSchema,
     PlannedVisualSpec,
     detect_subject_profile,
 )
 from app.html_pdf_renderer import normalize_latex_for_katex, render_handbook_pdf_playwright
+from app.intent_director import (
+    DocumentBlueprintSpec,
+    analyze_intent_and_design,
+)
 from app.latex_sanitizer import sanitize_markdown_and_latex
 from app.math_verifier import audit_chapter_math
 from app.prompts import (
@@ -44,6 +50,7 @@ from app.prompts import (
     CHAPTER_WRITER_PROMPT,
     EXAM_SECTION_A_PROMPT,
     EXAM_SECTION_B_PROMPT,
+    ONE_PAGE_SYNTHESIS_PROMPT,
     VISUAL_CODER_PROMPT,
 )
 from app.visual_director import execute_chapter_visual
@@ -100,17 +107,31 @@ async def run_architect_stage(
     subject: str = "Математика",
     grade: int = 10,
     language: str = "ru",
+    blueprint: DocumentBlueprintSpec | None = None,
 ) -> HandbookPlanSchema:
     """Stage 1: Generates strict curriculum plan and visual blueprints."""
     profile_enum = detect_subject_profile(topic=topic, subject=subject)
     subject_profile = profile_enum.value
+
+    domain_fam = blueprint.domain_family if blueprint else ("exact_quantitative" if subject_profile == "quantitative" else "earth_life_science")
+    section_mods_summary = (
+        f"Режим: {blueprint.document_mode}. "
+        f"Формулы: {blueprint.section_modules.include_formulas}. "
+        f"Стиль примеров: {blueprint.section_modules.example_style}. "
+        f"Итоги: {blueprint.section_modules.synthesis_mode}."
+        if blueprint
+        else "Стандартное учебное пособие"
+    )
+    short_slug_hint = blueprint.suggested_slug if blueprint else ""
 
     prompt = ARCHITECT_PROMPT.format(
         topic=topic,
         subject=subject,
         grade=grade,
         language="русский" if language == "ru" else "қазақша",
-        subject_profile=subject_profile,
+        domain_family=domain_fam,
+        section_modules_summary=section_mods_summary,
+        short_slug=short_slug_hint,
     )
     sys_prompt = "You are an elite academic curriculum architect. Return ONLY valid JSON adhering to the schema."
     plan: HandbookPlanSchema = await _retry_chat_structured(HandbookPlanSchema, prompt, sys_prompt)
@@ -121,204 +142,62 @@ async def run_architect_stage(
         safe_t = re.sub(r"[^\w]", "_", topic.lower())
         plan.short_slug = f"{safe_s}_{grade}_{safe_t}".strip("_")[:45]
 
-    # Ensure comprehensive textbook depth (minimum 6 chapters for major high-school syllabi)
+    # Ensure comprehensive textbook depth (minimum 5 chapters) without ANY hardcoded subject leakages!
     if len(plan.chapters) < 5:
         _logger.warning(
-            "[Architect] Plan had only %d chapters. Expanding to full academic curriculum.",
+            "[Architect] Plan had only %d chapters. Expanding dynamically for topic '%s'.",
             len(plan.chapters),
+            topic,
         )
+        curr_count = len(plan.chapters)
+        needed = 5 - curr_count
         is_kz = language == "kz"
-        clean_t = topic.lower()
-        if "тригонометр" in clean_t:
-            canonical_titles_ru = [
-                (
-                    "Радианная мера угла и единичная тригонометрическая окружность",
-                    "Связь радиан и градусов, определение углов на окружности",
-                ),
-                (
-                    "Определения тригонометрических функций (sin, cos, tg, ctg) и табличные значения",
-                    "Значения функций основных углов, знаки по четвертям",
-                ),
-                (
-                    "Основные тригонометрические тождества и методы доказательства",
-                    "Тождества первой и второй групп, упрощение выражений",
-                ),
-                ("Формулы приведения", "Мнемоническое правило для формул вида pi/2 +- a, pi +- a"),
-                (
-                    "Формулы сложения, двойного и половинного угла",
-                    "Вывод формул и применение к вычислению нестандартных углов",
-                ),
-                (
-                    "Преобразование суммы и разности функций в произведение и обратно",
-                    "Методы разложения на множители тригонометрических выражений",
-                ),
-            ]
-            canonical_titles_kz = [
-                (
-                    "Бұрыштың радиандық өлшемі және бірлік тригонометриялық дөңгелек",
-                    "Радиан мен градус байланысы, дөңгелек бойындағы бұрыштар",
-                ),
-                (
-                    "Тригонометриялық функциялардың анықтамасы және ширектердегі таңбалары",
-                    "Негізгі бұрыштардың мәндері, координаталық ширектер",
-                ),
-                (
-                    "Негізгі тригонометриялық теңбе-теңдіктер және дәлелдеу әдістері",
-                    "Негізгі теңбе-теңдіктер, өрнектерді ықшамдау",
-                ),
-                ("Келтіру формулалары", "Функция атауы мен таңбасын анықтау ережесі"),
-                (
-                    "Қосу формулалары, қос және жарты бұрыш формулалары",
-                    "Формулаларды қорыту және стандартты емес бұрыштарды есептеу",
-                ),
-                (
-                    "Тригонометриялық функциялардың қосындысы мен айырымын көбейтіндіге түрлендіру",
-                    "Өрнектерді көбейткіштерге жіктеу әдістері",
-                ),
-            ]
-            source_titles = canonical_titles_kz if is_kz else canonical_titles_ru
-            new_chapters = []
-            for c_idx, (c_t, c_g) in enumerate(source_titles, 1):
-                new_chapters.append(
-                    ChapterPlanItem(
-                        chapter_num=c_idx,
-                        title=c_t,
-                        goal=c_g,
-                        subtopics=[f"Раздел {c_idx}.1", f"Раздел {c_idx}.2"],
-                        required_tables=["Справочная таблица значений"],
-                        planned_visuals=[
-                            PlannedVisualSpec(
-                                visual_id=f"fig_{c_idx}",
-                                visual_tool="matplotlib_plot",
-                                type="matplotlib",
-                                description=f"График по теме {c_t}",
-                                caption=f"Иллюстрация к главе {c_idx}: {c_t}",
-                            )
-                        ],
-                        example_types=[
-                            "Базовый пример",
-                            "Типовая задача СОЧ",
-                            "Комбинированная задача",
-                        ],
-                    )
+        for add_i in range(1, needed + 1):
+            c_idx = curr_count + add_i
+            c_t = f"{topic}: Углубление {c_idx}" if not is_kz else f"{topic}: {c_idx}-бөлім"
+            c_g = (
+                f"Комплексный анализ закономерностей и прикладных аспектов темы «{topic}»"
+                if not is_kz
+                else f"«{topic}» тақырыбының негізгі заңдылықтары мен қолдану аспектілері"
+            )
+            plan.chapters.append(
+                ChapterPlanItem(
+                    chapter_num=c_idx,
+                    title=c_t,
+                    goal=c_g,
+                    subtopics=[f"Раздел {c_idx}.1", f"Раздел {c_idx}.2"]
+                    if not is_kz
+                    else [f"{c_idx}.1 бөлім", f"{c_idx}.2 бөлім"],
+                    required_tables=[
+                        "Сводная таблица параметров и признаков"
+                        if not is_kz
+                        else "Параметрлер мен белгілер кестесі"
+                    ],
+                    planned_visuals=[
+                        PlannedVisualSpec(
+                            visual_id=f"fig_{c_idx}",
+                            visual_tool="web_image" if subject_profile != "quantitative" else "matplotlib_plot",
+                            type="image" if subject_profile != "quantitative" else "matplotlib",
+                            chart_archetype="",
+                            search_queries=[f"{topic} diagram", f"{topic} scheme"],
+                            must_show="ключевые элементы и обозначения",
+                            description=f"Иллюстрация: {c_t}",
+                            caption=f"Иллюстрация: {c_t}",
+                        )
+                    ],
+                    example_types=[
+                        "Базовый пример анализа",
+                        "Типовой кейс СОЧ",
+                        "Практическое задание",
+                    ]
+                    if not is_kz
+                    else [
+                        "Талдау үлгісі",
+                        "ТЖБ типтік тапсырмасы",
+                        "Практикалық тапсырма",
+                    ],
                 )
-            plan.chapters = new_chapters
-        elif subject_profile == "natural_science" or any(
-            k in clean_t for k in ("нейрон", "жүйке", "синапс", "нерв")
-        ):
-            canonical_titles_ru = [
-                (
-                    "Строение нейрона и классификация нервных клеток",
-                    "Сома, дендриты, аксон, миелиновая оболочка и типы нейронов",
-                ),
-                (
-                    "Потенциал покоя и механизмы ионного транспорта",
-                    "Калиево-натриевый насос, ионные каналы и поляризация мембраны",
-                ),
-                (
-                    "Потенциал действия и проведение нервного импульса",
-                    "Деполяризация, реполяризация, рефрактерный период и сальтаторное проведение",
-                ),
-                (
-                    "Строение и молекулярный механизм химического синапса",
-                    "Пресинаптическая мембрана, везикулы, медиаторы и постсинаптические рецепторы",
-                ),
-                (
-                    "Электрические синапсы и нейромедиаторы (ацетилхолин, ГАМК, норадреналин)",
-                    "Сравнительный анализ химической и электрической передачи, возбуждающие и тормозные медиаторы",
-                ),
-                (
-                    "Нейротоксины, фармакология и регуляция синаптической передачи",
-                    "Влияние блокираторов каналов (ТТХ), ядов и лекарственных веществ на синапсы",
-                ),
-            ]
-            canonical_titles_kz = [
-                (
-                    "Нейронның құрылысы және жүйке жасушаларының жіктелуі",
-                    "Сома, дендриттер, аксон, миелин қабығы және нейрон түрлері",
-                ),
-                (
-                    "Тыныштық потенциалы және иондық тасымалдау механизмдері",
-                    "Калий-натрий сорғысы, иондық өзектер және мембрана поляризациясы",
-                ),
-                (
-                    "Әрекет потенциалы және жүйке импульсінің өткізілуі",
-                    "Деполяризация, реполяризация, рефрактерлік кезең және секірмелі өткізгіштік",
-                ),
-                (
-                    "Химиялық синапстың құрылысы мен молекулалық механизмі",
-                    "Пресинапстық мембрана, медиаторлар және постсинапстық рецепторлар",
-                ),
-                (
-                    "Электрлік синапстар және нейромедиаторлар (ацетилхолин, ГАМҚ)",
-                    "Химиялық және электрлік берілісті салыстыру",
-                ),
-                (
-                    "Нейротоксиндер және синапстық берілісті реттеу",
-                    "Токсиндер мен дәрілік заттардың әсер ету механизмдері",
-                ),
-            ]
-            source_titles = canonical_titles_kz if is_kz else canonical_titles_ru
-            new_chapters = []
-            tools = [
-                "web_image",
-                "svg_diagram",
-                "matplotlib_plot",
-                "web_image",
-                "svg_diagram",
-                "matplotlib_plot",
-            ]
-            archetypes = ["", "", "action_potential", "", "", "conduction_velocity"]
-            queries = [
-                ["motor neuron structure diagram", "neuron anatomy labels"],
-                [],
-                [],
-                ["synapse diagram labeled", "chemical synapse neurotransmitter"],
-                [],
-                [],
-            ]
-            must_shows = [
-                "сома, дендриты, аксон, миелиновая оболочка",
-                "",
-                "",
-                "синаптическая щель, везикулы, рецепторы",
-                "",
-                "",
-            ]
-            for c_idx, (c_t, c_g) in enumerate(source_titles, 1):
-                t_tool = tools[c_idx - 1]
-                t_arch = archetypes[c_idx - 1]
-                t_q = queries[c_idx - 1]
-                t_ms = must_shows[c_idx - 1]
-                new_chapters.append(
-                    ChapterPlanItem(
-                        chapter_num=c_idx,
-                        title=c_t,
-                        goal=c_g,
-                        subtopics=[f"Раздел {c_idx}.1", f"Раздел {c_idx}.2"],
-                        required_tables=["Сравнительная таблица структур"],
-                        planned_visuals=[
-                            PlannedVisualSpec(
-                                visual_id=f"fig_{c_idx}",
-                                visual_tool=t_tool,
-                                type="image"
-                                if t_tool == "web_image"
-                                else ("svg" if t_tool == "svg_diagram" else "matplotlib"),
-                                chart_archetype=t_arch,
-                                search_queries=t_q,
-                                must_show=t_ms,
-                                description=f"Иллюстрация: {c_t}",
-                                caption=f"Строение и процесс: {c_t}",
-                            )
-                        ],
-                        example_types=[
-                            "Базовый пример анализа",
-                            "Типовой кейс СОЧ",
-                            "Анализ эксперимента",
-                        ],
-                    )
-                )
-            plan.chapters = new_chapters
+            )
 
     return plan
 
@@ -334,10 +213,14 @@ async def run_chapter_writer_stage(
     teacher_context: str = "",
     covered_memory_summary: str = "Отсутствует (первая глава)",
     subject_profile: str = "quantitative",
+    blueprint: DocumentBlueprintSpec | None = None,
 ) -> ChapterContentSchema:
     """Stage 2: Generates a single comprehensive chapter with anti-duplication memory and mathematical auditing."""
     c_num = chapter_plan.get("chapter_num", 1)
     c_title = chapter_plan.get("title", f"Глава {c_num}")
+
+    domain_fam = blueprint.domain_family if blueprint else ("exact_quantitative" if subject_profile == "quantitative" else "earth_life_science")
+    ex_style = blueprint.section_modules.example_style if blueprint else "worked_examples"
 
     prompt = CHAPTER_WRITER_PROMPT.format(
         subject=subject,
@@ -348,7 +231,8 @@ async def run_chapter_writer_stage(
         chapter_json=str(chapter_plan),
         teacher_context=teacher_context or "Отсутствует",
         covered_memory_summary=covered_memory_summary or "Отсутствует",
-        subject_profile=subject_profile,
+        domain_family=domain_fam,
+        example_style=ex_style,
     )
     sys_prompt = f"You are a master teacher in {subject}. Write deeply rigorous, textbook-quality content in JSON."
     raw_chapter: ChapterContentSchema = await _retry_chat_structured(
@@ -371,6 +255,7 @@ async def run_chapter_writer_stage(
             _logger.warning("[Chapter Writer] Math audit notice: %s", e)
             return raw_chapter
     return raw_chapter
+
 
 
 # ===========================================================================
@@ -570,33 +455,11 @@ def _synthesize_high_quality_exam(
     language: str,
     subject_profile: str = "quantitative",
 ) -> ExamAuditorSchema:
-    """Deterministically builds a high-standard SOCH variant with plausible distractors and multi-part tasks."""
+    """Deterministically builds a high-standard SOCH variant strictly derived from the chapters' concepts."""
     is_kz = language == "kz"
     target_total = int(blueprint.get("total_points", 30) or 30)
     section_a_items: list[ExamMCQItem] = []
     section_b_items: list[ExamStructuredTaskItem] = []
-
-    # Trigonometric mathematical distractors pool
-    distractor_pools = [
-        [r"$\frac{1}{2}$", r"$-\frac{1}{2}$", r"$\frac{\sqrt{3}}{2}$", r"$-\frac{\sqrt{3}}{2}$"],
-        [r"$\frac{\sqrt{2}}{2}$", r"$-\frac{\sqrt{2}}{2}$", r"$1$", r"$-1$"],
-        [r"$\frac{\sqrt{3}}{3}$", r"$\sqrt{3}$", r"$1$", r"$-\sqrt{3}$"],
-        [r"$1$", r"$\sin^2 x$", r"$\cos^2 x$", r"$0$"],
-        [r"$\sin \alpha$", r"$-\sin \alpha$", r"$\cos \alpha$", r"$-\cos \alpha$"],
-        [
-            r"$\operatorname{tg} \alpha$",
-            r"$-\operatorname{tg} \alpha$",
-            r"$\operatorname{ctg} \alpha$",
-            r"$-\operatorname{ctg} \alpha$",
-        ],
-        [r"$\frac{2\pi}{3}$", r"$\frac{5\pi}{6}$", r"$\frac{3\pi}{4}$", r"$\pi$"],
-        [
-            r"$2 \sin \alpha \cos \alpha$",
-            r"$\cos^2 \alpha - \sin^2 \alpha$",
-            r"$1 - 2\sin^2 \alpha$",
-            r"$2\cos^2 \alpha - 1$",
-        ],
-    ]
 
     num_chaps = max(1, len(chapters))
     if "section_a_count" in blueprint and int(blueprint["section_a_count"]) > 0:
@@ -608,83 +471,74 @@ def _synthesize_high_quality_exam(
         c = chapters[i % num_chaps]
         q_num = i + 1
         goal = f"{grade}.{c.chapter_num}.1"
-        pool = distractor_pools[i % len(distractor_pools)]
-        corr_ans = pool[0]
 
-        if subject_profile == "natural_science":
-            sc_idx = i // num_chaps
-            if c.self_check and sc_idx < len(c.self_check):
-                sc = c.self_check[sc_idx]
-                q_text = sc.question
-                corr_ans = sc.answer or "Соответствует физиологической закономерности"
-                alt_opts = []
-                for step_offset in (1, 2, 3):
-                    other_c = chapters[(i + step_offset) % num_chaps]
-                    if other_c.definitions:
-                        alt_opts.append(other_c.definitions[0].term)
-                    elif other_c.self_check:
-                        alt_opts.append(other_c.self_check[0].answer)
-                while len(alt_opts) < 3:
-                    alt_opts.append(f"Процесс регулируется ионами Ca2+ и АТФ ({len(alt_opts)})")
-                all_opts = [corr_ans] + alt_opts[:3]
-            elif c.definitions:
-                d = c.definitions[0]
-                q_text = (
-                    f"Какое утверждение верно отражает функцию и значение структуры «{d.term}»?"
+        if c.self_check:
+            sc = c.self_check[0]
+            q_text = sc.question
+            corr_ans = sc.answer or (
+                "Соответствует научной закономерности темы"
+                if not is_kz
+                else "Ғылыми заңдылыққа сәйкес келеді"
+            )
+            alt_opts = []
+            for step_offset in (1, 2, 3):
+                other_c = chapters[(i + step_offset) % num_chaps]
+                if other_c.self_check:
+                    alt_opts.append(other_c.self_check[0].answer)
+                elif other_c.definitions:
+                    alt_opts.append(other_c.definitions[0].definition)
+            while len(alt_opts) < 3:
+                alt_opts.append(
+                    f"Относится к другим процессам темы «{c.title}»"
                     if not is_kz
-                    else f"«{d.term}» құрылымының қызметі мен маңызына қай тұжырым сәйкес келеді?"
+                    else f"«{c.title}» тақырыбының басқа процестеріне қатысты"
                 )
-                corr_ans = d.definition
-                alt_defs = []
-                for step_offset in (1, 2, 3):
-                    other_c = chapters[(i + step_offset) % num_chaps]
-                    if other_c.definitions:
-                        alt_defs.append(other_c.definitions[0].definition)
-                while len(alt_defs) < 3:
-                    alt_defs.append(
-                        "Обеспечивает пассивный транспорт веществ по градиенту концентрации"
-                    )
-                all_opts = [corr_ans] + alt_defs[:3]
-            else:
-                q_text = (
-                    f"Укажите правильное утверждение по теме «{c.title}»"
+            all_opts = [corr_ans] + alt_opts[:3]
+        elif c.definitions:
+            d = c.definitions[0]
+            q_text = (
+                f"Какое утверждение верно раскрывает сущность понятия «{d.term}»?"
+                if not is_kz
+                else f"«{d.term}» ұғымының ғылыми мәніне қай тұжырым сәйкес келеді?"
+            )
+            corr_ans = d.definition
+            alt_opts = []
+            for step_offset in (1, 2, 3):
+                other_c = chapters[(i + step_offset) % num_chaps]
+                if other_c.definitions:
+                    alt_opts.append(other_c.definitions[0].definition)
+                elif other_c.self_check:
+                    alt_opts.append(other_c.self_check[0].answer)
+            while len(alt_opts) < 3:
+                alt_opts.append(
+                    f"Характеризует смежные аспекты и закономерности раздела «{c.title}»"
                     if not is_kz
-                    else f"«{c.title}» тақырыбы бойынша дұрыс тұжырымды таңдаңыз"
+                    else f"«{c.title}» бөлімінің аралас аспектілерін сипаттайды"
                 )
-                corr_ans = f"Функциональная роль процесса в теме «{c.title}»"
-                all_opts = [
-                    corr_ans,
-                    "Процесс протекает без участия мембранных транспортных белков",
-                    "Зависит исключительно от внеклеточной концентрации ионов магния",
-                    "Блокируется при повышении температуры среды выше нуля",
-                ]
+            all_opts = [corr_ans] + alt_opts[:3]
         else:
-            if c.self_check:
-                sc = c.self_check[0]
-                q_text = sc.question
-                corr_ans = sc.answer or pool[0]
-                all_opts = [corr_ans] + [v for v in pool if v != corr_ans][:3]
-            elif c.definitions:
-                d = c.definitions[0]
-                q_text = (
-                    f"Какое утверждение верно относительно понятия «{d.term}»?"
-                    if not is_kz
-                    else f"«{d.term}» ұғымына қатысты қай тұжырым дұрыс?"
-                )
-                corr_ans = d.definition
-                all_opts = [
-                    corr_ans,
-                    "Периодическая функция с периодом $\\pi$",
-                    "Определено только для углов I четверти",
-                    "Принимает строго положительные значения",
-                ]
-            else:
-                q_text = (
-                    f"Укажите верное соотношение для темы «{c.title}»"
-                    if not is_kz
-                    else f"«{c.title}» тақырыбы бойынша дұрыс тепе-теңдікті таңдаңыз"
-                )
-                all_opts = pool
+            q_text = (
+                f"Укажите правильное утверждение по теме «{c.title}»"
+                if not is_kz
+                else f"«{c.title}» тақырыбы бойынша дұрыс тұжырымды таңдаңыз"
+            )
+            corr_ans = (
+                f"Отражает ключевую закономерность темы «{c.title}»"
+                if not is_kz
+                else f"«{c.title}» тақырыбының негізгі заңдылығын көрсетеді"
+            )
+            alt_opts = [
+                f"Относится к разделу «{chapters[(i + 1) % num_chaps].title}»"
+                if not is_kz
+                else f"«{chapters[(i + 1) % num_chaps].title}» бөліміне жатады",
+                f"Относится к разделу «{chapters[(i + 2) % num_chaps].title}»"
+                if not is_kz
+                else f"«{chapters[(i + 2) % num_chaps].title}» бөліміне жатады",
+                f"Противоречит основным положениям темы «{c.title}»"
+                if not is_kz
+                else f"«{c.title}» негізгі ережелеріне қайшы келеді",
+            ]
+            all_opts = [corr_ans] + alt_opts
 
         item = ExamMCQItem(
             num=q_num,
@@ -692,19 +546,19 @@ def _synthesize_high_quality_exam(
             question=q_text,
             options={
                 "A": all_opts[0],
-                "B": all_opts[1] if len(all_opts) > 1 else pool[1],
-                "C": all_opts[2] if len(all_opts) > 2 else pool[2],
-                "D": all_opts[3] if len(all_opts) > 3 else pool[3],
+                "B": all_opts[1] if len(all_opts) > 1 else "Вариант B",
+                "C": all_opts[2] if len(all_opts) > 2 else "Вариант C",
+                "D": all_opts[3] if len(all_opts) > 3 else "Вариант D",
             },
             points=1,
             correct="A",
-            explanation=f"Обоснование: правильный ответ {corr_ans}"
+            explanation=f"Обоснование: верный ответ — {corr_ans}"
             if not is_kz
-            else f"Негіздеме: дұрыс жауап {corr_ans}",
+            else f"Негіздеме: дұрыс жауап — {corr_ans}",
         )
         section_a_items.append(_shuffle_mcq_options(item))
 
-    # Section B: 3 or 4 structured tasks based on target points
+    # Section B: Structured tasks
     task_num = len(section_a_items) + 1
     rem_points = max(target_total - len(section_a_items), 15)
     num_b_tasks = 3 if target_total <= 25 else 4
@@ -715,90 +569,55 @@ def _synthesize_high_quality_exam(
     for t_idx, pts in enumerate(p_tasks):
         chap = candidate_chaps[t_idx % len(candidate_chaps)]
         goal = f"{grade}.{chap.chapter_num}.2"
-        ex = chap.worked_examples[0] if chap.worked_examples else None
-
         pt_a = max(1, pts // 2)
         pt_b = max(1, pts - pt_a)
 
-        if subject_profile == "natural_science":
-            clean_context = (
-                f"В ходе биологического исследования анализировался механизм протекания процесса в теме «{chap.title}»."
+        clean_context = (
+            f"В рамках изучения темы «{chap.title}» анализируются ключевые факторы, процессы и закономерности."
+            if not is_kz
+            else f"«{chap.title}» тақырыбы бойынша негізгі факторлар, үдерістер мен заңдылықтар талданады."
+        )
+
+        terms_str = ", ".join(d.term for d in chap.definitions[:3]) or chap.title
+        subtask_a = ExamSubtaskItem(
+            label="a)",
+            question=(
+                f"Назовите и охарактеризуйте ключевые структуры, компоненты или понятия темы «{chap.title}»."
                 if not is_kz
-                else f"Биологиялық зерттеу барысында «{chap.title}» тақырыбындағы үдерістің өту механизмі зерттелді."
-            )
-            subtask_a = ExamSubtaskItem(
-                label="a)",
-                question=(
-                    f"Укажите ключевые структуры и клеточные элементы, участвующие в процессе «{chap.title}», и опишите их функцию."
-                    if not is_kz
-                    else f"«{chap.title}» үдерісіне қатысатын негізгі құрылымдар мен жасушалық элементтерді көрсетіп, олардың қызметін сипаттаңыз."
-                ),
-                points=pt_a,
-                solution=(
-                    f"Ключевые структуры: {', '.join(d.term for d in chap.definitions[:3]) or 'мембранные белки и рецепторы'}. Они обеспечивают специфическое связывание и проведение сигнала."
-                ),
-                descriptor=(
-                    f"Указал основные структуры — 1 б.; описал функциональную роль — {pt_a - 1} б."
-                    if not is_kz
-                    else f"Негізгі құрылымдарды көрсетті — 1 б.; қызметін сипаттады — {pt_a - 1} б."
-                ),
-            )
-            subtask_b = ExamSubtaskItem(
-                label="b)",
-                question=(
-                    "Объясните физиологический механизм процесса и спрогнозируйте последствия введения специфического ингибитора (токсина)."
-                    if not is_kz
-                    else "Үдерістің физиологиялық механизмін түсіндіріңіз және арнайы ингибитор (токсин) енгізу салдарын болжаңыз."
-                ),
-                points=pt_b,
-                solution=(
-                    "Ингибитор блокирует ионные каналы или связывание нейромедиатора с рецептором, вследствие чего генерация и проведение потенциала действия прекращаются."
-                ),
-                descriptor=(
-                    f"Объяснил механизм регуляции — 1 б.; дал научный прогноз последствий — {pt_b - 1} б."
-                    if not is_kz
-                    else f"Реттелу механизмін түсіндірді — 1 б.; салдарына ғылыми болжам жасады — {pt_b - 1} б."
-                ),
-            )
-        else:
-            clean_context = (
-                ex.problem if ex else f"Дано тригонометрическое выражение по теме «{chap.title}»."
-            )
-            clean_context = re.sub(
-                r"\(ответ[^\)]*\)", "", clean_context, flags=re.IGNORECASE
-            ).strip()
+                else f"«{chap.title}» тақырыбының негізгі құрылымдары, компоненттері мен ұғымдарын атап, оларға сипаттама беріңіз."
+            ),
+            points=pt_a,
+            solution=(
+                f"Ключевые понятия: {terms_str}. Дано их научное определение и роль в системе."
+                if not is_kz
+                else f"Негізгі ұғымдар: {terms_str}. Олардың ғылыми анықтамасы мен рөлі берілді."
+            ),
+            descriptor=(
+                f"Назвал ключевые элементы — 1 б.; дал научную характеристику — {pt_a - 1} б."
+                if not is_kz
+                else f"Негізгі элементтерді атады — 1 б.; ғылыми сипаттама берді — {pt_a - 1} б."
+            ),
+        )
 
-            subtask_a = ExamSubtaskItem(
-                label="a)",
-                question=(
-                    f"Упростите выражение, используя формулы главы {chap.chapter_num}."
-                    if not is_kz
-                    else f"{chap.chapter_num}-тарау формулаларын қолданып өрнекті ықшамдаңыз."
-                ),
-                points=pt_a,
-                solution=ex.steps[0].math if ex and ex.steps else r"\sin^2 x + \cos^2 x = 1",
-                descriptor=(
-                    f"Записал верную формулу — 1 б.; выполнил тождественное преобразование — {pt_a - 1} б."
-                    if not is_kz
-                    else f"Формуланы жазды — 1 б.; өрнекті ықшамдады — {pt_a - 1} б."
-                ),
-            )
-
-            subtask_b = ExamSubtaskItem(
-                label="b)",
-                question=(
-                    "Вычислите точное числовое значение выражения."
-                    if not is_kz
-                    else "Өрнектің нақты сандық мәнін есептеңіз."
-                ),
-                points=pt_b,
-                solution=f"Ответ: {ex.final_answer}" if ex else "Ответ: 1",
-                descriptor=(
-                    f"Выполнил подстановку — 1 б.; получил верный окончательный ответ — {pt_b - 1} б."
-                    if not is_kz
-                    else f"Мәндерді қойды — 1 б.; соңғы жауапты тапты — {pt_b - 1} б."
-                ),
-            )
+        subtask_b = ExamSubtaskItem(
+            label="b)",
+            question=(
+                f"Объясните причинно-следственные связи или закономерности, вытекающие из темы «{chap.title}»."
+                if not is_kz
+                else f"«{chap.title}» тақырыбынан туындайтын себеп-салдарлық байланыстар мен заңдылықтарды түсіндіріңіз."
+            ),
+            points=pt_b,
+            solution=(
+                f"Научно обоснован механизм протекания процесса и его практические следствия для темы «{chap.title}»."
+                if not is_kz
+                else f"«{chap.title}» бойынша үдерістің механизмі мен тәжірибелік салдары ғылыми негізделді."
+            ),
+            descriptor=(
+                f"Объяснил механизм взаимосвязи — 1 б.; привел научное обоснование следствий — {pt_b - 1} б."
+                if not is_kz
+                else f"Өзара байланыс механизмін түсіндірді — 1 б.; салдарына ғылыми негіздеме берді — {pt_b - 1} б."
+            ),
+        )
 
         section_b_items.append(
             ExamStructuredTaskItem(
@@ -842,6 +661,7 @@ async def run_exam_auditor_stage(
     grade: int,
     language: str,
     subject_profile: str = "quantitative",
+    topic: str = "",
 ) -> ExamAuditorSchema:
     """Stage 4: Synthesizes brand-new exam split into Section A (MCQs) and Section B (Structured)."""
     used_examples = []
@@ -853,14 +673,15 @@ async def run_exam_auditor_stage(
     section_a_target_count = min(10, max(5, target_total // 3))
     section_b_points = target_total - section_a_target_count
     start_b_task = section_a_target_count + 1
-    end_b_task = start_b_task + 3  # 4 structured tasks
+    num_b_tasks = 4
+    end_b_task = start_b_task + num_b_tasks - 1
 
     # 1. Generate Section A (MCQs)
     prompt_a = EXAM_SECTION_A_PROMPT.format(
+        topic=topic or subject,
         subject=subject,
         grade=grade,
         language="русский" if language == "ru" else "қазақша",
-        subject_profile=subject_profile,
         used_examples_summary="\n".join(used_examples[:12]),
     )
     sys_prompt = "You are a senior exam auditor. Return ONLY valid JSON adhering to the schema."
@@ -877,12 +698,13 @@ async def run_exam_auditor_stage(
 
     # 2. Generate Section B (Structured Tasks)
     prompt_b = EXAM_SECTION_B_PROMPT.format(
+        topic=topic or subject,
         subject=subject,
         grade=grade,
         language="русский" if language == "ru" else "қазақша",
-        subject_profile=subject_profile,
         section_b_points=section_b_points,
         used_examples_summary="\n".join(used_examples[:12]),
+        num_tasks=num_b_tasks,
         start_task_num=start_b_task,
         end_task_num=end_b_task,
     )
@@ -896,7 +718,7 @@ async def run_exam_auditor_stage(
     except Exception as e:
         _logger.warning("[Handbook Pipeline] Stage 4 Section B generation failed: %s", e)
 
-    # If either section failed, synthesize high quality fallback
+    # If either section failed, synthesize high quality fallback derived strictly from chapters
     if not section_a_items or not section_b_items:
         synth = _synthesize_high_quality_exam(
             blueprint=blueprint,
@@ -931,6 +753,80 @@ async def run_exam_auditor_stage(
     )
 
 
+async def generate_synthesis_matrix(
+    topic: str,
+    subject: str,
+    grade: int,
+    chapters: list[ChapterContentSchema],
+    language: str = "ru",
+) -> dict[str, Any]:
+    """Generates a high-yield 1.0-1.5 page synthesis matrix with 4 distinct cards."""
+    is_kz = language == "kz"
+    prompt = ONE_PAGE_SYNTHESIS_PROMPT.format(
+        topic=topic,
+        subject=subject,
+        grade=grade,
+        language="русский" if language == "ru" else "қазақша",
+    )
+    sys_prompt = "You are a senior academic editor. Return ONLY valid JSON adhering to the schema."
+    try:
+        res: OnePageSynthesisSchema = await _retry_chat_structured(
+            OnePageSynthesisSchema, prompt, sys_prompt, max_tokens=2048, role="reasoning_code"
+        )
+        return res.model_dump()
+    except Exception as e:
+        _logger.warning(
+            "[Handbook Pipeline] OnePageSynthesis generation failed, synthesizing deterministically: %s",
+            e,
+        )
+
+    # Deterministic fallback synthesis strictly based on chapters' definitions and titles (ZERO cross-subject leaks)
+    metrics = []
+    distinctions = []
+    chains = []
+    checklist = []
+
+    for c in chapters[:4]:
+        c_title = c.title
+        if c.definitions:
+            d0 = c.definitions[0]
+            metrics.append({
+                "parameter": d0.term,
+                "value": "Ключевое понятие" if not is_kz else "Негізгі ұғым",
+                "significance": d0.definition[:120],
+            })
+            if len(c.definitions) >= 2:
+                d1 = c.definitions[1]
+                distinctions.append({
+                    "concept_a": d0.term,
+                    "concept_b": d1.term,
+                    "key_difference": (
+                        f"«{d0.term}» и «{d1.term}» отражают разные аспекты темы «{c_title}»."
+                        if not is_kz
+                        else f"«{d0.term}» және «{d1.term}» «{c_title}» тақырыбының әртүрлі қырларын көрсетеді."
+                    ),
+                })
+        chains.append({
+            "trigger": f"Факторы темы «{c_title}»" if not is_kz else f"«{c_title}» тақырыбының факторлары",
+            "mechanism": "Взаимодействие компонентов системы" if not is_kz else "Жүйе компоненттерінің өзара әрекеттесуі",
+            "outcome": f"Формирование закономерностей раздела «{c_title}»" if not is_kz else f"«{c_title}» бөліміндегі заңдылықтардың қалыптасуы",
+        })
+        checklist.append(
+            f"Можете ли вы объяснить ключевые свойства и закономерности темы «{c_title}»?"
+            if not is_kz
+            else f"«{c_title}» тақырыбы бойынша негізгі қасиеттер мен заңдылықтарды түсіндіре аласыз ба?"
+        )
+
+    return {
+        "title": "Экспресс-синтез ключевых закономерностей" if not is_kz else "Негізгі заңдылықтардың экспресс-синтезі",
+        "key_metrics": metrics[:5],
+        "cause_effect_chains": chains[:4],
+        "critical_distinctions": distinctions[:4],
+        "rapid_checklist": checklist[:5],
+    }
+
+
+
 # Canonical dictionary mapping for trilingual glossary cleanup
 TRILINGUAL_KZ_CANONICAL = {
     "дәреже": "бұрыш (градус)",
@@ -961,6 +857,7 @@ def validate_and_reconcile_handbook(
 ) -> dict[str, Any]:
     """Stage 5: Deterministically validates scores, reconciles math delimiters, and cleans labels."""
     clean_lang = (language or "ru").lower().strip()
+    is_kz = clean_lang == "kz"
 
     from app.math_verifier import audit_chapter_math, clean_glossary_term
 
@@ -1058,100 +955,80 @@ def validate_and_reconcile_handbook(
 
         ex_list = c_dict.get("worked_examples", [])
         if len(ex_list) < 2:
-            if subject_profile == "natural_science":
-                ex_list.append(
-                    {
-                        "title": f"Анализ биологического механизма (Глава {c_num})",
-                        "points": 3,
-                        "problem": f"Проанализируйте взаимосвязь строения и функции в процессе «{c_title}».",
-                        "steps": [
-                            {
-                                "action": "Идентификация ключевых структурных компонентов",
-                                "math": "",
-                                "point_award": 1,
-                            },
-                            {
-                                "action": "Объяснение физиологического механизма процесса",
-                                "math": "",
-                                "point_award": 2,
-                            },
-                        ],
-                        "final_answer": "Функциональная адаптация и физиологическая роль обоснованы.",
-                    }
-                )
-            else:
-                ex_list.append(
-                    {
-                        "title": f"Типовой пример СОЧ (Глава {c_num})",
-                        "points": 3,
-                        "problem": f"Примените ключевые формулы раздела «{c_title}» для вычисления значений выражений.",
-                        "steps": [
-                            {
-                                "action": "Преобразование выражения по базовой формуле",
-                                "math": r"\sin^2 x + \cos^2 x = 1",
-                                "point_award": 1,
-                            },
-                            {
-                                "action": "Подстановка числовых значений и получение ответа",
-                                "math": r"x = \frac{\pi}{6}",
-                                "point_award": 2,
-                            },
-                        ],
-                        "final_answer": r"x = \frac{\pi}{6}",
-                    }
-                )
+            ex_list.append(
+                {
+                    "title": f"Типовой анализ кейса (Глава {c_num})"
+                    if not is_kz
+                    else f"Типтік талдау (Тарау {c_num})",
+                    "points": 3,
+                    "problem": (
+                        f"Проанализируйте ключевые закономерности и следствия темы «{c_title}»."
+                        if not is_kz
+                        else f"«{c_title}» тақырыбының негізгі заңдылықтары мен салдарын талдаңыз."
+                    ),
+                    "steps": [
+                        {
+                            "action": "Идентификация ключевых параметров и условий"
+                            if not is_kz
+                            else "Негізгі параметрлер мен шарттарды анықтау",
+                            "math": "",
+                            "point_award": 1,
+                        },
+                        {
+                            "action": "Научное обоснование выводов"
+                            if not is_kz
+                            else "Қорытындыларды ғылыми негіздеу",
+                            "math": "",
+                            "point_award": 2,
+                        },
+                    ],
+                    "final_answer": "Закономерности темы обоснованы и подтверждены."
+                    if not is_kz
+                    else "Заңдылықтар негізделді және расталды.",
+                }
+            )
             c_dict["worked_examples"] = ex_list
 
         rem_list = c_dict.get("remember_box", [])
         if not rem_list:
-            if subject_profile == "natural_science":
-                c_dict["remember_box"] = [
-                    f"Строение клеточных структур в теме «{c_title}» строго обуславливает их функцию.",
-                    "Учитывайте градиенты концентрации ионов и зависимость процессов от энергии АТФ.",
-                ]
-            else:
-                c_dict["remember_box"] = [
-                    f"Всегда проверяйте знаки функций в соответствующей четверти при работе с темой «{c_title}».",
-                    "Обращайте внимание на область допустимых значений и единицы измерения углов (радианы/градусы).",
-                ]
+            c_dict["remember_box"] = [
+                f"Обращайте внимание на взаимосвязи и причинно-следственные цепочки темы «{c_title}»."
+                if not is_kz
+                else f"«{c_title}» тақырыбының себеп-салдарлық байланыстарына назар аударыңыз.",
+                "Опирайтесь на строгие научные определения и не допускайте терминологической путаницы."
+                if not is_kz
+                else "Қатаң ғылыми анықтамаларға сүйеніп, ұғымдарды шатастырмаңыз.",
+            ]
 
         trap_list = c_dict.get("common_traps", [])
         if not trap_list:
-            if subject_profile == "natural_science":
-                c_dict["common_traps"] = [
-                    {
-                        "mistake": "Путаница между активным транспортом (с затратой АТФ) и пассивной диффузией через каналы.",
-                        "correction": "Всегда проверять направление перемещения ионов относительно градиента концентрации.",
-                    }
-                ]
-            else:
-                c_dict["common_traps"] = [
-                    {
-                        "mistake": "Игнорирование знака четверти или потеря корней при извлечении квадрата.",
-                        "correction": "Всегда определять четверть для угла и помнить, что корни тригонометрического уравнения могут иметь знак ±.",
-                    }
-                ]
+            c_dict["common_traps"] = [
+                {
+                    "mistake": f"Смешение близких терминов и понятий раздела «{c_title}»."
+                    if not is_kz
+                    else f"«{c_title}» бөліміндегі ұқсас терминдерді шатастыру.",
+                    "correction": "Всегда сверяться со строгим определением понятия и ключевыми критериями."
+                    if not is_kz
+                    else "Әрқашан ұғымның нақты анықтамасы мен белгілерін тексеру қажет.",
+                }
+            ]
 
         sc_list = c_dict.get("self_check", [])
         if len(sc_list) < 2:
-            if subject_profile == "natural_science":
-                sc_list.append(
-                    {
-                        "id": f"{c_num}.{len(sc_list) + 1}",
-                        "question": f"Какова физиологическая роль ключевых структур в теме «{c_title}»?",
-                        "hint": "Вспомните фазы процесса и участвующие мембранные белки.",
-                        "answer": "Обеспечение направленного транспорта и проведение регуляторного сигнала.",
-                    }
-                )
-            else:
-                sc_list.append(
-                    {
-                        "id": f"{c_num}.{len(sc_list) + 1}",
-                        "question": f"Вычислите значение тригонометрического выражения по теме «{c_title}».",
-                        "hint": "Используйте основные тождества и формулы приведения.",
-                        "answer": r"\frac{1}{2}",
-                    }
-                )
+            sc_list.append(
+                {
+                    "id": f"{c_num}.{len(sc_list) + 1}",
+                    "question": f"В чем заключается основное практическое значение темы «{c_title}»?"
+                    if not is_kz
+                    else f"«{c_title}» тақырыбының басты тәжірибелік маңызы неде?",
+                    "hint": "Вспомните ключевые определения параграфа."
+                    if not is_kz
+                    else "Параграфтың негізгі анықтамаларын еске түсіріңіз.",
+                    "answer": "Научно обоснованное значение процесса в системе изучаемой дисциплины."
+                    if not is_kz
+                    else "Оқытылатын пән жүйесіндегі процестің ғылыми негізделген маңызы.",
+                }
+            )
             c_dict["self_check"] = sc_list
 
         clean_chapters.append(c_dict)
@@ -1226,7 +1103,7 @@ def validate_and_reconcile_handbook(
                 deduped.append(it)
         grp["items"] = deduped
 
-    # Build structures summary for natural science/humanities or if no formulas
+    # Formula sheet is strictly quantitative. For other subjects, build concise structures summary.
     structures_sheet = []
     total_formulas = sum(len(grp.get("items", [])) for grp in f_sheet)
     if subject_profile != "quantitative" or total_formulas == 0:
@@ -1238,16 +1115,19 @@ def validate_and_reconcile_handbook(
             tbl_found = False
             for sec in c_dict.get("theory_sections", []):
                 for tbl in sec.get("tables", []):
-                    structures_sheet.append(
-                        {
-                            "section": f"{ch_num}. {tbl.get('title', ch_title)}",
-                            "type": "table",
-                            "headers": tbl.get("headers", []),
-                            "rows": tbl.get("rows", []),
-                        }
-                    )
+                    # Include at most 2 summary tables to avoid bloating the handbook
+                    if len(structures_sheet) < 2:
+                        structures_sheet.append(
+                            {
+                                "section": f"{ch_num}. {tbl.get('title', ch_title)}",
+                                "type": "table",
+                                "headers": tbl.get("headers", []),
+                                "rows": tbl.get("rows", []),
+                            }
+                        )
                     tbl_found = True
-            if not tbl_found and c_dict.get("definitions"):
+                    break
+            if not tbl_found and c_dict.get("definitions") and len(structures_sheet) < 2:
                 structures_sheet.append(
                     {
                         "section": f"{ch_num}. {ch_title} — Ключевые структуры и функции",
@@ -1336,31 +1216,69 @@ async def generate_complete_handbook_pipeline(
     language: str = "ru",
     teacher_context: str = "",
     on_status: Any = None,
-) -> bytes:
+) -> tuple[bytes, str]:
     """Runs the 5-stage publishing pipeline end-to-end and outputs KaTeX-rendered PDF."""
     from app.handbook_i18n import normalize_topic_title
 
     clean_topic = normalize_topic_title(topic, language=language)
     is_kz = language == "kz"
-    _logger.info(
-        "[Handbook Pipeline] Starting Stage 1: Architect for '%s' (raw: '%s', subject: %s, lang: %s)",
-        clean_topic,
-        topic,
-        subject,
-        language,
-    )
+
+    # Stage 0: Intent & Design Director
     if on_status:
         try:
             msg = (
-                f"📐 1/5 кезең: Архитектор оқу жоспары мен ТЖБ спецификациясын құруда: «{clean_topic}»..."
+                f"🧠 Бағытты анықтау: «{clean_topic}» талдануда..."
                 if is_kz
-                else f"📐 Этап 1/5: Архитектор формирует программу и спецификацию: «{clean_topic}»..."
+                else f"🧠 Анализ темы и дизайна: «{clean_topic}»..."
             )
             await on_status(msg)
         except Exception:
             pass
 
-    plan = await run_architect_stage(clean_topic, subject=subject, grade=grade, language=language)
+    blueprint: DocumentBlueprintSpec = await analyze_intent_and_design(
+        raw_query=clean_topic,
+        user_subject=subject,
+        grade=grade,
+        language=language,
+        context_snippet=teacher_context,
+    )
+    effective_subject = blueprint.subject_display or subject
+    effective_topic = blueprint.topic or clean_topic
+    effective_profile = (
+        "quantitative"
+        if blueprint.domain_family in ("exact_quantitative", "mathematics", "exact_sciences")
+        else (
+            "natural_science"
+            if blueprint.domain_family in ("earth_life_science", "natural_sciences")
+            else "humanities"
+        )
+    )
+
+    _logger.info(
+        "[Handbook Pipeline] Starting Stage 1: Architect for '%s' (subject: %s, domain: %s, lang: %s)",
+        effective_topic,
+        effective_subject,
+        blueprint.domain_family,
+        language,
+    )
+    if on_status:
+        try:
+            msg = (
+                f"📐 1/5 кезең: Архитектор оқу жоспары мен ТЖБ спецификациясын құруда: «{effective_topic}»..."
+                if is_kz
+                else f"📐 Этап 1/5: Архитектор формирует программу и спецификацию: «{effective_topic}»..."
+            )
+            await on_status(msg)
+        except Exception:
+            pass
+
+    plan = await run_architect_stage(
+        effective_topic,
+        subject=effective_subject,
+        grade=grade,
+        language=language,
+        blueprint=blueprint,
+    )
 
     # Stage 2: Chapters loop with anti-duplication memory
     total_chapters = len(plan.chapters)
@@ -1368,8 +1286,14 @@ async def generate_complete_handbook_pipeline(
         "[Handbook Pipeline] Starting Stage 2: Chapter Writer for %d chapters", total_chapters
     )
     generated_chapters: list[ChapterContentSchema] = []
-    chapter_figures_bytes: dict[int, tuple[str, bytes]] = {}
+    chapter_figures_bytes: dict[int, tuple[str, bytes | None, str, str, str, str]] = {}
     covered_memory: dict[str, list[str]] = {"definitions": [], "formulas": []}
+
+    palette_dict = {
+        "primary": blueprint.design_theme.primary_hex,
+        "accent": blueprint.design_theme.accent_hex,
+        "soft_bg": blueprint.design_theme.soft_bg_hex,
+    }
 
     for idx, chap_plan in enumerate(plan.chapters, 1):
         # Rate-limit safety pause between LLM calls (prevents 429 TPM exhaustion on free tiers)
@@ -1392,12 +1316,13 @@ async def generate_complete_handbook_pipeline(
         )
         chapter_content = await run_chapter_writer_stage(
             c_dict,
-            subject=subject,
+            subject=effective_subject,
             grade=grade,
             language=language,
             teacher_context=teacher_context,
             covered_memory_summary=cov_summary,
-            subject_profile=plan.subject_profile or "quantitative",
+            subject_profile=effective_profile,
+            blueprint=blueprint,
         )
         generated_chapters.append(chapter_content)
 
@@ -1448,20 +1373,23 @@ async def generate_complete_handbook_pipeline(
             cap, png_bytes, svg_text, source_label = await execute_chapter_visual(
                 spec=vis_spec,
                 topic=chap_plan.title,
-                subject=subject,
-                subject_profile=plan.subject_profile or "quantitative",
+                subject=effective_subject,
+                subject_profile=effective_profile,
                 language=language,
+                palette=palette_dict,
             )
-            layout_type = getattr(vis_spec, "layout_type", "wide") or "wide"
-            anchor = getattr(vis_spec, "anchor_subtopic", "") or ""
-            chapter_figures_bytes[chap_plan.chapter_num] = (
-                cap or vis_spec.caption,
-                png_bytes,
-                layout_type,
-                anchor,
-                svg_text,
-                source_label,
-            )
+            # Clean Omit: only insert visual if verified content exists
+            if png_bytes is not None or (svg_text and len(svg_text) > 20):
+                layout_type = getattr(vis_spec, "layout_type", "wide") or "wide"
+                anchor = getattr(vis_spec, "anchor_subtopic", "") or ""
+                chapter_figures_bytes[chap_plan.chapter_num] = (
+                    cap or vis_spec.caption,
+                    png_bytes,
+                    layout_type,
+                    anchor,
+                    svg_text,
+                    source_label,
+                )
 
     # Cover Overview Visual (generate distinct overview strictly from real figures of this run; NO math/cube fallback!)
     cover_png_bytes: bytes | None = None
@@ -1469,14 +1397,29 @@ async def generate_complete_handbook_pipeline(
         from app.academic_plotter import compose_cover_grid_from_chapter_figures
 
         figures_list = [
-            (item[0], item[1]) for item in chapter_figures_bytes.values() if item[1] is not None
+            (item[0], item[1])
+            for item in chapter_figures_bytes.values()
+            if item[1] is not None
         ]
         if len(figures_list) >= 2:
             cover_png_bytes = compose_cover_grid_from_chapter_figures(
-                figures_list, subject=subject, topic=clean_topic, lang=language
+                figures_list, subject=effective_subject, topic=effective_topic, lang=language
             )
     except Exception as e:
         _logger.warning("Cover visual generation skipped: %s", e)
+
+    # High-Yield 1-Page Synthesis Matrix
+    synthesis_matrix: dict[str, Any] = {}
+    try:
+        synthesis_matrix = await generate_synthesis_matrix(
+            topic=effective_topic,
+            subject=effective_subject,
+            grade=grade,
+            chapters=generated_chapters,
+            language=language,
+        )
+    except Exception as e:
+        _logger.warning("Synthesis matrix generation notice: %s", e)
 
     # Stage 4: Exam & Auditor
     await asyncio.sleep(1.5)
@@ -1495,10 +1438,11 @@ async def generate_complete_handbook_pipeline(
     auditor_res = await run_exam_auditor_stage(
         plan.exam_blueprint.model_dump(),
         generated_chapters,
-        subject=subject,
+        subject=effective_subject,
         grade=grade,
         language=language,
-        subject_profile=plan.subject_profile or "quantitative",
+        subject_profile=effective_profile,
+        topic=effective_topic,
     )
 
     # Stage 5: Deterministic Validator
@@ -1519,9 +1463,22 @@ async def generate_complete_handbook_pipeline(
         generated_chapters,
         auditor_res,
         language=language,
-        subject=subject,
+        subject=effective_subject,
         grade=grade,
-        subject_profile=plan.subject_profile or "quantitative",
+        subject_profile=effective_profile,
+    )
+
+    # Attach dynamic theme and synthesis matrix
+    assembled_data["design_theme"] = blueprint.design_theme.model_dump()
+    assembled_data["section_modules"] = blueprint.section_modules.model_dump()
+    assembled_data["how_to_use_items"] = blueprint.how_to_use_items
+    assembled_data["synthesis_matrix"] = synthesis_matrix
+    assembled_data["subject"] = effective_subject
+    assembled_data["title"] = effective_topic
+
+    # Coherence Gate: audit assembled data for any cross-subject contaminants
+    assembled_data = await audit_and_heal_handbook_coherence(
+        assembled_data, blueprint=blueprint, language=language
     )
 
     # Render via Playwright + KaTeX

@@ -545,11 +545,12 @@ class GenerateStudyArtifactTool(AgentTool):
 
         eff_user = user_id or "default_user"
         topic = str(args.get("topic") or "Учебная тема").strip()[:120]
-        subject = str(args.get("subject") or "Общее").strip()[:60]
+        subject = str(args.get("subject") or "").strip()[:60]
         if subject in ("Общее", "", None):
-            from app.study_notes import detect_subject_from_topic
+            from app.intent_director import detect_fallback_blueprint
 
-            subject = detect_subject_from_topic(topic)
+            fb_bp = detect_fallback_blueprint(raw_query=topic, user_subject=subject)
+            subject = fb_bp.subject_display or "Естествознание"
         fmt = str(args.get("format") or "pdf").strip().lower()
 
         if on_status:

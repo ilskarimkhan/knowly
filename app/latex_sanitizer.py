@@ -37,7 +37,42 @@ _TERMINOLOGY_REPLACEMENTS_KZ = [
     (r"\bсольтаторлық\s+(?:өткізгіштік|өткізу)\b", "секірмелі өткізгіштік"),
     (r"\bнодс(?:тар)?\b", "Ранвье үзілістері"),
     (r"\bрелаксациялық\s+потенциал\b", "тыныштық потенциалы"),
+    (r"\bжапырақтылық\b", "қоюлану (конденсация)"),
+    (r"\bсуықтық\s+буы\b", "су буы"),
+    (r"\bсуықтық\b", "аңызақ жел"),
+    (r"\bтозаң\s+дауылы\b", "шаңды дауыл"),
+    (r"\bрадиациялық\s+тепе-теңдік\b", "радиациялық теңгерім"),
 ]
+
+
+def normalize_physical_units(text: str) -> str:
+    """Normalizes latin unit abbreviations to standard Cyrillic units in Russian/Kazakh prose.
+
+    Only applies outside math mode ($ ... $).
+    km -> км, mm -> мм, m/s -> м/с, g/m³ -> г/м³, W/m² -> Вт/м²
+    """
+    if not text:
+        return text
+    parts = text.split("$")
+    for i in range(0, len(parts), 2):
+        s = parts[i]
+        s = re.sub(r"(\d+(?:[\.,]\d+)?)\s*km\b", r"\1 км", s)
+        s = re.sub(r"(\d+(?:[\.,]\d+)?)\s*mm\b", r"\1 мм", s)
+        s = re.sub(r"(\d+(?:[\.,]\d+)?)\s*m/s\b", r"\1 м/с", s)
+        s = re.sub(r"(\d+(?:[\.,]\d+)?)\s*(?:g/m³|g/m\^3|g/m3)\b", r"\1 г/м³", s)
+        s = re.sub(r"(\d+(?:[\.,]\d+)?)\s*(?:W/m²|W/m\^2|W/m2|Вт/м2)\b", r"\1 Вт/м²", s)
+        parts[i] = s
+    return "$".join(parts)
+
+
+def clean_internal_ids(text: str) -> str:
+    """Strips internal draft figure identifiers like '(см. fig_7_1)' or 'fig_1_1'."""
+    if not text:
+        return text
+    # (см. fig_7_1) -> ''
+    text = re.sub(r"\(?(?:см\.?\s*)?fig_\d+(?:_\d+)?\)?", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bfig_\d+(?:_\d+)?\b", "", text, flags=re.IGNORECASE)
+    return re.sub(r"\s{2,}", " ", text).strip()
 
 
 def sanitize_json_latex_preparse(raw_text: str) -> str:
@@ -220,6 +255,8 @@ def sanitize_markdown_and_latex(text: str, language: str = "ru") -> str:
     t = clean_terminology_calques(t, language=language)
 
     # 2. Basic text sanitizations
+    t = clean_internal_ids(t)
+    t = normalize_physical_units(t)
     t = re.sub(r"\\ref\{[^\}]*\}", "рисунке ниже" if language == "ru" else "төмендегі суретте", t)
     t = re.sub(r"[\u4e00-\u9fff]", "", t)  # strip rogue CJK chars
 

@@ -1159,3 +1159,40 @@ class ExamAuditorSchema(BaseModel):
     qa_flags: list[str] = Field(
         default_factory=list, description="Замеченные и исправленные огрехи"
     )
+
+
+class MetricCardItem(BaseModel):
+    parameter: str = Field(..., description="Название параметра")
+    value: str = Field(..., description="Значение / диапазон")
+    significance: str = Field("", description="Научный смысл и роль в системе")
+
+
+class CauseEffectItem(BaseModel):
+    trigger: str = Field(..., description="Первичный фактор")
+    mechanism: str = Field("", description="Промежуточный механизм")
+    outcome: str = Field(..., description="Итоговое проявление")
+
+
+class CriticalDistinctionItem(BaseModel):
+    concept_a: str = Field(..., description="Понятие А")
+    concept_b: str = Field(..., description="Понятие Б")
+    key_difference: str = Field(..., description="В чем главное различие и частая ошибка")
+
+
+class OnePageSynthesisSchema(BaseModel):
+    title: str = Field(
+        "Экспресс-синтез ключевых закономерностей", description="Заголовок сводки"
+    )
+    key_metrics: list[MetricCardItem] = Field(
+        default_factory=list, description="Ключевые численные показатели"
+    )
+    cause_effect_chains: list[CauseEffectItem] = Field(
+        default_factory=list, description="Причинно-следственные связи"
+    )
+    critical_distinctions: list[CriticalDistinctionItem] = Field(
+        default_factory=list, description="Блок «Не путать»"
+    )
+    rapid_checklist: list[str] = Field(
+        default_factory=list, description="Чек-лист для самопроверки"
+    )
+

@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+from typing import Any
 
 import matplotlib
 
@@ -1894,3 +1895,238 @@ async def generate_educational_image(
         user_query=user_query,
     )
     return fallback_png, caption, "code", ""
+
+
+# ===========================================================================
+# Modern Publishing-Grade Structured HTML/CSS Infographics
+# ===========================================================================
+
+def render_html_bar_composition(data: dict[str, Any], palette: dict[str, str] | None = None) -> str:
+    """Renders a responsive stacked percentage bar composition with legend."""
+    pal = palette or {"primary": "#0F4C75", "accent": "#D97706", "soft_bg": "#F8FAFC"}
+    title = data.get("title", "Компонентный состав")
+    items = data.get("items", [])
+    if not items:
+        return ""
+
+    # Generate segments
+    bar_segments = []
+    legend_items = []
+    default_colors = ["#0F4C75", "#0284C7", "#38BDF8", "#D97706", "#10B981", "#64748B"]
+
+    for idx, it in enumerate(items):
+        val = float(it.get("value", 0))
+        pct = f"{val:.2f}%" if val < 1.0 else f"{val:.1f}%"
+        color = it.get("color") or default_colors[idx % len(default_colors)]
+        label = it.get("label", f"Компонент {idx + 1}")
+        desc = it.get("desc", "")
+
+        bar_segments.append(
+            f'<div style="width:{val}%; background:{color}; height:100%;" title="{label}: {pct}"></div>'
+        )
+        legend_items.append(f"""
+        <div style="display:flex; align-items:flex-start; gap:8px; padding:6px 10px; background:#FFFFFF; border:1px solid #E2E8F0; border-radius:6px;">
+            <div style="width:12px; height:12px; border-radius:3px; background:{color}; flex-shrink:0; margin-top:3px;"></div>
+            <div>
+                <div style="font-size:11px; font-weight:700; color:#0F172A;">{label} — <span style="color:{pal.get('primary', '#0F4C75')};">{pct}</span></div>
+                {f'<div style="font-size:9.5px; color:#64748B; line-height:1.25; margin-top:2px;">{desc}</div>' if desc else ''}
+            </div>
+        </div>
+        """)
+
+    return f"""
+    <div class="html-infographic-card" style="margin:14px 0; padding:14px; background:{pal.get('soft_bg', '#F8FAFC')}; border:1px solid #CBD5E1; border-radius:8px; break-inside:avoid;">
+        <div style="font-size:12px; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; color:{pal.get('primary', '#0F4C75')}; margin-bottom:10px;">
+            📊 {title}
+        </div>
+        <div style="display:flex; width:100%; height:22px; border-radius:5px; overflow:hidden; border:1px solid #94A3B8; margin-bottom:12px; box-shadow:inset 0 1px 2px rgba(0,0,0,0.06);">
+            {"".join(bar_segments)}
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:8px;">
+            {"".join(legend_items)}
+        </div>
+    </div>
+    """
+
+
+def render_html_vertical_layers(data: dict[str, Any], palette: dict[str, str] | None = None) -> str:
+    """Renders a stratified vertical layers diagram (atmosphere, geological strata, soil)."""
+    pal = palette or {"primary": "#0F4C75", "accent": "#D97706", "soft_bg": "#F8FAFC"}
+    title = data.get("title", "Вертикальная структура")
+    layers = data.get("layers", [])
+    if not layers:
+        return ""
+
+    layer_rows = []
+    default_bgs = ["#1E293B", "#1E3A8A", "#0369A1", "#0284C7", "#38BDF8", "#BAE6FD"]
+
+    for idx, lyr in enumerate(layers):
+        bg = lyr.get("color") or default_bgs[idx % len(default_bgs)]
+        name = lyr.get("name", f"Слой {idx + 1}")
+        alt = lyr.get("range", "")
+        temp = lyr.get("temp", "")
+        desc = lyr.get("desc", "")
+
+        layer_rows.append(f"""
+        <div style="display:flex; align-items:stretch; border:1px solid #CBD5E1; border-radius:6px; overflow:hidden; margin-bottom:6px; background:#FFFFFF;">
+            <div style="width:130px; background:{bg}; color:#FFFFFF; padding:8px 10px; display:flex; flex-direction:column; justify-content:center; flex-shrink:0;">
+                <div style="font-size:11px; font-weight:800;">{name}</div>
+                {f'<div style="font-size:9.5px; opacity:0.9; margin-top:2px;">{alt}</div>' if alt else ''}
+            </div>
+            <div style="flex:1; padding:8px 12px; display:flex; flex-direction:column; justify-content:center;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:2px;">
+                    <span style="font-size:10.5px; font-weight:700; color:#1E293B;">Ключевые процессы и свойства:</span>
+                    {f'<span style="font-size:9.5px; font-weight:700; color:{pal.get("accent", "#D97706")}; background:#FEF3C7; padding:1px 6px; border-radius:4px;">{temp}</span>' if temp else ''}
+                </div>
+                <div style="font-size:10px; color:#475569; line-height:1.3;">{desc}</div>
+            </div>
+        </div>
+        """)
+
+    return f"""
+    <div class="html-infographic-card" style="margin:14px 0; padding:14px; background:{pal.get('soft_bg', '#F8FAFC')}; border:1px solid #CBD5E1; border-radius:8px; break-inside:avoid;">
+        <div style="font-size:12px; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; color:{pal.get('primary', '#0F4C75')}; margin-bottom:10px;">
+            🏛️ {title}
+        </div>
+        <div style="display:flex; flex-direction:column;">
+            {"".join(layer_rows)}
+        </div>
+    </div>
+    """
+
+
+def render_html_process_flow(data: dict[str, Any], palette: dict[str, str] | None = None) -> str:
+    """Renders a multi-step cyclical or linear process flow diagram."""
+    pal = palette or {"primary": "#0F4C75", "accent": "#D97706", "soft_bg": "#F8FAFC"}
+    title = data.get("title", "Схема процесса")
+    steps = data.get("steps", [])
+    if not steps:
+        return ""
+
+    step_cards = []
+    total = len(steps)
+    for idx, st in enumerate(steps):
+        s_num = st.get("num", idx + 1)
+        s_title = st.get("title", f"Этап {s_num}")
+        s_desc = st.get("desc", "")
+        arrow = f'<div style="text-align:center; font-size:18px; color:{pal.get("accent", "#D97706")}; font-weight:bold; margin:auto 4px;">→</div>' if idx < total - 1 else ''
+
+        step_cards.append(f"""
+        <div style="flex:1; min-width:140px; background:#FFFFFF; border:1px solid #CBD5E1; border-top:3px solid {pal.get('primary', '#0F4C75')}; border-radius:6px; padding:10px 10px; display:flex; flex-direction:column;">
+            <div style="display:flex; align-items:center; gap:6px; margin-bottom:4px;">
+                <span style="display:inline-block; width:18px; height:18px; line-height:18px; text-align:center; border-radius:50%; background:{pal.get('primary', '#0F4C75')}; color:#FFFFFF; font-size:9.5px; font-weight:bold;">{s_num}</span>
+                <span style="font-size:11px; font-weight:700; color:#0F172A;">{s_title}</span>
+            </div>
+            <div style="font-size:9.5px; color:#475569; line-height:1.3; margin-top:2px;">{s_desc}</div>
+        </div>
+        {arrow}
+        """)
+
+    return f"""
+    <div class="html-infographic-card" style="margin:14px 0; padding:14px; background:{pal.get('soft_bg', '#F8FAFC')}; border:1px solid #CBD5E1; border-radius:8px; break-inside:avoid;">
+        <div style="font-size:12px; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; color:{pal.get('primary', '#0F4C75')}; margin-bottom:10px;">
+            🔄 {title}
+        </div>
+        <div style="display:flex; align-items:stretch; flex-wrap:wrap; gap:6px;">
+            {"".join(step_cards)}
+        </div>
+    </div>
+    """
+
+
+def render_html_comparison_cards(data: dict[str, Any], palette: dict[str, str] | None = None) -> str:
+    """Renders 2-3 side-by-side contrasting comparison cards."""
+    pal = palette or {"primary": "#0F4C75", "accent": "#D97706", "soft_bg": "#F8FAFC"}
+    title = data.get("title", "Сравнительный анализ")
+    cards = data.get("cards", [])
+    if not cards:
+        return ""
+
+    card_blocks = []
+    for c in cards:
+        c_title = c.get("title", "")
+        badge = c.get("badge", "")
+        traits = c.get("traits", [])
+        color = c.get("color") or pal.get("primary", "#0F4C75")
+
+        bullets = "".join(f'<li style="margin-bottom:3px; font-size:10px; color:#334155;">{t}</li>' for t in traits)
+
+        card_blocks.append(f"""
+        <div style="flex:1; min-width:180px; background:#FFFFFF; border:1px solid #CBD5E1; border-top:3px solid {color}; border-radius:6px; padding:10px 12px; display:flex; flex-direction:column;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; padding-bottom:4px; border-bottom:1px solid #F1F5F9;">
+                <span style="font-size:11.5px; font-weight:800; color:{color};">{c_title}</span>
+                {f'<span style="font-size:9px; font-weight:700; color:{pal.get("accent", "#D97706")}; background:#FEF3C7; padding:2px 6px; border-radius:4px;">{badge}</span>' if badge else ''}
+            </div>
+            <ul style="margin:0; padding-left:16px; line-height:1.35;">
+                {bullets}
+            </ul>
+        </div>
+        """)
+
+    return f"""
+    <div class="html-infographic-card" style="margin:14px 0; padding:14px; background:{pal.get('soft_bg', '#F8FAFC')}; border:1px solid #CBD5E1; border-radius:8px; break-inside:avoid;">
+        <div style="font-size:12px; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; color:{pal.get('primary', '#0F4C75')}; margin-bottom:10px;">
+            ⚖️ {title}
+        </div>
+        <div style="display:flex; align-items:stretch; gap:10px; flex-wrap:wrap;">
+            {"".join(card_blocks)}
+        </div>
+    </div>
+    """
+
+
+def render_html_timeline(data: dict[str, Any], palette: dict[str, str] | None = None) -> str:
+    """Renders a clean vertical or horizontal chronological timeline."""
+    pal = palette or {"primary": "#0F4C75", "accent": "#D97706", "soft_bg": "#F8FAFC"}
+    title = data.get("title", "Хронология событий")
+    events = data.get("events", [])
+    if not events:
+        return ""
+
+    event_rows = []
+    for ev in events:
+        time_lbl = ev.get("time") or ev.get("year", "")
+        ev_title = ev.get("title", "")
+        desc = ev.get("desc", "")
+
+        event_rows.append(f"""
+        <div style="display:flex; align-items:flex-start; margin-bottom:8px; position:relative;">
+            <div style="width:80px; font-size:10.5px; font-weight:800; color:{pal.get('primary', '#0F4C75')}; padding-right:12px; text-align:right; flex-shrink:0;">
+                {time_lbl}
+            </div>
+            <div style="width:10px; height:10px; border-radius:50%; background:{pal.get('accent', '#D97706')}; border:2px solid #FFFFFF; box-shadow:0 0 0 1px {pal.get('accent', '#D97706')}; margin-top:2px; flex-shrink:0; position:relative; z-index:2;"></div>
+            <div style="flex:1; padding-left:12px;">
+                <div style="font-size:11px; font-weight:700; color:#0F172A;">{ev_title}</div>
+                {f'<div style="font-size:9.5px; color:#475569; line-height:1.3; margin-top:2px;">{desc}</div>' if desc else ''}
+            </div>
+        </div>
+        """)
+
+    return f"""
+    <div class="html-infographic-card" style="margin:14px 0; padding:14px; background:{pal.get('soft_bg', '#F8FAFC')}; border:1px solid #CBD5E1; border-radius:8px; break-inside:avoid;">
+        <div style="font-size:12px; font-weight:800; text-transform:uppercase; letter-spacing:0.04em; color:{pal.get('primary', '#0F4C75')}; margin-bottom:12px;">
+            ⏳ {title}
+        </div>
+        <div style="display:flex; flex-direction:column; position:relative;">
+            <div style="position:absolute; left:84px; top:4px; bottom:10px; width:2px; background:#CBD5E1; z-index:1;"></div>
+            {"".join(event_rows)}
+        </div>
+    </div>
+    """
+
+
+def render_html_infographic(kind: str, data: dict[str, Any], palette: dict[str, str] | None = None) -> str:
+    """Universal dispatcher for the 5 publishing-grade HTML/CSS infographics."""
+    clean_k = (kind or "").strip().lower()
+    if clean_k in ("bar_composition", "bar", "composition"):
+        return render_html_bar_composition(data, palette)
+    elif clean_k in ("vertical_layers", "layers", "strata"):
+        return render_html_vertical_layers(data, palette)
+    elif clean_k in ("process_flow", "flow", "cycle"):
+        return render_html_process_flow(data, palette)
+    elif clean_k in ("comparison_cards", "comparison", "cards"):
+        return render_html_comparison_cards(data, palette)
+    elif clean_k in ("timeline", "chronology"):
+        return render_html_timeline(data, palette)
+    return ""
+
