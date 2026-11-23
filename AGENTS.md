@@ -38,6 +38,20 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Фикс атрибута `synthesis_mode` в `SectionModulesSpec` и безопасный доступ в `run_architect_stage`
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **Исправление AttributeError: 'SectionModulesSpec' object has no attribute 'synthesis_mode'**:
+    - В `app/intent_director.py` на класс `SectionModulesSpec` добавлен `@property def synthesis_mode(self) -> str: return self.end_summary_mode`.
+    - В `app/handbook_pipeline.py:121` заменен прямой доступ на `getattr(blueprint.section_modules, 'end_summary_mode', getattr(blueprint.section_modules, 'synthesis_mode', 'one_page_synthesis'))`.
+    - Все 14 тестов в `tests.test_complete_handbook_pipeline` пройдены успешно (12.7 сек).
+    - `ruff check` — 100% clean.
+    - Фоновый процесс `@knowlytesting_bot` перезапущен.
+- **Что делать дальше / Важный контекст**:
+  - Бот активен и готов принимать запросы любой сложности.
+  - Проверить запрос в Telegram-боте: «Сделай конспект по географии 10 класс атмосфера Казахстана».
+
+
 ### `[Gemini]` — Универсальная Think-First архитектура академических пособий: 0 межпредметных утечек, IntentDirector, VisualEngine (Wikipedia/Openverse), 5 HTML/CSS инфографик, CoherenceGate и 1-страничный экспресс-синтез
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

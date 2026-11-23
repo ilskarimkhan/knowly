@@ -118,7 +118,7 @@ async def run_architect_stage(
         f"Режим: {blueprint.document_mode}. "
         f"Формулы: {blueprint.section_modules.include_formulas}. "
         f"Стиль примеров: {blueprint.section_modules.example_style}. "
-        f"Итоги: {blueprint.section_modules.synthesis_mode}."
+        f"Итоги: {getattr(blueprint.section_modules, 'end_summary_mode', getattr(blueprint.section_modules, 'synthesis_mode', 'one_page_synthesis'))}."
         if blueprint
         else "Стандартное учебное пособие"
     )

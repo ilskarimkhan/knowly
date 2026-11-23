@@ -101,6 +101,10 @@ class SectionModulesSpec(BaseModel):
         description="Whether to include trilingual glossary (KZ / RU / EN)",
     )
 
+    @property
+    def synthesis_mode(self) -> str:
+        return self.end_summary_mode
+
 
 class DocumentBlueprintSpec(BaseModel):
     """Complete specification of intent, academic structure, and design theme."""
