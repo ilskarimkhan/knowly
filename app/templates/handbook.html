@@ -438,6 +438,21 @@
             border-radius: 3px;
         }
 
+        .chapter-figure-svg-container {
+            width: 100%;
+            text-align: center;
+            overflow: hidden;
+            margin: 0 auto;
+        }
+
+        .chapter-figure-svg-container svg {
+            max-width: 100%;
+            height: auto;
+            max-height: 200px;
+            display: block;
+            margin: 0 auto;
+        }
+
         .chapter-figure-caption {
             font-size: 8pt;
             font-weight: 600;
@@ -603,10 +618,18 @@
                 {% endif %}
             </div>
             <div>
-                {% if is_kz %}
-                Барлық графикалық үлгілер мен ғылыми сызбалар есептеу әдісімен құрылған (Python / Matplotlib).
+                {% if subject_profile == 'natural_science' %}
+                    {% if is_kz %}
+                    Иллюстрациялар мен құрылымдық сызбалар верификацияланған ғылыми дереккөздерден дайындалған.
+                    {% else %}
+                    Иллюстрации и структурные схемы подготовлены на основе верифицированных научных источников.
+                    {% endif %}
                 {% else %}
-                Все графические модели и научные схемы построены расчётным методом (Python / Matplotlib).
+                    {% if is_kz %}
+                    Барлық графикалық үлгілер мен ғылыми сызбалар есептеу әдісімен құрылған (Python / Matplotlib).
+                    {% else %}
+                    Все графические модели и научные схемы построены расчётным методом (Python / Matplotlib).
+                    {% endif %}
                 {% endif %}
             </div>
         </div>
@@ -681,6 +704,12 @@
                 <td><strong>{% if is_kz %}Формулалар жинағы (Емтихан шпаргалкасы){% else %}Шпаргалка формул (Экзаменационный справочник){% endif %}</strong></td>
                 <td style="text-align: right; font-weight: bold; color: #1E293B;">{{ formulas_page_num or '' }}</td>
             </tr>
+            {% elif structures_sheet %}
+            <tr>
+                <td><strong>★</strong></td>
+                <td><strong>{% if is_kz %}Негізгі құрылымдар мен салыстырулар жиынтығы{% else %}Сводка ключевых структур, процессов и сравнений{% endif %}</strong></td>
+                <td style="text-align: right; font-weight: bold; color: #1E293B;">{{ formulas_page_num or '' }}</td>
+            </tr>
             {% endif %}
             {% if glossary %}
             <tr>
@@ -728,7 +757,7 @@
     {% endif %}
 
     <div class="chapter-header">
-        <span class="toc-anchor" style="font-size:0.1pt; color:transparent; display:inline; position:absolute;">[[TOC_ANCHOR_CHAP_{{ chap.chapter_num }}]]</span>
+        <span class="toc-token" style="font-size:1pt; color:#ffffff; opacity:0.01; user-select:none;">@@TOC:chap_{{ chap.chapter_num }}@@</span>
         <h2 class="chapter-title">{{ chap.chapter_num }}. {{ chap.title }}</h2>
     </div>
 
@@ -736,7 +765,7 @@
         <strong>{% if is_kz %}Оқу мақсаты:{% else %}Цель обучения:{% endif %}</strong> {{ chap.learning_goal }}
     </div>
 
-    {% if chap.figure_b64 and chap.figure_layout_type == 'square' %}
+    {% if (chap.figure_b64 or chap.figure_svg) and chap.figure_layout_type == 'square' %}
     <!-- Split Layout (Square Figure 44% + Theory 56%) -->
     <div class="split-figure-block">
         <div class="split-figure-text">
@@ -767,9 +796,13 @@
         </div>
         <div class="split-figure-image">
             <div class="chapter-figure-card">
+                {% if chap.figure_svg %}
+                <div class="chapter-figure-svg-container">{{ chap.figure_svg | safe }}</div>
+                {% elif chap.figure_b64 %}
                 <img src="data:image/png;base64,{{ chap.figure_b64 }}" alt="{{ chap.figure_caption }}">
+                {% endif %}
                 <div class="chapter-figure-caption"><strong>{{ chap.figure_label }}.</strong> {{ chap.figure_caption }}</div>
-                <div class="chapter-figure-source">{% if is_kz %}Есептеу әдісімен құрылған (Python / Matplotlib){% else %}Построено расчётным методом (Python / Matplotlib){% endif %}</div>
+                <div class="chapter-figure-source">{{ chap.figure_source or ('Есептеу әдісімен құрылған (Python / Matplotlib)' if is_kz else 'Построено расчётным методом (Python / Matplotlib)') }}</div>
             </div>
         </div>
     </div>
@@ -889,11 +922,15 @@
     {% endfor %}
 
     <!-- Chapter Visual Figure -->
-    {% if chap.figure_b64 %}
+    {% if chap.figure_b64 or chap.figure_svg %}
     <div class="chapter-figure-card">
+        {% if chap.figure_svg %}
+        <div class="chapter-figure-svg-container">{{ chap.figure_svg | safe }}</div>
+        {% elif chap.figure_b64 %}
         <img src="data:image/png;base64,{{ chap.figure_b64 }}" alt="{{ chap.figure_caption }}">
+        {% endif %}
         <div class="chapter-figure-caption"><strong>{{ chap.figure_label }}.</strong> {{ chap.figure_caption }}</div>
-        <div class="chapter-figure-source">{% if is_kz %}Есептеу әдісімен құрылған (Python / Matplotlib){% else %}Построено расчётным методом (Python / Matplotlib){% endif %}</div>
+        <div class="chapter-figure-source">{{ chap.figure_source or ('Есептеу әдісімен құрылған (Python / Matplotlib)' if is_kz else 'Построено расчётным методом (Python / Matplotlib)') }}</div>
     </div>
     {% endif %}
 
@@ -945,7 +982,7 @@
         </div>
         {% endfor %}
         <div class="worked-example-final">
-            {% if is_kz %}Жауабы:{% else %}Ответ:{% endif %} {{ ex.final_answer | normalize_latex }}
+            {% if is_kz %}Жауабы:{% else %}Ответ:{% endif %} {{ ex.final_answer | format_key_answer }}
         </div>
     </div>
     {% endfor %}
@@ -970,7 +1007,7 @@
     <div class="page-break"></div>
 
     <div class="exam-banner">
-        <span class="toc-anchor" style="font-size:0.1pt; color:transparent; display:inline; position:absolute;">[[TOC_ANCHOR_EXAM]]</span>
+        <span class="toc-token" style="font-size:1pt; color:#ffffff; opacity:0.01; user-select:none;">@@TOC:exam@@</span>
         <div>
             <div class="exam-banner-title">{{ exam_title }}</div>
             <div style="font-size: 8pt; color: #94A3B8; margin-top: 2px;">
@@ -1015,7 +1052,7 @@
 
     <!-- 5. KEYS & SOLUTIONS (APPENDIX) -->
     <div class="page-break"></div>
-    <h1><span class="toc-anchor" style="font-size:0.1pt; color:transparent; display:inline; position:absolute;">[[TOC_ANCHOR_ANSWERS]]</span>{% if is_kz %}Жауаптар мен бағалау сызбасы{% else %}Ключи и схема оценивания{% endif %}</h1>
+    <h1><span class="toc-token" style="font-size:1pt; color:#ffffff; opacity:0.01; user-select:none;">@@TOC:answers@@</span>{% if is_kz %}Жауаптар мен бағалау сызбасы{% else %}Ключи и схема оценивания{% endif %}</h1>
 
     <!-- 5.1. Self-Check Answers -->
     <h2>{% if is_kz %}1. «Өзіңді тексер» тапсырмаларының жауаптары{% else %}1. Ответы к блокам «Проверь себя»{% endif %}</h2>
@@ -1091,10 +1128,10 @@
     </table>
     {% endif %}
 
-    <!-- 6. FORMULA CHEAT SHEET (2-COLUMN) -->
+    <!-- 6. FORMULA CHEAT SHEET OR STRUCTURES SUMMARY -->
     {% if formula_sheet %}
     <div class="page-break"></div>
-    <h1><span class="toc-anchor" style="font-size:0.1pt; color:transparent; display:inline; position:absolute;">[[TOC_ANCHOR_FORMULAS]]</span>{% if is_kz %}Формулалар жинағы (Экзамен шпаргалкасы){% else %}Шпаргалка формул (Экзаменационный справочник){% endif %}</h1>
+    <h1><span class="toc-token" style="font-size:1pt; color:#ffffff; opacity:0.01; user-select:none;">@@TOC:formulas@@</span>{% if is_kz %}Формулалар жинағы (Экзамен шпаргалкасы){% else %}Шпаргалка формул (Экзаменационный справочник){% endif %}</h1>
     {% for grp in formula_sheet %}
     <h3 style="color: {{ theme_color }}; margin-top: 8px;">{{ grp.section if grp.section is defined else grp.get('section', '') }}</h3>
     <div class="formula-grid">
@@ -1107,12 +1144,47 @@
         {% endfor %}
     </div>
     {% endfor %}
+    {% elif structures_sheet %}
+    <div class="page-break"></div>
+    <h1><span class="toc-token" style="font-size:1pt; color:#ffffff; opacity:0.01; user-select:none;">@@TOC:formulas@@</span>{% if is_kz %}Негізгі құрылымдар мен салыстырулар жиынтығы{% else %}Сводка ключевых структур, процессов и сравнений{% endif %}</h1>
+    {% for grp in structures_sheet %}
+    <h3 style="color: {{ theme_color }}; margin-top: 8px;">{{ grp.section if grp.section is defined else grp.get('section', '') }}</h3>
+    {% if grp.type == 'table' %}
+    <table class="booktabs-table" style="margin-top: 4px;">
+        <thead>
+            <tr>
+                {% for h in grp.headers %}
+                <th>{{ h }}</th>
+                {% endfor %}
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in grp.rows %}
+            <tr>
+                {% for cell in row %}
+                <td>{{ cell | normalize_latex }}</td>
+                {% endfor %}
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <div class="formula-grid" style="grid-template-columns: 1fr;">
+        {% for item in grp['items'] %}
+        <div class="formula-card">
+            <div class="formula-card-title">{{ item.name }}</div>
+            <p style="font-size: 8pt; margin: 2px 0;">{{ item.description | normalize_latex }}</p>
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+    {% endfor %}
     {% endif %}
 
     <!-- 7. TRILINGUAL GLOSSARY (3-COLUMN) -->
     {% if glossary %}
     <div class="page-break"></div>
-    <h1><span class="toc-anchor" style="font-size:0.1pt; color:transparent; display:inline; position:absolute;">[[TOC_ANCHOR_GLOSSARY]]</span>{% if is_kz %}Үштілді академиялық сөздік{% else %}Трёхъязычный академический словарь{% endif %}</h1>
+    <h1><span class="toc-token" style="font-size:1pt; color:#ffffff; opacity:0.01; user-select:none;">@@TOC:glossary@@</span>{% if is_kz %}Үштілді академиялық сөздік{% else %}Трёхъязычный академический словарь{% endif %}</h1>
     <table class="glossary-table">
         <thead>
             <tr>

@@ -668,14 +668,19 @@ class GenerateStudyArtifactTool(AgentTool):
                 except Exception:
                     pass
 
+            short_slug = ""
             try:
-                file_bytes = await generate_complete_handbook_pipeline(
+                pipe_res = await generate_complete_handbook_pipeline(
                     topic=clean_topic,
                     subject=eff_subject,
                     grade=10,
                     language=doc_lang,
                     on_status=on_status,
                 )
+                if isinstance(pipe_res, tuple):
+                    file_bytes, short_slug = pipe_res
+                else:
+                    file_bytes = pipe_res
             except Exception as pipe_err:
                 _log.exception(
                     "[GenerateStudyArtifactTool] Complete handbook pipeline failed: %s",
@@ -685,7 +690,7 @@ class GenerateStudyArtifactTool(AgentTool):
                     f"Ошибка генерации академического пособия по теме «{clean_topic}»: {pipe_err}"
                 ) from pipe_err
 
-            clean_hb_name = translit(clean_topic)
+            clean_hb_name = short_slug or translit(clean_topic)
             prefix = "Uchebnik" if doc_lang == "ru" else "Oqulyq"
             filename = f"{prefix}_{clean_hb_name}.pdf"
             label = f"📚 **{'Учебное пособие (СОЧ/ТЖБ)' if doc_lang == 'ru' else 'Оқулық (ТЖБ/СОЧ)'}: {clean_topic}**"

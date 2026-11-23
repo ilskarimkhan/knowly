@@ -100,18 +100,7 @@ def repair_truncated_json(text: str) -> str:
 
 
 def sanitize_json_latex(raw_text: str) -> str:
-    """Sanitizes raw JSON from LLM by properly escaping backslashes in LaTeX commands.
-
-    Prevents json.loads from:
-    1. Crashing on invalid escape sequences (e.g. \\sin, \\alpha, \\le, \\(, \\)).
-    2. Corrupting LaTeX into ASCII control characters:
-       - \\f -> FormFeed (in \\frac, \\forall)
-       - \\t -> Tab (in \\tan, \\text, \\theta, \\times)
-       - \\b -> Backspace (in \\beta, \\binom, \\bar)
-       - \\n -> Newline (in \\neq, \\nu, \\nabla)
-       - \\r -> Carriage Return (in \\rho, \\rightarrow, \\rad)
-       - \\u -> Crash on non-hex (in \\underline, \\uparrow)
-    """
+    """Sanitizes raw JSON from LLM by properly escaping backslashes in LaTeX commands."""
     if not raw_text:
         return raw_text
 
@@ -125,19 +114,24 @@ def sanitize_json_latex(raw_text: str) -> str:
         cleaned = cleaned[:-3]
     cleaned = cleaned.strip()
 
+    from app.latex_sanitizer import sanitize_json_latex_preparse
+
+    # 1. Use high-precision regex to escape only unescaped backslashes before LaTeX commands
+    pre_escaped = sanitize_json_latex_preparse(cleaned)
+
     out: list[str] = []
     i = 0
-    n = len(cleaned)
+    n = len(pre_escaped)
     in_string = False
 
     while i < n:
-        c = cleaned[i]
+        c = pre_escaped[i]
 
         if c == '"':
             # Toggle string literal (checking if escaped)
             backslashes = 0
             k = i - 1
-            while k >= 0 and cleaned[k] == "\\":
+            while k >= 0 and pre_escaped[k] == "\\":
                 backslashes += 1
                 k -= 1
             if backslashes % 2 == 0:
@@ -163,7 +157,7 @@ def sanitize_json_latex(raw_text: str) -> str:
             i += 1
             continue
 
-        nxt = cleaned[i + 1]
+        nxt = pre_escaped[i + 1]
 
         # Case 1: Already escaped backslash \\ -> preserve as is
         if nxt == "\\":
@@ -178,7 +172,7 @@ def sanitize_json_latex(raw_text: str) -> str:
             continue
 
         # Case 3: Check collision control characters: f, t, b, n, r
-        tail = cleaned[i + 1 :]
+        tail = pre_escaped[i + 1 :]
         is_latex_collision = False
 
         if nxt == "f":

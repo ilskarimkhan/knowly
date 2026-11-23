@@ -24,6 +24,75 @@ class SubjectCategory(str, Enum):
     GENERAL = "Общее"
 
 
+class SubjectProfile(str, Enum):
+    """Pedagogical profile determining book structure, depth, formulas, and visual tooling."""
+
+    QUANTITATIVE = (
+        "quantitative"  # Math, Physics, Chemistry (formula derivation, calculations, SymPy)
+    )
+    NATURAL_SCIENCE = (
+        "natural_science"  # Biology, Anatomy, Geography (Structure -> Mechanism -> Function)
+    )
+    HUMANITIES = "humanities"  # History, Law, Literature (Chronology, causes, events, consequences)
+
+
+def detect_subject_profile(topic: str = "", subject: str = "") -> SubjectProfile:
+    """Classifies subject and topic into one of the three core pedagogical profiles."""
+    t = (topic or "").lower()
+    s = (subject or "").lower()
+    comb = f"{t} {s}"
+
+    if any(
+        k in comb
+        for k in (
+            "биолог",
+            "нейрон",
+            "синапс",
+            "клетк",
+            "жасуша",
+            "анатом",
+            "физиолог",
+            "эколог",
+            "географ",
+            "генетик",
+            "днк",
+            "рнк",
+            "нәруыз",
+            "белок",
+            "фермент",
+            "ботан",
+            "зоолог",
+            "эволюц",
+            "организм",
+            "иммун",
+            "митоз",
+            "мейоз",
+            "нервн",
+            "жүйке",
+        )
+    ):
+        return SubjectProfile.NATURAL_SCIENCE
+
+    if any(
+        k in comb
+        for k in (
+            "истор",
+            "тарих",
+            "прав",
+            "құқық",
+            "литератур",
+            "әдебиет",
+            "философ",
+            "обществознан",
+            "социолог",
+            "психолог",
+        )
+    ):
+        return SubjectProfile.HUMANITIES
+
+    return SubjectProfile.QUANTITATIVE
+
+
 class HandbookTier(str, Enum):
     """Adaptive depth tier of study guide or handbook."""
 
@@ -846,8 +915,12 @@ def expand_compact_to_super_handbook(
 
 class PlannedVisualSpec(BaseModel):
     visual_id: str = Field(..., description="Уникальный идентификатор графика (напр. 'fig_1_1')")
-    type: str = Field("matplotlib", description="Тип визуализации ('matplotlib' / 'image')")
-    description: str = Field(..., description="Подробное ТЗ для Visual Coder")
+    visual_tool: str = Field(
+        "svg_diagram",
+        description="Инструмент: 'web_image', 'svg_diagram', 'matplotlib_plot', 'user_asset'",
+    )
+    type: str = Field("svg", description="Тип визуализации ('svg' / 'image' / 'matplotlib')")
+    description: str = Field(..., description="Подробное ТЗ для визуализации")
     caption: str = Field(..., description="Подпись к рисунку БЕЗ префикса 'Рис. N:'")
     layout_type: str = Field(
         "wide",
@@ -858,7 +931,14 @@ class PlannedVisualSpec(BaseModel):
     )
     chart_archetype: str = Field(
         "",
-        description="Канонический архетип графика ('unit_circle', 'quadrant_signs', 'pythagorean', 'reduction_mnemonic', 'waves', 'frequency_compare', 'beats', 'tan_cot', 'inverse_trig')",
+        description="Канонический архетип графика ('unit_circle', 'action_potential', 'conduction_velocity', 'enzyme_kinetics', 'waves', etc.)",
+    )
+    search_queries: list[str] = Field(
+        default_factory=list,
+        description="2-3 точных поисковых запроса на английском для web_image (напр. ['neuron anatomy diagram', 'motor neuron structure'])",
+    )
+    must_show: str = Field(
+        "", description="Критерий отбора для web_image (что обязательно должно быть на схеме)"
     )
 
 
@@ -906,6 +986,14 @@ class HandbookPlanSchema(BaseModel):
 
     title: str = Field(..., description="Академический заголовок пособия")
     subtitle: str = Field("", description="Подзаголовок / описание")
+    subject_profile: str = Field(
+        "quantitative",
+        description="Профиль предмета: 'quantitative' / 'natural_science' / 'humanities'",
+    )
+    short_slug: str = Field(
+        "",
+        description="Короткий слаг для имени файла (напр. 'biologiya_10_neyronnye_svyazi')",
+    )
     study_tips: list[str] = Field(default_factory=list, description="Методические советы")
     spec_map: list[SpecMapItem] = Field(
         default_factory=list, description="Карта спецификации экзамена"

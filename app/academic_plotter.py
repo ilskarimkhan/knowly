@@ -26,6 +26,7 @@ PLOT_PALETTES: dict[str, dict[str, str]] = {
         "primary": "#1d4ed8",  # Sapphire blue
         "secondary": "#dc2626",  # Red accent
         "tertiary": "#059669",  # Emerald
+        "accent": "#ea580c",  # Amber/Orange
         "grid": "#cbd5e1",
         "axis": "#475569",
         "text": "#0f172a",
@@ -35,6 +36,7 @@ PLOT_PALETTES: dict[str, dict[str, str]] = {
         "primary": "#4338ca",  # Deep Indigo
         "secondary": "#0284c7",  # Cyan
         "tertiary": "#ea580c",  # Amber/Orange
+        "accent": "#f59e0b",
         "grid": "#cbd5e1",
         "axis": "#334155",
         "text": "#0f172a",
@@ -44,6 +46,7 @@ PLOT_PALETTES: dict[str, dict[str, str]] = {
         "primary": "#059669",  # Forest Emerald
         "secondary": "#0d9488",  # Teal
         "tertiary": "#d97706",  # Amber
+        "accent": "#ea580c",
         "grid": "#cbd5e1",
         "axis": "#334155",
         "text": "#064e3b",
@@ -53,6 +56,7 @@ PLOT_PALETTES: dict[str, dict[str, str]] = {
         "primary": "#7c3aed",  # Violet
         "secondary": "#2563eb",  # Blue
         "tertiary": "#e11d48",  # Rose
+        "accent": "#db2777",
         "grid": "#cbd5e1",
         "axis": "#334155",
         "text": "#3b0764",
@@ -62,6 +66,7 @@ PLOT_PALETTES: dict[str, dict[str, str]] = {
         "primary": "#1e293b",
         "secondary": "#2563eb",
         "tertiary": "#059669",
+        "accent": "#ea580c",
         "grid": "#cbd5e1",
         "axis": "#64748b",
         "text": "#0f172a",
@@ -850,6 +855,225 @@ def plot_inverse_trig_grid(
     return _fig_to_png_bytes(fig, dpi=dpi)
 
 
+# ---------------------------------------------------------------------------
+# Biological Parametric Archetypes (Natural Sciences)
+# ---------------------------------------------------------------------------
+def plot_action_potential(lang: str = "ru", dpi: int = 220) -> bytes:
+    """Action potential membrane voltage vs time curve with labeled phases."""
+    pal = _get_palette("Биология")
+    fig = Figure(figsize=(8.0, 2.9), dpi=dpi)
+    ax = fig.add_subplot(111)
+
+    t = np.linspace(0, 5, 500)
+    # Piecewise physiological action potential curve (resting -70, threshold -55, peak +40, hyperpolarization -80)
+    v = np.zeros_like(t)
+    for i, ti in enumerate(t):
+        if ti < 1.0:
+            v[i] = -70.0
+        elif ti < 1.4:
+            # Stimulus & reach threshold
+            v[i] = -70.0 + 15.0 * ((ti - 1.0) / 0.4)
+        elif ti < 1.9:
+            # Fast depolarization (Na+ influx)
+            p = (ti - 1.4) / 0.5
+            v[i] = -55.0 + 95.0 * np.sin(p * np.pi / 2)
+        elif ti < 2.7:
+            # Repolarization (K+ efflux)
+            p = (ti - 1.9) / 0.8
+            v[i] = 40.0 - 120.0 * (1 - np.cos(p * np.pi / 2))
+        elif ti < 3.8:
+            # Undershoot / after-hyperpolarization to -80
+            p = (ti - 2.7) / 1.1
+            v[i] = -80.0 + 10.0 * (p**0.8)
+        else:
+            v[i] = -70.0
+
+    ax.plot(
+        t,
+        v,
+        color=pal["primary"],
+        lw=2.4,
+        label="Мембранный потенциал V(t)" if lang == "ru" else "Мембраналық потенциал V(t)",
+    )
+    ax.axhline(-70, color=pal["axis"], linestyle="--", lw=1.0, alpha=0.7)
+    ax.axhline(-55, color="#D97706", linestyle=":", lw=1.2, alpha=0.8)
+    ax.axhline(0, color=pal["grid"], linestyle="-", lw=0.8, alpha=0.5)
+    ax.axhline(40, color="#DC2626", linestyle=":", lw=1.2, alpha=0.8)
+
+    # Annotate critical physiological phases
+    ax.text(
+        0.2,
+        -67,
+        "Потенциал покоя (-70 мВ)" if lang == "ru" else "Тыныштық потенциалы (-70 мВ)",
+        fontsize=7.5,
+        color=pal["axis"],
+    )
+    ax.text(
+        0.4,
+        -52,
+        "Порог (-55 мВ)" if lang == "ru" else "Табалдырық (-55 мВ)",
+        fontsize=7.5,
+        color="#D97706",
+        fontweight="bold",
+    )
+    ax.text(
+        1.9,
+        43,
+        "Пик (+40 мВ)" if lang == "ru" else "Шың (+40 мВ)",
+        fontsize=8,
+        color="#DC2626",
+        fontweight="bold",
+        ha="center",
+    )
+
+    # Annotate ion fluxes
+    ax.annotate(
+        "Вход Na⁺\n(деполяризация)" if lang == "ru" else "Na⁺ кіруі\n(деполяризация)",
+        xy=(1.6, -10),
+        xytext=(0.8, 15),
+        arrowprops=dict(arrowstyle="->", color=pal["primary"], lw=1.2),
+        fontsize=7.5,
+        fontweight="bold",
+        color=pal["primary"],
+    )
+    ax.annotate(
+        "Выход K⁺\n(реполяризация)" if lang == "ru" else "K⁺ шығуы\n(реполяризация)",
+        xy=(2.3, -20),
+        xytext=(2.9, 15),
+        arrowprops=dict(arrowstyle="->", color=pal["secondary"], lw=1.2),
+        fontsize=7.5,
+        fontweight="bold",
+        color=pal["secondary"],
+    )
+    ax.text(
+        3.1,
+        -86,
+        "Гиперполяризация (-80 мВ)" if lang == "ru" else "Гиперполяризация (-80 мВ)",
+        fontsize=7.5,
+        color=pal["accent"],
+    )
+
+    ax.set_xlim(0, 5)
+    ax.set_ylim(-92, 55)
+    ax.set_xlabel(
+        "Время, t (мс)" if lang == "ru" else "Уақыт, t (мс)", fontsize=8.5, color=pal["axis"]
+    )
+    ax.set_ylabel(
+        "Мембранный потенциал, V (мВ)" if lang == "ru" else "Мембраналық потенциал, V (мВ)",
+        fontsize=8.5,
+        color=pal["axis"],
+    )
+    t_title = (
+        "Фазы потенциала действия нервного волокна"
+        if lang == "ru"
+        else "Жүйке талшығының әрекет потенциалының фазалары"
+    )
+    ax.set_title(t_title, fontsize=10, fontweight="bold", color=pal["text"], pad=6)
+    ax.grid(True, linestyle=":", alpha=0.5, color=pal["grid"])
+
+    fig.tight_layout()
+    return _fig_to_png_bytes(fig, dpi=dpi)
+
+
+def plot_conduction_velocity(lang: str = "ru", dpi: int = 220) -> bytes:
+    """Horizontal bar chart comparing nerve impulse conduction velocity across fiber types."""
+    pal = _get_palette("Биология")
+    fig = Figure(figsize=(8.0, 2.9), dpi=dpi)
+    ax = fig.add_subplot(111)
+
+    fiber_types = [
+        "Немиелинизированные (C-волокна)" if lang == "ru" else "Миелинсіз (C-талшықтары)",
+        "Тонкие миелиновые (A-дельта)" if lang == "ru" else "Жұқа миелинді (A-дельта)",
+        "Средние миелиновые (A-бета)" if lang == "ru" else "Орташа миелинді (A-бета)",
+        "Толстые миелиновые (A-альфа)" if lang == "ru" else "Қалың миелинді (A-альфа)",
+    ]
+    velocities = [1.5, 20.0, 65.0, 110.0]
+    colors = ["#94A3B8", "#38BDF8", "#0284C7", "#0F172A"]
+
+    bars = ax.barh(fiber_types, velocities, color=colors, height=0.55, edgecolor="#0F172A", lw=0.8)
+    for bar, v in zip(bars, velocities, strict=False):
+        lbl = f" {v:.1f} м/с" if lang == "ru" else f" {v:.1f} м/с"
+        ax.text(
+            v + 1.5,
+            bar.get_y() + bar.get_height() / 2,
+            lbl,
+            va="center",
+            fontsize=8.5,
+            fontweight="bold",
+            color=pal["text"],
+        )
+
+    ax.set_xlim(0, 130)
+    ax.set_xlabel(
+        "Скорость проведения нервного импульса (м/с)"
+        if lang == "ru"
+        else "Жүйке импульсінің таралу жылдамдығы (м/с)",
+        fontsize=8.5,
+        color=pal["axis"],
+    )
+    t_title = (
+        "Сравнение скорости проведения: миелинизированные vs немиелинизированные волокна"
+        if lang == "ru"
+        else "Импульстің таралу жылдамдығын салыстыру"
+    )
+    ax.set_title(t_title, fontsize=10, fontweight="bold", color=pal["text"], pad=6)
+    ax.grid(True, axis="x", linestyle=":", alpha=0.6, color=pal["grid"])
+
+    fig.tight_layout()
+    return _fig_to_png_bytes(fig, dpi=dpi)
+
+
+def plot_enzyme_kinetics(lang: str = "ru", dpi: int = 220) -> bytes:
+    """Michaelis-Menten enzyme kinetics curve V vs [S] with Vmax and Km annotations."""
+    pal = _get_palette("Биология")
+    fig = Figure(figsize=(8.0, 2.9), dpi=dpi)
+    ax = fig.add_subplot(111)
+
+    s = np.linspace(0, 30, 300)
+    v_max = 100.0
+    k_m = 4.5
+    v = (v_max * s) / (k_m + s)
+
+    ax.plot(s, v, color=pal["primary"], lw=2.3, label=r"$V = \frac{V_{\max}[S]}{K_m + [S]}$")
+    ax.axhline(v_max, color="#DC2626", linestyle="--", lw=1.2, label=f"$V_{{\\max}} = {v_max:.0f}$")
+    ax.axhline(v_max / 2, color=pal["accent"], linestyle=":", lw=1.0)
+    ax.axvline(k_m, color=pal["accent"], linestyle=":", lw=1.0)
+
+    ax.plot(k_m, v_max / 2, "o", color=pal["accent"], markersize=6)
+    ax.text(
+        k_m + 0.8,
+        v_max / 2 - 8,
+        f"$K_m = {k_m:.1f}$",
+        color=pal["accent"],
+        fontweight="bold",
+        fontsize=8.5,
+    )
+
+    ax.set_xlim(0, 30)
+    ax.set_ylim(0, 115)
+    ax.set_xlabel(
+        "Концентрация субстрата [S]" if lang == "ru" else "Субстрат концентрациясы [S]",
+        fontsize=8.5,
+        color=pal["axis"],
+    )
+    ax.set_ylabel(
+        "Скорость реакции V" if lang == "ru" else "Реакция жылдамдығы V",
+        fontsize=8.5,
+        color=pal["axis"],
+    )
+    t_title = (
+        "Кинетика ферментативной реакции (уравнение Михаэлиса–Ментен)"
+        if lang == "ru"
+        else "Ферменттік кинетика (Михаэлис–Ментен теңдеуі)"
+    )
+    ax.set_title(t_title, fontsize=10, fontweight="bold", color=pal["text"], pad=6)
+    ax.legend(loc="lower right", fontsize=8.0, framealpha=0.9)
+    ax.grid(True, linestyle=":", alpha=0.5, color=pal["grid"])
+
+    fig.tight_layout()
+    return _fig_to_png_bytes(fig, dpi=dpi)
+
+
 CHART_ARCHETYPE_GENERATORS: dict[str, Any] = {
     "unit_circle": plot_unit_circle_angles,
     "quadrant_signs": plot_quadrant_signs,
@@ -860,6 +1084,9 @@ CHART_ARCHETYPE_GENERATORS: dict[str, Any] = {
     "tan_cot": plot_tan_cot_asymptotes,
     "inverse_trig": plot_inverse_trig_grid,
     "waves": plot_trigonometric_waves,
+    "action_potential": plot_action_potential,
+    "conduction_velocity": plot_conduction_velocity,
+    "enzyme_kinetics": plot_enzyme_kinetics,
 }
 
 
@@ -874,7 +1101,18 @@ def get_fallback_plot_by_archetype(
     desc_lower = (desc or "").lower()
 
     if not arch_key or arch_key not in CHART_ARCHETYPE_GENERATORS:
-        if any(k in desc_lower for k in ("асимптот", "тангенс", "котангенс", "tg", "ctg")):
+        if any(
+            k in desc_lower
+            for k in ("потенциал", "әрекет", "мембран", "деполяриз", "миелин", "волокн")
+        ):
+            arch_key = "action_potential"
+        elif any(
+            k in desc_lower for k in ("скорост", "жылдамдық", "өткізу", "өткізгіштік", "волокна")
+        ):
+            arch_key = "conduction_velocity"
+        elif any(k in desc_lower for k in ("фермент", "кинетик", "михаэлис", "субстрат")):
+            arch_key = "enzyme_kinetics"
+        elif any(k in desc_lower for k in ("асимптот", "тангенс", "котангенс", "tg", "ctg")):
             arch_key = "tan_cot"
         elif any(
             k in desc_lower
@@ -908,10 +1146,25 @@ def get_fallback_plot_by_archetype(
         elif any(k in desc_lower for k in ("бұрыш", "шеңбер", "окружност", "радиан", "градус")):
             arch_key = "unit_circle"
         else:
-            arch_key = "waves"
+            arch_key = "action_potential" if "биолог" in (subject or "").lower() else "waves"
 
     gen_func = CHART_ARCHETYPE_GENERATORS.get(arch_key, plot_trigonometric_waves)
     caption_map = {
+        "action_potential": (
+            "Сурет: Жүйке талшығының әрекет потенциалының фазалары"
+            if lang == "kz"
+            else "Рис.: Фазы потенциала действия нервного волокна и ионные токи"
+        ),
+        "conduction_velocity": (
+            "Сурет: Әртүрлі жүйке талшықтарындағы импульстің таралу жылдамдығы"
+            if lang == "kz"
+            else "Рис.: Скорость проведения импульса в миелинизированных и немиелинизированных волокнах"
+        ),
+        "enzyme_kinetics": (
+            "Сурет: Ферменттік кинетика және Михаэлис–Ментен қисығы"
+            if lang == "kz"
+            else "Рис.: График кинетики ферментативной реакции Михаэлиса–Ментен"
+        ),
         "unit_circle": (
             "Сурет: Бірлік шеңбердегі стандартты бұрыштар мен координаталар"
             if lang == "kz"
@@ -1826,7 +2079,11 @@ def compose_cover_grid_from_chapter_figures(
     topic: str = "",
     lang: str = "ru",
 ) -> bytes:
-    """Creates a 2x2 cover composite ensuring 4 strictly unique images with uniform 16:10 cards."""
+    """Creates a 1x2 or 2x2 cover composite using ONLY images from current generation.
+
+    If fewer than 2 unique images exist, returns b'' to render a clean typographic cover.
+    NEVER leaks foreign math/physics plots into other subjects.
+    """
     import hashlib
 
     from PIL import Image
@@ -1845,48 +2102,37 @@ def compose_cover_grid_from_chapter_figures(
                 except Exception:
                     pass
 
-    # If fewer than 4 unique images, supplement from archetype generators
-    supplemental_archetypes = [
-        plot_unit_circle_angles,
-        plot_tan_cot_asymptotes,
-        plot_inverse_trig_grid,
-        plot_reduction_mnemonic,
-        plot_frequency_compare,
-        plot_sum_to_product_beats,
-    ]
-    for gen in supplemental_archetypes:
-        if len(valid_imgs) >= 4:
-            break
-        try:
-            b = gen(lang=lang, dpi=220)
-            h = hashlib.md5(b).hexdigest()
-            if h not in seen_hashes:
-                img = Image.open(io.BytesIO(b)).convert("RGB")
-                valid_imgs.append(img)
-                seen_hashes.add(h)
-        except Exception:
-            pass
+    # If fewer than 2 unique images, return empty bytes to trigger clean typographic cover
+    if len(valid_imgs) < 2:
+        return b""
 
-    if len(valid_imgs) < 4:
-        return generate_cover_overview_image(subject=subject, topic=topic, lang=lang)
-
-    selected = valid_imgs[:4]
     cell_w, cell_h = 720, 450  # 16:10 aspect ratio
     border = 20
-    canvas_w = cell_w * 2 + border * 3
-    canvas_h = cell_h * 2 + border * 3
+
+    if len(valid_imgs) in (2, 3):
+        # 1x2 horizontal layout
+        selected = valid_imgs[:2]
+        canvas_w = cell_w * 2 + border * 3
+        canvas_h = cell_h + border * 2
+        positions = [
+            (border, border),
+            (border * 2 + cell_w, border),
+        ]
+    else:
+        # 2x2 grid layout (4 images)
+        selected = valid_imgs[:4]
+        canvas_w = cell_w * 2 + border * 3
+        canvas_h = cell_h * 2 + border * 3
+        positions = [
+            (border, border),
+            (border * 2 + cell_w, border),
+            (border, border * 2 + cell_h),
+            (border * 2 + cell_w, border * 2 + cell_h),
+        ]
 
     canvas = Image.new("RGB", (canvas_w, canvas_h), "#ffffff")
 
-    positions = [
-        (border, border),
-        (border * 2 + cell_w, border),
-        (border, border * 2 + cell_h),
-        (border * 2 + cell_w, border * 2 + cell_h),
-    ]
-
     for idx, img in enumerate(selected):
-        # Create a card with #F8FAFC background and subtle border
         card = Image.new("RGB", (cell_w, cell_h), "#f8fafc")
         img_copy = img.copy()
         img_copy.thumbnail((cell_w - 24, cell_h - 24), Image.Resampling.LANCZOS)

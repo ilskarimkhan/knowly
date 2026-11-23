@@ -266,14 +266,20 @@ async def render_handbook_pdf_playwright(
         if chapter_figures_bytes and c_num in chapter_figures_bytes:
             fig_item = chapter_figures_bytes[c_num]
             cap = fig_item[0]
-            bts = fig_item[1]
+            bts = fig_item[1] if len(fig_item) > 1 else None
             layout_type = fig_item[2] if len(fig_item) > 2 else "wide"
             anchor_subtopic = fig_item[3] if len(fig_item) > 3 else ""
+            svg_text = fig_item[4] if len(fig_item) > 4 else None
+            source_label = fig_item[5] if len(fig_item) > 5 else None
 
             clean_cap = re.sub(
                 r"^(?:рис(?:унок)?|сурет)\s*\d*\s*[:.]\s*", "", cap, flags=re.IGNORECASE
             ).strip()
-            chap["figure_b64"] = base64.b64encode(bts).decode("ascii")
+            if bts:
+                chap["figure_b64"] = base64.b64encode(bts).decode("ascii")
+            if svg_text:
+                chap["figure_svg"] = svg_text
+            chap["figure_source"] = source_label
             chap["figure_caption"] = clean_cap
             chap["figure_label"] = (
                 f"Рис. {fig_counter}" if clean_lang == "ru" else f"Сурет {fig_counter}"
@@ -335,7 +341,9 @@ async def render_handbook_pdf_playwright(
             ),
             all_self_check_keys=all_self_check_keys,
             formula_sheet=handbook_data.get("formula_sheet", []),
+            structures_sheet=handbook_data.get("structures_sheet", []),
             glossary=handbook_data.get("glossary", []),
+            subject_profile=handbook_data.get("subject_profile", "quantitative"),
             exam_page_num=p_nums.get("exam_page_num"),
             answers_page_num=p_nums.get("answers_page_num"),
             formulas_page_num=p_nums.get("formulas_page_num"),
@@ -410,6 +418,27 @@ async def render_handbook_pdf_playwright(
                 return Array.from(document.querySelectorAll('.katex-error')).map(e => e.textContent);
             }""")
 
+            # Playwright DOM QA: inspect visible innerText for leaked unrendered LaTeX
+            dom_leaks = await page.evaluate("""() => {
+                const clone = document.body.cloneNode(true);
+                const toRemove = clone.querySelectorAll('.katex-mathml, annotation, script, style, .katex-html');
+                toRemove.forEach(el => el.remove());
+                const visible = clone.innerText || '';
+                const patterns = [/\\\\frac\\b/, /\\\\text\\b/, /\\\\operatorname\\b/, /\\\\sin\\b/, /\\\\cos\\b/, /\\\\left\\b/, /\\\\alpha\\b/, /\\\\times\\b/, /\\\\pm\\b/, /0\\{,\\}5/];
+                const leaks = [];
+                for (const p of patterns) {
+                    const m = visible.match(p);
+                    if (m) leaks.push(m[0]);
+                }
+                return leaks;
+            }""")
+            if dom_leaks:
+                _logger.warning(
+                    "[KaTeX DOM QA] Detected %d visible unrendered LaTeX leaks: %s",
+                    len(dom_leaks),
+                    dom_leaks,
+                )
+
             pdf_out = await page.pdf(
                 format="A4",
                 print_background=True,
@@ -437,15 +466,25 @@ async def render_handbook_pdf_playwright(
                 # 1. High-precision Anchor Token Detection
                 for ch in chapters:
                     c_num = ch.get("chapter_num")
-                    if c_num not in detected_pages and f"[[TOC_ANCHOR_CHAP_{c_num}]]" in text:
+                    if c_num not in detected_pages and (
+                        f"@@TOC:chap_{c_num}@@" in text or f"[[TOC_ANCHOR_CHAP_{c_num}]]" in text
+                    ):
                         detected_pages[c_num] = actual_page
-                if "exam_page_num" not in detected_pages and "[[TOC_ANCHOR_EXAM]]" in text:
+                if "exam_page_num" not in detected_pages and (
+                    "@@TOC:exam@@" in text or "[[TOC_ANCHOR_EXAM]]" in text
+                ):
                     detected_pages["exam_page_num"] = actual_page
-                if "answers_page_num" not in detected_pages and "[[TOC_ANCHOR_ANSWERS]]" in text:
+                if "answers_page_num" not in detected_pages and (
+                    "@@TOC:answers@@" in text or "[[TOC_ANCHOR_ANSWERS]]" in text
+                ):
                     detected_pages["answers_page_num"] = actual_page
-                if "formulas_page_num" not in detected_pages and "[[TOC_ANCHOR_FORMULAS]]" in text:
+                if "formulas_page_num" not in detected_pages and (
+                    "@@TOC:formulas@@" in text or "[[TOC_ANCHOR_FORMULAS]]" in text
+                ):
                     detected_pages["formulas_page_num"] = actual_page
-                if "glossary_page_num" not in detected_pages and "[[TOC_ANCHOR_GLOSSARY]]" in text:
+                if "glossary_page_num" not in detected_pages and (
+                    "@@TOC:glossary@@" in text or "[[TOC_ANCHOR_GLOSSARY]]" in text
+                ):
                     detected_pages["glossary_page_num"] = actual_page
 
                 # 2. Fallback heuristic detection (avoiding TOC page itself)
@@ -469,7 +508,10 @@ async def render_handbook_pdf_playwright(
                     ):
                         detected_pages["answers_page_num"] = actual_page
                     if "formulas_page_num" not in detected_pages and (
-                        "Шпаргалка формул" in text or "Формулалар жинағы" in text
+                        "Шпаргалка формул" in text
+                        or "Формулалар жинағы" in text
+                        or "Негізгі құрылымдар" in text
+                        or "Сводка ключевых структур" in text
                     ):
                         detected_pages["formulas_page_num"] = actual_page
                     if "glossary_page_num" not in detected_pages and (
@@ -478,6 +520,18 @@ async def render_handbook_pdf_playwright(
                     ):
                         detected_pages["glossary_page_num"] = actual_page
             doc1.close()
+
+            # Monotonic validation and interpolation
+            curr_p = 3
+            for ch in sorted(chapters, key=lambda x: x.get("chapter_num", 1)):
+                c_num = ch.get("chapter_num", 1)
+                if c_num in detected_pages:
+                    if detected_pages[c_num] < curr_p:
+                        detected_pages[c_num] = curr_p
+                    else:
+                        curr_p = detected_pages[c_num]
+                else:
+                    detected_pages[c_num] = curr_p
         except Exception as e:
             _logger.warning("[Two-Pass TOC] Page number detection warning: %s", e)
 

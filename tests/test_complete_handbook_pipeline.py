@@ -975,6 +975,144 @@ plt.savefig("test.png")
         self.assertIn("обратных", cap2.lower())
         self.assertGreater(len(b2), 5000)
 
+        # Biological archetypes
+        cap3, b3 = get_fallback_plot_by_archetype("action_potential")
+        self.assertIn("потенциал", cap3.lower())
+        self.assertGreater(len(b3), 5000)
+
+        cap4, b4 = get_fallback_plot_by_archetype("conduction_velocity")
+        self.assertIn("скорост", cap4.lower())
+        self.assertGreater(len(b4), 5000)
+
+    def test_subject_profile_detection(self):
+        """Verifies automatic detection of subject profiles."""
+        from app.handbook_schema import SubjectProfile, detect_subject_profile
+
+        self.assertEqual(
+            detect_subject_profile("Нейронные связи", "Биология"),
+            SubjectProfile.NATURAL_SCIENCE,
+        )
+        self.assertEqual(
+            detect_subject_profile("Тригонометрия", "Математика"),
+            SubjectProfile.QUANTITATIVE,
+        )
+        self.assertEqual(
+            detect_subject_profile("Законы Ньютона", "Физика"),
+            SubjectProfile.QUANTITATIVE,
+        )
+        self.assertEqual(
+            detect_subject_profile("Казахское ханство", "История Казахстана"),
+            SubjectProfile.HUMANITIES,
+        )
+
+    def test_biology_natural_science_assembly_and_structures_sheet(self):
+        """Verifies that natural science handbooks build structures_sheet and never leak math into Section B."""
+        from app.handbook_schema import (
+            ChapterContentSchema,
+            ChapterPlanItem,
+            DefinitionItem,
+            HandbookPlanSchema,
+            SelfCheckItem,
+            TheorySection,
+        )
+
+        plan = HandbookPlanSchema(
+            title="Биология 10: Нейронные связи",
+            subtitle="Физиология нервной системы",
+            subject_profile="natural_science",
+            short_slug="biologiya_10_neyronnye_svyazi",
+            study_tips=["Анализируйте взаимосвязь строения и функции"],
+            spec_map=[],
+            chapters=[
+                ChapterPlanItem(
+                    chapter_num=1,
+                    title="Строение нейрона",
+                    goal="10.1.1.1",
+                    subtopics=["Строение"],
+                    required_tables=["Сравнительная таблица"],
+                    planned_visuals=[],
+                    example_types=[],
+                )
+            ],
+            exam_blueprint=ExamBlueprint(
+                duration_min=40,
+                total_points=25,
+                section_a_count=5,
+                section_a_points_each=1,
+                section_b_tasks=[],
+            ),
+        )
+
+        chap = ChapterContentSchema(
+            chapter_num=1,
+            title="Строение нейрона",
+            learning_goal="Описать строение нейрона",
+            definitions=[
+                DefinitionItem(term="Аксон", definition="Длинный отросток нейрона"),
+                DefinitionItem(term="Дендриты", definition="Короткие ветвящиеся отростки"),
+            ],
+            theory_sections=[
+                TheorySection(
+                    subheading="1.1 Части нейрона",
+                    explanation="Нейрон состоит из тела, дендритов и аксона.",
+                    formulas=[],
+                    tables=[
+                        {
+                            "title": "Сравнение аксона и дендритов",
+                            "headers": ["Параметр", "Аксон", "Дендриты"],
+                            "rows": [["Количество", "Один", "Множество"]],
+                        }
+                    ],
+                )
+            ],
+            remember_box=["Строение определяет функцию проведения импульса"],
+            common_traps=[],
+            worked_examples=[],
+            self_check=[
+                SelfCheckItem(
+                    id="1.1",
+                    question="Какова функция миелиновой оболочки?",
+                    hint="Изоляция",
+                    answer="Электрическая изоляция и ускорение проведения импульса",
+                )
+            ],
+            glossary_terms=[
+                {"kz": "Нейрон", "ru": "Нейрон", "en": "Neuron"},
+            ],
+        )
+
+        # Synthesize fallback exam for biology
+        exam_res = _synthesize_deterministic_exam(
+            plan.exam_blueprint.model_dump(),
+            [chap],
+            subject="Биология",
+            grade=10,
+            language="ru",
+            subject_profile="natural_science",
+        )
+
+        # Check Section B tasks do NOT contain math formulas
+        for t in exam_res.exam.section_b:
+            self.assertNotIn("Упростите выражение", t.subtasks[0].question)
+            self.assertNotIn(r"\sin", t.subtasks[0].solution)
+            self.assertIn("структур", t.subtasks[0].question.lower())
+
+        assembled = validate_and_reconcile_handbook(
+            plan,
+            [chap],
+            exam_res,
+            language="ru",
+            subject="Биология",
+            grade=10,
+            subject_profile="natural_science",
+        )
+
+        # For natural science: formula_sheet must be empty, structures_sheet must be present
+        self.assertEqual(len(assembled["formula_sheet"]), 0)
+        self.assertGreater(len(assembled["structures_sheet"]), 0)
+        self.assertEqual(assembled["structures_sheet"][0]["type"], "table")
+        self.assertIn("Сравнение аксона и дендритов", assembled["structures_sheet"][0]["section"])
+
 
 if __name__ == "__main__":
     unittest.main()
