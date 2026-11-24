@@ -113,16 +113,30 @@ async def run_architect_stage(
     profile_enum = detect_subject_profile(topic=topic, subject=subject)
     subject_profile = profile_enum.value
 
-    domain_fam = blueprint.domain_family if blueprint else ("exact_quantitative" if subject_profile == "quantitative" else "earth_life_science")
-    section_mods_summary = (
-        f"Режим: {blueprint.document_mode}. "
-        f"Формулы: {blueprint.section_modules.include_formulas}. "
-        f"Стиль примеров: {blueprint.section_modules.example_style}. "
-        f"Итоги: {getattr(blueprint.section_modules, 'end_summary_mode', getattr(blueprint.section_modules, 'synthesis_mode', 'one_page_synthesis'))}."
+    domain_fam = (
+        getattr(blueprint, "domain_family", None)
         if blueprint
+        else (
+            "exact_quantitative"
+            if subject_profile == "quantitative"
+            else "earth_life_science"
+        )
+    )
+    doc_mode = (
+        getattr(blueprint, "document_mode", "exam_textbook")
+        if blueprint
+        else "exam_textbook"
+    )
+    tot_points = getattr(blueprint, "total_points", 30) if blueprint else 30
+    section_mods_summary = (
+        f"Режим: {doc_mode}. "
+        f"Формулы: {getattr(blueprint.section_modules, 'include_formulas', True)}. "
+        f"Стиль примеров: {getattr(blueprint.section_modules, 'example_style', 'worked_examples')}. "
+        f"Итоги: {getattr(blueprint.section_modules, 'end_summary_mode', getattr(blueprint.section_modules, 'synthesis_mode', 'one_page_synthesis'))}."
+        if blueprint and hasattr(blueprint, "section_modules")
         else "Стандартное учебное пособие"
     )
-    short_slug_hint = blueprint.suggested_slug if blueprint else ""
+    short_slug_hint = getattr(blueprint, "suggested_slug", "") if blueprint else ""
 
     prompt = ARCHITECT_PROMPT.format(
         topic=topic,
@@ -130,6 +144,8 @@ async def run_architect_stage(
         grade=grade,
         language="русский" if language == "ru" else "қазақша",
         domain_family=domain_fam,
+        document_mode=doc_mode,
+        total_points=tot_points,
         section_modules_summary=section_mods_summary,
         short_slug=short_slug_hint,
     )
@@ -219,8 +235,20 @@ async def run_chapter_writer_stage(
     c_num = chapter_plan.get("chapter_num", 1)
     c_title = chapter_plan.get("title", f"Глава {c_num}")
 
-    domain_fam = blueprint.domain_family if blueprint else ("exact_quantitative" if subject_profile == "quantitative" else "earth_life_science")
-    ex_style = blueprint.section_modules.example_style if blueprint else "worked_examples"
+    domain_fam = (
+        getattr(blueprint, "domain_family", None)
+        if blueprint
+        else (
+            "exact_quantitative"
+            if subject_profile == "quantitative"
+            else "earth_life_science"
+        )
+    )
+    ex_style = (
+        getattr(blueprint.section_modules, "example_style", "worked_examples")
+        if blueprint and hasattr(blueprint, "section_modules")
+        else "worked_examples"
+    )
 
     prompt = CHAPTER_WRITER_PROMPT.format(
         subject=subject,
@@ -344,6 +372,7 @@ async def run_visual_coder_stage(
             output_path=out_path.replace("\\", "/"),
             visual_description=visual_desc,
             language="русский" if language == "ru" else "қазақша",
+            subject=subject,
         )
         sys_prompt = "You are an expert Python scientific plotting developer. Return ONLY valid, executable Python code without markdown."
 
@@ -669,7 +698,11 @@ async def run_exam_auditor_stage(
         for ex in c.worked_examples:
             used_examples.append(f"Глава {c.chapter_num}: {ex.title} | {ex.problem[:100]}")
 
-    target_total = int(blueprint.get("total_points", 30) or 30)
+    target_total = int(
+        blueprint.get("total_points", 30)
+        if isinstance(blueprint, dict)
+        else getattr(blueprint, "total_points", 30) or 30
+    )
     section_a_target_count = min(10, max(5, target_total // 3))
     section_b_points = target_total - section_a_target_count
     start_b_task = section_a_target_count + 1
@@ -682,6 +715,7 @@ async def run_exam_auditor_stage(
         subject=subject,
         grade=grade,
         language="русский" if language == "ru" else "қазақша",
+        target_count=section_a_target_count,
         used_examples_summary="\n".join(used_examples[:12]),
     )
     sys_prompt = "You are a senior exam auditor. Return ONLY valid JSON adhering to the schema."
@@ -1475,6 +1509,8 @@ async def generate_complete_handbook_pipeline(
     assembled_data["synthesis_matrix"] = synthesis_matrix
     assembled_data["subject"] = effective_subject
     assembled_data["title"] = effective_topic
+    assembled_data["document_mode"] = getattr(blueprint, "document_mode", "exam_textbook")
+    assembled_data["domain_family"] = getattr(blueprint, "domain_family", "exact_quantitative")
 
     # Coherence Gate: audit assembled data for any cross-subject contaminants
     assembled_data = await audit_and_heal_handbook_coherence(

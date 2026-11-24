@@ -156,6 +156,10 @@ class DocumentBlueprintSpec(BaseModel):
     def suggested_slug(self) -> str:
         return self.short_slug
 
+    @property
+    def total_points(self) -> int:
+        return 30
+
 
 # ===========================================================================
 # WCAG Contrast Calculation and Adjustment Helpers

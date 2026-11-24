@@ -38,6 +38,30 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Полная ликвидация KeyError: 'document_mode' и безопасное форматирование всех академических промптов
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Устранение KeyError: 'document_mode' в `run_architect_stage`**:
+    - В `ARCHITECT_PROMPT` (`app/prompts.py:10`) присутствовали плейсхолдеры `{document_mode}` и `{total_points}`, которые не передавались в вызове `ARCHITECT_PROMPT.format(...)` в `app/handbook_pipeline.py:127`.
+    - Добавлены параметры `document_mode=doc_mode` и `total_points=tot_points` в вызов `ARCHITECT_PROMPT.format(...)`.
+    - Реализовано безопасное извлечение атрибутов с дефолтами через `getattr`: `doc_mode = getattr(blueprint, "document_mode", "exam_textbook")`, `tot_points = getattr(blueprint, "total_points", 30)`.
+    - В `DocumentBlueprintSpec` (`app/intent_director.py`) добавлено свойство `@property def total_points(self) -> int: return 30`.
+  - **2. Аудит и защита всех остальных вызовов `.format(...)`**:
+    - В `execute_visual_code_stage` (`app/handbook_pipeline.py:372`) добавлен недостающий параметр `subject=subject` в `VISUAL_CODER_PROMPT.format(...)`.
+    - В `run_exam_auditor_stage` (`app/handbook_pipeline.py:715`) добавлен недостающий параметр `target_count=section_a_target_count` в `EXAM_SECTION_A_PROMPT.format(...)` и безопасное извлечение `target_total` как для `dict`, так и для объекта `blueprint`.
+    - В `generate_complete_handbook_pipeline` (`app/handbook_pipeline.py:1512`) в `assembled_data` явно добавлены `document_mode` и `domain_family`.
+  - **3. Тестирование и верификация**:
+    - В `tests/test_complete_handbook_pipeline.py` добавлены новые модульные тесты:
+      - `test_all_prompts_formatting_safety`: комплексная проверка всех 6 промптов (`ARCHITECT_PROMPT`, `CHAPTER_WRITER_PROMPT`, `VISUAL_CODER_PROMPT`, `EXAM_SECTION_A_PROMPT`, `EXAM_SECTION_B_PROMPT`, `ONE_PAGE_SYNTHESIS_PROMPT`) на 100% заполнение плейсхолдеров без исключений.
+      - `test_run_architect_stage_formatting_execution`: верификация `run_architect_stage` как с объектом `blueprint`, так и с `None`.
+    - Все 23 теста в `test_complete_handbook_pipeline` и `test_latex_sanitizer` пройдены успешно (11.5 сек).
+    - `ruff check app/ tests/` — 100% clean (0 errors).
+    - Полная E2E-верификация (`scripts/verify_3_subjects_e2e.py`) по 3 предметам (География 10, Всемирная история 10, Математика 10) пройдена на 100%.
+- **Что делать дальше / Важный контекст**:
+  - Бот активен и готов принимать запросы любой сложности.
+  - Проверить генерацию пособия в Telegram-боте: «Сделай конспект по географии 10 класс атмосфера Казахстана».
+
+
 ### `[Gemini]` — Фикс атрибута `synthesis_mode` в `SectionModulesSpec` и безопасный доступ в `run_architect_stage`
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

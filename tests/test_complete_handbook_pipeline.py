@@ -1113,6 +1113,139 @@ plt.savefig("test.png")
         self.assertEqual(assembled["structures_sheet"][0]["type"], "table")
         self.assertIn("Сравнение аксона и дендритов", assembled["structures_sheet"][0]["section"])
 
+    def test_all_prompts_formatting_safety(self):
+        """Verifies that all prompt templates format cleanly without KeyError on missing fields."""
+        from app.intent_director import detect_fallback_blueprint
+        from app.prompts import (
+            ARCHITECT_PROMPT,
+            CHAPTER_WRITER_PROMPT,
+            EXAM_SECTION_A_PROMPT,
+            EXAM_SECTION_B_PROMPT,
+            ONE_PAGE_SYNTHESIS_PROMPT,
+            VISUAL_CODER_PROMPT,
+        )
+
+        bp = detect_fallback_blueprint("Атмосфера Казахстана", "География", 10, "ru")
+
+        # 1. ARCHITECT_PROMPT with blueprint
+        formatted_arch = ARCHITECT_PROMPT.format(
+            topic="Атмосфера Казахстана",
+            subject="География",
+            grade=10,
+            language="русский",
+            domain_family=bp.domain_family,
+            document_mode=bp.document_mode,
+            total_points=bp.total_points,
+            section_modules_summary="Режим: exam_textbook",
+            short_slug=bp.suggested_slug,
+        )
+        self.assertIn("География", formatted_arch)
+        self.assertIn("Атмосфера Казахстана", formatted_arch)
+
+        # 2. CHAPTER_WRITER_PROMPT
+        formatted_chap = CHAPTER_WRITER_PROMPT.format(
+            subject="География",
+            grade=10,
+            chapter_num=1,
+            chapter_title="Строение атмосферы",
+            language="русский",
+            chapter_json="{}",
+            teacher_context="Отсутствует",
+            covered_memory_summary="Отсутствует",
+            domain_family="earth_life_science",
+            example_style="worked_examples",
+        )
+        self.assertIn("География", formatted_chap)
+
+        # 3. VISUAL_CODER_PROMPT
+        formatted_vis = VISUAL_CODER_PROMPT.format(
+            output_path="/tmp/test.png",
+            visual_description="График изменения температуры",
+            language="русский",
+            subject="География",
+        )
+        self.assertIn("География", formatted_vis)
+
+        # 4. EXAM_SECTION_A_PROMPT
+        formatted_a = EXAM_SECTION_A_PROMPT.format(
+            topic="Атмосфера",
+            subject="География",
+            grade=10,
+            language="русский",
+            target_count=8,
+            used_examples_summary="",
+        )
+        self.assertIn("География", formatted_a)
+
+        # 5. EXAM_SECTION_B_PROMPT
+        formatted_b = EXAM_SECTION_B_PROMPT.format(
+            topic="Атмосфера",
+            subject="География",
+            grade=10,
+            language="русский",
+            section_b_points=22,
+            used_examples_summary="",
+            num_tasks=4,
+            start_task_num=9,
+            end_task_num=12,
+        )
+        self.assertIn("22", formatted_b)
+
+        # 6. ONE_PAGE_SYNTHESIS_PROMPT
+        formatted_syn = ONE_PAGE_SYNTHESIS_PROMPT.format(
+            topic="Атмосфера",
+            subject="География",
+            grade=10,
+            language="русский",
+        )
+        self.assertIn("География", formatted_syn)
+
+    async def test_run_architect_stage_formatting_execution(self):
+        """Verifies run_architect_stage formats prompt without KeyError with and without blueprint."""
+        from unittest.mock import patch
+
+        from app.handbook_pipeline import run_architect_stage
+        from app.intent_director import detect_fallback_blueprint
+
+        dummy_plan = HandbookPlanSchema(
+            title="Тестовый план",
+            subtitle="Подзаголовок",
+            subject_profile="earth_life_science",
+            short_slug="geografiya_10_test",
+            study_tips=["Совет 1"],
+            spec_map=[],
+            chapters=[],
+            exam_blueprint=ExamBlueprint(
+                duration_min=40,
+                total_points=30,
+                section_a_count=8,
+                section_a_points_each=1,
+                section_b_tasks=[],
+            ),
+        )
+
+        with patch("app.handbook_pipeline._retry_chat_structured", return_value=dummy_plan):
+            # Test with blueprint
+            bp = detect_fallback_blueprint("Атмосфера Казахстана", "География", 10, "ru")
+            plan1 = await run_architect_stage(
+                topic="Атмосфера Казахстана",
+                subject="География",
+                grade=10,
+                language="ru",
+                blueprint=bp,
+            )
+            self.assertEqual(plan1.short_slug, "geografiya_10_test")
+
+            # Test without blueprint
+            plan2 = await run_architect_stage(
+                topic="Атмосфера Казахстана",
+                subject="География",
+                grade=10,
+                language="ru",
+                blueprint=None,
+            )
+            self.assertEqual(plan2.short_slug, "geografiya_10_test")
+
 
 if __name__ == "__main__":
     unittest.main()
