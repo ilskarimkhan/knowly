@@ -221,6 +221,18 @@ async def run_architect_stage(
 # ===========================================================================
 # Stage 2: Chapter Writer
 # ===========================================================================
+def _is_chapter_substantive(ch: ChapterContentSchema) -> bool:
+    """Checks that an LLM-generated chapter is genuinely populated and not an empty/stub fallback."""
+    if not ch or len(ch.theory_sections) < 2:
+        return False
+    total_prose = sum(len((s.explanation or "").strip()) for s in ch.theory_sections)
+    if total_prose < 320:
+        return False
+    if len(ch.definitions) < 1 or len(ch.worked_examples) < 1:
+        return False
+    return True
+
+
 async def run_chapter_writer_stage(
     chapter_plan: dict[str, Any],
     subject: str,
@@ -231,7 +243,7 @@ async def run_chapter_writer_stage(
     subject_profile: str = "quantitative",
     blueprint: DocumentBlueprintSpec | None = None,
 ) -> ChapterContentSchema:
-    """Stage 2: Generates a single comprehensive chapter with anti-duplication memory and mathematical auditing."""
+    """Stage 2: Generates a single comprehensive chapter with anti-duplication memory and substantive gate."""
     c_num = chapter_plan.get("chapter_num", 1)
     c_title = chapter_plan.get("title", f"Глава {c_num}")
 
@@ -262,17 +274,50 @@ async def run_chapter_writer_stage(
         domain_family=domain_fam,
         example_style=ex_style,
     )
-    sys_prompt = f"You are a master teacher in {subject}. Write deeply rigorous, textbook-quality content in JSON."
-    raw_chapter: ChapterContentSchema = await _retry_chat_structured(
-        ChapterContentSchema, prompt, sys_prompt
+    sys_prompt = (
+        f"You are an elite textbook author in {subject}. "
+        "Return a COMPLETE, deeply detailed JSON object matching ChapterContentSchema (minimum 3 rich theory_sections, definitions, and 2 worked_examples)."
     )
+
+    raw_chapter: ChapterContentSchema | None = None
+    for ch_attempt in range(1, 4):
+        attempt_prompt = (
+            prompt
+            if ch_attempt == 1
+            else (
+                f"ВНИМАНИЕ: Предыдущий ответ оказался неполным или пустым! "
+                f"Обязательно заполни минимум 3 подробных подраздела theory_sections (по 2-3 абзаца каждый), "
+                f"3 определения definitions и 2 полных разобранных задания worked_examples!\n\n{prompt}"
+            )
+        )
+        candidate: ChapterContentSchema = await _retry_chat_structured(
+            ChapterContentSchema, attempt_prompt, sys_prompt
+        )
+        raw_chapter = candidate
+        if _is_chapter_substantive(candidate):
+            break
+        _logger.warning(
+            "[Chapter Writer] Chapter %d ('%s') was under-populated on attempt %d/3 — retrying...",
+            c_num,
+            c_title,
+            ch_attempt,
+        )
+        await asyncio.sleep(2.0 * ch_attempt)
+
+    assert raw_chapter is not None
     raw_chapter.chapter_num = c_num
     if not raw_chapter.title or raw_chapter.title in (
         "Раздел 1",
+        "Теоретический раздел",
         "Название главы",
         f"Глава {c_num}",
     ):
         raw_chapter.title = c_title
+    if (
+        not raw_chapter.learning_goal
+        or raw_chapter.learning_goal == "Изучение теоретического материала"
+    ):
+        raw_chapter.learning_goal = chapter_plan.get("goal") or f"Освоить ключевые закономерности раздела «{c_title}»"
 
     # Deterministic mathematical audit & curriculum normalization (SymPy identity tests, tg/ctg standard)
     if subject_profile == "quantitative":
@@ -752,25 +797,55 @@ async def run_exam_auditor_stage(
     except Exception as e:
         _logger.warning("[Handbook Pipeline] Stage 4 Section B generation failed: %s", e)
 
-    # If either section failed, synthesize high quality fallback derived strictly from chapters
-    if not section_a_items or not section_b_items:
-        synth = _synthesize_high_quality_exam(
-            blueprint=blueprint,
-            chapters=chapters,
-            subject=subject,
-            grade=grade,
-            language=language,
-            subject_profile=subject_profile,
-        )
-        if not section_a_items:
-            section_a_items = synth.exam.section_a
-        if not section_b_items:
-            section_b_items = synth.exam.section_b
+    # Synthesize chapter-grounded pool for fallback or topping up under-count LLM output
+    synth = _synthesize_high_quality_exam(
+        blueprint=blueprint,
+        chapters=chapters,
+        subject=subject,
+        grade=grade,
+        language=language,
+        subject_profile=subject_profile,
+    )
 
-    # Arithmetics reconciliation
-    calc_total = sum(q.points for q in section_a_items)
-    for st in section_b_items:
-        calc_total += sum(sub.points for sub in st.subtasks)
+    if not section_a_items:
+        section_a_items = synth.exam.section_a
+    elif len(section_a_items) < section_a_target_count:
+        existing_qs = {q.question.strip().lower()[:40] for q in section_a_items}
+        for extra_q in synth.exam.section_a:
+            if len(section_a_items) >= section_a_target_count:
+                break
+            if extra_q.question.strip().lower()[:40] not in existing_qs:
+                section_a_items.append(extra_q)
+                existing_qs.add(extra_q.question.strip().lower()[:40])
+
+    if not section_b_items:
+        section_b_items = synth.exam.section_b
+
+    # Reconcile Section B points cleanly to hit exact target_total (e.g., 30 points)
+    cur_a_pts = sum(q.points for q in section_a_items)
+    desired_b_pts = max(10, target_total - cur_a_pts)
+    cur_b_pts = sum(sub.points for st in section_b_items for sub in st.subtasks)
+
+    if section_b_items and cur_b_pts != desired_b_pts:
+        all_subs = [sub for st in section_b_items for sub in st.subtasks]
+        if all_subs:
+            diff_b = desired_b_pts - cur_b_pts
+            idx_s = len(all_subs) - 1
+            guard = 0
+            while diff_b != 0 and guard < 40:
+                sub_target = all_subs[idx_s % len(all_subs)]
+                if diff_b > 0 and sub_target.points < 5:
+                    sub_target.points += 1
+                    diff_b -= 1
+                elif diff_b < 0 and sub_target.points > 1:
+                    sub_target.points -= 1
+                    diff_b += 1
+                idx_s -= 1
+                guard += 1
+
+    calc_total = sum(q.points for q in section_a_items) + sum(
+        sub.points for st in section_b_items for sub in st.subtasks
+    )
 
     variant = ExamVariantData(
         duration_min=int(blueprint.get("duration_min", 40) or 40),
@@ -861,7 +936,7 @@ async def generate_synthesis_matrix(
 
 
 
-# Canonical dictionary mapping for trilingual glossary cleanup
+# Canonical dictionary mapping for trilingual glossary cleanup & Russian-leak healing
 TRILINGUAL_KZ_CANONICAL = {
     "дәреже": "бұрыш (градус)",
     "шаршы бұрыш": "координаталық ширек",
@@ -874,6 +949,32 @@ TRILINGUAL_KZ_CANONICAL = {
     "арксинус": "арксинус",
     "арккосинус": "арккосинус",
     "арктангенс": "арктангенс",
+    "четверть": "координаталық ширек",
+    "приведение": "келтіру формуласы",
+    "четность": "жұптылық",
+    "нечетность": "тақтылық",
+    "монотонность": "монотондылық",
+    "длина дуги": "доға ұзындығы",
+    "единичная окружность": "бірлік шеңбер",
+    "течение": "мұхит ағысы",
+    "пространство": "географиялық кеңістік",
+    "место": "географиялық орын",
+    "орын": "географиялық орын",
+    "регион": "аймақ (өңір)",
+    "океан": "мұхит",
+    "море": "теңіз",
+    "река": "өзен",
+    "дельта": "атырау (дельта)",
+    "бассейн": "су алабы (бассейні)",
+    "водный бассейн": "су алабы",
+    "урбанизация": "урбандалу",
+    "агломерация": "қалалық агломерация",
+    "опустынивание": "шөлейттену",
+    "климатическая зона": "климаттық белдеу",
+    "климатический пояс": "климаттық белдеу",
+    "осадки": "жауын-шашын",
+    "воздушная масса": "ауа массасы",
+    "энергетикалық теңгер": "энергетикалық теңгерім",
 }
 
 
@@ -923,15 +1024,33 @@ def validate_and_reconcile_handbook(
         c_dict = c.model_dump()
         c_num = c_dict.get("chapter_num") or (idx_c + 1)
         c_dict["chapter_num"] = c_num
+        plan_subtopics: list[str] = []
         if idx_c < len(plan.chapters):
             plan_ch = plan.chapters[idx_c]
+            plan_subtopics = list(plan_ch.subtopics or [])
             if not c_dict.get("title") or c_dict.get("title") in (
                 "Раздел 1",
+                "Теоретический раздел",
                 "Название главы",
                 f"Глава {c_num}",
             ):
                 c_dict["title"] = plan_ch.title
-        c_title = c_dict.get("title", f"Глава {c_num}")
+            if (
+                not c_dict.get("learning_goal")
+                or c_dict.get("learning_goal") == "Изучение теоретического материала"
+            ):
+                c_dict["learning_goal"] = plan_ch.goal
+
+        # Populate subtopics for Cover Syllabus & TOC
+        if not c_dict.get("subtopics"):
+            if plan_subtopics:
+                c_dict["subtopics"] = plan_subtopics
+            else:
+                c_dict["subtopics"] = [
+                    re.sub(r"^\d+(?:\.\d+)?\s*", "", s.get("subheading", "")).strip()
+                    for s in c_dict.get("theory_sections", [])
+                    if s.get("subheading")
+                ][:4]
 
         # Normalize theory explanations
         for sec in c_dict.get("theory_sections", []):
@@ -974,112 +1093,46 @@ def validate_and_reconcile_handbook(
         if subject_profile == "quantitative":
             c_dict = audit_chapter_math(c_dict, lang=clean_lang)
 
-        # Chapter Completeness Audit
-        sec_list = c_dict.get("theory_sections", [])
-        if len(sec_list) < 2:
-            sec_list.append(
-                {
-                    "subheading": f"{c_num}.2 Применение и следствия темы «{c_title}»",
-                    "explanation": f"Теоретические свойства и практическое применение основных положений темы «{c_title}».",
-                    "formulas": [],
-                    "tables": [],
-                }
+        # Clean definitions tautologies & LaTeX
+        for d_it in c_dict.get("definitions", []):
+            d_it["term"] = sanitize_markdown_and_latex(d_it.get("term", ""), language=clean_lang)
+            d_it["definition"] = sanitize_markdown_and_latex(
+                d_it.get("definition", ""), language=clean_lang
             )
-            c_dict["theory_sections"] = sec_list
 
-        ex_list = c_dict.get("worked_examples", [])
-        if len(ex_list) < 2:
-            ex_list.append(
-                {
-                    "title": f"Типовой анализ кейса (Глава {c_num})"
-                    if not is_kz
-                    else f"Типтік талдау (Тарау {c_num})",
-                    "points": 3,
-                    "problem": (
-                        f"Проанализируйте ключевые закономерности и следствия темы «{c_title}»."
-                        if not is_kz
-                        else f"«{c_title}» тақырыбының негізгі заңдылықтары мен салдарын талдаңыз."
-                    ),
-                    "steps": [
-                        {
-                            "action": "Идентификация ключевых параметров и условий"
-                            if not is_kz
-                            else "Негізгі параметрлер мен шарттарды анықтау",
-                            "math": "",
-                            "point_award": 1,
-                        },
-                        {
-                            "action": "Научное обоснование выводов"
-                            if not is_kz
-                            else "Қорытындыларды ғылыми негіздеу",
-                            "math": "",
-                            "point_award": 2,
-                        },
-                    ],
-                    "final_answer": "Закономерности темы обоснованы и подтверждены."
-                    if not is_kz
-                    else "Заңдылықтар негізделді және расталды.",
-                }
+        c_dict["remember_box"] = [
+            sanitize_markdown_and_latex(r, language=clean_lang)
+            for r in c_dict.get("remember_box", [])
+            if r and str(r).strip()
+        ]
+        for tr_it in c_dict.get("common_traps", []):
+            tr_it["mistake"] = sanitize_markdown_and_latex(
+                tr_it.get("mistake", ""), language=clean_lang
             )
-            c_dict["worked_examples"] = ex_list
-
-        rem_list = c_dict.get("remember_box", [])
-        if not rem_list:
-            c_dict["remember_box"] = [
-                f"Обращайте внимание на взаимосвязи и причинно-следственные цепочки темы «{c_title}»."
-                if not is_kz
-                else f"«{c_title}» тақырыбының себеп-салдарлық байланыстарына назар аударыңыз.",
-                "Опирайтесь на строгие научные определения и не допускайте терминологической путаницы."
-                if not is_kz
-                else "Қатаң ғылыми анықтамаларға сүйеніп, ұғымдарды шатастырмаңыз.",
-            ]
-
-        trap_list = c_dict.get("common_traps", [])
-        if not trap_list:
-            c_dict["common_traps"] = [
-                {
-                    "mistake": f"Смешение близких терминов и понятий раздела «{c_title}»."
-                    if not is_kz
-                    else f"«{c_title}» бөліміндегі ұқсас терминдерді шатастыру.",
-                    "correction": "Всегда сверяться со строгим определением понятия и ключевыми критериями."
-                    if not is_kz
-                    else "Әрқашан ұғымның нақты анықтамасы мен белгілерін тексеру қажет.",
-                }
-            ]
-
-        sc_list = c_dict.get("self_check", [])
-        if len(sc_list) < 2:
-            sc_list.append(
-                {
-                    "id": f"{c_num}.{len(sc_list) + 1}",
-                    "question": f"В чем заключается основное практическое значение темы «{c_title}»?"
-                    if not is_kz
-                    else f"«{c_title}» тақырыбының басты тәжірибелік маңызы неде?",
-                    "hint": "Вспомните ключевые определения параграфа."
-                    if not is_kz
-                    else "Параграфтың негізгі анықтамаларын еске түсіріңіз.",
-                    "answer": "Научно обоснованное значение процесса в системе изучаемой дисциплины."
-                    if not is_kz
-                    else "Оқытылатын пән жүйесіндегі процестің ғылыми негізделген маңызы.",
-                }
+            tr_it["correction"] = sanitize_markdown_and_latex(
+                tr_it.get("correction", ""), language=clean_lang
             )
-            c_dict["self_check"] = sc_list
 
         clean_chapters.append(c_dict)
 
-    # 3. Deterministic Specification Map (Synchronized with Real Chapters & Exam Tasks)
+    # 3. Deterministic Specification Map (Real Cognitive Skills + Synchronized Exam Points)
     spec_rows = []
     num_chaps = max(1, len(clean_chapters))
     chap_tasks: dict[int, list[tuple[str, int]]] = {i: [] for i in range(1, num_chaps + 1)}
 
+    plan_spec_by_chap: dict[int, tuple[str, str]] = {}
+    for sp in plan.spec_map or []:
+        if sp.chapter_num and sp.skill:
+            plan_spec_by_chap[sp.chapter_num] = (sp.goal_code, sp.skill)
+
     for q in exam_data.get("section_a", []):
         q_num = q.get("num", 1)
         c_target = ((q_num - 1) % num_chaps) + 1
-        chap_tasks[c_target].append((f"№{q_num}", q.get("points", 1)))
+        chap_tasks[c_target].append((f"№{q_num}", max(1, int(q.get("points", 1)))))
 
     for st in exam_data.get("section_b", []):
         st_num = st.get("num", 1)
-        st_pts = sum(sub.get("points", 1) for sub in st.get("subtasks", []))
+        st_pts = sum(max(1, int(sub.get("points", 1))) for sub in st.get("subtasks", []))
         c_target = ((st_num - 1) % num_chaps) + 1
         chap_tasks[c_target].append((f"№{st_num}", st_pts))
 
@@ -1087,16 +1140,41 @@ def validate_and_reconcile_handbook(
         c_num = ch.get("chapter_num", 1)
         t_list = chap_tasks.get(c_num, [])
         if not t_list:
-            t_str = f"№{c_num}"
-            pts = 1
-        else:
-            t_str = ", ".join(t[0] for t in t_list)
-            pts = sum(t[1] for t in t_list)
+            continue
+        t_str = ", ".join(t[0] for t in t_list)
+        pts = max(1, sum(t[1] for t in t_list))
+
+        ch_title_norm = (ch.get("title") or "").strip().lower()
+        goal_code_default = f"{grade}.{c_num}.1.1"
+        skill_text = ""
+
+        if c_num in plan_spec_by_chap:
+            p_code, p_skill = plan_spec_by_chap[c_num]
+            if p_code:
+                goal_code_default = p_code
+            if p_skill.strip().lower() != ch_title_norm:
+                skill_text = p_skill.strip()
+
+        if not skill_text:
+            lg = (ch.get("learning_goal") or "").strip()
+            if lg and lg != "Изучение теоретического материала" and lg.lower() != ch_title_norm:
+                m_code = re.match(r"^(\d+(?:\.\d+){2,3})\s+(.+)$", lg)
+                if m_code:
+                    goal_code_default = m_code.group(1)
+                    skill_text = m_code.group(2).strip()
+                else:
+                    skill_text = lg
+            else:
+                skill_text = (
+                    f"Анализ ключевых процессов и применение закономерностей раздела «{ch.get('title', '')}»"
+                    if not is_kz
+                    else f"«{ch.get('title', '')}» бөлімінің заңдылықтарын талдау және қолдану"
+                )
 
         spec_rows.append(
             {
-                "goal_code": f"{grade}.{c_num}.1",
-                "skill": ch.get("title", f"Глава {c_num}"),
+                "goal_code": goal_code_default,
+                "skill": sanitize_markdown_and_latex(skill_text, language=clean_lang),
                 "chapter_num": c_num,
                 "task_numbers": t_str,
                 "points": pts,
@@ -1173,43 +1251,61 @@ def validate_and_reconcile_handbook(
                     }
                 )
 
-    # Backfill and Clean Glossary
-    if len(glossary) < 5:
-        seen = {
-            (g.get("ru") or g.get("kz") or "").strip().lower()
-            for g in glossary
-            if isinstance(g, dict)
-        }
-        for c in chapters:
-            c_dict = c if isinstance(c, dict) else c.model_dump()
-            for g in c_dict.get("glossary_terms", []):
-                g_dict = g if isinstance(g, dict) else g.model_dump()
-                key = (g_dict.get("ru") or g_dict.get("kz") or "").strip().lower()
-                if key and key not in seen:
-                    seen.add(key)
-                    glossary.append(g_dict)
+    # Backfill and Clean Glossary (collect from all chapters)
+    seen = {
+        (g.get("ru") or g.get("kz") or "").strip().lower()
+        for g in glossary
+        if isinstance(g, dict)
+    }
+    for c in chapters:
+        c_dict = c if isinstance(c, dict) else c.model_dump()
+        for g in c_dict.get("glossary_terms", []):
+            g_dict = g if isinstance(g, dict) else g.model_dump()
+            key = (g_dict.get("ru") or g_dict.get("kz") or "").strip().lower()
+            if key and key not in seen:
+                seen.add(key)
+                glossary.append(g_dict)
 
-    # Clean and canonicalize glossary terms
+    # Clean, heal Kazakh calques/Russian leaks, and REJECT incomplete rows missing KZ/RU/EN!
     cleaned_glossary = []
     seen_gloss = set()
     for g in glossary:
         cg = clean_glossary_term(g)
-        kz_term = (cg.get("kz") or "").strip().lower()
-        if kz_term in TRILINGUAL_KZ_CANONICAL:
-            cg["kz"] = TRILINGUAL_KZ_CANONICAL[kz_term]
-        g_key = (cg.get("ru") or cg.get("kz") or "").lower()
-        if g_key and g_key not in seen_gloss:
+        kz_val = (cg.get("kz") or "").replace("ı", "ы").strip()
+        ru_val = (cg.get("ru") or "").strip()
+        en_val = (cg.get("en") or "").strip()
+
+        if kz_val.lower() in TRILINGUAL_KZ_CANONICAL:
+            kz_val = TRILINGUAL_KZ_CANONICAL[kz_val.lower()]
+        elif ru_val.lower() in TRILINGUAL_KZ_CANONICAL and kz_val.lower() == ru_val.lower():
+            kz_val = TRILINGUAL_KZ_CANONICAL[ru_val.lower()]
+
+        # Strictly require all three languages to be non-empty (no partial/broken rows!)
+        if not (kz_val and ru_val and en_val):
+            continue
+
+        if kz_val and kz_val[0].islower():
+            kz_val = kz_val[0].upper() + kz_val[1:]
+        if ru_val and ru_val[0].islower():
+            ru_val = ru_val[0].upper() + ru_val[1:]
+
+        cg["kz"] = kz_val
+        cg["ru"] = ru_val
+        cg["en"] = en_val
+
+        g_key = ru_val.lower()
+        if g_key not in seen_gloss:
             seen_gloss.add(g_key)
             cleaned_glossary.append(cg)
     glossary = cleaned_glossary
 
     from app.html_pdf_renderer import format_points
 
-    # Title cleanup: no hashtags, no duplicate subject
+    # Title cleanup: no hashtags, no duplicate subject across ALL disciplines
     title_clean = plan.title
     title_clean = re.sub(r"#\S+", "", title_clean).strip()
     title_clean = re.sub(
-        r"^(?:математика|физика|биология|химия)\s*\d*\s*[:·-]?\s*",
+        r"^(?:всемирная\s+история|история\s+казахстана|математика|алгебра|геометрия|физика|биология|химия|география|история|информатика|обществознание)\s*(?:\d+\s*(?:класс|сынып)?)?\s*[:·\-–]?\s*",
         "",
         title_clean,
         flags=re.IGNORECASE,
@@ -1319,9 +1415,13 @@ async def generate_complete_handbook_pipeline(
     _logger.info(
         "[Handbook Pipeline] Starting Stage 2: Chapter Writer for %d chapters", total_chapters
     )
+    from app.visual_engine import visual_engine
+
+    visual_engine.reset_cache()
     generated_chapters: list[ChapterContentSchema] = []
-    chapter_figures_bytes: dict[int, tuple[str, bytes | None, str, str, str, str]] = {}
+    chapter_figures_bytes: dict[int, tuple[str, bytes | None, str, str, str | None, str]] = {}
     covered_memory: dict[str, list[str]] = {"definitions": [], "formulas": []}
+    used_visual_archetypes: set[str] = set()
 
     palette_dict = {
         "primary": blueprint.design_theme.primary_hex,
@@ -1411,6 +1511,8 @@ async def generate_complete_handbook_pipeline(
                 subject_profile=effective_profile,
                 language=language,
                 palette=palette_dict,
+                used_archetypes=used_visual_archetypes,
+                chapter_content=chapter_content,
             )
             # Clean Omit: only insert visual if verified content exists
             if png_bytes is not None or (svg_text and len(svg_text) > 20):

@@ -35,15 +35,20 @@ USER_AGENT = "KnowlyHandbookAgent/2.0 (https://knowly.org; contact@knowly.org)"
 
 # Foreign language markers to reject when document is in RU or KZ
 FOREIGN_LANG_REGEX = re.compile(
-    r"[-_](ar|zh|ja|he|fa|ko|hi|uk|de|fr|es|pt|it|pl|tr|vi|id)\.(svg|png|jpg|jpeg|webp)(?:/|$)"
-    r"|[-_](ar|zh|ja|he|fa|ko|hi|uk|de|fr|es|pt|it|pl|tr|vi|id)[-_.]"
-    r"|\((?:simplified|arabic|chinese|japanese|german|hebrew|persian|korean|hindi)\)",
+    r"[-_](ar|zh|ja|he|fa|ko|hi|uk|de|fr|es|pt|it|pl|tr|vi|id|nl|sv|cs|hu)\.(svg|png|jpg|jpeg|webp)(?:/|$)"
+    r"|[-_](ar|zh|ja|he|fa|ko|hi|uk|de|fr|es|pt|it|pl|tr|vi|id|nl|sv|cs|hu)[-_.]"
+    r"|\((?:simplified|arabic|chinese|japanese|german|hebrew|persian|korean|hindi|french|spanish)\)",
     re.IGNORECASE,
 )
 
-# Reject landscape or unrelated photos when looking for maps or scientific diagrams
+# Reject landscape, genre/human photos, political boundary disputes, icons, or English clip-art diagrams
 MAP_DISQUALIFIER_REGEX = re.compile(
-    r"\b(thunder|lightning|sunset|sunrise|sky|clouds|storm|apocalypse|night|nighttime|cityscape|building|portrait|selfie)\b",
+    r"\b(thunder|lightning|sunset|sunrise|sky|clouds|storm|apocalypse|night|nighttime|"
+    r"cityscape|building|portrait|selfie|disputed|dispute|beaufort|election|constituency|"
+    r"coat[_\s]of[_\s]arms|flag[_\s]of|seal[_\s]of|logo|icon|emblem|stamp|"
+    r"fisherman|worker|farmer|tourist|person|people|man|woman|boy|girl|"
+    r"statue|monument|museum|church|mosque|cathedral|hotel|bridge|street|"
+    r"chimborazo|cotopaxi|rain[_\s]?shadow)\b",
     re.IGNORECASE,
 )
 
@@ -343,46 +348,43 @@ class VisualEngine:
         if not verified_candidates:
             return None
 
-        # If only 1 passed all strict filters, accept directly
-        if len(verified_candidates) == 1:
-            return verified_candidates[0]
-
-        # Vision QA prompt for top candidates
+        # Always run strict editorial QA (even for a single candidate — never blindly accept random photos!)
         cand_descriptions = "\n".join(
-            f"[{idx}] Название: {c['title']}, Источник: {c['source']}"
+            f"[{idx}] Файл: {c['title']} | Описание: {c.get('caption', '')[:140]} | Источник: {c['source']}"
             for idx, c in enumerate(verified_candidates)
         )
-        prompt = f"""Ты — бильд-редактор научного издательства.
-Выбери лучшую иллюстрацию для подписи: «{caption}» в школьном учебнике по теме «{subject}: {topic}» (язык: {language}).
+        prompt = f"""Ты — строгий научный бильд-редактор академического учебника.
+Оцени кандидатов для иллюстрации с подписью: «{caption}» в главе «{topic}» (Предмет: {subject}, Язык книги: {language}).
 
 Кандидаты:
 {cand_descriptions}
 
-КАТЕГОРИЧЕСКИ ОТКЛОНИ кандидата, если:
-1. Он не соответствует теме (например, фото молний вместо климатической карты или микрофотография клетки вместо графика).
-2. На нем иностранный текст (арабский, китайский, немецкий).
-3. Картинка темная, нечитаемая или является случайным пейзажем.
+ЖЕСТКИЕ КРИТЕРИИ ОТБРАКОВКИ (верни null, если нарушен хотя бы один пункт!):
+1. Файл изображает случайную фотографию природы/горы/человека/здания вместо требуемой научной схемы или карты всего явления.
+2. Файл относится к узкому локальному пограничному спору (например, Beaufort Sea), отдельному городу или частному случаю, не раскрывающему общую тему «{caption}».
+3. Это англоязычная текстовая схема/диаграмма с длинными надписями на английском языке (для русскоязычного/казахскоязычного учебника лучше использовать векторную инфографику, поэтому верни null!).
+4. Название и описание файла не совпадают напрямую со смыслом подписи «{caption}».
 
 Верни СТРОГО валидный JSON:
-{{"best_index": 0, "reason": "Обоснование выбора"}}
-Если НИ ОДИН кандидат не подходит на 100%, верни:
-{{"best_index": null, "reason": "Ни один не подходит"}}"""
+{{"best_index": 0, "reason": "Точное совпадение научной карты/схемы"}}
+Если хотя бы есть сомнения или ни один не идеален, ОБЯЗАТЕЛЬНО верни:
+{{"best_index": null, "reason": "Кандидаты нерелевантны или содержат иноязычные подписи"}}"""
 
         try:
             qa_res = await ai_router.chat_structured(
                 dict,
                 prompt,
-                system_prompt="You are a strict academic visual editor. Return valid JSON only.",
-                role="fast",
-                temperature=0.1,
+                system_prompt="You are a ruthless scientific textbook visual editor. Reject mediocre or mismatched images by returning best_index: null. Valid JSON only.",
+                role="fast_nlu",
+                temperature=0.0,
             )
             best_idx = qa_res.get("best_index")
             if best_idx is not None and isinstance(best_idx, int) and 0 <= best_idx < len(verified_candidates):
                 return verified_candidates[best_idx]
-            _logger.info("[Visual Engine] Vision QA rejected all candidates: %s", qa_res.get("reason"))
+            _logger.info("[Visual Engine] Editorial QA rejected candidates: %s", qa_res.get("reason"))
         except Exception as e:
-            _logger.warning("[Visual Engine] Vision QA call notice: %s. Using first verified.", e)
-            return verified_candidates[0]
+            _logger.warning("[Visual Engine] Editorial QA unavailable (%s) — rejecting unverified web image in favor of clean infographic.", e)
+            return None
 
         return None
 

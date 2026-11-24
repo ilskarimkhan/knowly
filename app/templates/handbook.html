@@ -8,44 +8,32 @@
         {% set theme_color = design_theme.primary_hex %}
         {% set theme_accent = design_theme.accent_hex %}
         {% set theme_light = design_theme.soft_bg_hex %}
-        {% set theme_callout = design_theme.callout_bg_hex %}
-        {% set cover_bg = design_theme.cover_gradient_or_bg %}
     {% elif 'физик' in subj_lower %}
         {% set theme_color = '#1B4F72' %}
         {% set theme_accent = '#0284C7' %}
-        {% set theme_light = '#F0F7FA' %}
-        {% set theme_callout = '#F1F5F9' %}
-        {% set cover_bg = 'linear-gradient(135deg, #1B4F72 0%, #0F172A 100%)' %}
+        {% set theme_light = '#F8FAFC' %}
     {% elif 'биолог' in subj_lower %}
-        {% set theme_color = '#166534' %}
+        {% set theme_color = '#14532D' %}
         {% set theme_accent = '#0D9488' %}
-        {% set theme_light = '#F0FDF4' %}
-        {% set theme_callout = '#DCFCE7' %}
-        {% set cover_bg = 'linear-gradient(135deg, #166534 0%, #14532D 100%)' %}
+        {% set theme_light = '#F8FAFC' %}
     {% elif 'географ' in subj_lower %}
         {% set theme_color = '#0F4C75' %}
-        {% set theme_accent = '#D97706' %}
-        {% set theme_light = '#F8FAFC' %}
-        {% set theme_callout = '#F1F5F9' %}
-        {% set cover_bg = 'linear-gradient(135deg, #0F4C75 0%, #1B262C 100%)' %}
-    {% elif 'истор' in subj_lower or 'тарих' in subj_lower %}
-        {% set theme_color = '#831843' %}
         {% set theme_accent = '#B45309' %}
-        {% set theme_light = '#FFFBEB' %}
-        {% set theme_callout = '#FEF3C7' %}
-        {% set cover_bg = 'linear-gradient(135deg, #831843 0%, #4C0519 100%)' %}
+        {% set theme_light = '#F8FAFC' %}
+    {% elif 'истор' in subj_lower or 'тарих' in subj_lower %}
+        {% set theme_color = '#7F1D1D' %}
+        {% set theme_accent = '#B45309' %}
+        {% set theme_light = '#FAF9F6' %}
     {% else %}
         {% set theme_color = '#1E3A8A' %}
-        {% set theme_accent = '#0284C7' %}
+        {% set theme_accent = '#0369A1' %}
         {% set theme_light = '#F8FAFC' %}
-        {% set theme_callout = '#F1F5F9' %}
-        {% set cover_bg = 'linear-gradient(135deg, #1E3A8A 0%, #0F172A 100%)' %}
     {% endif %}
     {% set is_kz = (language == 'kz') %}
     <style>
         @page {
             size: A4;
-            margin: 18mm 16mm 16mm 16mm;
+            margin: 17mm 16mm 15mm 16mm;
         }
 
         *, *:before, *:after {
@@ -53,37 +41,74 @@
         }
 
         body {
-            font-family: "PT Sans", "Noto Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-            font-size: 9.5pt;
-            line-height: 1.42;
-            color: #1A1D21;
+            font-family: "Inter", "PT Sans", "Noto Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+            font-size: 9.2pt;
+            line-height: 1.46;
+            color: #1E293B;
             background-color: #FFFFFF;
             margin: 0;
             padding: 0;
+            font-variant-numeric: tabular-nums;
             -webkit-print-color-adjust: exact;
             print-color-adjust: exact;
         }
 
-        /* Headings & Structure */
+        /* Editorial Typography */
         h1, h2, h3, h4 {
-            color: #1A1D21;
+            color: #0F172A;
             font-weight: 700;
-            line-height: 1.25;
+            line-height: 1.24;
+            letter-spacing: -0.01em;
             break-after: avoid;
             page-break-after: avoid;
             margin-top: 0;
         }
 
-        h1 { font-size: 15pt; margin-bottom: 8px; border-bottom: 1.5pt solid {{ theme_color }}; padding-bottom: 4px; }
-        h2 { font-size: 12.5pt; margin-bottom: 6px; }
-        h3 { font-size: 10.5pt; margin-bottom: 4px; }
-        p { margin: 0 0 6px 0; }
+        h1 {
+            font-size: 14pt;
+            margin-bottom: 8px;
+            padding-bottom: 5px;
+            border-bottom: 1.5pt solid {{ theme_color }};
+        }
 
-        /* KaTeX sizing */
-        .katex { font-size: 1.02em; }
-        .katex-display { margin: 6px 0 !important; }
+        h2 {
+            font-size: 11.8pt;
+            margin-bottom: 6px;
+        }
 
-        /* Page Breaks */
+        h3 {
+            font-size: 10pt;
+            color: #0F172A;
+            margin: 10px 0 4px 0;
+            padding-left: 7px;
+            border-left: 2pt solid {{ theme_color }};
+        }
+
+        p, .editorial-p {
+            margin: 0 0 6px 0;
+            text-align: left;
+        }
+
+        .editorial-list {
+            margin: 3px 0 7px 0;
+            padding-left: 16px;
+        }
+
+        .editorial-list li {
+            margin-bottom: 3.5px;
+            line-height: 1.42;
+            color: #1E293B;
+        }
+
+        .editorial-list li::marker {
+            color: {{ theme_color }};
+        }
+
+        /* KaTeX Typography */
+        .katex { font-size: 1.01em; }
+        .katex-display { margin: 5px 0 !important; }
+
+        /* Page Mechanics */
         .page-break {
             page-break-before: always;
             break-before: page;
@@ -94,159 +119,231 @@
             page-break-inside: avoid;
         }
 
-        /* 1. Cover Page Minimalist Academic */
+        .toc-token {
+            font-size: 1pt;
+            line-height: 0;
+            color: #FFFFFF;
+            opacity: 0.02;
+            user-select: none;
+        }
+
+        /* =================================================================
+           1. EDITORIAL MONOGRAPH COVER PAGE
+           ================================================================= */
         .cover-page {
             break-after: page;
             page-break-after: always;
-            padding-top: 2px;
             display: flex;
             flex-direction: column;
-            min-height: 250mm;
+            min-height: 256mm;
+            padding-top: 2px;
         }
 
-        .cover-accent-bar {
-            height: 3.5px;
-            background-color: {{ theme_color }};
-            width: 100%;
+        .cover-masthead {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding-bottom: 8px;
+            border-bottom: 1.5pt solid #0F172A;
+            margin-bottom: 18px;
+            font-size: 7.2pt;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: #475569;
+        }
+
+        .cover-masthead-brand {
+            color: {{ theme_color }};
+            font-weight: 800;
+        }
+
+        .cover-hero {
+            background: #F8FAFC;
+            border: 0.5pt solid #CBD5E1;
+            border-left: 5pt solid {{ theme_color }};
+            border-radius: 0 6px 6px 0;
+            padding: 20px 22px;
             margin-bottom: 16px;
         }
 
-        .cover-header-group {
-            margin-bottom: 12px;
-        }
-
-        .cover-subject-large {
-            font-size: 26pt;
-            font-weight: 800;
-            color: #1A1D21;
-            line-height: 1.15;
-            letter-spacing: -0.01em;
-            margin-bottom: 4px;
+        .cover-kicker {
+            display: inline-block;
+            font-size: 8.5pt;
+            font-weight: 700;
+            letter-spacing: 0.03em;
+            color: {{ theme_color }};
+            background: #FFFFFF;
+            border: 0.5pt solid #CBD5E1;
+            padding: 2.5px 10px;
+            border-radius: 3px;
+            margin-bottom: 10px;
         }
 
         .cover-title-main {
-            font-size: 16pt;
-            font-weight: 700;
-            color: {{ theme_color }};
-            line-height: 1.25;
-            margin-bottom: 4px;
+            font-size: 21pt;
+            font-weight: 800;
+            color: #0F172A;
+            line-height: 1.18;
+            letter-spacing: -0.02em;
+            margin-bottom: 8px;
         }
 
         .cover-subtitle-text {
             font-size: 10pt;
+            color: #475569;
+            line-height: 1.45;
+            margin: 0;
+        }
+
+        /* Cover Metrics Strip */
+        .cover-metrics-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 8px;
+            margin-bottom: 18px;
+        }
+
+        .cover-metric-card {
+            background: #FFFFFF;
+            border: 0.5pt solid #CBD5E1;
+            border-top: 2pt solid {{ theme_color }};
+            border-radius: 4px;
+            padding: 8px 10px;
+        }
+
+        .cover-metric-val {
+            font-size: 13pt;
+            font-weight: 800;
+            color: #0F172A;
+            line-height: 1.15;
+        }
+
+        .cover-metric-lbl {
+            font-size: 7.2pt;
             color: #64748B;
-            line-height: 1.4;
-            margin-bottom: 12px;
-        }
-
-        /* Chapter Pills on Cover */
-        .cover-pills {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 6px;
-            margin-bottom: 14px;
-        }
-
-        .cover-pill {
-            background-color: #F8FAFC;
-            border: 1px solid #E2E8F0;
-            color: #334155;
-            font-size: 8pt;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
             font-weight: 600;
-            padding: 2.5px 8px;
-            border-radius: 12px;
-            white-space: nowrap;
+            margin-top: 2px;
+        }
+
+        /* Cover Syllabus Architecture */
+        .cover-section-label {
+            font-size: 7.5pt;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: #475569;
+            margin-bottom: 8px;
+            padding-bottom: 4px;
+            border-bottom: 0.5pt solid #CBD5E1;
+        }
+
+        .cover-syllabus-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px 12px;
+            margin-bottom: 16px;
+        }
+
+        .cover-syllabus-item {
+            display: flex;
+            align-items: flex-start;
+            gap: 9px;
+            padding: 7px 10px;
+            background: #FFFFFF;
+            border: 0.5pt solid #E2E8F0;
+            border-radius: 4px;
+        }
+
+        .cover-syllabus-num {
+            font-size: 9pt;
+            font-weight: 800;
+            color: {{ theme_color }};
+            background: #F8FAFC;
+            border: 0.5pt solid #CBD5E1;
+            border-radius: 3px;
+            padding: 1px 6px;
+            flex-shrink: 0;
+        }
+
+        .cover-syllabus-title {
+            font-size: 8.5pt;
+            font-weight: 700;
+            color: #0F172A;
+            line-height: 1.28;
+        }
+
+        .cover-syllabus-sub {
+            font-size: 7.2pt;
+            color: #64748B;
+            line-height: 1.28;
+            margin-top: 2px;
         }
 
         .cover-visual-container {
             text-align: center;
-            margin: 8px 0 16px 0;
-            flex-grow: 1;
-            display: flex;
-            justify-content: center;
-            align-items: center;
+            margin: 4px 0 12px 0;
+            padding: 8px;
+            background: #FFFFFF;
+            border: 0.5pt solid #E2E8F0;
+            border-radius: 4px;
         }
 
         .cover-visual-container img {
             max-width: 100%;
-            max-height: 135mm;
+            max-height: 76mm;
+            object-fit: contain;
+        }
+
+        .cover-architecture-note {
+            background: #F8FAFC;
+            border: 0.5pt solid #E2E8F0;
             border-radius: 4px;
-            border: 0.5pt solid #CBD5E1;
+            padding: 10px 14px;
+            margin-top: 4px;
+            display: grid;
+            grid-template-columns: 1fr 1fr 1fr;
+            gap: 12px;
+        }
+
+        .cover-arch-col-title {
+            font-size: 7.5pt;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: {{ theme_color }};
+            margin-bottom: 3px;
+        }
+
+        .cover-arch-col-desc {
+            font-size: 7.8pt;
+            color: #475569;
+            line-height: 1.35;
         }
 
         .cover-footer-note {
             margin-top: auto;
-            border-top: 0.5pt solid #E2E8F0;
+            border-top: 0.75pt solid #CBD5E1;
             padding-top: 8px;
-            font-size: 8pt;
-            color: #64748B;
-            line-height: 1.4;
-        }
-
-        /* 2. Navigation & TOC & Methodology */
-        .callout-box {
-            border-radius: 4px;
-            padding: 8px 12px;
-            margin: 8px 0;
-            font-size: 9pt;
-            break-inside: avoid;
-            page-break-inside: avoid;
-        }
-
-        .callout-methodology {
-            background-color: #F8FAFC;
-            border-left: 3px solid {{ theme_color }};
-            border-top: 0.5pt solid #E2E8F0;
-            border-right: 0.5pt solid #E2E8F0;
-            border-bottom: 0.5pt solid #E2E8F0;
-        }
-
-        .callout-definition {
-            background-color: #F0FDF4;
-            border-left: 3px solid #16A34A;
-            border-top: 0.5pt solid #DCFCE7;
-            border-right: 0.5pt solid #DCFCE7;
-            border-bottom: 0.5pt solid #DCFCE7;
-        }
-
-        .callout-remember {
-            background-color: #EFF6FF;
-            border-left: 3px solid #2563EB;
-            border-top: 0.5pt solid #DBEAFE;
-            border-right: 0.5pt solid #DBEAFE;
-            border-bottom: 0.5pt solid #DBEAFE;
-        }
-
-        .callout-trap {
-            background-color: #FEF2F2;
-            border-left: 3px solid #DC2626;
-            border-top: 0.5pt solid #FEE2E2;
-            border-right: 0.5pt solid #FEE2E2;
-            border-bottom: 0.5pt solid #FEE2E2;
-        }
-
-        .callout-title {
-            font-weight: 700;
-            font-size: 9pt;
-            margin-bottom: 4px;
             display: flex;
-            align-items: center;
-            gap: 6px;
+            justify-content: space-between;
+            align-items: baseline;
+            font-size: 7.5pt;
+            color: #64748B;
         }
 
-        .callout-methodology .callout-title { color: {{ theme_color }}; }
-        .callout-definition .callout-title { color: #15803D; }
-        .callout-remember .callout-title { color: #1D4ED8; }
-        .callout-trap .callout-title { color: #DC2626; }
-
-        /* Booktabs Style Table */
+        /* =================================================================
+           2. TABLES & NAVIGATION
+           ================================================================= */
         table.booktabs-table {
             width: 100%;
             border-collapse: collapse;
-            font-size: 8.5pt;
+            font-size: 8.3pt;
             margin: 6px 0 10px 0;
-            border-top: 1pt solid #1E293B;
-            border-bottom: 1pt solid #1E293B;
+            border-top: 1.2pt solid #0F172A;
+            border-bottom: 1.2pt solid #0F172A;
         }
 
         table.booktabs-table tr {
@@ -256,162 +353,358 @@
 
         table.booktabs-table th {
             font-weight: 700;
-            color: #1E293B;
+            color: #0F172A;
             background-color: #F8FAFC;
             padding: 5px 8px;
             text-align: left;
-            border-bottom: 1pt solid #1E293B;
-            border-left: none;
-            border-right: none;
+            border-bottom: 0.8pt solid #334155;
+            font-size: 8pt;
         }
 
         table.booktabs-table td {
-            padding: 4px 8px;
-            border-bottom: 0.5pt solid #E2E8F0;
-            border-left: none;
-            border-right: none;
+            padding: 4.5px 8px;
+            border-bottom: 0.4pt solid #E2E8F0;
             color: #1E293B;
+            vertical-align: top;
+            line-height: 1.36;
         }
 
-        table.booktabs-table tr:last-child td {
+        table.booktabs-table tbody tr:nth-child(even) td {
+            background-color: #FCFDFE;
+        }
+
+        table.booktabs-table tbody tr:last-child td {
             border-bottom: none;
         }
 
-        /* 3. Chapter Structure */
-        .chapter-header {
-            margin: 14px 0 6px 0;
-            border-bottom: 1pt solid #CBD5E1;
-            padding-bottom: 4px;
+        .methodology-strip {
+            background: #F8FAFC;
+            border: 0.5pt solid #CBD5E1;
+            border-left: 3pt solid {{ theme_color }};
+            border-radius: 0 4px 4px 0;
+            padding: 8px 12px;
+            margin-bottom: 12px;
+            font-size: 8.5pt;
+            break-inside: avoid;
+        }
+
+        .methodology-strip-title {
+            font-size: 8pt;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: {{ theme_color }};
+            margin-bottom: 4px;
+        }
+
+        /* =================================================================
+           3. CHAPTER TYPOGRAPHY & REFINED CALLOUTS (ZERO ALERT-BOX SOUP)
+           ================================================================= */
+        .chapter-subsequent-separator {
+            margin-top: 18pt;
+            padding-top: 12pt;
+            border-top: 1pt solid #CBD5E1;
             break-after: avoid;
             page-break-after: avoid;
         }
 
-        .chapter-subsequent-separator {
-            margin-top: 22pt;
-            padding-top: 12pt;
-            border-top: 1.5pt solid #CBD5E1;
+        .chapter-header {
+            margin: 4px 0 6px 0;
+            break-inside: avoid;
+            page-break-inside: avoid;
             break-after: avoid;
             page-break-after: avoid;
+        }
+
+        .chapter-eyebrow {
+            font-size: 7.2pt;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.09em;
+            color: {{ theme_color }};
+            margin-bottom: 2px;
         }
 
         .chapter-title {
-            font-size: 13.5pt;
-            font-weight: 700;
-            color: #1A1D21;
+            font-size: 14pt;
+            font-weight: 800;
+            color: #0F172A;
             margin: 0;
+            padding-bottom: 4px;
+            border-bottom: 1pt solid #E2E8F0;
         }
 
-        .objective-badge {
-            display: inline-block;
-            background-color: #F1F5F9;
+        .objective-line {
+            margin: 5px 0 9px 0;
+            padding: 3px 0 3px 9px;
+            border-left: 2pt solid {{ theme_accent }};
+            font-size: 8.4pt;
             color: #475569;
-            font-size: 8pt;
-            font-weight: 600;
-            padding: 2px 7px;
-            border-radius: 3px;
-            border: 0.5pt solid #CBD5E1;
-            margin-bottom: 8px;
+            line-height: 1.35;
             break-after: avoid;
             page-break-after: avoid;
         }
 
-        /* 4. Formulas */
+        /* Key Concepts Grid (Clean Editorial Slate — NOT Neon Green) */
+        .concepts-panel {
+            background: #F8FAFC;
+            border: 0.5pt solid #CBD5E1;
+            border-top: 2pt solid {{ theme_color }};
+            border-radius: 4px;
+            padding: 8px 12px;
+            margin: 6px 0 10px 0;
+            break-inside: avoid;
+        }
+
+        .concepts-panel-header {
+            font-size: 7.4pt;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.07em;
+            color: {{ theme_color }};
+            margin-bottom: 6px;
+        }
+
+        .concepts-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 6px 14px;
+        }
+
+        .concepts-grid-single {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .concept-entry {
+            font-size: 8.5pt;
+            line-height: 1.38;
+            color: #1E293B;
+        }
+
+        .concept-term {
+            font-weight: 700;
+            color: #0F172A;
+        }
+
+        /* Derivations & Formula Cards */
+        .derivation-block {
+            background: #FAFAFA;
+            border-left: 2pt solid #64748B;
+            padding: 6px 10px;
+            margin: 5px 0 8px 0;
+            font-size: 8.5pt;
+            color: #334155;
+        }
+
+        .derivation-label {
+            font-size: 7.4pt;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: #475569;
+            margin-bottom: 3px;
+        }
+
         .formula-grid {
             display: grid;
             grid-template-columns: 1fr 1fr;
             gap: 6px;
-            margin: 6px 0;
+            margin: 6px 0 8px 0;
         }
 
         .formula-card {
             background-color: #F8FAFC;
-            border: 0.5pt solid #E2E8F0;
+            border: 0.5pt solid #CBD5E1;
             border-radius: 4px;
-            padding: 5px 8px;
+            padding: 6px 9px;
             break-inside: avoid;
         }
 
         .formula-card-title {
-            font-size: 8pt;
+            font-size: 7.8pt;
             font-weight: 700;
             color: {{ theme_color }};
             margin-bottom: 2px;
         }
 
-        /* 5. Worked Examples */
+        /* Side-by-Side Editorial Insights (Remember + Common Traps) */
+        .insights-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+            margin: 9px 0;
+            break-inside: avoid;
+        }
+
+        .insight-card {
+            background: #FFFFFF;
+            border: 0.5pt solid #CBD5E1;
+            border-radius: 4px;
+            padding: 8px 10px;
+            font-size: 8.3pt;
+            line-height: 1.38;
+            break-inside: avoid;
+        }
+
+        .insight-card-rule {
+            border-top: 2pt solid {{ theme_color }};
+        }
+
+        .insight-card-trap {
+            border-top: 2pt solid #B91C1C;
+            background: #FFFDFD;
+        }
+
+        .insight-kicker {
+            font-size: 7.2pt;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.07em;
+            margin-bottom: 5px;
+        }
+
+        .insight-card-rule .insight-kicker { color: {{ theme_color }}; }
+        .insight-card-trap .insight-kicker { color: #B91C1C; }
+
+        /* Worked Examples (Clean Academic Case / Problem Card) */
         .worked-example-card {
             background-color: #FFFFFF;
             border: 0.5pt solid #CBD5E1;
-            border-left: 3px solid #059669;
             border-radius: 4px;
-            padding: 8px 12px;
             margin: 8px 0;
+            overflow: hidden;
         }
 
         .worked-example-header {
+            background: #F8FAFC;
+            padding: 6px 11px;
+            border-bottom: 0.5pt solid #E2E8F0;
             display: flex;
             justify-content: space-between;
             align-items: center;
-            margin-bottom: 5px;
-            padding-bottom: 3px;
-            border-bottom: 0.5pt solid #F1F5F9;
+            gap: 10px;
             break-inside: avoid;
             page-break-inside: avoid;
+            break-after: avoid;
+        }
+
+        .worked-example-heading-group {
+            display: flex;
+            align-items: baseline;
+            gap: 7px;
+            min-width: 0;
+        }
+
+        .worked-example-kicker {
+            font-size: 7.2pt;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: {{ theme_color }};
+            white-space: nowrap;
+            flex-shrink: 0;
         }
 
         .worked-example-title {
             font-weight: 700;
-            color: #047857;
-            font-size: 9.5pt;
+            color: #0F172A;
+            font-size: 9pt;
+            line-height: 1.25;
         }
 
         .worked-example-marks {
-            background-color: #FFEDD5;
-            color: #C2410C;
-            font-size: 8pt;
+            background-color: #FFFFFF;
+            border: 0.5pt solid #CBD5E1;
+            color: {{ theme_color }};
+            font-size: 7.6pt;
             font-weight: 700;
-            padding: 1.5px 6px;
+            padding: 1.5px 7px;
             border-radius: 3px;
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+
+        .worked-example-body {
+            padding: 8px 11px;
         }
 
         .worked-example-problem {
-            font-size: 9pt;
-            margin-bottom: 6px;
+            font-size: 8.8pt;
+            margin-bottom: 7px;
+            padding-bottom: 6px;
+            border-bottom: 0.4pt solid #F1F5F9;
             color: #1E293B;
+            line-height: 1.42;
         }
 
-        .worked-example-solution-label {
+        .solution-step-row {
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
+            margin-bottom: 5px;
             font-size: 8.5pt;
-            font-weight: 700;
-            color: #059669;
-            margin-bottom: 3px;
-        }
-
-        .solution-step-item {
-            font-size: 8.5pt;
-            margin-bottom: 4px;
-            padding-left: 8px;
-            border-left: 1.5pt solid #E2E8F0;
             break-inside: avoid;
             page-break-inside: avoid;
         }
 
-        .solution-step-desc { color: #1E293B; }
-        .solution-step-math { margin: 2px 0; color: #0F172A; }
-        .solution-step-mark { color: #16A34A; font-weight: 700; font-size: 8pt; }
+        .solution-step-badge {
+            width: 16px;
+            height: 16px;
+            line-height: 15px;
+            text-align: center;
+            border-radius: 50%;
+            background: #F1F5F9;
+            border: 0.5pt solid #CBD5E1;
+            color: #334155;
+            font-size: 7.2pt;
+            font-weight: 700;
+            flex-shrink: 0;
+            margin-top: 1.5px;
+        }
+
+        .solution-step-main {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .solution-step-desc {
+            color: #1E293B;
+            line-height: 1.38;
+        }
+
+        .solution-step-math {
+            margin: 2px 0;
+            color: #0F172A;
+        }
+
+        .solution-step-pts {
+            font-size: 7.3pt;
+            font-weight: 700;
+            color: #475569;
+            background: #F8FAFC;
+            border: 0.4pt solid #E2E8F0;
+            padding: 0.5px 5px;
+            border-radius: 3px;
+            white-space: nowrap;
+            flex-shrink: 0;
+            margin-top: 1px;
+        }
 
         .worked-example-final {
-            font-size: 9pt;
-            font-weight: 700;
+            font-size: 8.7pt;
             color: #0F172A;
-            margin-top: 5px;
-            padding-top: 3px;
-            border-top: 0.5pt dashed #E2E8F0;
+            margin-top: 6px;
+            padding: 5px 9px;
+            background: #F8FAFC;
+            border-left: 2pt solid {{ theme_color }};
+            border-radius: 0 3px 3px 0;
+            line-height: 1.4;
             break-inside: avoid;
-            page-break-inside: avoid;
         }
 
-        /* 6. Figures & Split Layout */
+        /* Figures & Infographics */
         .split-figure-block {
             display: flex;
             flex-direction: row;
@@ -419,51 +712,27 @@
             align-items: flex-start;
             margin: 8px 0;
             break-inside: avoid;
-            page-break-inside: avoid;
         }
 
-        .split-figure-text {
-            flex: 56;
-            min-width: 0;
-        }
-
-        .split-figure-image {
-            flex: 44;
-            min-width: 0;
-        }
-
-        .split-figure-image .chapter-figure-card {
-            margin: 0;
-            padding: 6px 8px;
-        }
-
-        .split-figure-image img {
-            max-height: 180px;
-        }
+        .split-figure-text { flex: 56; min-width: 0; }
+        .split-figure-image { flex: 44; min-width: 0; }
 
         .chapter-figure-card {
-            background-color: #F8FAFC;
+            background-color: #FFFFFF;
             border: 0.5pt solid #CBD5E1;
             border-radius: 4px;
-            padding: 6px 10px 4px 10px;
+            padding: 8px 10px 6px 10px;
             margin: 8px 0;
             text-align: center;
             break-inside: avoid;
-            page-break-inside: avoid;
         }
 
         .chapter-figure-card img {
             max-width: 100%;
             height: auto;
-            max-height: 180px;
-            border-radius: 3px;
-        }
-
-        .chapter-figure-svg-container {
-            width: 100%;
-            text-align: center;
-            overflow: hidden;
-            margin: 0 auto;
+            max-height: 195px;
+            object-fit: contain;
+            border-radius: 2px;
         }
 
         .chapter-figure-svg-container svg {
@@ -474,316 +743,374 @@
             margin: 0 auto;
         }
 
-        .chapter-figure-caption {
-            font-size: 8pt;
-            font-weight: 600;
-            color: #334155;
-            margin-top: 4px;
-        }
-
-        .chapter-figure-source {
-            font-size: 7pt;
-            font-style: italic;
-            color: #64748B;
-            margin-top: 1px;
-        }
-
-        /* 7. Self-Check Box */
-        .self-check-card {
-            background-color: #F8FAFC;
-            border: 0.5pt solid #CBD5E1;
-            border-radius: 4px;
-            padding: 8px 12px;
-            margin: 10px 0;
+        .infographic-wrapper {
+            margin: 8px 0;
             break-inside: avoid;
-            page-break-inside: avoid;
+        }
+
+        .figure-caption-bar {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 8px;
+            margin-top: 4px;
+            font-size: 7.8pt;
+            color: #334155;
+            text-align: left;
+        }
+
+        .figure-source-tag {
+            font-size: 7pt;
+            color: #64748B;
+            font-style: italic;
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+
+        /* Self-Check Strip */
+        .self-check-strip {
+            margin: 9px 0 4px 0;
+            padding: 7px 11px;
+            background: #FAFAFA;
+            border: 0.5pt solid #E2E8F0;
+            border-radius: 4px;
+            break-inside: avoid;
         }
 
         .self-check-header {
-            font-size: 9pt;
-            font-weight: 700;
-            color: #1E293B;
-            margin-bottom: 5px;
+            font-size: 7.4pt;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.07em;
+            color: #475569;
+            margin-bottom: 4px;
         }
 
         .self-check-q {
-            font-size: 8.5pt;
-            margin-bottom: 5px;
+            font-size: 8.4pt;
+            margin-bottom: 3.5px;
+            line-height: 1.36;
         }
 
         .self-check-hint {
             font-size: 7.5pt;
             color: #64748B;
             font-style: italic;
-            margin-left: 10px;
         }
 
-        /* 8. Exam Section */
+        /* =================================================================
+           4. EXAM SIMULATOR & 1-PAGE SYNTHESIS
+           ================================================================= */
         .exam-banner {
-            background-color: #1E293B;
+            background-color: #0F172A;
             color: #FFFFFF;
             padding: 10px 14px;
-            border-radius: 4px;
+            border-left: 4pt solid {{ theme_accent }};
+            border-radius: 0 4px 4px 0;
             margin-bottom: 12px;
             display: flex;
             justify-content: space-between;
             align-items: center;
+            gap: 12px;
             break-inside: avoid;
         }
 
         .exam-banner-title {
-            font-size: 11.5pt;
+            font-size: 11pt;
             font-weight: 700;
             margin: 0;
             color: #FFFFFF;
+            line-height: 1.25;
         }
 
         .exam-banner-badge {
-            background-color: #EA580C;
+            background-color: {{ theme_accent }};
             color: #FFFFFF;
-            font-weight: 700;
-            padding: 3px 10px;
+            font-weight: 800;
+            padding: 4px 10px;
             border-radius: 3px;
-            font-size: 9pt;
+            font-size: 8.5pt;
+            white-space: nowrap;
+            flex-shrink: 0;
         }
 
         .mcq-options-grid {
             display: grid;
             grid-template-columns: 1fr 1fr;
-            gap: 4px 12px;
-            margin: 3px 0 6px 10px;
-            font-size: 8.5pt;
+            gap: 3px 14px;
+            margin: 2.5px 0 6px 12px;
+            font-size: 8.4pt;
         }
 
         .exam-task-box {
             background: #FFFFFF;
             border: 0.5pt solid #CBD5E1;
-            border-radius: 4px;
+            border-left: 2.5pt solid {{ theme_color }};
+            border-radius: 0 4px 4px 0;
             padding: 8px 12px;
-            margin: 8px 0;
+            margin: 7px 0;
             break-inside: avoid;
         }
 
-        /* 9. Glossary Table */
+        /* Glossary Table */
         .glossary-table {
             width: 100%;
             border-collapse: collapse;
-            font-size: 8.5pt;
-            margin: 10px 0;
-            border-top: 1pt solid #1E293B;
-            border-bottom: 1pt solid #1E293B;
+            font-size: 8.3pt;
+            margin: 8px 0;
+            border-top: 1.2pt solid #0F172A;
+            border-bottom: 1.2pt solid #0F172A;
         }
 
         .glossary-table th {
             background-color: #F8FAFC;
-            color: #1E293B;
+            color: #0F172A;
             font-weight: 700;
             padding: 5px 8px;
             text-align: left;
-            border-bottom: 1pt solid #1E293B;
+            border-bottom: 0.8pt solid #334155;
         }
 
         .glossary-table td {
-            padding: 4px 8px;
-            border-bottom: 0.5pt solid #E2E8F0;
+            padding: 4.5px 8px;
+            border-bottom: 0.4pt solid #E2E8F0;
+            vertical-align: top;
         }
 
         .glossary-table tr:nth-child(even) td {
-            background-color: #FAFAFA;
+            background-color: #FCFDFE;
         }
     </style>
 </head>
 <body>
 
-    <!-- 1. COVER PAGE -->
-    <div class="cover-page">
-        <div class="cover-accent-bar"></div>
+    <!-- =================================================================
+         1. EDITORIAL MONOGRAPH COVER PAGE
+         ================================================================= -->
+    {% set ns = namespace(ex_count=0, def_count=0) %}
+    {% for ch in chapters %}
+        {% set ns.ex_count = ns.ex_count + (ch.worked_examples | length) %}
+        {% set ns.def_count = ns.def_count + (ch.definitions | length) %}
+    {% endfor %}
 
-        <div class="cover-header-group">
-            <div class="cover-subject-large">{{ subject }} {{ grade }}</div>
-            <div class="cover-title-main">{{ title }}</div>
+    <div class="cover-page">
+        <div class="cover-masthead">
+            <span class="cover-masthead-brand">KNOWLY ACADEMIC PRESS</span>
+            <span>{% if is_kz %} БЕЙІНДІК МЕКТЕП СТАНДАРТЫ (НЗМ / БИЛ) · {{ grade }} СЫНЫП{% else %}СТАНДАРТ ПРОФИЛЬНОЙ ШКОЛЫ (НИШ / БИЛ) · {{ grade }} КЛАСС{% endif %}</span>
+        </div>
+
+        <div class="cover-hero">
+            <div class="cover-kicker">{{ subject }} · {{ grade }} {% if is_kz %}сынып{% else %}класс{% endif %}</div>
+            <div class="cover-title-main">{{ title | normalize_latex }}</div>
             {% if subtitle %}
-            <div class="cover-subtitle-text">{{ subtitle }}</div>
+            <p class="cover-subtitle-text">{{ subtitle | normalize_latex }}</p>
             {% else %}
-            <div class="cover-subtitle-text">
+            <p class="cover-subtitle-text">
                 {% if is_kz %}
-                ТЖБ / СОЧ жиынтық бағалауға және емтиханға дайындық оқу құралы
+                ТЖБ жиынтық бағалауға және бейіндік емтихандарға арналған жүйеленген оқу-әдістемелік құрал
                 {% else %}
-                Учебно-методическое пособие для подготовки к СОЧ и профильным экзаменам
+                Систематизированное учебно-методическое пособие и практикум для подготовки к СОЧ
                 {% endif %}
-            </div>
+            </p>
             {% endif %}
         </div>
 
-        <!-- Real Chapter Pills (NO # hashtags) -->
-        <div class="cover-pills">
+        <!-- Course Metrics Strip -->
+        <div class="cover-metrics-grid">
+            <div class="cover-metric-card">
+                <div class="cover-metric-val">{{ chapters | length }}</div>
+                <div class="cover-metric-lbl">{% if is_kz %}Оқу тараулары{% else %}Разделов курса{% endif %}</div>
+            </div>
+            <div class="cover-metric-card">
+                <div class="cover-metric-val">{{ ns.def_count }}</div>
+                <div class="cover-metric-lbl">{% if is_kz %}Негізгі ұғымдар{% else %}Базовых понятий{% endif %}</div>
+            </div>
+            <div class="cover-metric-card">
+                <div class="cover-metric-val">{{ ns.ex_count }}</div>
+                <div class="cover-metric-lbl">{% if is_kz %}Талданған есептер{% else %}Разобранных кейсов{% endif %}</div>
+            </div>
+            <div class="cover-metric-card">
+                <div class="cover-metric-val">{{ exam.total_points if exam else 30 }}</div>
+                <div class="cover-metric-lbl">{% if is_kz %}ТЖБ тренажер балы{% else %}Баллов в СОЧ{% endif %}</div>
+            </div>
+        </div>
+
+        <!-- Structured Two-Column Syllabus Overview -->
+        <div class="cover-section-label">{% if is_kz %}Курс құрылымы мен негізгі бөлімдері{% else %}Архитектура и содержание курса{% endif %}</div>
+        <div class="cover-syllabus-grid">
             {% for chap in chapters %}
-            <span class="cover-pill">{{ chap.chapter_num }}. {{ chap.title }}</span>
+            <div class="cover-syllabus-item">
+                <div class="cover-syllabus-num">{{ '%02d' % chap.chapter_num }}</div>
+                <div>
+                    <div class="cover-syllabus-title">{{ chap.title | normalize_latex }}</div>
+                    {% if chap.subtopics %}
+                    <div class="cover-syllabus-sub">{{ chap.subtopics[:3] | join(' · ') | normalize_latex }}</div>
+                    {% endif %}
+                </div>
+            </div>
             {% endfor %}
         </div>
 
-        <!-- Center 2x2 or 1x2 Visual Graphic -->
-        {% if cover_image_b64 %}
+        <!-- Show Cover Composite ONLY for Quantitative Mathematical Plots (clean uniform aspect ratio) -->
+        {% if cover_image_b64 and subject_profile == 'quantitative' %}
         <div class="cover-visual-container">
-            <img src="data:image/png;base64,{{ cover_image_b64 }}" alt="Cover Academic Diagram">
+            <img src="data:image/png;base64,{{ cover_image_b64 }}" alt="Обзор ключевых математических моделей курса">
+        </div>
+        {% else %}
+        <div class="cover-architecture-note">
+            <div>
+                <div class="cover-arch-col-title">{% if is_kz %}01 · Іргелі теория{% else %}01 · Системная теория{% endif %}</div>
+                <div class="cover-arch-col-desc">
+                    {% if is_kz %}Нақты ғылыми анықтамалар, құрылымдық кестелер және аналитикалық инфографика.{% else %}Строгие определения, сравнительные таблицы закономерностей и аналитическая инфографика.{% endif %}
+                </div>
+            </div>
+            <div>
+                <div class="cover-arch-col-title">{% if is_kz %}02 · ТЖБ практикумы{% else %}02 · Практикум СОЧ{% endif %}</div>
+                <div class="cover-arch-col-desc">
+                    {% if is_kz %}Балл дескрипторлары бар қадамдық талдаулар және емтихан тұзақтарының сараптамасы.{% else %}Пошаговые разборы заданий с разбалловкой и разбор типичных экзаменационных ошибок.{% endif %}
+                </div>
+            </div>
+            <div>
+                <div class="cover-arch-col-title">{% if is_kz %}03 · Бақылау және синтез{% else %}03 · Контроль и синтез{% endif %}</div>
+                <div class="cover-arch-col-desc">
+                    {% if is_kz %}Толық ТЖБ нұсқасы, бағалау кілттері, экспресс-синтез және үштілді сөздік.{% else %}Полный вариант СОЧ с ключами, одностраничный экспресс-синтез и трёхъязычный словарь.{% endif %}
+                </div>
+            </div>
         </div>
         {% endif %}
 
-        <!-- Clean 2-Line Academic Footnote (NO bureaucratic Council tables) -->
         <div class="cover-footer-note">
-            <div>
-                {% if is_kz %}
-                ҚР Оқу-ағарту министрлігінің мемлекеттік білім беру стандартына сәйкес дайындалған (НЗМ / БИЛ бейіні).
-                {% else %}
-                Подготовлено в соответствии с государственным стандартом профильной школы (НИШ / БИЛ).
-                {% endif %}
-            </div>
-            <div>
-                {% if subject_profile == 'natural_science' %}
-                    {% if is_kz %}
-                    Иллюстрациялар мен құрылымдық сызбалар верификацияланған ғылыми дереккөздерден дайындалған.
-                    {% else %}
-                    Иллюстрации и структурные схемы подготовлены на основе верифицированных научных источников.
-                    {% endif %}
-                {% else %}
-                    {% if is_kz %}
-                    Барлық графикалық үлгілер мен ғылыми сызбалар есептеу әдісімен құрылған (Python / Matplotlib).
-                    {% else %}
-                    Все графические модели и научные схемы построены расчётным методом (Python / Matplotlib).
-                    {% endif %}
-                {% endif %}
-            </div>
+            <span>{{ academic_standard }}</span>
+            <span>KZ · RU · EN Academic Edition</span>
         </div>
     </div>
 
-    <!-- 2. NAVIGATION, TABLE OF CONTENTS & SOCH SPECIFICATION -->
+    <!-- =================================================================
+         2. NAVIGATION, TABLE OF CONTENTS & SOCH SPECIFICATION
+         ================================================================= -->
     <div class="page-break"></div>
 
-    <!-- How to Study Callout -->
-    <div class="callout-box callout-methodology">
-        <div class="callout-title">
-            <span>{% if is_kz %}Оқулықпен жұмыс істеу әдістемесі{% else %}Как работать с пособием{% endif %}</span>
-        </div>
-        <p>
+    <div class="methodology-strip">
+        <div class="methodology-strip-title">{% if is_kz %}Оқулықпен жұмыс істеу әдістемесі{% else %}Методика работы с пособием{% endif %}</div>
+        <p style="margin-bottom: 4px;">
             {% if is_kz %}
-            Әрбір тарау бірыңғай жүйемен құрылған: оқу мақсаты, жүйеленген теориялық негіз, қадамдық талдау мысалдары және емтихандық қателіктер сараптамасы.
+            Әрбір тарау бірыңғай академиялық стандартпен құрылған: нақты оқу мақсаты, жүйеленген теориялық негіз, дескрипторлары бар талдау мысалдары және өзін-өзі тексеру сұрақтары.
             {% else %}
-            Каждый раздел построен по единому стандарту: точная цель обучения, фундаментальная теория{% if section_modules and section_modules.include_formulas %} с выводом формул{% endif %}, разобранные типовые примеры с дескрипторами баллов и анализ экзаменационных ловушек.
+            Каждый раздел выстроен по единому стандарту: измеримая цель обучения, структурированная теория{% if section_modules and section_modules.include_formulas %} с выводом формул{% endif %}, пошаговый практикум с дескрипторами баллов и блок самоконтроля.
             {% endif %}
         </p>
-        {% if how_to_use_items %}
-        <div style="margin-top: 4px;">
-            <ul style="margin: 2px 0 0 0; padding-left: 16px;">
-                {% for tip in how_to_use_items %}
-                <li>{{ tip }}</li>
-                {% endfor %}
-            </ul>
-        </div>
-        {% elif study_tips %}
-        <div style="margin-top: 4px;">
-            <ul style="margin: 2px 0 0 0; padding-left: 16px;">
-                {% for tip in study_tips %}
-                <li>{{ tip }}</li>
-                {% endfor %}
-            </ul>
-        </div>
+        {% set nav_tips = how_to_use_items if how_to_use_items else study_tips %}
+        {% if nav_tips %}
+        <ul class="editorial-list" style="margin-bottom: 0;">
+            {% for tip in nav_tips[:4] %}
+            <li>{{ tip | normalize_latex }}</li>
+            {% endfor %}
+        </ul>
         {% endif %}
     </div>
 
-    <!-- Table of Contents -->
     <h1>{% if is_kz %}Мазмұны{% else %}Оглавление{% endif %}</h1>
-    <table class="booktabs-table" style="margin-bottom: 10px;">
+    <table class="booktabs-table" style="margin-bottom: 12px;">
         <thead>
             <tr>
-                <th style="width: 6%;">№</th>
-                <th style="width: 82%;">{% if is_kz %}Тарау атауы мен негізгі тақырыптары{% else %}Название главы и ключевые темы{% endif %}</th>
+                <th style="width: 7%;">№</th>
+                <th style="width: 81%;">{% if is_kz %}Тарау атауы мен негізгі тақырыптары{% else %}Раздел и ключевые подтемы курса{% endif %}</th>
                 <th style="width: 12%; text-align: right;">{% if is_kz %}Бет{% else %}Стр.{% endif %}</th>
             </tr>
         </thead>
         <tbody>
             {% for chap in chapters %}
             <tr>
-                <td><strong>{{ chap.chapter_num }}</strong></td>
+                <td><strong style="color: {{ theme_color }};">{{ '%02d' % chap.chapter_num }}</strong></td>
                 <td>
-                    <strong>{{ chap.title }}</strong>
+                    <strong>{{ chap.title | normalize_latex }}</strong>
                     {% if chap.subtopics %}
-                    <span style="font-size: 7.5pt; color: #64748B; margin-left: 6px;">
-                        ({{ chap.subtopics | join(" · ") }})
-                    </span>
+                    <div style="font-size: 7.5pt; color: #64748B; margin-top: 1px;">
+                        {{ chap.subtopics | join(" · ") | normalize_latex }}
+                    </div>
                     {% endif %}
                 </td>
-                <td style="text-align: right; font-weight: bold; color: #1E293B;">{{ chap.page_num or '' }}</td>
+                <td style="text-align: right; font-weight: 700; color: #0F172A;">{{ chap.page_num or '' }}</td>
             </tr>
             {% endfor %}
             {% if exam %}
             <tr>
-                <td><strong>★</strong></td>
+                <td style="color: {{ theme_accent }}; font-weight: 800;">СОЧ</td>
                 <td><strong>{% if is_kz %}ТЖБ бақылау нұсқасы (Секция A және Секция B){% else %}Тренировочный вариант СОЧ (Секция A и Секция B){% endif %}</strong></td>
-                <td style="text-align: right; font-weight: bold; color: #1E293B;">{{ exam_page_num or '' }}</td>
+                <td style="text-align: right; font-weight: 700; color: #0F172A;">{{ exam_page_num or '' }}</td>
             </tr>
             {% endif %}
             <tr>
-                <td><strong>★</strong></td>
-                <td><strong>{% if is_kz %}Жауаптар мен бағалау сызбасы (Қосымша){% else %}Ответы и схема выставления баллов (Приложение){% endif %}</strong></td>
-                <td style="text-align: right; font-weight: bold; color: #1E293B;">{{ answers_page_num or '' }}</td>
+                <td style="color: #475569; font-weight: 700;">КЛ</td>
+                <td><strong>{% if is_kz %}Жауаптар мен бағалау сызбасы{% else %}Ключи и схема оценивания с дескрипторами{% endif %}</strong></td>
+                <td style="text-align: right; font-weight: 700; color: #0F172A;">{{ answers_page_num or '' }}</td>
             </tr>
             {% if formula_sheet %}
             <tr>
-                <td><strong>★</strong></td>
-                <td><strong>{% if is_kz %}Формулалар жинағы (Емтихан шпаргалкасы){% else %}Шпаргалка формул (Экзаменационный справочник){% endif %}</strong></td>
-                <td style="text-align: right; font-weight: bold; color: #1E293B;">{{ formulas_page_num or '' }}</td>
+                <td style="color: #475569; font-weight: 700;">СПР</td>
+                <td><strong>{% if is_kz %}Формулалар жинағы (Емтихан анықтамалығы){% else %}Сводный справочник формул{% endif %}</strong></td>
+                <td style="text-align: right; font-weight: 700; color: #0F172A;">{{ formulas_page_num or '' }}</td>
             </tr>
             {% elif synthesis_matrix %}
             <tr>
-                <td><strong>★</strong></td>
-                <td><strong>{% if is_kz %}Негізгі заңдылықтардың экспресс-синтезі (Сводка){% else %}Экспресс-синтез ключевых закономерностей (Сводка){% endif %}</strong></td>
-                <td style="text-align: right; font-weight: bold; color: #1E293B;">{{ formulas_page_num or '' }}</td>
+                <td style="color: #475569; font-weight: 700;">СВД</td>
+                <td><strong>{% if is_kz %}Негізгі заңдылықтардың экспресс-синтезі{% else %}Экспресс-синтез ключевых закономерностей{% endif %}</strong></td>
+                <td style="text-align: right; font-weight: 700; color: #0F172A;">{{ formulas_page_num or '' }}</td>
             </tr>
             {% elif structures_sheet %}
             <tr>
-                <td><strong>★</strong></td>
-                <td><strong>{% if is_kz %}Негізгі құрылымдар мен салыстырулар жиынтығы{% else %}Сводка ключевых структур, процессов и сравнений{% endif %}</strong></td>
-                <td style="text-align: right; font-weight: bold; color: #1E293B;">{{ formulas_page_num or '' }}</td>
+                <td style="color: #475569; font-weight: 700;">СВД</td>
+                <td><strong>{% if is_kz %}Негізгі құрылымдар мен салыстырулар жиынтығы{% else %}Сводка ключевых структур и процессов{% endif %}</strong></td>
+                <td style="text-align: right; font-weight: 700; color: #0F172A;">{{ formulas_page_num or '' }}</td>
             </tr>
             {% endif %}
             {% if glossary %}
             <tr>
-                <td><strong>★</strong></td>
+                <td style="color: #475569; font-weight: 700;">ГЛС</td>
                 <td><strong>{% if is_kz %}Үштілді академиялық сөздік (KZ / RU / EN){% else %}Трёхъязычный академический словарь (KZ / RU / EN){% endif %}</strong></td>
-                <td style="text-align: right; font-weight: bold; color: #1E293B;">{{ glossary_page_num or '' }}</td>
+                <td style="text-align: right; font-weight: 700; color: #0F172A;">{{ glossary_page_num or '' }}</td>
             </tr>
             {% endif %}
         </tbody>
     </table>
 
-    <!-- SOCH Specification Map -->
     {% if spec_map %}
-    <h2>{% if is_kz %}ТЖБ спецификациясының картасы{% else %}Карта спецификации СОЧ{% endif %}</h2>
+    <h2>{% if is_kz %}ТЖБ спецификациясының картасы{% else %}Карта спецификации суммативного оценивания (СОЧ){% endif %}</h2>
+    {% set spec_ns = namespace(total_pts=0) %}
     <table class="booktabs-table">
         <thead>
             <tr>
-                <th style="width: 14%;">{% if is_kz %}Мақсат коды{% else %}Код цели{% endif %}</th>
-                <th style="width: 46%;">{% if is_kz %}Тексерілетін дағды{% else %}Проверяемый навык{% endif %}</th>
-                <th style="width: 14%;">{% if is_kz %}Тарау{% else %}Глава{% endif %}</th>
-                <th style="width: 14%;">{% if is_kz %}Тапсырмалар{% else %}Задания{% endif %}</th>
-                <th style="width: 12%;">{% if is_kz %}Балл{% else %}Балл{% endif %}</th>
+                <th style="width: 13%;">{% if is_kz %}Мақсат коды{% else %}Код цели{% endif %}</th>
+                <th style="width: 50%;">{% if is_kz %}Тексерілетін білім мен дағды{% else %}Проверяемый результат обучения{% endif %}</th>
+                <th style="width: 12%;">{% if is_kz %}Бөлім{% else %}Раздел{% endif %}</th>
+                <th style="width: 15%;">{% if is_kz %}Тапсырмалар{% else %}Задания{% endif %}</th>
+                <th style="width: 10%; text-align: right;">{% if is_kz %}Балл{% else %}Балл{% endif %}</th>
             </tr>
         </thead>
         <tbody>
             {% for row in spec_map %}
+            {% set spec_ns.total_pts = spec_ns.total_pts + (row.points or 0) %}
             <tr>
                 <td><strong>{{ row.goal_code }}</strong></td>
-                <td>{{ row.skill }}</td>
+                <td>{{ row.skill | normalize_latex }}</td>
                 <td>{% if is_kz %}Тарау{% else %}Глава{% endif %} {{ row.chapter_num }}</td>
                 <td>{{ row.task_numbers }}</td>
-                <td><strong>{{ row.points }}</strong></td>
+                <td style="text-align: right;"><strong>{{ row.points }}</strong></td>
             </tr>
             {% endfor %}
+            <tr style="background-color: #F8FAFC; border-top: 0.8pt solid #334155;">
+                <td colspan="4" style="text-align: right; font-weight: 700; color: #0F172A;">
+                    {% if is_kz %}Жиынтық балл:{% else %}Итого по варианту СОЧ:{% endif %}
+                </td>
+                <td style="text-align: right; font-weight: 800; color: {{ theme_color }};">{{ spec_ns.total_pts }}</td>
+            </tr>
         </tbody>
     </table>
     {% endif %}
 
-    <!-- 3. CHAPTERS CONTENT -->
+    <!-- =================================================================
+         3. CHAPTERS CONTENT
+         ================================================================= -->
     {% for chap in chapters %}
     {% if loop.first %}
     <div class="page-break"></div>
@@ -791,37 +1118,44 @@
     <div class="chapter-subsequent-separator"></div>
     {% endif %}
 
-    <div class="chapter-header">
-        <span class="toc-token" style="font-size:1pt; color:#ffffff; opacity:0.01; user-select:none;">@@TOC:chap_{{ chap.chapter_num }}@@</span>
-        <h2 class="chapter-title">{{ chap.chapter_num }}. {{ chap.title }}</h2>
-    </div>
+    <div class="avoid-break">
+        <div class="chapter-header">
+            <div class="chapter-eyebrow">{% if is_kz %}{{ '%02d' % chap.chapter_num }}-ТАРАУ{% else %}РАЗДЕЛ {{ '%02d' % chap.chapter_num }}{% endif %}</div>
+            <h2 class="chapter-title">{% if include_toc_tokens %}<span class="toc-token">@@TOC:chap_{{ chap.chapter_num }}@@</span>{% endif %}{{ chap.chapter_num }}. {{ chap.title | normalize_latex }}</h2>
+        </div>
 
-    <div class="objective-badge">
-        <strong>{% if is_kz %}Оқу мақсаты:{% else %}Цель обучения:{% endif %}</strong> {{ chap.learning_goal }}
-    </div>
+        <div class="objective-line">
+            <strong style="color: #0F172A; font-style: normal;">{% if is_kz %}Оқу мақсаты:{% else %}Цель обучения:{% endif %}</strong>
+            {{ chap.learning_goal | normalize_latex }}
+        </div>
 
-    {% if (chap.figure_b64 or chap.figure_svg) and chap.figure_layout_type == 'square' %}
-    <!-- Split Layout (Square Figure 44% + Theory 56%) -->
-    <div class="split-figure-block">
-        <div class="split-figure-text">
-            {% if chap.definitions %}
-            <div class="callout-box callout-definition" style="margin-top: 0;">
-                <div class="callout-title">
-                    <span>{% if is_kz %}Анықтамалар мен негізгі ұғымдар{% else %}Определения и ключевые понятия{% endif %}</span>
-                </div>
+        <!-- Key Concepts Panel (kept unbreakably attached to chapter opening) -->
+        {% if chap.definitions %}
+        <div class="concepts-panel">
+            <div class="concepts-panel-header">{% if is_kz %}Негізгі ұғымдар мен терминдер{% else %}Базовые понятия и определения{% endif %}</div>
+            <div class="{{ 'concepts-grid' if (chap.definitions | length) >= 2 else 'concepts-grid-single' }}">
                 {% for d in chap.definitions %}
-                <p style="margin-bottom: 3px;">• <strong>{{ d.term }}:</strong> {{ d.definition | normalize_latex }}</p>
+                <div class="concept-entry avoid-break">
+                    <span class="concept-term">{{ d.term | normalize_latex }}</span> — {{ d.definition | clean_def(d.term) }}
+                </div>
                 {% endfor %}
             </div>
-            {% endif %}
+        </div>
+        {% endif %}
+    </div>
+
+    {% if chap.figure_b64 and chap.figure_layout_type == 'square' and not chap.is_html_infographic %}
+    <!-- Split Layout for Square Mathematical/Scientific Diagrams -->
+    <div class="split-figure-block">
+        <div class="split-figure-text">
             {% if chap.theory_sections and chap.theory_sections[0] %}
-            <h3>{{ chap.theory_sections[0].subheading }}</h3>
-            <p>{{ chap.theory_sections[0].explanation | normalize_latex }}</p>
+            <h3>{{ chap.theory_sections[0].subheading | normalize_latex }}</h3>
+            {{ chap.theory_sections[0].explanation | render_prose }}
             {% if chap.theory_sections[0].formulas %}
             <div class="formula-grid" style="grid-template-columns: 1fr;">
                 {% for f in chap.theory_sections[0].formulas %}
                 <div class="formula-card">
-                    <div class="formula-card-title">{{ f.name }}</div>
+                    <div class="formula-card-title">{{ f.name | normalize_latex }}</div>
                     <div style="text-align: center; margin: 3px 0;">{{ f.latex | format_math_block }}</div>
                 </div>
                 {% endfor %}
@@ -830,90 +1164,28 @@
             {% endif %}
         </div>
         <div class="split-figure-image">
-            <div class="chapter-figure-card">
-                {% if chap.figure_svg %}
-                <div class="chapter-figure-svg-container">{{ chap.figure_svg | safe }}</div>
-                {% elif chap.figure_b64 %}
+            <div class="chapter-figure-card" style="margin: 0;">
                 <img src="data:image/png;base64,{{ chap.figure_b64 }}" alt="{{ chap.figure_caption }}">
-                {% endif %}
-                <div class="chapter-figure-caption"><strong>{{ chap.figure_label }}.</strong> {{ chap.figure_caption }}</div>
-                <div class="chapter-figure-source">{{ chap.figure_source or ('Есептеу әдісімен құрылған (Python / Matplotlib)' if is_kz else 'Построено расчётным методом (Python / Matplotlib)') }}</div>
+                <div class="figure-caption-bar" style="flex-direction: column; gap: 2px;">
+                    <div><strong>{{ chap.figure_label }}.</strong> {{ chap.figure_caption | normalize_latex }}</div>
+                    <div class="figure-source-tag">{{ chap.figure_source or ('Есептеу әдісімен құрылған (Python / Matplotlib)' if is_kz else 'Построено расчётным методом (Python / Matplotlib)') }}</div>
+                </div>
             </div>
         </div>
     </div>
-
-    {% for sec in chap.theory_sections[1:] %}
-    <h3>{{ sec.subheading }}</h3>
-    <p>{{ sec.explanation | normalize_latex }}</p>
-
-    {% if sec.derivation %}
-    <div style="background: #F8FAFC; border-left: 2.5px solid #64748B; padding: 5px 10px; margin: 5px 0; font-size: 8.5pt;">
-        <strong>{% if is_kz %}Қорытып шығару / Дәлелдеу:{% else %}Вывод формулы / Доказательство:{% endif %}</strong><br/>
-        {{ sec.derivation | normalize_latex }}
-    </div>
-    {% endif %}
-
-    {% if sec.formulas %}
-    <div class="formula-grid">
-        {% for f in sec.formulas %}
-        <div class="formula-card">
-            <div class="formula-card-title">{{ f.name }}</div>
-            <div style="text-align: center; margin: 3px 0;">{{ f.latex | format_math_block }}</div>
-            {% if f.meaning %}<div style="font-size: 7.5pt; color: #64748B;">{{ f.meaning | normalize_latex }}</div>{% endif %}
-        </div>
-        {% endfor %}
-    </div>
-    {% endif %}
-
-    {% if sec.tables %}
-    {% for tbl in sec.tables %}
-    <div style="margin: 6px 0;">
-        <strong style="font-size: 8.5pt;">{{ tbl.title }}</strong>
-        <table class="booktabs-table">
-            <thead>
-                <tr>
-                    {% for h in tbl.headers %}
-                    <th>{{ h }}</th>
-                    {% endfor %}
-                </tr>
-            </thead>
-            <tbody>
-                {% for row in tbl.rows %}
-                <tr>
-                    {% for cell in row %}
-                    <td>{{ cell | format_table_cell }}</td>
-                    {% endfor %}
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-    {% endfor %}
-    {% endif %}
-    {% endfor %}
-
+    {% set remaining_sections = chap.theory_sections[1:] %}
     {% else %}
-
-    <!-- Standard wide layout -->
-    {% if chap.definitions %}
-    <div class="callout-box callout-definition">
-        <div class="callout-title">
-            <span>{% if is_kz %}Анықтамалар мен негізгі ұғымдар{% else %}Определения и ключевые понятия{% endif %}</span>
-        </div>
-        {% for d in chap.definitions %}
-        <p style="margin-bottom: 3px;">• <strong>{{ d.term }}:</strong> {{ d.definition | normalize_latex }}</p>
-        {% endfor %}
-    </div>
+    {% set remaining_sections = chap.theory_sections %}
     {% endif %}
 
-    {% for sec in chap.theory_sections %}
-    <h3>{{ sec.subheading }}</h3>
-    <p>{{ sec.explanation | normalize_latex }}</p>
+    {% for sec in remaining_sections %}
+    <h3>{{ sec.subheading | normalize_latex }}</h3>
+    {{ sec.explanation | render_prose }}
 
     {% if sec.derivation %}
-    <div style="background: #F8FAFC; border-left: 2.5px solid #64748B; padding: 5px 10px; margin: 5px 0; font-size: 8.5pt;">
-        <strong>{% if is_kz %}Қорытып шығару / Дәлелдеу:{% else %}Вывод формулы / Доказательство:{% endif %}</strong><br/>
-        {{ sec.derivation | normalize_latex }}
+    <div class="derivation-block">
+        <div class="derivation-label">{% if is_kz %}Қорытып шығару / Дәлелдеу{% else %}Вывод и обоснование{% endif %}</div>
+        {{ sec.derivation | render_prose }}
     </div>
     {% endif %}
 
@@ -921,7 +1193,7 @@
     <div class="formula-grid">
         {% for f in sec.formulas %}
         <div class="formula-card">
-            <div class="formula-card-title">{{ f.name }}</div>
+            <div class="formula-card-title">{{ f.name | normalize_latex }}</div>
             <div style="text-align: center; margin: 3px 0;">{{ f.latex | format_math_block }}</div>
             {% if f.meaning %}<div style="font-size: 7.5pt; color: #64748B;">{{ f.meaning | normalize_latex }}</div>{% endif %}
         </div>
@@ -931,13 +1203,13 @@
 
     {% if sec.tables %}
     {% for tbl in sec.tables %}
-    <div style="margin: 6px 0;">
-        <strong style="font-size: 8.5pt;">{{ tbl.title }}</strong>
+    <div style="margin: 7px 0;" class="avoid-break">
+        <div style="font-size: 8.3pt; font-weight: 700; color: #0F172A; margin-bottom: 3px;">{{ tbl.title | normalize_latex }}</div>
         <table class="booktabs-table">
             <thead>
                 <tr>
                     {% for h in tbl.headers %}
-                    <th>{{ h }}</th>
+                    <th>{{ h | normalize_latex }}</th>
                     {% endfor %}
                 </tr>
             </thead>
@@ -954,82 +1226,124 @@
     </div>
     {% endfor %}
     {% endif %}
+
+    <!-- Inject Wide Figure / Infographic right after Section 1 for natural textbook flow -->
+    {% if loop.first and (chap.figure_svg or (chap.figure_b64 and chap.figure_layout_type != 'square')) %}
+        {% if chap.is_html_infographic %}
+        <div class="infographic-wrapper">
+            {{ chap.figure_svg | safe }}
+            <div class="figure-caption-bar">
+                <span><strong>{{ chap.figure_label }}.</strong> {{ chap.figure_caption | normalize_latex }}</span>
+                <span class="figure-source-tag">{{ chap.figure_source or ('Есептеу әдісімен құрылған (Python / Matplotlib)' if is_kz else 'Построено расчётным методом (Python / Matplotlib)') }}</span>
+            </div>
+        </div>
+        {% else %}
+        <div class="chapter-figure-card">
+            {% if chap.figure_svg %}
+            <div class="chapter-figure-svg-container">{{ chap.figure_svg | safe }}</div>
+            {% elif chap.figure_b64 %}
+            <img src="data:image/png;base64,{{ chap.figure_b64 }}" alt="{{ chap.figure_caption }}">
+            {% endif %}
+            <div class="figure-caption-bar">
+                <span><strong>{{ chap.figure_label }}.</strong> {{ chap.figure_caption | normalize_latex }}</span>
+                <span class="figure-source-tag">{{ chap.figure_source or ('Есептеу әдісімен құрылған (Python / Matplotlib)' if is_kz else 'Построено расчётным методом (Python / Matplotlib)') }}</span>
+            </div>
+        </div>
+        {% endif %}
+    {% endif %}
     {% endfor %}
 
-    <!-- Chapter Visual Figure -->
-    {% if chap.figure_b64 or chap.figure_svg %}
-    <div class="chapter-figure-card">
-        {% if chap.figure_svg %}
-        <div class="chapter-figure-svg-container">{{ chap.figure_svg | safe }}</div>
-        {% elif chap.figure_b64 %}
-        <img src="data:image/png;base64,{{ chap.figure_b64 }}" alt="{{ chap.figure_caption }}">
-        {% endif %}
-        <div class="chapter-figure-caption"><strong>{{ chap.figure_label }}.</strong> {{ chap.figure_caption }}</div>
-        <div class="chapter-figure-source">{{ chap.figure_source or ('Есептеу әдісімен құрылған (Python / Matplotlib)' if is_kz else 'Построено расчётным методом (Python / Matplotlib)') }}</div>
-    </div>
-    {% endif %}
-
-    {% endif %}
-
-    <!-- Remember / Algorithm Box -->
-    {% if chap.remember_box %}
-    <div class="callout-box callout-remember">
-        <div class="callout-title">
-            <span>{% if is_kz %}Есте сақта / Шешу алгоритмі{% else %}Запомни / Алгоритм решения{% endif %}</span>
+    <!-- Editorial Side-by-Side Insights: Key Rules + Exam Traps -->
+    {% if chap.remember_box and chap.common_traps %}
+    <div class="insights-row">
+        <div class="insight-card insight-card-rule">
+            <div class="insight-kicker">{% if is_kz %}Негізгі алгоритм және ереже{% else %}Ключевой вывод и алгоритм{% endif %}</div>
+            <ul class="editorial-list" style="margin: 0; padding-left: 14px;">
+                {% for r in chap.remember_box %}
+                <li>{{ r | normalize_latex }}</li>
+                {% endfor %}
+            </ul>
         </div>
-        {% for r in chap.remember_box %}
-        <p style="margin-bottom: 3px;">• {{ r | normalize_latex }}</p>
-        {% endfor %}
-    </div>
-    {% endif %}
-
-    <!-- Common Traps Box -->
-    {% if chap.common_traps %}
-    <div class="callout-box callout-trap">
-        <div class="callout-title">
-            <span>{% if is_kz %}Жиі кездесетін қателер (Емтихан тұзақтары){% else %}Частые ошибки на экзамене (Ловушки){% endif %}</span>
+        <div class="insight-card insight-card-trap">
+            <div class="insight-kicker">{% if is_kz %}Емтихандағы жиі қателер{% else %}Типичные ошибки на СОЧ{% endif %}</div>
+            {% for tr in chap.common_traps %}
+            <div style="margin-bottom: {{ '0' if loop.last else '5px' }};">
+                <strong style="color: #991B1B;">{% if is_kz %}Қате:{% else %}Ловушка:{% endif %}</strong> {{ tr.mistake | normalize_latex }}<br/>
+                <strong style="color: #0F172A;">{% if is_kz %}Дұрысы:{% else %}Верно:{% endif %}</strong> {{ tr.correction | normalize_latex }}
+            </div>
+            {% endfor %}
         </div>
+    </div>
+    {% elif chap.remember_box %}
+    <div class="insight-card insight-card-rule" style="margin: 8px 0;">
+        <div class="insight-kicker">{% if is_kz %}Негізгі алгоритм және ереже{% else %}Ключевой вывод и алгоритм{% endif %}</div>
+        <ul class="editorial-list" style="margin: 0; padding-left: 14px;">
+            {% for r in chap.remember_box %}
+            <li>{{ r | normalize_latex }}</li>
+            {% endfor %}
+        </ul>
+    </div>
+    {% elif chap.common_traps %}
+    <div class="insight-card insight-card-trap" style="margin: 8px 0;">
+        <div class="insight-kicker">{% if is_kz %}Емтихандағы жиі қателер{% else %}Типичные ошибки на СОЧ{% endif %}</div>
         {% for tr in chap.common_traps %}
-        <p style="margin-bottom: 3px;">
-            • <strong>{% if is_kz %}Қате:{% else %}Ошибка:{% endif %}</strong> {{ tr.mistake | normalize_latex }}<br/>
-            &nbsp;&nbsp;<strong>{% if is_kz %}Дұрысы:{% else %}Как правильно:{% endif %}</strong> {{ tr.correction | normalize_latex }}
-        </p>
+        <div style="margin-bottom: {{ '0' if loop.last else '5px' }};">
+            <strong style="color: #991B1B;">{% if is_kz %}Қате:{% else %}Ловушка:{% endif %}</strong> {{ tr.mistake | normalize_latex }}<br/>
+            <strong style="color: #0F172A;">{% if is_kz %}Дұрысы:{% else %}Верно:{% endif %}</strong> {{ tr.correction | normalize_latex }}
+        </div>
         {% endfor %}
     </div>
     {% endif %}
 
     <!-- Worked Examples -->
     {% for ex in chap.worked_examples %}
+    {% set cleaned_ex_t = ex.title | clean_ex_title %}
     <div class="worked-example-card">
         <div class="worked-example-header">
-            <span class="worked-example-title">{% if is_kz %}Мысал{% else %}Пример{% endif %} {{ chap.chapter_num }}.{{ loop.index }}: {{ ex.title }}</span>
-            <span class="worked-example-marks">[{{ ex.points | format_points(language) }}]</span>
+            <div class="worked-example-heading-group">
+                <span class="worked-example-kicker">{% if is_kz %}Талдау{% else %}Разбор{% endif %} {{ chap.chapter_num }}.{{ loop.index }}</span>
+                {% if cleaned_ex_t %}
+                <span class="worked-example-title">{{ cleaned_ex_t }}</span>
+                {% endif %}
+            </div>
+            <span class="worked-example-marks">{{ ex.points | format_points(language) }}</span>
         </div>
-        <div class="worked-example-problem">
-            <strong>{% if is_kz %}Тапсырма:{% else %}Условие:{% endif %}</strong> {{ ex.problem | normalize_latex }}
-        </div>
-        <div class="worked-example-solution-label">{% if is_kz %}Шешуі:{% else %}Решение:{% endif %}</div>
-        {% for st in ex.steps %}
-        <div class="solution-step-item">
-            <div class="solution-step-desc"><strong>{{ loop.index }}.</strong> {{ st.action | normalize_latex }}</div>
-            <div class="solution-step-math">{{ st.math | format_math_block }}</div>
-            {% if st.point_award and st.point_award > 0 %}<div class="solution-step-mark">[{{ st.point_award | format_points(language) }}]</div>{% endif %}
-        </div>
-        {% endfor %}
-        <div class="worked-example-final">
-            {% if is_kz %}Жауабы:{% else %}Ответ:{% endif %} {{ ex.final_answer | format_key_answer }}
+        <div class="worked-example-body">
+            <div class="worked-example-problem">
+                <strong style="color: #0F172A;">{% if is_kz %}Берілгені:{% else %}Условие:{% endif %}</strong> {{ ex.problem | normalize_latex }}
+            </div>
+            {% for st in ex.steps %}
+            <div class="solution-step-row">
+                <div class="solution-step-badge">{{ loop.index }}</div>
+                <div class="solution-step-main">
+                    <div class="solution-step-desc">{{ st.action | clean_step }}</div>
+                    {% if st.math %}
+                    <div class="solution-step-math">{{ st.math | format_math_block }}</div>
+                    {% endif %}
+                </div>
+                {% if st.point_award and st.point_award > 0 %}
+                <div class="solution-step-pts">+{{ st.point_award | format_points(language) }}</div>
+                {% endif %}
+            </div>
+            {% endfor %}
+            {% if ex.final_answer %}
+            <div class="worked-example-final">
+                <strong style="color: {{ theme_color }};">{% if is_kz %}Жауабы:{% else %}Ответ:{% endif %}</strong>
+                <span style="font-weight: {{ '600' if (ex.final_answer | length) < 90 else '400' }};">{{ ex.final_answer | format_key_answer }}</span>
+            </div>
+            {% endif %}
         </div>
     </div>
     {% endfor %}
 
-    <!-- Self-Check (Questions Only, NO answers here!) -->
+    <!-- Self-Check -->
     {% if chap.self_check %}
-    <div class="self-check-card">
-        <div class="self-check-header">{% if is_kz %}Өзіңді тексер ({{ chap.chapter_num }}-тарау){% else %}Проверь себя (Глава {{ chap.chapter_num }}){% endif %}</div>
+    <div class="self-check-strip">
+        <div class="self-check-header">{% if is_kz %}Өзіңді тексер · {{ chap.chapter_num }}-тарау{% else %}Вопросы для самоконтроля · Раздел {{ chap.chapter_num }}{% endif %}</div>
         {% for q in chap.self_check %}
         <div class="self-check-q">
             <strong>{{ chap.chapter_num }}.{{ loop.index }}.</strong> {{ q.question | normalize_latex }}
-            {% if q.hint %}<div class="self-check-hint">({% if is_kz %}Көмек:{% else %}Подсказка:{% endif %} {{ q.hint | normalize_latex }})</div>{% endif %}
+            {% if q.hint %}<span class="self-check-hint"> — {% if is_kz %}Көмек:{% else %}Подсказка:{% endif %} {{ q.hint | normalize_latex }}</span>{% endif %}
         </div>
         {% endfor %}
     </div>
@@ -1037,16 +1351,17 @@
 
     {% endfor %}
 
-    <!-- 4. EXAM SIMULATOR -->
+    <!-- =================================================================
+         4. EXAM SIMULATOR
+         ================================================================= -->
     {% if exam %}
     <div class="page-break"></div>
 
     <div class="exam-banner">
-        <span class="toc-token" style="font-size:1pt; color:#ffffff; opacity:0.01; user-select:none;">@@TOC:exam@@</span>
         <div>
-            <div class="exam-banner-title">{{ exam_title }}</div>
-            <div style="font-size: 8pt; color: #94A3B8; margin-top: 2px;">
-                {% if is_kz %}Уақыты:{% else %}Время:{% endif %} {{ exam.duration_min }} {% if is_kz %}мин{% else %}минут{% endif %}
+            <div class="exam-banner-title">{% if include_toc_tokens %}<span class="toc-token">@@TOC:exam@@</span>{% endif %}{{ exam_title | normalize_latex }}</div>
+            <div style="font-size: 7.8pt; color: #CBD5E1; margin-top: 3px;">
+                {% if is_kz %}Орындау уақыты:{% else %}Рекомендуемое время выполнения:{% endif %} {{ exam.duration_min }} {% if is_kz %}минут{% else %}минут{% endif %}
             </div>
         </div>
         <div class="exam-banner-badge">
@@ -1054,11 +1369,13 @@
         </div>
     </div>
 
-    <!-- Section A: MCQ -->
-    <h2>{% if is_kz %}Секция A: Тест тапсырмалары (бір дұрыс жауапты таңдаңыз){% else %}Секция A: Тестовые задания (выберите один правильный ответ){% endif %}</h2>
+    <h2>{% if is_kz %}Секция A · Тест тапсырмалары (бір дұрыс жауапты таңдаңыз){% else %}Секция A · Задания с выбором одного правильного ответа{% endif %}</h2>
     {% for q in exam.section_a %}
-    <div class="avoid-break" style="margin-bottom: 8px; font-size: 8.5pt;">
-        <div style="font-weight: 600;">№{{ q.num }}. {{ q.question | normalize_latex }} <span style="color: #16A34A; font-weight: 700;">[1 {% if is_kz %}балл{% else %}балл{% endif %}]</span></div>
+    <div class="avoid-break" style="margin-bottom: 7px; font-size: 8.5pt;">
+        <div style="font-weight: 600; color: #0F172A;">
+            <strong>№{{ q.num }}.</strong> {{ q.question | normalize_latex }}
+            <span style="color: {{ theme_color }}; font-weight: 700; font-size: 7.8pt; white-space: nowrap;">[1 {% if is_kz %}балл{% else %}балл{% endif %}]</span>
+        </div>
         <div class="mcq-options-grid">
             <div><strong>A)</strong> {{ q.options.A | normalize_latex }}</div>
             <div><strong>B)</strong> {{ q.options.B | normalize_latex }}</div>
@@ -1068,41 +1385,41 @@
     </div>
     {% endfor %}
 
-    <!-- Section B: Structured Tasks -->
-    <h2 style="margin-top: 14px;">{% if is_kz %}Секция B: Құрылымдалған мәнмәтіндік тапсырмалар{% else %}Секция B: Структурированные контекстные задачи{% endif %}</h2>
+    <h2 style="margin-top: 12px;">{% if is_kz %}Секция B · Құрылымдалған мәнмәтіндік тапсырмалар{% else %}Секция B · Структурированные контекстные задания{% endif %}</h2>
     {% for t in exam.section_b %}
     <div class="exam-task-box">
-        <div style="font-weight: 700; font-size: 9pt; margin-bottom: 4px;">
+        <div style="font-weight: 700; font-size: 8.8pt; color: #0F172A; margin-bottom: 4px;">
             №{{ t.num }}. {{ t.context | normalize_latex }}
         </div>
         {% for sub in t.subtasks %}
-        <div style="margin-top: 4px; font-size: 8.5pt;">
+        <div style="margin-top: 3.5px; font-size: 8.4pt; line-height: 1.38;">
             <strong>{{ sub.label }}</strong> {{ sub.question | normalize_latex }}
-            <span style="color: #EA580C; font-weight: 700;">[{{ sub.points | format_points(language) }}]</span>
+            <span style="color: {{ theme_accent }}; font-weight: 700; font-size: 7.8pt; white-space: nowrap;">[{{ sub.points | format_points(language) }}]</span>
         </div>
         {% endfor %}
     </div>
     {% endfor %}
     {% endif %}
 
-    <!-- 5. KEYS & SOLUTIONS (APPENDIX) -->
+    <!-- =================================================================
+         5. KEYS & SOLUTIONS (APPENDIX)
+         ================================================================= -->
     <div class="page-break"></div>
-    <h1><span class="toc-token" style="font-size:1pt; color:#ffffff; opacity:0.01; user-select:none;">@@TOC:answers@@</span>{% if is_kz %}Жауаптар мен бағалау сызбасы{% else %}Ключи и схема оценивания{% endif %}</h1>
+    <h1>{% if include_toc_tokens %}<span class="toc-token">@@TOC:answers@@</span>{% endif %}{% if is_kz %}Жауаптар мен бағалау сызбасы{% else %}Ключи и схема оценивания{% endif %}</h1>
 
-    <!-- 5.1. Self-Check Answers -->
-    <h2>{% if is_kz %}1. «Өзіңді тексер» тапсырмаларының жауаптары{% else %}1. Ответы к блокам «Проверь себя»{% endif %}</h2>
+    <h2>{% if is_kz %}1. Өзін-өзі тексеру сұрақтарының жауаптары{% else %}1. Ответы к вопросам для самоконтроля{% endif %}</h2>
     <table class="booktabs-table">
         <thead>
             <tr>
-                <th style="width: 15%;">{% if is_kz %}Тарау{% else %}Глава{% endif %}</th>
-                <th style="width: 15%;">№</th>
-                <th style="width: 70%;">{% if is_kz %}Дұрыс жауабы{% else %}Правильный ответ{% endif %}</th>
+                <th style="width: 14%;">{% if is_kz %}Бөлім{% else %}Раздел{% endif %}</th>
+                <th style="width: 12%;">№</th>
+                <th style="width: 74%;">{% if is_kz %}Эталондық жауап{% else %}Эталонный ответ{% endif %}</th>
             </tr>
         </thead>
         <tbody>
             {% for item in all_self_check_keys %}
             <tr>
-                <td><strong>{% if is_kz %}Тарау{% else %}Глава{% endif %} {{ item.chapter_num }}</strong></td>
+                <td><strong>{% if is_kz %}Тарау{% else %}Раздел{% endif %} {{ item.chapter_num }}</strong></td>
                 <td>{{ item.id }}</td>
                 <td>{{ item.answer | format_key_answer }}</td>
             </tr>
@@ -1110,26 +1427,24 @@
         </tbody>
     </table>
 
-    <!-- 5.2. Exam Mark Scheme -->
     {% if exam %}
-    <h2 style="margin-top: 14px;">{% if is_kz %}2. ТЖБ емтиханының бағалау сызбасы мен дескрипторлары{% else %}2. Схема оценивания и дескрипторы СОЧ{% endif %}</h2>
-    
-    <!-- Section A Keys -->
-    <h3>{% if is_kz %}Секция A (Тест жауаптары){% else %}Секция A (Ключи к тестам){% endif %}</h3>
+    <h2 style="margin-top: 12px;">{% if is_kz %}2. ТЖБ бағалау сызбасы мен дескрипторлары{% else %}2. Схема оценивания и дескрипторы СОЧ{% endif %}</h2>
+
+    <h3>{% if is_kz %}Секция A · Тест кілттері{% else %}Секция A · Ключи к тестовым заданиям{% endif %}</h3>
     <table class="booktabs-table">
         <thead>
             <tr>
                 <th style="width: 10%;">№</th>
-                <th style="width: 20%;">{% if is_kz %}Жауап{% else %}Ответ{% endif %}</th>
-                <th style="width: 15%;">{% if is_kz %}Балл{% else %}Балл{% endif %}</th>
-                <th style="width: 55%;">{% if is_kz %}Түсіндірме{% else %}Обоснование{% endif %}</th>
+                <th style="width: 12%;">{% if is_kz %}Кілт{% else %}Ответ{% endif %}</th>
+                <th style="width: 10%;">{% if is_kz %}Балл{% else %}Балл{% endif %}</th>
+                <th style="width: 68%;">{% if is_kz %}Ғылыми негіздеме{% else %}Обоснование{% endif %}</th>
             </tr>
         </thead>
         <tbody>
             {% for q in exam.section_a %}
             <tr>
                 <td><strong>№{{ q.num }}</strong></td>
-                <td><strong>{{ q.correct }}</strong></td>
+                <td><strong style="color: {{ theme_color }};">{{ q.correct }}</strong></td>
                 <td>1</td>
                 <td>{{ q.explanation | normalize_latex }}</td>
             </tr>
@@ -1137,15 +1452,14 @@
         </tbody>
     </table>
 
-    <!-- Section B Mark Scheme -->
-    <h3>{% if is_kz %}Секция B (Дескрипторлар мен толық шешімдер){% else %}Секция B (Дескрипторы и эталонные решения){% endif %}</h3>
+    <h3>{% if is_kz %}Секция B · Эталондық шешімдер мен дескрипторлар{% else %}Секция B · Эталонные решения и дескрипторы{% endif %}</h3>
     <table class="booktabs-table">
         <thead>
             <tr>
-                <th style="width: 12%;">№</th>
-                <th style="width: 38%;">{% if is_kz %}Шешуі{% else %}Решение{% endif %}</th>
-                <th style="width: 40%;">{% if is_kz %}Бағалау критерийі / Дескриптор{% else %}Критерий / Дескриптор балла{% endif %}</th>
-                <th style="width: 10%;">{% if is_kz %}Балл{% else %}Балл{% endif %}</th>
+                <th style="width: 11%;">№</th>
+                <th style="width: 47%;">{% if is_kz %}Эталондық шешім{% else %}Эталонное решение{% endif %}</th>
+                <th style="width: 33%;">{% if is_kz %}Дескриптор{% else %}Критерий / Дескриптор{% endif %}</th>
+                <th style="width: 9%; text-align: right;">{% if is_kz %}Балл{% else %}Балл{% endif %}</th>
             </tr>
         </thead>
         <tbody>
@@ -1155,7 +1469,7 @@
                 <td><strong>№{{ t.num }} {{ sub.label }}</strong></td>
                 <td>{{ sub.solution | normalize_latex }}</td>
                 <td>{{ sub.descriptor | normalize_latex }}</td>
-                <td><strong>{{ sub.points }}</strong></td>
+                <td style="text-align: right;"><strong>{{ sub.points }}</strong></td>
             </tr>
             {% endfor %}
             {% endfor %}
@@ -1163,45 +1477,48 @@
     </table>
     {% endif %}
 
-    <!-- 6. FORMULA CHEAT SHEET OR STRUCTURES SUMMARY -->
+    <!-- =================================================================
+         6. FORMULA REFERENCE OR COMPACT 1-PAGE EXPRESS SYNTHESIS
+         ================================================================= -->
     {% if formula_sheet %}
     <div class="page-break"></div>
-    <h1><span class="toc-token" style="font-size:1pt; color:#ffffff; opacity:0.01; user-select:none;">@@TOC:formulas@@</span>{% if is_kz %}Формулалар жинағы (Экзамен шпаргалкасы){% else %}Шпаргалка формул (Экзаменационный справочник){% endif %}</h1>
+    <h1>{% if include_toc_tokens %}<span class="toc-token">@@TOC:formulas@@</span>{% endif %}{% if is_kz %}Формулалар жинағы (Емтихан анықтамалығы){% else %}Сводный справочник формул{% endif %}</h1>
     {% for grp in formula_sheet %}
-    <h3 style="color: {{ theme_color }}; margin-top: 8px;">{{ grp.section if grp.section is defined else grp.get('section', '') }}</h3>
+    <h3 style="margin-top: 7px;">{{ (grp.section if grp.section is defined else grp.get('section', '')) | normalize_latex }}</h3>
     <div class="formula-grid">
         {% set f_items = grp['items'] if grp['items'] is defined else (grp.items if grp.items is not callable else []) %}
         {% for f in f_items %}
         <div class="formula-card">
-            <div class="formula-card-title">{{ f.name }}</div>
-            <div style="text-align: center; margin: 3px 0;">{{ f.latex | format_math_block }}</div>
+            <div class="formula-card-title">{{ f.name | normalize_latex }}</div>
+            <div style="text-align: center; margin: 2px 0;">{{ f.latex | format_math_block }}</div>
         </div>
         {% endfor %}
     </div>
     {% endfor %}
+
     {% elif synthesis_matrix %}
     <div class="page-break"></div>
-    <h1><span class="toc-token" style="font-size:1pt; color:#ffffff; opacity:0.01; user-select:none;">@@TOC:formulas@@</span>{% if is_kz %}Негізгі заңдылықтар мен процестердің экспресс-синтезі{% else %}Экспресс-синтез ключевых закономерностей (Сводка){% endif %}</h1>
-    <div class="synthesis-container" style="display:flex; flex-direction:column; gap:10px; margin-top:8px;">
+    <h1 style="margin-bottom: 6px;">{% if include_toc_tokens %}<span class="toc-token">@@TOC:formulas@@</span>{% endif %}{% if is_kz %}Негізгі заңдылықтардың экспресс-синтезі{% else %}Экспресс-синтез ключевых закономерностей{% endif %}</h1>
+    <div style="display:flex; flex-direction:column; gap:7px;">
         {% if synthesis_matrix.key_metrics %}
-        <div class="avoid-break" style="background:#FFFFFF; border:1px solid #CBD5E1; border-top:3px solid {{ theme_color }}; border-radius:6px; padding:8px 12px;">
-            <div style="font-size:10.5pt; font-weight:bold; color:{{ theme_color }}; margin-bottom:4px;">
-                📊 {% if is_kz %}Негізгі көрсеткіштер мен параметрлер{% else %}Ключевые показатели и параметры темы{% endif %}
+        <div class="avoid-break" style="background:#FFFFFF; border:0.5pt solid #CBD5E1; border-top:2pt solid {{ theme_color }}; border-radius:4px; padding:6px 10px;">
+            <div style="font-size:7.4pt; font-weight:800; text-transform:uppercase; letter-spacing:0.07em; color:{{ theme_color }}; margin-bottom:3px;">
+                01 · {% if is_kz %}Негізгі көрсеткіштер мен параметрлер{% else %}Ключевые параметры и ориентиры темы{% endif %}
             </div>
-            <table class="booktabs-table" style="margin-top:2px; font-size:8.5pt;">
+            <table class="booktabs-table" style="margin:2px 0 0 0; font-size:7.9pt;">
                 <thead>
                     <tr>
-                        <th style="width:30%;">{% if is_kz %}Параметр{% else %}Параметр{% endif %}</th>
-                        <th style="width:25%;">{% if is_kz %}Мәні / Диапазоны{% else %}Значение / Диапазон{% endif %}</th>
-                        <th style="width:45%;">{% if is_kz %}Ғылыми мәні мен рөлі{% else %}Научный смысл и роль в системе{% endif %}</th>
+                        <th style="width:28%; padding:3px 6px;">{% if is_kz %}Параметр{% else %}Параметр{% endif %}</th>
+                        <th style="width:24%; padding:3px 6px;">{% if is_kz %}Мәні{% else %}Значение{% endif %}</th>
+                        <th style="width:48%; padding:3px 6px;">{% if is_kz %}Маңызы{% else %}Научный смысл{% endif %}</th>
                     </tr>
                 </thead>
                 <tbody>
-                    {% for m in synthesis_matrix.key_metrics %}
+                    {% for m in synthesis_matrix.key_metrics[:5] %}
                     <tr>
-                        <td><strong>{{ m.parameter }}</strong></td>
-                        <td><span style="font-weight:700; color:{{ theme_accent }};">{{ m.value }}</span></td>
-                        <td>{{ m.significance }}</td>
+                        <td style="padding:3px 6px;"><strong>{{ m.parameter | normalize_latex }}</strong></td>
+                        <td style="padding:3px 6px; font-weight:700; color:{{ theme_color }};">{{ m.value | normalize_latex }}</td>
+                        <td style="padding:3px 6px;">{{ m.significance | normalize_latex }}</td>
                     </tr>
                     {% endfor %}
                 </tbody>
@@ -1210,18 +1527,18 @@
         {% endif %}
 
         {% if synthesis_matrix.cause_effect_chains %}
-        <div class="avoid-break" style="background:#FFFFFF; border:1px solid #CBD5E1; border-top:3px solid {{ theme_color }}; border-radius:6px; padding:8px 12px;">
-            <div style="font-size:10.5pt; font-weight:bold; color:{{ theme_color }}; margin-bottom:4px;">
-                🔄 {% if is_kz %}Себеп-салдарлық байланыстар тізбегі{% else %}Причинно-следственные связи и механизмы{% endif %}
+        <div class="avoid-break" style="background:#FFFFFF; border:0.5pt solid #CBD5E1; border-top:2pt solid {{ theme_color }}; border-radius:4px; padding:6px 10px;">
+            <div style="font-size:7.4pt; font-weight:800; text-transform:uppercase; letter-spacing:0.07em; color:{{ theme_color }}; margin-bottom:4px;">
+                02 · {% if is_kz %}Себеп-салдарлық механизмдер{% else %}Причинно-следственные механизмы{% endif %}
             </div>
-            <div style="display:flex; flex-direction:column; gap:5px;">
-                {% for chain in synthesis_matrix.cause_effect_chains %}
-                <div style="display:flex; align-items:center; gap:8px; background:{{ theme_light }}; border:1px solid #E2E8F0; border-radius:4px; padding:5px 8px; font-size:8.5pt;">
-                    <div style="flex:1; font-weight:700; color:#0F172A;">{{ chain.trigger }}</div>
-                    <div style="color:{{ theme_accent }}; font-weight:bold; font-size:10pt;">→</div>
-                    <div style="flex:1.2; color:#334155;">{{ chain.mechanism }}</div>
-                    <div style="color:{{ theme_accent }}; font-weight:bold; font-size:10pt;">→</div>
-                    <div style="flex:1.2; font-weight:700; color:{{ theme_color }};">{{ chain.outcome }}</div>
+            <div style="display:flex; flex-direction:column; gap:3.5px;">
+                {% for chain in synthesis_matrix.cause_effect_chains[:4] %}
+                <div style="display:flex; align-items:center; gap:6px; background:#F8FAFC; border:0.4pt solid #E2E8F0; border-radius:3px; padding:3.5px 7px; font-size:7.8pt; line-height:1.28;">
+                    <div style="flex:1; font-weight:700; color:#0F172A;">{{ chain.trigger | normalize_latex }}</div>
+                    <div style="color:{{ theme_accent }}; font-weight:800;">→</div>
+                    <div style="flex:1.15; color:#334155;">{{ chain.mechanism | normalize_latex }}</div>
+                    <div style="color:{{ theme_accent }}; font-weight:800;">→</div>
+                    <div style="flex:1.15; font-weight:700; color:{{ theme_color }};">{{ chain.outcome | normalize_latex }}</div>
                 </div>
                 {% endfor %}
             </div>
@@ -1229,17 +1546,17 @@
         {% endif %}
 
         {% if synthesis_matrix.critical_distinctions %}
-        <div class="avoid-break" style="background:#FFFFFF; border:1px solid #CBD5E1; border-top:3px solid {{ theme_color }}; border-radius:6px; padding:8px 12px;">
-            <div style="font-size:10.5pt; font-weight:bold; color:{{ theme_color }}; margin-bottom:4px;">
-                ⚖️ {% if is_kz %}Ұғымдарды ажырату: Негізгі айырмашылықтар{% else %}Критические различия: «Не путай понятия»{% endif %}
+        <div class="avoid-break" style="background:#FFFFFF; border:0.5pt solid #CBD5E1; border-top:2pt solid {{ theme_color }}; border-radius:4px; padding:6px 10px;">
+            <div style="font-size:7.4pt; font-weight:800; text-transform:uppercase; letter-spacing:0.07em; color:{{ theme_color }}; margin-bottom:4px;">
+                03 · {% if is_kz %}Ұғымдарды ажырату{% else %}Разграничение понятий («Не путай на экзамене»){% endif %}
             </div>
-            <div style="display:grid; grid-template-columns:1fr; gap:5px;">
-                {% for d in synthesis_matrix.critical_distinctions %}
-                <div style="background:#FFFFFF; border:1px solid #E2E8F0; border-left:4px solid {{ theme_accent }}; border-radius:4px; padding:5px 8px; font-size:8.5pt;">
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px;">
+                {% for d in synthesis_matrix.critical_distinctions[:4] %}
+                <div style="background:#F8FAFC; border:0.4pt solid #E2E8F0; border-left:2pt solid {{ theme_accent }}; border-radius:0 3px 3px 0; padding:4px 7px; font-size:7.7pt; line-height:1.3;">
                     <div style="font-weight:700; color:#0F172A; margin-bottom:1px;">
-                        {{ d.concept_a }} <span style="color:#64748B; font-weight:normal;">vs</span> {{ d.concept_b }}
+                        {{ d.concept_a | normalize_latex }} <span style="color:#64748B; font-weight:400;">vs</span> {{ d.concept_b | normalize_latex }}
                     </div>
-                    <div style="color:#334155;">{{ d.key_difference }}</div>
+                    <div style="color:#334155;">{{ d.key_difference | normalize_latex }}</div>
                 </div>
                 {% endfor %}
             </div>
@@ -1247,29 +1564,30 @@
         {% endif %}
 
         {% if synthesis_matrix.rapid_checklist %}
-        <div class="avoid-break" style="background:{{ theme_light }}; border:1px dashed {{ theme_color }}; border-radius:6px; padding:8px 12px;">
-            <div style="font-size:10pt; font-weight:bold; color:{{ theme_color }}; margin-bottom:4px;">
-                ⏱️ {% if is_kz %}2 минуттық экспресс-өзін-өзі тексеру парағы{% else %}Чек-лист экспресс-самопроверки (2 минуты перед СОЧ){% endif %}
+        <div class="avoid-break" style="background:#F8FAFC; border:0.5pt solid #CBD5E1; border-radius:4px; padding:6px 10px;">
+            <div style="font-size:7.4pt; font-weight:800; text-transform:uppercase; letter-spacing:0.07em; color:#0F172A; margin-bottom:3px;">
+                04 · {% if is_kz %}ТЖБ алдындағы экспресс-тексеру{% else %}Чек-лист экспресс-готовности к СОЧ{% endif %}
             </div>
-            <ul style="margin:0; padding-left:16px; font-size:8.5pt; line-height:1.35; color:#1E293B;">
-                {% for item in synthesis_matrix.rapid_checklist %}
-                <li style="margin-bottom:2px;">{{ item }}</li>
+            <ul class="editorial-list" style="margin:0; padding-left:14px; font-size:7.8pt;">
+                {% for q in synthesis_matrix.rapid_checklist[:5] %}
+                <li style="margin-bottom:2px;">{{ q | normalize_latex }}</li>
                 {% endfor %}
             </ul>
         </div>
         {% endif %}
     </div>
+
     {% elif structures_sheet %}
     <div class="page-break"></div>
-    <h1><span class="toc-token" style="font-size:1pt; color:#ffffff; opacity:0.01; user-select:none;">@@TOC:formulas@@</span>{% if is_kz %}Негізгі құрылымдар мен салыстырулар жиынтығы{% else %}Сводка ключевых структур, процессов и сравнений{% endif %}</h1>
+    <h1>{% if include_toc_tokens %}<span class="toc-token">@@TOC:formulas@@</span>{% endif %}{% if is_kz %}Негізгі құрылымдар мен салыстырулар жиынтығы{% else %}Сводка ключевых структур и процессов{% endif %}</h1>
     {% for grp in structures_sheet %}
-    <h3 style="color: {{ theme_color }}; margin-top: 8px;">{{ grp.section if grp.section is defined else grp.get('section', '') }}</h3>
-    {% if grp.type == 'table' %}
-    <table class="booktabs-table" style="margin-top: 4px;">
+    <h3>{{ (grp.section if grp.section is defined else grp.get('section', '')) | normalize_latex }}</h3>
+    {% if grp.type == 'table' and grp.headers %}
+    <table class="booktabs-table">
         <thead>
             <tr>
                 {% for h in grp.headers %}
-                <th>{{ h }}</th>
+                <th>{{ h | normalize_latex }}</th>
                 {% endfor %}
             </tr>
         </thead>
@@ -1277,18 +1595,19 @@
             {% for row in grp.rows %}
             <tr>
                 {% for cell in row %}
-                <td>{{ cell | normalize_latex }}</td>
+                <td>{{ cell | format_table_cell }}</td>
                 {% endfor %}
             </tr>
             {% endfor %}
         </tbody>
     </table>
-    {% else %}
-    <div class="formula-grid" style="grid-template-columns: 1fr;">
-        {% for item in grp['items'] %}
+    {% elif grp.items is defined %}
+    <div class="formula-grid">
+        {% set s_items = grp['items'] if grp['items'] is defined else [] %}
+        {% for it in s_items %}
         <div class="formula-card">
-            <div class="formula-card-title">{{ item.name }}</div>
-            <p style="font-size: 8pt; margin: 2px 0;">{{ item.description | normalize_latex }}</p>
+            <div class="formula-card-title">{{ it.name | normalize_latex }}</div>
+            <div style="font-size: 8pt; color: #334155;">{{ it.description | normalize_latex }}</div>
         </div>
         {% endfor %}
     </div>
@@ -1296,24 +1615,26 @@
     {% endfor %}
     {% endif %}
 
-    <!-- 7. TRILINGUAL GLOSSARY (3-COLUMN) -->
+    <!-- =================================================================
+         7. TRILINGUAL ACADEMIC GLOSSARY
+         ================================================================= -->
     {% if glossary %}
     <div class="page-break"></div>
-    <h1><span class="toc-token" style="font-size:1pt; color:#ffffff; opacity:0.01; user-select:none;">@@TOC:glossary@@</span>{% if is_kz %}Үштілді академиялық сөздік{% else %}Трёхъязычный академический словарь{% endif %}</h1>
+    <h1>{% if include_toc_tokens %}<span class="toc-token">@@TOC:glossary@@</span>{% endif %}{% if is_kz %}Үштілді академиялық сөздік{% else %}Трёхъязычный академический словарь{% endif %}</h1>
     <table class="glossary-table">
         <thead>
             <tr>
                 <th style="width: 33%;">Қазақша (KZ)</th>
-                <th style="width: 33%;">Русский (RU)</th>
-                <th style="width: 34%;">English (EN)</th>
+                <th style="width: 34%;">Русский (RU)</th>
+                <th style="width: 33%;">English (EN)</th>
             </tr>
         </thead>
         <tbody>
-            {% for g in glossary %}
+            {% for term in glossary %}
             <tr>
-                <td><strong>{{ g.kz }}</strong></td>
-                <td>{{ g.ru }}</td>
-                <td><em>{{ g.en }}</em></td>
+                <td><strong>{{ term.kz | normalize_latex }}</strong></td>
+                <td>{{ term.ru | normalize_latex }}</td>
+                <td style="font-style: italic; color: #334155;">{{ term.en | normalize_latex }}</td>
             </tr>
             {% endfor %}
         </tbody>

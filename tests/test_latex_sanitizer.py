@@ -55,6 +55,73 @@ class TestLatexSanitizer(unittest.TestCase):
         clean = sanitize_markdown_and_latex(text)
         self.assertIn(r"\text{длина участка}", clean)
 
+    def test_heal_json_control_char_collisions(self):
+        from app.latex_sanitizer import heal_json_control_char_latex
+
+        # Simulate json.loads corrupting \neq, \frac, \times, \beta into control chars
+        corrupted = "при условии x\neq0 и \x0crac{1}{2} \x09imes \x08eta"
+        healed = heal_json_control_char_latex(corrupted)
+        self.assertIn(r"\neq", healed)
+        self.assertIn(r"\frac{1}{2}", healed)
+        self.assertIn(r"\times", healed)
+        self.assertIn(r"\beta", healed)
+
+    def test_tautology_and_prefix_cleaners(self):
+        from app.latex_sanitizer import (
+            clean_definition_text,
+            clean_example_title,
+            clean_step_action,
+        )
+
+        self.assertEqual(
+            clean_definition_text("Место", "Место – конкретный географический пункт."),
+            "Конкретный географический пункт.",
+        )
+        self.assertEqual(
+            clean_definition_text(
+                "Пространство", "Географическое пространство – совокупность всех мест."
+            ),
+            "Совокупность всех мест.",
+        )
+        self.assertEqual(
+            clean_example_title("Пример 1.1: Пример 1.1 (Кейс-анализ)"),
+            "Кейс-анализ",
+        )
+        self.assertEqual(
+            clean_step_action("1. Шаг 1: Выделяем природные признаки."),
+            "Выделяем природные признаки.",
+        )
+
+    def test_inline_markdown_list_prose_rendering(self):
+        from app.html_pdf_renderer import render_prose_html
+
+        raw = (
+            "Это включает: * Изменение ландшафта: Застройка территорий. "
+            "* Загрязнение атмосферы: Выбросы газов."
+        )
+        html = render_prose_html(raw)
+        self.assertIn('<ul class="editorial-list">', html)
+        self.assertIn("<strong>Изменение ландшафта:</strong>", html)
+        self.assertNotIn("* Изменение", html)
+
+    def test_truncated_fraction_and_cyrillic_subscript_repair(self):
+        from app.html_pdf_renderer import format_math_block, normalize_latex_for_katex
+
+        broken_half_angle = r"\operatorname{tg}^2 \frac{\alpha}{2} = \frac{1 - \cos\alpha}"
+        fixed_block = format_math_block(broken_half_angle)
+        self.assertIn(r"{1 + \cos \alpha}", fixed_block)
+
+        sub_prose = "Мощность P_реальная рассчитывается с учётом КПД."
+        norm_sub = normalize_latex_for_katex(sub_prose)
+        self.assertIn(r"P_{\text{реальная}}", norm_sub)
+
+    def test_inlined_katex_css_embeds_woff2_fonts(self):
+        from app.html_pdf_renderer import _get_inlined_katex_css
+
+        css = _get_inlined_katex_css()
+        self.assertIn("data:font/woff2;base64,", css)
+        self.assertNotIn("url(fonts/", css)
+
 
 if __name__ == "__main__":
     unittest.main()

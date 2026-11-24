@@ -1084,6 +1084,15 @@ class ChapterContentSchema(BaseModel):
     @classmethod
     def populate_defaults(cls, data: Any) -> Any:
         if isinstance(data, dict):
+            # Unwrap if LLM nested chapter under a wrapper key like {"chapter": {...}}
+            for wrap_key in ("chapter", "chapter_content", "data", "result"):
+                if (
+                    wrap_key in data
+                    and isinstance(data[wrap_key], dict)
+                    and "theory_sections" not in data
+                ):
+                    data = dict(data[wrap_key])
+                    break
             if not data.get("title") and data.get("chapter_title"):
                 data["title"] = data["chapter_title"]
             if not data.get("title"):
