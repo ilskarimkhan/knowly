@@ -472,9 +472,10 @@ async def process_user_request(
         fmt = structured.attributes.get("format", "pdf")
         res = await GenerateStudyArtifactTool().execute(
             {
+                "raw_query": clean_text,
                 "topic": structured.attributes.get("topic") or clean_text,
                 "format": fmt,
-                "subject": structured.attributes.get("subject", "Общее"),
+                "subject": structured.attributes.get("subject") or "",
             },
             user_id=user_id,
             on_status=on_status,

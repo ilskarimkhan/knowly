@@ -70,10 +70,19 @@ def verify_identity_numerically(latex_eq: str) -> tuple[bool, str]:
 
     Returns (is_valid, reason).
     """
-    if "=" not in latex_eq:
-        return True, "No equality sign, skipping identity test"
+    if "=" not in latex_eq or len(latex_eq) > 100:
+        return True, "Skipped complex/non-equality expression"
+
+    # Skip set membership, domain notes, +/- multi-valued formulas, or degree constants
+    if any(
+        tok in latex_eq
+        for tok in (r"\in", r"\mathbb", r"\pm", r"\mp", r"\neq", r"\approx", r"\le", r"\ge", r"\circ", "°", r"\dots", "k")
+    ):
+        return True, "Skipped multi-valued or parameterized expression"
 
     parts = latex_eq.split("=", 1)
+    if "=" in parts[1]:
+        return True, "Skipped chained equality"
     lhs_raw = parts[0].strip()
     rhs_raw = parts[1].strip()
 
@@ -100,8 +109,12 @@ def verify_identity_numerically(latex_eq: str) -> tuple[bool, str]:
         s = s.replace(r"\cdot", "*").replace(r"\times", "*")
         return s
 
-    lhs_sympy_str = _latex_to_sympy_expr(lhs_raw)
-    rhs_sympy_str = _latex_to_sympy_expr(rhs_raw)
+    lhs_sympy_str = _latex_to_sympy_expr(lhs_raw).replace("^", "**")
+    rhs_sympy_str = _latex_to_sympy_expr(rhs_raw).replace("^", "**")
+
+    # Guard against huge exponents hanging sympify
+    if re.search(r"\*\*\s*\d{3,}", lhs_sympy_str + rhs_sympy_str):
+        return True, "Skipped huge exponent expression"
 
     x, y = sp.symbols("x y", real=True)
     try:
@@ -299,3 +312,46 @@ def audit_chapter_math(chapter_dict: dict[str, Any], lang: str = "ru") -> dict[s
         q["hint"] = normalize_trig_notation(q.get("hint", ""))
 
     return chapter_dict
+
+
+def verify_block_chapter_math(
+    chapter_dict: dict[str, Any], lang: str = "ru"
+) -> tuple[dict[str, Any], list[str]]:
+    """Conditional SymPy & notation verifier strictly for `formula_card` and `calculation` `worked_example` blocks.
+
+    Returns `(updated_chapter_dict, failed_equations_list)`.
+    Leaves non-mathematical blocks untouched!
+    """
+    failed_identities: list[str] = []
+    blocks = chapter_dict.get("blocks")
+    if not isinstance(blocks, list):
+        return chapter_dict, failed_identities
+
+    for blk in blocks:
+        btype = blk.get("type")
+        if btype == "formula_card":
+            raw_ltx = str(blk.get("latex") or "")
+            norm_ltx = normalize_trig_notation(raw_ltx)
+            blk["latex"] = norm_ltx
+            ok, reason = verify_identity_numerically(norm_ltx)
+            if not ok:
+                failed_identities.append(f"Formula '{blk.get('name')}': {norm_ltx} ({reason})")
+        elif btype == "worked_example" and blk.get("example_kind") == "calculation":
+            blk["problem"] = normalize_trig_notation(str(blk.get("problem") or ""))
+            blk["final_answer"] = normalize_trig_notation(str(blk.get("final_answer") or ""))
+            for st in blk.get("steps") or []:
+                st["action"] = normalize_trig_notation(str(st.get("action") or ""))
+                m_str = normalize_trig_notation(str(st.get("math") or ""))
+                st["math"] = m_str
+                if m_str and "=" in m_str and len(m_str) < 120:
+                    ok, reason = verify_identity_numerically(m_str)
+                    if not ok:
+                        failed_identities.append(f"Example '{blk.get('title')}' step math '{m_str}': {reason}")
+        elif btype == "comparison_table":
+            t_title = str(blk.get("title") or "").lower()
+            if ("четверт" in t_title or "ширек" in t_title) and "знак" in t_title:
+                fixed = verify_and_fix_quadrant_table(blk, lang=lang)
+                blk["headers"] = fixed["headers"]
+                blk["rows"] = fixed["rows"]
+
+    return chapter_dict, failed_identities

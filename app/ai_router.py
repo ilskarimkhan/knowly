@@ -28,6 +28,7 @@ T = TypeVar("T", bound=BaseModel)
 class FreeAIRouter:
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None):
         self.transport = transport
+        self._cooldown_until: dict[str, float] = {}
 
     def get_model_for_role(self, role: str = "reasoning_code") -> dict[str, Any] | None:
         """Returns the preferred top provider configuration for the given cognitive role."""
@@ -154,7 +155,13 @@ class FreeAIRouter:
             priority = {"Google AI Studio": 0}
             providers.sort(key=lambda p: priority.get(p["name"], 99))
 
-        return providers
+        import time
+
+        now_m = time.monotonic()
+        active = [
+            p for p in providers if self._cooldown_until.get(f"{p['name']}:{p['model']}", 0.0) <= now_m
+        ]
+        return active if active else providers
 
     DEFAULT_CHAT_SYSTEM_PROMPT = (
         "Ты полезный учебный ИИ-помощник Knowly для школьников и студентов.\n"
@@ -177,6 +184,7 @@ class FreeAIRouter:
         max_tokens: int = 4096,
         role: str | None = None,
         image_b64: str | None = None,
+        json_mode: bool = False,
     ) -> str:
         """Sends chat completion with automatic fallback across free providers on 429/5xx."""
         providers = self.get_providers(role=role)
@@ -204,7 +212,7 @@ class FreeAIRouter:
                     },
                 ]
 
-            body = {
+            body: dict[str, Any] = {
                 "model": p["model"],
                 "messages": [
                     {"role": "system", "content": system_prompt},
@@ -213,18 +221,26 @@ class FreeAIRouter:
                 "temperature": temperature,
                 "max_tokens": max_tokens,
             }
+            if json_mode and not image_b64:
+                body["response_format"] = {"type": "json_object"}
 
             try:
+                req_timeout = httpx.Timeout(35.0, connect=8.0, read=35.0, write=10.0, pool=8.0)
                 async with httpx.AsyncClient(
-                    transport=self.transport, timeout=httpx.Timeout(40.0, connect=10.0)
+                    transport=self.transport, timeout=req_timeout
                 ) as client:
-                    resp = await asyncio.wait_for(
-                        client.post(url, headers=headers, json=body), timeout=40.0
-                    )
+                    resp = await client.post(url, headers=headers, json=body)
+
+                    if resp.status_code == 400 and json_mode and "response_format" in body:
+                        body.pop("response_format", None)
+                        resp = await client.post(url, headers=headers, json=body)
 
                     if resp.status_code == 429:
+                        import time
+
+                        self._cooldown_until[f"{p['name']}:{p['model']}"] = time.monotonic() + 45.0
                         _log.warning(
-                            "[AI Router 429 RateLimit] Провайдер %s исчерпал лимит. Переключение...",
+                            "[AI Router 429 RateLimit] Провайдер %s исчерпал лимит (cooldown 45s). Переключение...",
                             p["name"],
                         )
                         last_error = RuntimeError(f"{p['name']} 429 rate limit")
@@ -242,7 +258,7 @@ class FreeAIRouter:
                     resp.raise_for_status()
                     data = resp.json()
                     content = data["choices"][0]["message"]["content"]
-                    if content and role != "code_only":
+                    if content and role not in ("code_only", "vision", "reasoning_code") and not json_mode:
                         from app.telegram_format import _math
 
                         content = _math(content)
@@ -275,6 +291,7 @@ class FreeAIRouter:
         max_tokens: int = 4096,
         role: str | None = None,
         image_b64: str | None = None,
+        json_mode: bool = False,
     ) -> str:
         """Alias for chat_or_code to support plain text completions."""
         return await self.chat_or_code(
@@ -284,6 +301,7 @@ class FreeAIRouter:
             max_tokens=max_tokens,
             role=role,
             image_b64=image_b64,
+            json_mode=json_mode,
         )
 
     async def chat_structured(
@@ -335,16 +353,23 @@ class FreeAIRouter:
                 body["response_format"] = {"type": "json_object"}
 
             try:
+                req_timeout = httpx.Timeout(40.0, connect=8.0, read=40.0, write=10.0, pool=8.0)
                 async with httpx.AsyncClient(
-                    transport=self.transport, timeout=httpx.Timeout(45.0, connect=10.0)
+                    transport=self.transport, timeout=req_timeout
                 ) as client:
-                    resp = await asyncio.wait_for(
-                        client.post(url, headers=headers, json=body), timeout=45.0
-                    )
+                    resp = await client.post(url, headers=headers, json=body)
+
+                    # If strict json_schema rejected with HTTP 400 (e.g. complex $defs/anyOf), retry with json_object!
+                    if resp.status_code == 400 and p.get("supports_json_schema"):
+                        body["response_format"] = {"type": "json_object"}
+                        resp = await client.post(url, headers=headers, json=body)
 
                     if resp.status_code == 429:
+                        import time
+
+                        self._cooldown_until[f"{p['name']}:{p['model']}"] = time.monotonic() + 45.0
                         _log.warning(
-                            "[AI Router Structured 429] %s исчерпал лимит. Переключение...",
+                            "[AI Router Structured 429] %s исчерпал лимит (cooldown 45s). Переключение...",
                             p["name"],
                         )
                         last_error = RuntimeError(f"{p['name']} 429 rate limit")

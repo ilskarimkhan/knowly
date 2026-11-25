@@ -545,12 +545,11 @@ class GenerateStudyArtifactTool(AgentTool):
 
         eff_user = user_id or "default_user"
         topic = str(args.get("topic") or "Учебная тема").strip()[:120]
+        raw_query = str(args.get("raw_query") or topic).strip()[:600]
+        user_files = args.get("user_files") or None
         subject = str(args.get("subject") or "").strip()[:60]
-        if subject in ("Общее", "", None):
-            from app.intent_director import detect_fallback_blueprint
-
-            fb_bp = detect_fallback_blueprint(raw_query=topic, user_subject=subject)
-            subject = fb_bp.subject_display or "Естествознание"
+        if subject in ("Общее", "General", "None", "null"):
+            subject = ""
         fmt = str(args.get("format") or "pdf").strip().lower()
 
         if on_status:
@@ -597,6 +596,94 @@ class GenerateStudyArtifactTool(AgentTool):
             fmt = "pdf"
 
         import os
+        import uuid
+
+        if fmt in ("pdf", "handbook_pdf", "soch_pdf", "uchebnik_pdf") and os.getenv("KNOWLY_OFFLINE") != "1":
+            from app.handbook_i18n import detect_document_language, normalize_topic_title
+            from app.handbook_pipeline import generate_complete_handbook_pipeline
+
+            doc_lang = detect_document_language(raw_query or topic)
+            clean_topic = normalize_topic_title(topic, language=doc_lang)
+            if on_status:
+                try:
+                    await on_status(
+                        f"📚 Запускаю интеллектуальный агент академических конспектов: «{clean_topic}»..."
+                    )
+                except Exception:
+                    pass
+
+            short_slug = ""
+            resolved_subject = subject
+            resolved_title = clean_topic
+            summary_blurb = f"Структурированный академический конспект по теме «{clean_topic}»."
+            try:
+                pipe_res = await generate_complete_handbook_pipeline(
+                    topic=clean_topic,
+                    subject=subject,
+                    grade=10,
+                    language=doc_lang,
+                    on_status=on_status,
+                    raw_query=raw_query,
+                    user_files=user_files,
+                )
+                if isinstance(pipe_res, tuple):
+                    if len(pipe_res) >= 3 and isinstance(pipe_res[2], dict):
+                        file_bytes, short_slug, hb_meta = pipe_res[0], pipe_res[1], pipe_res[2]
+                        resolved_subject = hb_meta.get("subject_name") or resolved_subject
+                        resolved_title = hb_meta.get("topic_title") or resolved_title
+                        summary_blurb = hb_meta.get("summary_text") or summary_blurb
+                    else:
+                        file_bytes, short_slug = pipe_res[0], pipe_res[1]
+                else:
+                    file_bytes = pipe_res
+            except Exception as pipe_err:
+                _log.exception(
+                    "[GenerateStudyArtifactTool] Complete handbook pipeline failed: %s",
+                    pipe_err,
+                )
+                raise RuntimeError(
+                    f"Ошибка генерации академического пособия по теме «{clean_topic}»: {pipe_err}"
+                ) from pipe_err
+
+            clean_hb_name = short_slug or translit(resolved_title)
+            prefix = "Uchebnik" if doc_lang != "kz" else "Oqulyq"
+            filename = f"{prefix}_{clean_hb_name}.pdf"
+            doc_id = f"hb_{uuid.uuid4().hex[:10]}"
+            eff_subject = resolved_subject or "Академический курс"
+            record_document_artifact(
+                user_id=eff_user,
+                doc_id=doc_id,
+                title=resolved_title,
+                topic=resolved_title,
+                subject=eff_subject,
+                summary=summary_blurb,
+                format="pdf",
+            )
+            label = (
+                f"📚 **{'Академический конспект' if doc_lang != 'kz' else 'Академиялық оқулық'}: "
+                f"{resolved_title} ({eff_subject})**"
+            )
+            markup = inline([button("📎 Документы", "documents")])
+            output = f"{label}\n\n{summary_blurb}\n\n📎 Файл: `{filename}`"
+            return ToolResult(
+                name=self.name,
+                output=output,
+                file_bytes=file_bytes or None,
+                filename=filename,
+                reply_markup=markup,
+                metadata={
+                    "document_id": doc_id,
+                    "format": "pdf",
+                    "title": resolved_title,
+                    "subject": eff_subject,
+                },
+            )
+
+        if not subject:
+            from app.intent_director import detect_fallback_blueprint
+
+            fb_bp = detect_fallback_blueprint(raw_query=topic, user_subject="")
+            subject = fb_bp.subject_display or "Естествознание"
 
         structured_data = (
             None

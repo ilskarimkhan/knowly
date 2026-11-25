@@ -1,6 +1,6 @@
 """Academic plotting style for publishing-grade matplotlib diagrams and graphs.
 
-Provides standardized fonts, palette, axis spines, and high-DPI rasterization.
+Provides standardized fonts, dynamic theme-aware palette, axis spines, and high-DPI rasterization.
 """
 
 from typing import Any
@@ -18,7 +18,6 @@ class AcademicPalette(dict):
         skey = str(key).lower().strip()
         if skey in self:
             return super().__getitem__(skey)
-        # Friendly aliases
         alias_map = {
             "black": "#0f172a",
             "white": "#ffffff",
@@ -27,6 +26,7 @@ class AcademicPalette(dict):
             "orange": "#ea580c",
             "purple": "#7c3aed",
             "red": "#dc2626",
+            "accent": super().get("secondary", "#d97706"),
             "gray": "#64748b",
             "grey": "#64748b",
             "dark": "#0f172a",
@@ -37,40 +37,72 @@ class AcademicPalette(dict):
 
 PALETTE: dict[str, str] = AcademicPalette(
     {
-        # Primary accent lines
-        "primary": "#1d4ed8",  # Royal Blue / Sapphire
-        "secondary": "#059669",  # Emerald Green
-        "tertiary": "#ea580c",  # Deep Orange
-        "quaternary": "#7c3aed",  # Deep Violet
-        "crimson": "#dc2626",  # Alert / Highlight
-        # Background and Canvas
+        "primary": "#1d4ed8",
+        "secondary": "#d97706",
+        "tertiary": "#059669",
+        "quaternary": "#7c3aed",
+        "crimson": "#dc2626",
         "bg": "#ffffff",
         "card_bg": "#f8fafc",
-        # Text and labels
-        "text": "#0f172a",  # Slate 900
-        "subtext": "#475569",  # Slate 600
-        "muted": "#94a3b8",  # Slate 400
-        # Axes, Spines and Grids
-        "axis": "#334155",  # Slate 700
-        "grid": "#cbd5e1",  # Slate 300
-        "zero_line": "#64748b",  # Slate 500
-        # Shading and fills
-        "fill_primary": "#dbeafe",  # Blue 100
-        "fill_secondary": "#d1fae5",  # Emerald 100
-        "fill_tertiary": "#ffedd5",  # Orange 100
+        "text": "#0f172a",
+        "subtext": "#475569",
+        "muted": "#94a3b8",
+        "axis": "#334155",
+        "grid": "#cbd5e1",
+        "zero_line": "#64748b",
+        "fill_primary": "#dbeafe",
+        "fill_secondary": "#fef3c7",
+        "fill_tertiary": "#d1fae5",
     }
 )
 
 
-def apply_academic_style() -> None:
-    """Configures matplotlib rcParams for textbook-quality clean vector/raster rendering."""
+def _lighten_hex(hex_color: str, blend_white: float = 0.84) -> str:
+    """Blends a hex color toward white for clean soft fills."""
+    s = (hex_color or "#1d4ed8").strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(c * 2 for c in s)
+    if len(s) != 6:
+        return "#dbeafe"
+    try:
+        r = int(s[0:2], 16)
+        g = int(s[2:4], 16)
+        b = int(s[4:6], 16)
+        nr = int(r + (255 - r) * blend_white)
+        ng = int(g + (255 - g) * blend_white)
+        nb = int(b + (255 - b) * blend_white)
+        return f"#{nr:02x}{ng:02x}{nb:02x}"
+    except ValueError:
+        return "#dbeafe"
+
+
+def apply_academic_style(
+    primary_hex: str | None = None,
+    accent_hex: str | None = None,
+) -> None:
+    """Configures matplotlib rcParams and updates PALETTE with dynamic design_theme colors."""
     import matplotlib as mpl
+    from cycler import cycler
 
     mpl.use("Agg")
 
+    if primary_hex and primary_hex.startswith("#"):
+        PALETTE["primary"] = primary_hex
+        PALETTE["fill_primary"] = _lighten_hex(primary_hex, 0.85)
+    if accent_hex and accent_hex.startswith("#"):
+        PALETTE["secondary"] = accent_hex
+        PALETTE["fill_secondary"] = _lighten_hex(accent_hex, 0.86)
+
+    color_cycle = [
+        PALETTE["primary"],
+        PALETTE["secondary"],
+        PALETTE["tertiary"],
+        PALETTE["quaternary"],
+        PALETTE["crimson"],
+    ]
+
     mpl.rcParams.update(
         {
-            # Fonts: DejaVu Sans is universal, cross-platform and includes math/Cyrillic glyphs
             "font.family": "sans-serif",
             "font.sans-serif": [
                 "DejaVu Sans",
@@ -79,18 +111,17 @@ def apply_academic_style() -> None:
                 "Liberation Sans",
                 "sans-serif",
             ],
-            "font.size": 10.0,
-            "axes.labelsize": 10.5,
-            "axes.titlesize": 12.0,
+            "font.size": 9.5,
+            "axes.labelsize": 10.0,
+            "axes.titlesize": 11.0,
             "axes.titleweight": "bold",
-            "xtick.labelsize": 9.0,
-            "ytick.labelsize": 9.0,
-            "legend.fontsize": 9.0,
-            "figure.titlesize": 13.0,
-            # Math text
+            "axes.prop_cycle": cycler(color=color_cycle),
+            "xtick.labelsize": 8.8,
+            "ytick.labelsize": 8.8,
+            "legend.fontsize": 8.8,
+            "figure.titlesize": 12.0,
             "mathtext.fontset": "dejavusans",
             "mathtext.default": "regular",
-            # Colors & Spines
             "figure.facecolor": PALETTE["bg"],
             "axes.facecolor": PALETTE["bg"],
             "axes.edgecolor": PALETTE["axis"],
@@ -99,16 +130,16 @@ def apply_academic_style() -> None:
             "grid.color": PALETTE["grid"],
             "grid.linestyle": ":",
             "grid.linewidth": 0.8,
-            "grid.alpha": 0.7,
-            # Ticks
+            "grid.alpha": 0.65,
+            "axes.xmargin": 0.12,
+            "axes.ymargin": 0.12,
             "xtick.color": PALETTE["axis"],
             "ytick.color": PALETTE["axis"],
             "xtick.direction": "out",
             "ytick.direction": "out",
-            # Saving
             "savefig.dpi": 300,
             "savefig.bbox": "tight",
-            "savefig.pad_inches": 0.15,
+            "savefig.pad_inches": 0.14,
             "savefig.facecolor": PALETTE["bg"],
             "savefig.edgecolor": "none",
         }
@@ -122,11 +153,9 @@ def setup_math_axes(
     origin_arrows: bool = True,
 ) -> None:
     """Centers coordinate axes at (0, 0) for algebra/trigonometry graphs, hiding outer box."""
-    # Hide top and right spines
     ax.spines["top"].set_color("none")
     ax.spines["right"].set_color("none")
 
-    # Center bottom and left spines at (0, 0)
     ax.spines["left"].set_position("zero")
     ax.spines["bottom"].set_position("zero")
     ax.spines["left"].set_color(PALETTE["axis"])
@@ -139,11 +168,10 @@ def setup_math_axes(
     if y_range:
         ax.set_ylim(y_range)
 
-    # Optional arrowheads on axis ends
     if origin_arrows:
         ax.plot(
-            1, 0, ">k", transform=ax.get_yaxis_transform(), clip_on=False, color=PALETTE["axis"]
+            1, 0, marker=">", linestyle="none", transform=ax.get_yaxis_transform(), clip_on=False, color=PALETTE["axis"]
         )
         ax.plot(
-            0, 1, "^k", transform=ax.get_xaxis_transform(), clip_on=False, color=PALETTE["axis"]
+            0, 1, marker="^", linestyle="none", transform=ax.get_xaxis_transform(), clip_on=False, color=PALETTE["axis"]
         )

@@ -76,7 +76,16 @@ PLOT_PALETTES: dict[str, dict[str, str]] = {
 
 
 def _get_palette(subject: str) -> dict[str, str]:
-    return PLOT_PALETTES.get(subject, PLOT_PALETTES["General"])
+    from app.plot_style import PALETTE as STYLE_PALETTE
+
+    base = dict(PLOT_PALETTES.get(subject, PLOT_PALETTES["General"]))
+    if STYLE_PALETTE.get("primary"):
+        base["primary"] = STYLE_PALETTE["primary"]
+    if STYLE_PALETTE.get("secondary"):
+        base["secondary"] = STYLE_PALETTE["secondary"]
+    if STYLE_PALETTE.get("fill_blue"):
+        base["fill"] = STYLE_PALETTE["fill_blue"]
+    return base
 
 
 def _fig_to_png_bytes(fig: Figure, dpi: int = 220) -> bytes:
@@ -2270,14 +2279,5 @@ def generate_handbook_figures(
         fig1_bytes = plot_kinematics_trajectory(title=title1, lang=lang)
         figures.append((cap1, fig1_bytes))
 
-    # Generic Math Functions (Parabola, Monotonicity fallback)
-    elif subject == "Математика":
-        cap1 = (
-            "Сурет 1: Сол жақта: параболаның өсу/кему аралықтары. Оң жақта: өспелі функцияның анықтамасы"
-            if lang == "kz"
-            else "Рис. 1: Слева: промежутки монотонности параболы. Справа: определение возрастающей функции"
-        )
-        fig1_bytes = plot_side_by_side_monotonicity(lang=lang)
-        figures.append((cap1, fig1_bytes))
-
+    # Do NOT emit generic unrelated parabola plots when topic does not explicitly request them.
     return figures

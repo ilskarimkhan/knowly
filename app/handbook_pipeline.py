@@ -22,7 +22,6 @@ import tempfile
 from typing import Any
 
 from app.ai_router import get_ai_router
-from app.coherence_gate import audit_and_heal_handbook_coherence
 from app.handbook_schema import (
     ChapterContentSchema,
     ChapterPlanItem,
@@ -38,11 +37,8 @@ from app.handbook_schema import (
     PlannedVisualSpec,
     detect_subject_profile,
 )
-from app.html_pdf_renderer import normalize_latex_for_katex, render_handbook_pdf_playwright
-from app.intent_director import (
-    DocumentBlueprintSpec,
-    analyze_intent_and_design,
-)
+from app.html_pdf_renderer import normalize_latex_for_katex
+from app.intent_director import DocumentBlueprintSpec
 from app.latex_sanitizer import sanitize_markdown_and_latex
 from app.math_verifier import audit_chapter_math
 from app.prompts import (
@@ -53,7 +49,6 @@ from app.prompts import (
     ONE_PAGE_SYNTHESIS_PROMPT,
     VISUAL_CODER_PROMPT,
 )
-from app.visual_director import execute_chapter_visual
 from app.visual_linter import auto_fix_matplotlib_code, lint_matplotlib_code, perform_vision_qa
 
 _logger = logging.getLogger(__name__)
@@ -975,6 +970,10 @@ TRILINGUAL_KZ_CANONICAL = {
     "осадки": "жауын-шашын",
     "воздушная масса": "ауа массасы",
     "энергетикалық теңгер": "энергетикалық теңгерім",
+    "холодная война": "қырғи-қабақ соғыс",
+    "варшавский договор": "Варшава шарты",
+    "железный занавес": "темір шымылдық",
+    "разрядка": "шиеленістің бәсеңдеуі",
 }
 
 
@@ -1337,299 +1336,1006 @@ def validate_and_reconcile_handbook(
 
 
 # ===========================================================================
-# Main End-to-End Orchestrator
+# Universal Block-Based Agent + Tool Orchestrator Pipeline (Steps 1–6)
 # ===========================================================================
-async def generate_complete_handbook_pipeline(
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_INTERNAL_VIS_ID_IN_PROSE_RE = re.compile(
+    r"\(\s*(?:см\.?\s*)?(?:vis|fig)_[a-zA-Z0-9_]+\s*\)|\b(?:vis|fig)_\d+_\d+\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_json_obj(raw_text: str) -> dict[str, Any]:
+    from app.json_utils import safe_json_loads
+
+    cleaned = (raw_text or "").strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    s_idx = cleaned.find("{")
+    if s_idx != -1:
+        e_idx = cleaned.rfind("}")
+        cleaned = cleaned[s_idx : e_idx + 1] if (e_idx != -1 and e_idx > s_idx) else cleaned[s_idx:]
+    res = safe_json_loads(cleaned)
+    if not isinstance(res, dict):
+        raise ValueError("Expected top-level JSON object")
+    return res
+
+
+def _sanitize_block_text(val: str, lang: str, is_raw_latex: bool = False) -> str:
+    if not val:
+        return ""
+    s = _CJK_RE.sub("", str(val))
+    if is_raw_latex:
+        from app.latex_sanitizer import heal_json_control_char_latex
+
+        s = heal_json_control_char_latex(s).strip()
+        s = re.sub(r"^\$+|\$+$", "", s).strip()
+        return s
+    s = _INTERNAL_VIS_ID_IN_PROSE_RE.sub("", s)
+    s = sanitize_markdown_and_latex(s, language=lang)
+    # Strip leftover markdown bold/italic markers outside math
+    s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
+    return s.strip()
+
+
+def _sanitize_chapter_blocks(ch_dict: dict[str, Any], lang: str) -> dict[str, Any]:
+    """Recursively sanitizes prose, definitions, formulas, units, CJK, and step points in a ChapterDocument dict."""
+    from app.latex_sanitizer import clean_definition_text, clean_example_title, clean_step_action
+
+    ch_dict["title"] = _sanitize_block_text(ch_dict.get("title", ""), lang)
+    ch_dict["learning_goal"] = _sanitize_block_text(ch_dict.get("learning_goal", ""), lang)
+
+    for blk in ch_dict.get("blocks", []):
+        bt = blk.get("type")
+        if bt == "prose":
+            blk["subheading"] = _sanitize_block_text(blk.get("subheading", ""), lang)
+            blk["paragraphs"] = [
+                _sanitize_block_text(p, lang) for p in blk.get("paragraphs", []) if str(p).strip()
+            ]
+        elif bt == "definition_list":
+            blk["title"] = _sanitize_block_text(blk.get("title", ""), lang)
+            for it in blk.get("items", []):
+                t_clean = _sanitize_block_text(it.get("term", ""), lang)
+                d_clean = clean_definition_text(t_clean, _sanitize_block_text(it.get("definition", ""), lang))
+                it["term"] = t_clean
+                it["definition"] = d_clean
+        elif bt == "formula_card":
+            blk["name"] = _sanitize_block_text(blk.get("name", ""), lang)
+            blk["latex"] = _sanitize_block_text(blk.get("latex", ""), lang, is_raw_latex=True)
+            blk["variables"] = [_sanitize_block_text(v, lang) for v in blk.get("variables", []) if str(v).strip()]
+            blk["domain_note"] = _sanitize_block_text(blk.get("domain_note", ""), lang)
+        elif bt == "theorem_proof":
+            blk["title"] = _sanitize_block_text(blk.get("title", ""), lang)
+            blk["statement"] = _sanitize_block_text(blk.get("statement", ""), lang)
+            blk["proof_steps"] = [_sanitize_block_text(s, lang) for s in blk.get("proof_steps", []) if str(s).strip()]
+        elif bt == "worked_example":
+            blk["title"] = clean_example_title(_sanitize_block_text(blk.get("title", ""), lang))
+            blk["problem"] = _sanitize_block_text(blk.get("problem", ""), lang)
+            blk["final_answer"] = _sanitize_block_text(blk.get("final_answer", ""), lang)
+            steps = blk.get("steps") or []
+            for st in steps:
+                st["action"] = clean_step_action(_sanitize_block_text(st.get("action", ""), lang))
+                if st.get("math"):
+                    st["math"] = _sanitize_block_text(st.get("math", ""), lang, is_raw_latex=True)
+                st["point_award"] = max(1, int(st.get("point_award") or 1))
+            if steps:
+                blk["points"] = sum(st["point_award"] for st in steps)
+        elif bt == "timeline":
+            blk["title"] = _sanitize_block_text(blk.get("title", ""), lang)
+            for ev in blk.get("events", []):
+                ev["date"] = _sanitize_block_text(ev.get("date", ""), lang)
+                ev["title"] = _sanitize_block_text(ev.get("title", ""), lang)
+                ev["significance"] = _sanitize_block_text(ev.get("significance", ""), lang)
+        elif bt == "event_card":
+            blk["title"] = _sanitize_block_text(blk.get("title", ""), lang)
+            blk["date"] = _sanitize_block_text(blk.get("date", ""), lang)
+            blk["actors"] = [_sanitize_block_text(a, lang) for a in blk.get("actors", []) if str(a).strip()]
+            blk["summary"] = _sanitize_block_text(blk.get("summary", ""), lang)
+            blk["outcome"] = _sanitize_block_text(blk.get("outcome", ""), lang)
+        elif bt == "cause_effect_chain":
+            blk["title"] = _sanitize_block_text(blk.get("title", ""), lang)
+            for lk in blk.get("links", []):
+                lk["cause"] = _sanitize_block_text(lk.get("cause", ""), lang)
+                lk["mechanism"] = _sanitize_block_text(lk.get("mechanism", ""), lang)
+                lk["effect"] = _sanitize_block_text(lk.get("effect", ""), lang)
+        elif bt == "primary_source":
+            blk["source_title"] = _sanitize_block_text(blk.get("source_title", ""), lang)
+            blk["author_or_origin"] = _sanitize_block_text(blk.get("author_or_origin", ""), lang)
+            blk["year"] = _sanitize_block_text(blk.get("year", ""), lang)
+            blk["excerpt"] = _sanitize_block_text(blk.get("excerpt", ""), lang)
+            blk["analysis_questions"] = [
+                _sanitize_block_text(q, lang) for q in blk.get("analysis_questions", []) if str(q).strip()
+            ]
+        elif bt == "comparison_table":
+            blk["title"] = re.sub(
+                r"^(?:таблица|кесте|table)\s*\d+(?:\.\d+)?\.?\s*:?\s*",
+                "",
+                _sanitize_block_text(blk.get("title", ""), lang),
+                flags=re.IGNORECASE,
+            ).strip()
+            blk["headers"] = [_sanitize_block_text(h, lang) for h in blk.get("headers", [])]
+            blk["rows"] = [
+                [_sanitize_block_text(cell, lang) for cell in row]
+                for row in blk.get("rows", [])
+            ]
+        elif bt == "infographic_layers":
+            blk["title"] = _sanitize_block_text(blk.get("title", ""), lang)
+            for ly in blk.get("layers", []):
+                ly["name"] = _sanitize_block_text(ly.get("name", ""), lang)
+                ly["range_label"] = _sanitize_block_text(ly.get("range_label", ""), lang)
+                ly["key_metric"] = _sanitize_block_text(ly.get("key_metric", ""), lang)
+                ly["description"] = _sanitize_block_text(ly.get("description", ""), lang)
+        elif bt == "infographic_bars":
+            blk["title"] = _sanitize_block_text(blk.get("title", ""), lang)
+            for b in blk.get("bars", []):
+                b["label"] = _sanitize_block_text(b.get("label", ""), lang)
+                b["note"] = _sanitize_block_text(b.get("note", ""), lang)
+        elif bt == "infographic_cycle":
+            blk["title"] = _sanitize_block_text(blk.get("title", ""), lang)
+            for stg in blk.get("stages", []):
+                stg["stage"] = _sanitize_block_text(stg.get("stage", ""), lang)
+                stg["detail"] = _sanitize_block_text(stg.get("detail", ""), lang)
+        elif bt == "key_takeaways":
+            blk["title"] = _sanitize_block_text(blk.get("title", ""), lang)
+            blk["bullets"] = [_sanitize_block_text(b, lang) for b in blk.get("bullets", []) if str(b).strip()]
+        elif bt == "common_traps":
+            blk["title"] = _sanitize_block_text(blk.get("title", ""), lang)
+            for tr in blk.get("traps", []):
+                tr["mistake"] = _sanitize_block_text(tr.get("mistake", ""), lang)
+                tr["correction"] = _sanitize_block_text(tr.get("correction", ""), lang)
+        elif bt == "visual_slot":
+            blk["discussion"] = _sanitize_block_text(blk.get("discussion", ""), lang)
+        elif bt == "self_check":
+            for sq in blk.get("questions", []):
+                sq["question"] = _sanitize_block_text(sq.get("question", ""), lang)
+                sq["hint"] = _sanitize_block_text(sq.get("hint", ""), lang)
+                sq["answer"] = _sanitize_block_text(sq.get("answer", ""), lang)
+
+    return ch_dict
+
+
+async def run_block_chapter_writer(
+    chap_bp: Any,
+    strategy: Any,
+    chapter_visuals: list[Any],
+    covered_memory_summary: str,
+    teacher_context: str = "",
+) -> dict[str, Any]:
+    """Authors a single rich ChapterDocument using ONLY allowed block types + verified visuals (up to 3 retries)."""
+    from app.block_schema import ChapterDocument
+    from app.math_verifier import verify_block_chapter_math
+    from app.prompts import BLOCK_CHAPTER_WRITER_PROMPT, format_allowed_block_specs
+
+    router = get_ai_router()
+    allowed_set = set(strategy.allowed_block_types) | {"prose", "visual_slot"}
+    # Also permit any infographic block explicitly requested by visual degradation
+    for rv in chapter_visuals:
+        if rv.tool_used == "html_infographic" and rv.infographic_directive:
+            for inf_t in ("infographic_layers", "infographic_bars", "infographic_cycle", "timeline"):
+                if inf_t in rv.infographic_directive:
+                    allowed_set.add(inf_t)
+
+    allowed_list = list(dict.fromkeys([*strategy.allowed_block_types, *sorted(allowed_set)]))
+    allowed_specs_str = format_allowed_block_specs(allowed_list, strategy.example_style)
+
+    vis_lines: list[str] = []
+    valid_img_vis_ids: dict[str, Any] = {}
+    for rv in chapter_visuals:
+        if rv.tool_used in ("web_image", "python_plot", "user_asset") and rv.data_uri:
+            valid_img_vis_ids[rv.visual_id] = rv
+            vis_lines.append(
+                f"- ГОТОВАЯ ИЛЛЮСТРАЦИЯ `visual_id=\"{rv.visual_id}\"` (layout=`\"{rv.layout}\"`): "
+                f"«{rv.caption}». Обязательно вставь блок `{{\"type\": \"visual_slot\", \"visual_id\": \"{rv.visual_id}\", \"layout\": \"{rv.layout}\", \"discussion\": \"...\"}}`."
+            )
+        elif rv.tool_used == "html_infographic" and rv.infographic_directive:
+            vis_lines.append(f"- ДИРЕКТИВА ИНФОГРАФИКИ: {rv.infographic_directive}")
+    resolved_vis_summary = "\n".join(vis_lines) if vis_lines else "Нет внешних изображений; сфокусируйся на текстовых и табличных/структурных блоках."
+
+    key_pts_str = "\n".join(f"- {kp}" for kp in chap_bp.key_points) or f"- Раскрыть ключевые аспекты раздела «{chap_bp.title}»"
+    lang_label = {"ru": "русский", "kz": "қазақша", "en": "English"}.get(strategy.language, strategy.language)
+
+    base_prompt = BLOCK_CHAPTER_WRITER_PROMPT.format(
+        subject=strategy.subject_name,
+        audience_level=strategy.audience_level,
+        language=lang_label,
+        chapter_num=chap_bp.chapter_num,
+        objective_code=chap_bp.objective_code or f"Раздел {chap_bp.chapter_num}",
+        chapter_title=chap_bp.title,
+        book_topic=strategy.topic_title,
+        learning_goal=chap_bp.learning_goal or f"Усвоить ключевые концепции раздела «{chap_bp.title}»",
+        key_points_bulleted=key_pts_str,
+        resolved_visuals_summary=resolved_vis_summary,
+        covered_memory_summary=covered_memory_summary or "Первая глава книги.",
+        teacher_context=teacher_context[:1000] if teacher_context else "Стандартная академическая программа.",
+        allowed_blocks_spec=allowed_specs_str,
+        example_style=strategy.example_style,
+    )
+
+    sys_prompt = "You are an elite academic textbook author. Return ONLY valid JSON matching ChapterDocument."
+    last_err = ""
+
+    for attempt in range(1, 4):
+        prompt = base_prompt
+        if last_err:
+            prompt += (
+                f"\nВНИМАНИЕ (попытка {attempt}/3): предыдущий ответ отклонён проверкой качества:\n{last_err}\n"
+                "Исправь все замечания и верни полный валидный JSON объекта ChapterDocument."
+            )
+
+        try:
+            raw = await router.chat_or_code(
+                prompt=prompt,
+                system_prompt=sys_prompt,
+                temperature=0.2,
+                max_tokens=8192,
+                role="reasoning_code",
+                json_mode=True,
+            )
+            parsed = _extract_json_obj(raw)
+            parsed["chapter_num"] = chap_bp.chapter_num
+            if not parsed.get("title"):
+                parsed["title"] = chap_bp.title
+            if not parsed.get("objective_code"):
+                parsed["objective_code"] = chap_bp.objective_code or f"Раздел {chap_bp.chapter_num}"
+
+            # Filter out any unauthorized block types or invalid visual_ids before Pydantic validation
+            raw_blocks = parsed.get("blocks") or []
+            filtered_blocks: list[dict[str, Any]] = []
+            placed_vis_ids: set[str] = set()
+            for b in raw_blocks:
+                if not isinstance(b, dict):
+                    continue
+                bt = b.get("type")
+                if bt not in allowed_set:
+                    continue
+                if bt == "visual_slot":
+                    vid = str(b.get("visual_id") or "")
+                    if vid not in valid_img_vis_ids or vid in placed_vis_ids:
+                        continue
+                    b["layout"] = valid_img_vis_ids[vid].layout
+                    placed_vis_ids.add(vid)
+                filtered_blocks.append(b)
+
+            # Ensure all verified image visuals for this chapter are placed cleanly
+            for vid, rv in valid_img_vis_ids.items():
+                if vid not in placed_vis_ids:
+                    insert_pos = min(2, len(filtered_blocks))
+                    filtered_blocks.insert(
+                        insert_pos,
+                        {
+                            "type": "visual_slot",
+                            "visual_id": vid,
+                            "layout": rv.layout,
+                            "discussion": rv.caption if rv.layout == "split_right" else "",
+                        },
+                    )
+                    placed_vis_ids.add(vid)
+
+            parsed["blocks"] = filtered_blocks
+            doc_obj = ChapterDocument.model_validate(parsed)
+
+            substantive_count = sum(1 for b in doc_obj.blocks if b.type != "visual_slot")
+            if substantive_count < 4:
+                last_err = f"Слишком мало содержательных блоков ({substantive_count} < 4). Напиши минимум 5 полноценных блоков."
+                continue
+
+            ch_dict = _sanitize_chapter_blocks(doc_obj.model_dump(), strategy.language)
+
+            # Conditional SymPy check ONLY for formula_card and calculation worked_example
+            has_calc_or_formula = any(
+                b.get("type") == "formula_card"
+                or (b.get("type") == "worked_example" and b.get("example_kind") == "calculation")
+                for b in ch_dict.get("blocks", [])
+            )
+            if has_calc_or_formula:
+                try:
+                    ch_dict, math_failures = await asyncio.wait_for(
+                        asyncio.to_thread(verify_block_chapter_math, ch_dict, strategy.language),
+                        timeout=4.0,
+                    )
+                except asyncio.TimeoutError:
+                    math_failures = []
+                if math_failures and attempt < 3:
+                    last_err = "SymPy обнаружил математическую ошибку в формулах: " + "; ".join(math_failures)
+                    continue
+
+            return ch_dict
+        except Exception as exc:
+            last_err = str(exc)
+            _logger.warning("[BlockChapterWriter] Chapter %d attempt %d failed: %s", chap_bp.chapter_num, attempt, exc)
+            await asyncio.sleep(1.5 * attempt)
+
+    raise RuntimeError(
+        f"Не удалось сгенерировать главу №{chap_bp.chapter_num} («{chap_bp.title}») после 3 попыток: {last_err}"
+    )
+
+
+async def run_block_exam_generator(
+    strategy: Any,
+    chapters: list[dict[str, Any]],
+    target_total: int = 30,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Generates Section A (shuffled MCQs) + Section B in 2 separate LLM calls with deterministic Spec Map."""
+    lang_label = {"ru": "русский", "kz": "қазақша", "en": "English"}.get(strategy.language, strategy.language)
+    is_kz = strategy.language == "kz"
+
+    used_examples: list[str] = []
+    for c in chapters:
+        for b in c.get("blocks", []):
+            if b.get("type") == "worked_example":
+                used_examples.append(f"- {b.get('title')}: {str(b.get('problem', ''))[:90]}")
+
+    sec_a_count = 8
+    sec_b_points = max(12, target_total - sec_a_count)
+    num_b_tasks = 4
+
+    prompt_a = EXAM_SECTION_A_PROMPT.format(
+        subject=strategy.subject_name,
+        grade=strategy.grade_num,
+        language=lang_label,
+        topic=strategy.topic_title,
+        used_examples_summary="\n".join(used_examples[:10]) or "Нет",
+        target_count=sec_a_count,
+    )
+
+    sec_a_list: list[dict[str, Any]] = []
+    last_a_err = ""
+    for _attempt in range(1, 4):
+        p_a = prompt_a + (f"\nИсправь ошибку предыдущей попытки: {last_a_err}" if last_a_err else "")
+        try:
+            res_a: ExamSectionASchema = await _retry_chat_structured(
+                ExamSectionASchema,
+                p_a,
+                "You are a senior subject exam author. Return ONLY valid JSON.",
+                max_retries=2,
+                max_tokens=3200,
+            )
+            if len(res_a.section_a) < 6:
+                last_a_err = f"Сгенерировано всего {len(res_a.section_a)} тестовых вопросов вместо {sec_a_count}."
+                continue
+            rng = random.Random(strategy.topic_title)
+            letters = ["A", "B", "C", "D"]
+            for idx, q in enumerate(res_a.section_a[:sec_a_count], start=1):
+                opts = dict(q.options)
+                corr_key = q.correct.strip().upper()
+                if corr_key not in opts:
+                    corr_key = "A"
+                corr_val = opts.get(corr_key, "")
+                pairs = [(k, _sanitize_block_text(v, strategy.language)) for k, v in opts.items() if k in letters]
+                while len(pairs) < 4:
+                    pairs.append((letters[len(pairs)], "—"))
+                rng.shuffle(pairs)
+                shuffled_opts: dict[str, str] = {}
+                new_corr = "A"
+                for new_idx, (orig_k, text_val) in enumerate(pairs[:4]):
+                    ltr = letters[new_idx]
+                    shuffled_opts[ltr] = text_val
+                    if orig_k == corr_key or (text_val == _sanitize_block_text(corr_val, strategy.language) and corr_val):
+                        new_corr = ltr
+                sec_a_list.append(
+                    {
+                        "num": idx,
+                        "goal_code": f"{strategy.grade_num}.{((idx - 1) % len(chapters)) + 1}.1",
+                        "question": _sanitize_block_text(q.question, strategy.language),
+                        "options": shuffled_opts,
+                        "points": 1,
+                        "correct": new_corr,
+                        "explanation": _sanitize_block_text(q.explanation, strategy.language),
+                    }
+                )
+            break
+        except Exception as exc:
+            last_a_err = str(exc)
+
+    if not sec_a_list:
+        raise RuntimeError(f"Не удалось составить Секцию А экзамена по теме «{strategy.topic_title}»: {last_a_err}")
+
+    start_b = len(sec_a_list) + 1
+    end_b = start_b + num_b_tasks - 1
+    prompt_b = EXAM_SECTION_B_PROMPT.format(
+        subject=strategy.subject_name,
+        grade=strategy.grade_num,
+        language=lang_label,
+        topic=strategy.topic_title,
+        section_b_points=sec_b_points,
+        used_examples_summary="\n".join(used_examples[:10]) or "Нет",
+        num_tasks=num_b_tasks,
+        start_task_num=start_b,
+        end_task_num=end_b,
+    )
+
+    sec_b_list: list[dict[str, Any]] = []
+    last_b_err = ""
+    for _attempt in range(1, 4):
+        p_b = prompt_b + (f"\nИсправь ошибку предыдущей попытки: {last_b_err}" if last_b_err else "")
+        try:
+            res_b: ExamSectionBSchema = await _retry_chat_structured(
+                ExamSectionBSchema,
+                p_b,
+                "You are a senior subject exam author. Return ONLY valid JSON.",
+                max_retries=2,
+                max_tokens=3600,
+            )
+            if len(res_b.section_b) < 2:
+                last_b_err = "Слишком мало задач в Секции B."
+                continue
+            for offset, st in enumerate(res_b.section_b[:num_b_tasks]):
+                t_num = start_b + offset
+                subs_clean = []
+                for sub in st.subtasks:
+                    subs_clean.append(
+                        {
+                            "label": sub.label,
+                            "question": _sanitize_block_text(sub.question, strategy.language),
+                            "points": max(1, int(sub.points or 2)),
+                            "solution": _sanitize_block_text(sub.solution, strategy.language),
+                            "descriptor": _sanitize_block_text(sub.descriptor, strategy.language),
+                        }
+                    )
+                sec_b_list.append(
+                    {
+                        "num": t_num,
+                        "goal_code": f"{strategy.grade_num}.{(offset % len(chapters)) + 1}.2",
+                        "context": _sanitize_block_text(st.context, strategy.language),
+                        "subtasks": subs_clean,
+                    }
+                )
+            break
+        except Exception as exc:
+            last_b_err = str(exc)
+
+    if not sec_b_list:
+        raise RuntimeError(f"Не удалось составить Секцию B экзамена по теме «{strategy.topic_title}»: {last_b_err}")
+
+    # Reconcile exact points sum in Python
+    cur_a_pts = sum(q["points"] for q in sec_a_list)
+    desired_b = max(10, target_total - cur_a_pts)
+    all_subs = [sub for t in sec_b_list for sub in t["subtasks"]]
+    cur_b_pts = sum(sub["points"] for sub in all_subs)
+    diff = desired_b - cur_b_pts
+    idx_guard = len(all_subs) - 1
+    loops = 0
+    while diff != 0 and all_subs and loops < 40:
+        target_sub = all_subs[idx_guard % len(all_subs)]
+        if diff > 0 and target_sub["points"] < 6:
+            target_sub["points"] += 1
+            diff -= 1
+        elif diff < 0 and target_sub["points"] > 1:
+            target_sub["points"] -= 1
+            diff += 1
+        idx_guard -= 1
+        loops += 1
+
+    exact_total = sum(q["points"] for q in sec_a_list) + sum(sub["points"] for sub in all_subs)
+
+    # Build deterministic Specification Map synchronized 1..N with chapters
+    num_chaps = max(1, len(chapters))
+    chap_tasks: dict[int, list[tuple[str, int]]] = {i: [] for i in range(1, num_chaps + 1)}
+    for q in sec_a_list:
+        c_idx = ((q["num"] - 1) % num_chaps) + 1
+        chap_tasks[c_idx].append((f"№{q['num']}", q["points"]))
+    for t in sec_b_list:
+        c_idx = ((t["num"] - 1) % num_chaps) + 1
+        t_pts = sum(s["points"] for s in t["subtasks"])
+        chap_tasks[c_idx].append((f"№{t['num']}", t_pts))
+
+    spec_map: list[dict[str, Any]] = []
+    for ch in chapters:
+        c_num = int(ch.get("chapter_num", 1))
+        assigned = chap_tasks.get(c_num, [])
+        if not assigned:
+            continue
+        lg = str(ch.get("learning_goal") or "").strip()
+        if not lg or lg.lower() == str(ch.get("title", "")).strip().lower():
+            lg = (
+                f"Анализ и применение закономерностей раздела «{ch.get('title', '')}»"
+                if not is_kz
+                else f"«{ch.get('title', '')}» бөлімінің заңдылықтарын талдау және қолдану"
+            )
+        spec_map.append(
+            {
+                "goal_code": ch.get("objective_code") or f"{strategy.grade_num}.{c_num}.1",
+                "skill": lg,
+                "chapter_num": c_num,
+                "task_numbers": ", ".join(x[0] for x in assigned),
+                "points": sum(x[1] for x in assigned),
+            }
+        )
+
+    exam_dict = {
+        "duration_min": 40,
+        "total_points": exact_total,
+        "section_a": sec_a_list,
+        "section_b": sec_b_list,
+    }
+    return exam_dict, spec_map
+
+
+async def run_adaptive_synthesis(strategy: Any, chapters: list[dict[str, Any]]) -> dict[str, Any]:
+    """Generates a compact 1-page review sheet without copying chapter tables."""
+    from app.prompts import ADAPTIVE_SYNTHESIS_PROMPT
+
+    summary_type = strategy.design_theme.end_summary_type
+    if summary_type == "none":
+        return {}
+
+    router = get_ai_router()
+    lang_label = {"ru": "русский", "kz": "қазақша", "en": "English"}.get(strategy.language, strategy.language)
+    chap_outline = "; ".join(f"{c.get('chapter_num')}. {c.get('title')}" for c in chapters)
+    prompt = (
+        ADAPTIVE_SYNTHESIS_PROMPT.format(
+            topic=strategy.topic_title,
+            subject=strategy.subject_name,
+            audience_level=strategy.audience_level,
+            language=lang_label,
+            end_summary_type=summary_type,
+        )
+        + f"\nРазделы конспекта для синтеза: {chap_outline}"
+    )
+
+    for attempt in range(1, 3):
+        try:
+            raw = await router.chat_or_code(
+                prompt=prompt,
+                system_prompt="Return ONLY compact valid JSON for a 1-page academic review sheet.",
+                temperature=0.2,
+                max_tokens=3000,
+                role="reasoning_code",
+                json_mode=True,
+            )
+            data = _extract_json_obj(raw)
+            for it in data.get("primary_items") or []:
+                it["label"] = _sanitize_block_text(it.get("label", ""), strategy.language)
+                it["value"] = _sanitize_block_text(it.get("value", ""), strategy.language)
+                it["note"] = _sanitize_block_text(it.get("note", ""), strategy.language)
+            for ch in data.get("cause_effect_chains") or []:
+                ch["trigger"] = _sanitize_block_text(ch.get("trigger", ""), strategy.language)
+                ch["mechanism"] = _sanitize_block_text(ch.get("mechanism", ""), strategy.language)
+                ch["outcome"] = _sanitize_block_text(ch.get("outcome", ""), strategy.language)
+            raw_cd = data.get("critical_distinctions") or data.get("distinctions") or []
+            norm_cd = []
+            for cd in raw_cd:
+                if not isinstance(cd, dict):
+                    continue
+                ca = _sanitize_block_text(cd.get("concept_a") or cd.get("a") or cd.get("term_a") or "", strategy.language)
+                cb = _sanitize_block_text(cd.get("concept_b") or cd.get("b") or cd.get("term_b") or "", strategy.language)
+                kd = _sanitize_block_text(cd.get("key_difference") or cd.get("difference") or cd.get("diff") or "", strategy.language)
+                if ca and cb and kd:
+                    norm_cd.append({"concept_a": ca, "concept_b": cb, "key_difference": kd})
+            data["critical_distinctions"] = norm_cd
+            data["rapid_checklist"] = [
+                _sanitize_block_text(q, strategy.language)
+                for q in (data.get("rapid_checklist") or [])[:5]
+                if str(q).strip()
+            ]
+            data["title"] = _sanitize_block_text(data.get("title", ""), strategy.language)
+            data["summary_kind"] = summary_type
+            return data
+        except Exception as exc:
+            _logger.warning("[AdaptiveSynthesis] Attempt %d failed: %s", attempt, exc)
+    return {}
+
+
+async def run_glossary_corrector(
+    raw_terms: list[dict[str, str]],
+    strategy: Any,
+) -> list[dict[str, str]]:
+    """Audits and heals Kazakh/English calques and untranslated words in the trilingual glossary."""
+    import json
+
+    from app.math_verifier import clean_glossary_term
+    from app.prompts import GLOSSARY_CORRECTOR_PROMPT
+
+    if not raw_terms or not strategy.include_glossary:
+        return []
+
+    dedup: list[dict[str, str]] = []
+    seen_ru: set[str] = set()
+    for g in raw_terms:
+        ru_k = str(g.get("ru") or "").strip().lower()
+        if ru_k and ru_k not in seen_ru:
+            seen_ru.add(ru_k)
+            dedup.append(
+                {
+                    "kz": str(g.get("kz") or "").strip(),
+                    "ru": str(g.get("ru") or "").strip(),
+                    "en": str(g.get("en") or "").strip(),
+                }
+            )
+
+    router = get_ai_router()
+    try:
+        prompt = GLOSSARY_CORRECTOR_PROMPT.format(
+            subject=strategy.subject_name,
+            topic=strategy.topic_title,
+            raw_terms_json=json.dumps(dedup[:18], ensure_ascii=False),
+        )
+        raw_resp = await router.chat_or_code(
+            prompt=prompt,
+            system_prompt='Return ONLY valid JSON: {"terms": [{"kz": "...", "ru": "...", "en": "..."}]}.',
+            temperature=0.1,
+            max_tokens=2800,
+            role="reasoning_code",
+            json_mode=True,
+        )
+        parsed = _extract_json_obj(raw_resp)
+        if isinstance(parsed.get("terms"), list) and parsed["terms"]:
+            dedup = parsed["terms"]
+    except Exception as exc:
+        _logger.warning("[GlossaryCorrector] LLM pass skipped (%s); applying deterministic overrides.", exc)
+
+    final_terms: list[dict[str, str]] = []
+    seen_final: set[str] = set()
+    for item in dedup:
+        cg = clean_glossary_term(item)
+        kz_v = _CJK_RE.sub("", (cg.get("kz") or "").replace("ı", "ы").strip())
+        ru_v = _CJK_RE.sub("", (cg.get("ru") or "").strip())
+        en_v = _CJK_RE.sub("", (cg.get("en") or "").strip())
+        if ru_v.lower() in TRILINGUAL_KZ_CANONICAL:
+            kz_v = TRILINGUAL_KZ_CANONICAL[ru_v.lower()]
+        elif kz_v.lower() in TRILINGUAL_KZ_CANONICAL:
+            kz_v = TRILINGUAL_KZ_CANONICAL[kz_v.lower()]
+        if not (kz_v and ru_v and en_v):
+            continue
+        if kz_v[0].islower():
+            kz_v = kz_v[0].upper() + kz_v[1:]
+        if ru_v[0].islower():
+            ru_v = ru_v[0].upper() + ru_v[1:]
+        if ru_v.lower() not in seen_final:
+            seen_final.add(ru_v.lower())
+            final_terms.append({"kz": kz_v, "ru": ru_v, "en": en_v})
+    return final_terms[:16]
+
+
+def build_dynamic_how_to_use(
+    strategy: Any,
+    chapters: list[dict[str, Any]],
+    has_exam: bool,
+    has_synthesis: bool,
+    has_glossary: bool,
+) -> list[str]:
+    """Generates accurate 'How to use this guide' items strictly from blocks actually present in the book."""
+    present_types = {
+        b.get("type") for c in chapters for b in (c.get("blocks") or []) if isinstance(b, dict)
+    }
+    lang = strategy.language
+
+    if lang == "kz":
+        items = [f"Әр тарауда «{strategy.topic_title}» тақырыбының негізгі ұғымдары мен құрылымдық талдауы жүйеленген."]
+        if "formula_card" in present_types or "theorem_proof" in present_types:
+            items.append("Математикалық тұжырымдар мен формулалардың қолдану шарттарына назар аударыңыз.")
+        if "timeline" in present_types or "primary_source" in present_types:
+            items.append("Хронологиялық кестелер мен тарихи дереккөздерді салыстыра отырып оқыңыз.")
+        if "infographic_layers" in present_types or "infographic_bars" in present_types or "visual_slot" in present_types:
+            items.append("Карталар, диаграммалар мен құрылымдық сызбаларды мәтінмен бірге талдаңыз.")
+        if has_exam:
+            items.append("Қорытынды ТЖБ нұсқасын уақытқа орындап, кілттер мен дескрипторлар арқылы тексеріңіз.")
+        elif has_synthesis:
+            items.append("Соңғы беттегі экспресс-синтез парағын жылдам қайталау үшін пайдаланыңыз.")
+        return items[:4]
+
+    if lang == "en":
+        items = [f"Study each chapter sequentially to master the core concepts of '{strategy.topic_title}'."]
+        if "formula_card" in present_types or "theorem_proof" in present_types:
+            items.append("Review formula cards, domain constraints, and step-by-step derivations carefully.")
+        if "timeline" in present_types or "primary_source" in present_types:
+            items.append("Connect chronological milestones with primary sources and cause-effect chains.")
+        if has_exam:
+            items.append("Complete the practice exam under timed conditions before checking the answer key.")
+        return items[:4]
+
+    # Russian (strictly reflecting ONLY included blocks — zero 'вывод формул' in History/Geography!)
+    items_ru: list[str] = []
+    if "timeline" in present_types or "primary_source" in present_types or "event_card" in present_types:
+        items_ru.append(
+            "Изучайте разделы последовательно, сопоставляя хронологические ленты, карточки ключевых событий и фрагменты исторических источников."
+        )
+    elif "formula_card" in present_types or "theorem_proof" in present_types:
+        items_ru.append(
+            "Прорабатывайте теоретические блоки вместе с карточками формул, ограничениями ОДЗ и пошаговыми доказательствами."
+        )
+    else:
+        items_ru.append(
+            "Изучайте разделы последовательно: от базовых определений и классификационных таблиц к аналитическим кейсам."
+        )
+
+    if "visual_slot" in present_types or "infographic_layers" in present_types or "infographic_bars" in present_types:
+        items_ru.append(
+            "Обращайте особое внимание на проверенные иллюстрации, графики и структурные инфографики — они визуализируют ключевые закономерности."
+        )
+
+    if "worked_example" in present_types:
+        style_map = {
+            "calculation": "пошаговые расчётные разборы типовых задач",
+            "source_analysis": "разборы исторических документов и контекстных кейсов",
+            "case_analysis": "практические кейс-разборы причинно-следственных связей",
+            "code_walkthrough": "пошаговые трассировки алгоритмов и кода",
+        }
+        items_ru.append(
+            f"Разберите {style_map.get(strategy.example_style, 'типовые примеры')} и ответьте на вопросы самоконтроля (ответы вынесены в приложение)."
+        )
+
+    if has_exam:
+        items_ru.append(
+            "Выполните тренировочный вариант СОЧ на время (40 минут), а затем сверьтесь с ключами и дескрипторами оценивания."
+        )
+    elif has_synthesis or has_glossary:
+        items_ru.append(
+            "Используйте компактный итоговый лист синтеза и трёхъязычный глоссарий в конце пособия для экспресс-повторения."
+        )
+    return items_ru[:4]
+
+
+async def generate_handbook_with_telemetry(
     topic: str,
-    subject: str = "Математика",
+    subject: str = "",
     grade: int = 10,
     language: str = "ru",
     teacher_context: str = "",
     on_status: Any = None,
-) -> tuple[bytes, str]:
-    """Runs the 5-stage publishing pipeline end-to-end and outputs KaTeX-rendered PDF."""
-    from app.handbook_i18n import normalize_topic_title
+    raw_query: str = "",
+    user_files: list[Any] | None = None,
+) -> tuple[bytes, str, dict[str, Any]]:
+    """Full end-to-end Block-Based Agent + Tool Orchestrator returning `(pdf_bytes, file_slug, telemetry)`."""
+    from app.architect import run_master_architect
+    from app.coherence_gate import run_block_coherence_gate
+    from app.html_pdf_renderer import format_points, render_handbook_pdf_playwright
+    from app.strategist import run_editorial_strategist
+    from app.visual_orchestrator import extract_user_assets, orchestrate_book_visuals
 
-    clean_topic = normalize_topic_title(topic, language=language)
-    is_kz = language == "kz"
+    effective_query = (raw_query or topic or "").strip()
 
-    # Stage 0: Intent & Design Director
-    if on_status:
-        try:
-            msg = (
-                f"🧠 Бағытты анықтау: «{clean_topic}» талдануда..."
-                if is_kz
-                else f"🧠 Анализ темы и дизайна: «{clean_topic}»..."
-            )
-            await on_status(msg)
-        except Exception:
-            pass
-
-    blueprint: DocumentBlueprintSpec = await analyze_intent_and_design(
-        raw_query=clean_topic,
-        user_subject=subject,
-        grade=grade,
-        language=language,
-        context_snippet=teacher_context,
-    )
-    effective_subject = blueprint.subject_display or subject
-    effective_topic = blueprint.topic or clean_topic
-    effective_profile = (
-        "quantitative"
-        if blueprint.domain_family in ("exact_quantitative", "mathematics", "exact_sciences")
-        else (
-            "natural_science"
-            if blueprint.domain_family in ("earth_life_science", "natural_sciences")
-            else "humanities"
-        )
-    )
-
-    _logger.info(
-        "[Handbook Pipeline] Starting Stage 1: Architect for '%s' (subject: %s, domain: %s, lang: %s)",
-        effective_topic,
-        effective_subject,
-        blueprint.domain_family,
-        language,
-    )
-    if on_status:
-        try:
-            msg = (
-                f"📐 1/5 кезең: Архитектор оқу жоспары мен ТЖБ спецификациясын құруда: «{effective_topic}»..."
-                if is_kz
-                else f"📐 Этап 1/5: Архитектор формирует программу и спецификацию: «{effective_topic}»..."
-            )
-            await on_status(msg)
-        except Exception:
-            pass
-
-    plan = await run_architect_stage(
-        effective_topic,
-        subject=effective_subject,
-        grade=grade,
-        language=language,
-        blueprint=blueprint,
-    )
-
-    # Stage 2: Chapters loop with anti-duplication memory
-    total_chapters = len(plan.chapters)
-    _logger.info(
-        "[Handbook Pipeline] Starting Stage 2: Chapter Writer for %d chapters", total_chapters
-    )
-    from app.visual_engine import visual_engine
-
-    visual_engine.reset_cache()
-    generated_chapters: list[ChapterContentSchema] = []
-    chapter_figures_bytes: dict[int, tuple[str, bytes | None, str, str, str | None, str]] = {}
-    covered_memory: dict[str, list[str]] = {"definitions": [], "formulas": []}
-    used_visual_archetypes: set[str] = set()
-
-    palette_dict = {
-        "primary": blueprint.design_theme.primary_hex,
-        "accent": blueprint.design_theme.accent_hex,
-        "soft_bg": blueprint.design_theme.soft_bg_hex,
-    }
-
-    for idx, chap_plan in enumerate(plan.chapters, 1):
-        # Rate-limit safety pause between LLM calls (prevents 429 TPM exhaustion on free tiers)
-        await asyncio.sleep(2.5)
+    async def _notify(msg_ru: str, msg_kz: str = "") -> None:
         if on_status:
             try:
-                msg = (
-                    f"✍️ 2/5 кезең: {idx}/{total_chapters} тарау жазылуда: «{chap_plan.title}»..."
-                    if is_kz
-                    else f"✍️ Этап 2/5: Пишу главу {idx}/{total_chapters}: «{chap_plan.title}»..."
-                )
-                await on_status(msg)
+                await on_status(msg_kz if (language == "kz" and msg_kz) else msg_ru)
             except Exception:
                 pass
 
-        c_dict = chap_plan.model_dump()
+    # Step 0/4 prep: Extract user assets if uploaded
+    user_assets = await asyncio.to_thread(extract_user_assets, user_files)
+    assets_summary = "\n".join(a.summary for a in user_assets)
+
+    # Step 1: Editorial Strategist
+    await _notify(
+        f"🧠 Этап 1/5: Редакционный стратег анализирует запрос и подбирает палитру: «{topic}»...",
+        f"🧠 1/5 кезең: Редакциялық стратег тақырып пен дизайнды талдауда: «{topic}»...",
+    )
+    strategy = await run_editorial_strategist(
+        raw_query=effective_query,
+        subject_hint=subject,
+        language_hint=language,
+        grade_hint=grade,
+        user_files_summary=assets_summary,
+        teacher_context=teacher_context,
+    )
+    doc_lang = strategy.language
+
+    # Step 2: Master Architect + Visual Decision Matrix
+    await _notify(
+        f"📐 Этап 2/5: Главный архитектор строит структуру ({strategy.subject_name}) и матрицу визуалов...",
+        f"📐 2/5 кезең: Архитектор «{strategy.subject_name}» бойынша тараулар мен визуалдар жоспарын құруда...",
+    )
+    architecture = await run_master_architect(
+        strategy=strategy,
+        user_assets_summary=assets_summary,
+        teacher_context=teacher_context,
+    )
+
+    # Step 3: Industrial Visual Orchestrator (runs BEFORE Chapter Writer so prose references verified visuals!)
+    await _notify(
+        "🎨 Этап 3/5: Визуальный оркестратор подбирает и верифицирует карты, иллюстрации и графики...",
+        "🎨 3/5 кезең: Визуалды оркестратор карталар, иллюстрациялар мен графиктерді тексеруде...",
+    )
+    visual_bundle = await orchestrate_book_visuals(
+        architecture=architecture,
+        strategy=strategy,
+        user_assets=user_assets,
+    )
+
+    # Step 4: Adaptive Block Chapter Writer
+    generated_chapters: list[dict[str, Any]] = []
+    covered_terms: list[str] = []
+    covered_titles: list[str] = []
+    total_chaps = len(architecture.chapters)
+
+    for idx, chap_bp in enumerate(architecture.chapters, start=1):
+        if idx > 1:
+            await asyncio.sleep(1.5)
+        await _notify(
+            f"✍️ Этап 4/5: Автор пишет главу {idx}/{total_chaps}: «{chap_bp.title}»...",
+            f"✍️ 4/5 кезең: {idx}/{total_chaps} тарау жазылуда: «{chap_bp.title}»...",
+        )
         cov_summary = (
-            f"Определения: {', '.join(covered_memory['definitions'][:15]) or 'нет'}; "
-            f"Формулы: {', '.join(covered_memory['formulas'][:15]) or 'нет'}"
+            f"Пройденные главы: {', '.join(covered_titles) or 'нет'}. "
+            f"Уже введённые термины: {', '.join(covered_terms[-20:]) or 'нет'}."
         )
-        chapter_content = await run_chapter_writer_stage(
-            c_dict,
-            subject=effective_subject,
-            grade=grade,
-            language=language,
-            teacher_context=teacher_context,
+        ch_vis = visual_bundle.by_chapter.get(chap_bp.chapter_num, [])
+        ch_dict = await run_block_chapter_writer(
+            chap_bp=chap_bp,
+            strategy=strategy,
+            chapter_visuals=ch_vis,
             covered_memory_summary=cov_summary,
-            subject_profile=effective_profile,
-            blueprint=blueprint,
+            teacher_context=teacher_context,
         )
-        generated_chapters.append(chapter_content)
+        ch_dict["subtopics"] = list(chap_bp.key_points[:4])
+        generated_chapters.append(ch_dict)
+        covered_titles.append(chap_bp.title)
+        for blk in ch_dict.get("blocks", []):
+            if blk.get("type") == "definition_list":
+                for it in blk.get("items", []):
+                    if it.get("term"):
+                        covered_terms.append(it["term"])
 
-        # Update covered memory
-        for d in chapter_content.definitions:
-            covered_memory["definitions"].append(d.term)
-        for sec in chapter_content.theory_sections:
-            for f in sec.formulas:
-                covered_memory["formulas"].append(f.name)
-
-        # Stage 3: Visual director for planned visual in this chapter
-        if chap_plan.planned_visuals:
-            vis_spec = chap_plan.planned_visuals[0]
-            _logger.info(
-                "[Handbook Pipeline] Executing visual: %s (tool: %s)",
-                vis_spec.description,
-                getattr(vis_spec, "visual_tool", ""),
-            )
-            if on_status:
-                try:
-                    tool_desc = (
-                        "Векторлық инфографика"
-                        if getattr(vis_spec, "visual_tool", "") == "svg_diagram"
-                        else (
-                            "Ғылыми иллюстрация"
-                            if getattr(vis_spec, "visual_tool", "") == "web_image"
-                            else "Математикалық сызба"
-                        )
+    # Collect self-check answers across all chapters for the end-of-book appendix
+    self_check_appendix: list[dict[str, Any]] = []
+    for ch in generated_chapters:
+        c_num = ch.get("chapter_num", 1)
+        q_counter = 1
+        for blk in ch.get("blocks", []):
+            if blk.get("type") == "self_check":
+                for sq in blk.get("questions", []):
+                    sq["q_id"] = f"{c_num}.{q_counter}"
+                    self_check_appendix.append(
+                        {
+                            "q_id": sq["q_id"],
+                            "chapter_num": c_num,
+                            "chapter_title": ch.get("title", ""),
+                            "question": sq.get("question", ""),
+                            "answer": sq.get("answer", ""),
+                        }
                     )
-                    tool_desc_ru = (
-                        "Векторная инфографика"
-                        if getattr(vis_spec, "visual_tool", "") == "svg_diagram"
-                        else (
-                            "Научная иллюстрация"
-                            if getattr(vis_spec, "visual_tool", "") == "web_image"
-                            else "Научный график"
-                        )
-                    )
-                    msg = (
-                        f"📊 3/5 кезең: {tool_desc} дайындалуда: «{vis_spec.caption}»..."
-                        if is_kz
-                        else f"📊 Этап 3/5: {tool_desc_ru}: «{vis_spec.caption}»..."
-                    )
-                    await on_status(msg)
-                except Exception:
-                    pass
+                    q_counter += 1
 
-            cap, png_bytes, svg_text, source_label = await execute_chapter_visual(
-                spec=vis_spec,
-                topic=chap_plan.title,
-                subject=effective_subject,
-                subject_profile=effective_profile,
-                language=language,
-                palette=palette_dict,
-                used_archetypes=used_visual_archetypes,
-                chapter_content=chapter_content,
-            )
-            # Clean Omit: only insert visual if verified content exists
-            if png_bytes is not None or (svg_text and len(svg_text) > 20):
-                layout_type = getattr(vis_spec, "layout_type", "wide") or "wide"
-                anchor = getattr(vis_spec, "anchor_subtopic", "") or ""
-                chapter_figures_bytes[chap_plan.chapter_num] = (
-                    cap or vis_spec.caption,
-                    png_bytes,
-                    layout_type,
-                    anchor,
-                    svg_text,
-                    source_label,
-                )
+    # Step 5: Optional Exam + 1-Page Synthesis + Glossary Corrector
+    exam_data: dict[str, Any] | None = None
+    spec_map: list[dict[str, Any]] = []
+    exam_title = ""
 
-    # Cover Overview Visual (generate distinct overview strictly from real figures of this run; NO math/cube fallback!)
-    cover_png_bytes: bytes | None = None
-    try:
-        from app.academic_plotter import compose_cover_grid_from_chapter_figures
-
-        figures_list = [
-            (item[0], item[1])
-            for item in chapter_figures_bytes.values()
-            if item[1] is not None
-        ]
-        if len(figures_list) >= 2:
-            cover_png_bytes = compose_cover_grid_from_chapter_figures(
-                figures_list, subject=effective_subject, topic=effective_topic, lang=language
-            )
-    except Exception as e:
-        _logger.warning("Cover visual generation skipped: %s", e)
-
-    # High-Yield 1-Page Synthesis Matrix
-    synthesis_matrix: dict[str, Any] = {}
-    try:
-        synthesis_matrix = await generate_synthesis_matrix(
-            topic=effective_topic,
-            subject=effective_subject,
-            grade=grade,
+    if strategy.include_exam:
+        await _notify(
+            "⚖️ Этап 5/5: Составление профильного варианта СОЧ, спецификации и итогового синтеза...",
+            "⚖️ 5/5 кезең: ТЖБ нұсқасы, спецификация және қорытынды синтез дайындалуда...",
+        )
+        exam_data, spec_map = await run_block_exam_generator(
+            strategy=strategy,
             chapters=generated_chapters,
-            language=language,
+            target_total=architecture.exam_target_points or 30,
         )
-    except Exception as e:
-        _logger.warning("Synthesis matrix generation notice: %s", e)
+        score_str = format_points(exam_data["total_points"], doc_lang)
+        exam_title = (
+            f"Тренировочный вариант СОЧ по теме «{strategy.topic_title}» ({score_str}, {exam_data['duration_min']} мин)"
+            if doc_lang != "kz"
+            else f"«{strategy.topic_title}» бойынша ТЖБ бақылау нұсқасы ({score_str}, {exam_data['duration_min']} мин)"
+        )
 
-    # Stage 4: Exam & Auditor
-    await asyncio.sleep(1.5)
-    _logger.info("[Handbook Pipeline] Starting Stage 4: Exam & Auditor")
-    if on_status:
-        try:
-            msg = (
-                "⚖️ 4/5 кезең: Жаңа ТЖБ емтихан нұсқасы, дескрипторлар және сөздік жасалуда..."
-                if is_kz
-                else "⚖️ Этап 4/5: Составление варианта СОЧ, дескрипторов и академического глоссария..."
-            )
-            await on_status(msg)
-        except Exception:
-            pass
+    synthesis_sheet = await run_adaptive_synthesis(strategy=strategy, chapters=generated_chapters)
 
-    auditor_res = await run_exam_auditor_stage(
-        plan.exam_blueprint.model_dump(),
-        generated_chapters,
-        subject=effective_subject,
-        grade=grade,
-        language=language,
-        subject_profile=effective_profile,
-        topic=effective_topic,
+    raw_glossary: list[dict[str, str]] = []
+    for ch in generated_chapters:
+        for g in ch.get("glossary_terms") or []:
+            if isinstance(g, dict):
+                raw_glossary.append(g)
+    glossary = await run_glossary_corrector(raw_glossary, strategy=strategy)
+
+    visuals_by_id_serializable = {
+        vid: {
+            "visual_id": rv.visual_id,
+            "chapter_num": rv.chapter_num,
+            "tool_used": rv.tool_used,
+            "caption": _sanitize_block_text(rv.caption, doc_lang),
+            "layout": rv.layout,
+            "data_uri": rv.data_uri,
+            "attribution": rv.attribution,
+            "width": rv.width,
+            "height": rv.height,
+        }
+        for vid, rv in visual_bundle.by_id.items()
+        if rv.tool_used in ("web_image", "python_plot", "user_asset") and rv.data_uri
+    }
+
+    how_to_use_items = build_dynamic_how_to_use(
+        strategy=strategy,
+        chapters=generated_chapters,
+        has_exam=bool(exam_data),
+        has_synthesis=bool(synthesis_sheet),
+        has_glossary=bool(glossary),
     )
 
-    # Stage 5: Deterministic Validator
-    _logger.info("[Handbook Pipeline] Starting Stage 5: Validation & PDF Assembly")
-    if on_status:
-        try:
-            msg = (
-                "🖨️ 5/5 кезең: Балдарды тексеру, KaTeX типографикасы және Playwright PDF экспорт..."
-                if is_kz
-                else "🖨️ Этап 5/5: Сверка баллов, верстка KaTeX и генерация PDF через Playwright..."
-            )
-            await on_status(msg)
-        except Exception:
-            pass
+    clean_book_title = _sanitize_block_text(architecture.title or strategy.topic_title, doc_lang)
+    clean_book_subtitle = _sanitize_block_text(architecture.subtitle or "", doc_lang)
 
-    assembled_data = validate_and_reconcile_handbook(
-        plan,
-        generated_chapters,
-        auditor_res,
-        language=language,
-        subject=effective_subject,
-        grade=grade,
-        subject_profile=effective_profile,
+    assembled_data: dict[str, Any] = {
+        "is_block_mode": True,
+        "title": strategy.topic_title,
+        "book_title": clean_book_title,
+        "subtitle": clean_book_subtitle,
+        "subject": strategy.subject_name,
+        "audience_level": strategy.audience_level,
+        "grade": strategy.grade_num,
+        "language": doc_lang,
+        "document_mode": strategy.document_mode,
+        "include_exam": bool(exam_data),
+        "example_style": strategy.example_style,
+        "allowed_block_types": list(strategy.allowed_block_types),
+        "design_theme": strategy.design_theme.model_dump(),
+        "effective_cover_style": visual_bundle.effective_cover_style,
+        "cover_data_uri": visual_bundle.cover_data_uri,
+        "how_to_use_items": how_to_use_items,
+        "spec_map": spec_map,
+        "chapters": generated_chapters,
+        "visuals_by_id": visuals_by_id_serializable,
+        "self_check_appendix": self_check_appendix,
+        "exam": exam_data or {"duration_min": 40, "total_points": 0, "section_a": [], "section_b": []},
+        "exam_title": exam_title,
+        "synthesis_sheet": synthesis_sheet,
+        "glossary": glossary,
+        "formula_sheet": [],
+        "structures_sheet": [],
+    }
+
+    # Step 6: Coherence Gate + Two-Pass Playwright PDF + DOM Audit
+    assembled_data = await run_block_coherence_gate(
+        assembled_data=assembled_data,
+        subject_name=strategy.subject_name,
+        topic_title=strategy.topic_title,
+        language=doc_lang,
+        grade=strategy.grade_num,
     )
 
-    # Attach dynamic theme and synthesis matrix
-    assembled_data["design_theme"] = blueprint.design_theme.model_dump()
-    assembled_data["section_modules"] = blueprint.section_modules.model_dump()
-    assembled_data["how_to_use_items"] = blueprint.how_to_use_items
-    assembled_data["synthesis_matrix"] = synthesis_matrix
-    assembled_data["subject"] = effective_subject
-    assembled_data["title"] = effective_topic
-    assembled_data["document_mode"] = getattr(blueprint, "document_mode", "exam_textbook")
-    assembled_data["domain_family"] = getattr(blueprint, "domain_family", "exact_quantitative")
-
-    # Coherence Gate: audit assembled data for any cross-subject contaminants
-    assembled_data = await audit_and_heal_handbook_coherence(
-        assembled_data, blueprint=blueprint, language=language
+    await _notify(
+        "🖨️ Финальная вёрстка: KaTeX, двухпроходное оглавление и экспорт PDF...",
+        "🖨️ Финалдық беттеу: KaTeX, мазмұн және PDF экспорт...",
     )
-
-    # Render via Playwright + KaTeX
     pdf_bytes = await render_handbook_pdf_playwright(
         assembled_data,
-        cover_image_bytes=cover_png_bytes,
-        chapter_figures_bytes=chapter_figures_bytes,
-        language=language,
+        cover_image_bytes=None,
+        chapter_figures_bytes=None,
+        language=doc_lang,
     )
 
+    telemetry = {
+        "strategy": strategy.model_dump(),
+        "chapters_count": len(generated_chapters),
+        "visuals_resolved": {
+            vid: {"tool": v["tool_used"], "layout": v["layout"], "caption": v["caption"], "attribution": v["attribution"]}
+            for vid, v in assembled_data["visuals_by_id"].items()
+        },
+        "effective_cover_style": visual_bundle.effective_cover_style,
+        "subject_name": strategy.subject_name,
+        "topic_title": strategy.topic_title,
+        "summary_text": f"Академический конспект «{strategy.topic_title}» ({strategy.subject_name}, {len(generated_chapters)} разделов).",
+    }
+
     _logger.info(
-        "[Handbook Pipeline] Successfully generated PDF (%d bytes, slug: %s)",
+        "[BlockHandbookPipeline] Completed '%s' (%s): %d bytes, slug=%s",
+        strategy.topic_title,
+        strategy.subject_name,
         len(pdf_bytes),
-        plan.short_slug,
+        strategy.file_slug,
     )
-    return pdf_bytes, plan.short_slug
+    return pdf_bytes, strategy.file_slug, telemetry
+
+
+async def generate_complete_handbook_pipeline(
+    topic: str,
+    subject: str = "",
+    grade: int = 10,
+    language: str = "ru",
+    teacher_context: str = "",
+    on_status: Any = None,
+    raw_query: str = "",
+    user_files: list[Any] | None = None,
+) -> tuple[bytes, str]:
+    """Primary entry point preserving the `(pdf_bytes, short_slug)` return signature."""
+    pdf_bytes, slug, _ = await generate_handbook_with_telemetry(
+        topic=topic,
+        subject=subject,
+        grade=grade,
+        language=language,
+        teacher_context=teacher_context,
+        on_status=on_status,
+        raw_query=raw_query,
+        user_files=user_files,
+    )
+    return pdf_bytes, slug

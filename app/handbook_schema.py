@@ -17,11 +17,13 @@ class SubjectCategory(str, Enum):
     MATHEMATICS = "Математика"
     BIOLOGY = "Биология"
     CHEMISTRY = "Химия"
-    HISTORY = "История"
+    HISTORY = "Всемирная история"
     INFORMATICS = "Информатика"
     GEOGRAPHY = "География"
+    LITERATURE = "Литература"
+    ECONOMICS = "Экономика"
+    LAW = "Право"
     PSYCHOLOGY = "Психология"
-    GENERAL = "Общее"
 
 
 class SubjectProfile(str, Enum):

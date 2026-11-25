@@ -128,15 +128,29 @@ def sanitize_json_latex(raw_text: str) -> str:
         c = pre_escaped[i]
 
         if c == '"':
-            # Toggle string literal (checking if escaped)
+            # Toggle string literal (checking if escaped, and healing unescaped inner quotes!)
             backslashes = 0
             k = i - 1
             while k >= 0 and pre_escaped[k] == "\\":
                 backslashes += 1
                 k -= 1
             if backslashes % 2 == 0:
-                in_string = not in_string
-            out.append(c)
+                if not in_string:
+                    in_string = True
+                    out.append(c)
+                else:
+                    # Peek ahead past whitespace: valid closing quote MUST be followed by :, ,, }, ], or EOF
+                    m_look = i + 1
+                    while m_look < n and pre_escaped[m_look] in (" ", "\t", "\r", "\n"):
+                        m_look += 1
+                    if m_look >= n or pre_escaped[m_look] in (":", ",", "}", "]"):
+                        in_string = False
+                        out.append(c)
+                    else:
+                        # Unescaped inner quote inside prose (e.g. "Договор "ОСВ-1" подписан") -> escape it!
+                        out.append('\\"')
+            else:
+                out.append(c)
             i += 1
             continue
 

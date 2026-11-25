@@ -38,6 +38,31 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Фундаментальная перестройка в универсальный Block-Based Agent + Tool Orchestrator (17 блоков, 4 архетипа, 3 источника иллюстраций + 4-ступенчатый фильтр, сквозная приёмка на 3 мирах)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Зачистка устаревших заглушек и маршрутизация в обход `study_notes.py` (`app/agentic_engine.py`, `app/brain_orchestrator.py`, `app/handbook_schema.py`, `app/academic_plotter.py`)**:
+    - Полностью ликвидирована категория `"Общее"` из `SubjectCategory` и промптов; `GenerateStudyArtifactTool.execute` для PDF-конспектов переведён на прямой вызов `generate_complete_handbook_pipeline(raw_query=..., user_files=...)` в обход legacy `_persist_notes` / `study_notes.py`.
+    - Из всех универсальных промптов (`app/prompts.py`) удалены предметные few-shot примеры, способные провоцировать межпредметные утечки.
+  - **2. Единый каталог 17 типизированных блоков (`app/block_schema.py`)**:
+    - Реализован Pydantic v2 Discriminated Union `ContentBlock` (`prose`, `definition_list`, `formula_card`, `theorem_proof`, `worked_example`, `timeline`, `event_card`, `cause_effect_chain`, `primary_source`, `comparison_table`, `infographic_layers`, `infographic_bars`, `infographic_cycle`, `key_takeaways`, `common_traps`, `visual_slot`, `self_check`) и `ChapterDocument` с автоматической коэрцией синонимичных ключей.
+  - **3. Editorial Strategist и Master Architect (`app/strategist.py`, `app/architect.py`)**:
+    - Создан `run_editorial_strategist` (`StrategySpec` + `DesignThemeSpec` с автоматической доводкой контраста по WCAG 2.1 ≥ 4.5:1, свободным определением точной дисциплины, 4 архетипами дизайна: `academic_textbook`, `visual_atlas`, `field_guide`, `historical_chronicle`, и кураторским отбором 6–9 профильных блоков).
+    - Создан `run_master_architect` (`BookArchitecture` + матрица выбора инструментов `user_asset` / `web_image` / `python_plot` / `html_infographic` с предметными барьерами: запрет `python_plot` в чистой истории и запрет случайных `web_image` в чистой математике).
+  - **4. Промышленный Visual Orchestrator (`app/visual_orchestrator.py`, `app/plot_style.py`)**:
+    - Реализовано извлечение ассетов из файлов пользователя (`.pdf`, `.pptx`, `.docx`, изображения).
+    - Построен асинхронный пайплайн `web_image` (Wikipedia REST Media API на языке документа и EN, Wikimedia Commons `iiurlwidth=1200`, Openverse API, `Semaphore(3)`, `User-Agent: KnowlyAcademicAgent/2.0`) с 4-ступенчатым фильтром (отсев чужих языковых суффиксов `-ar`/`-zh` и иконок/флагов, семантический фильтр для карт/диаграмм, проверка геометрии и яркости углов Pillow, контакт-лист для мультимодального Vision-гейткипера с 1 повтором и чистой деградацией в `html_infographic`).
+    - Тематический генератор `python_plot` (`apply_academic_style(primary_hex, accent_hex)`, AST/Regex линтер, `MPLBACKEND=Agg`, `timeout=15`, до 3 автоисправлений по `stderr` и Vision QA, макеты `wide` и `split_right` 56%/44%).
+  - **5. Адаптивный пайплайн, JSON-устойчивость и Playwright DOM Audit (`app/handbook_pipeline.py`, `app/coherence_gate.py`, `app/math_verifier.py`, `app/ai_router.py`, `app/json_utils.py`, `app/templates/handbook.html`, `app/html_pdf_renderer.py`)**:
+    - Реализованы адаптивный писатель глав, перемешивание букв ответов в Секции А СОЧ, одностраничный лист синтеза без копирования таблиц из глав, корректор трёхъязычного словаря, условный потоковый валидатор `SymPy` с таймаутом и `run_block_coherence_gate`.
+    - В `app/json_utils.py` добавлено автоэкранирование неэкранированных внутренних кавычек в тексте, а в `app/ai_router.py` — `json_mode=True`, защита Vision-ответов от `_math()` и 45-секундный cooldown при `429`.
+    - В `app/templates/handbook.html` и `app/html_pdf_renderer.py` сверстаны все 17 блоков, 4 CSS-архетипа, динамический блок «Как работать с пособием» и строгий Playwright DOM Audit с автопочинкой до экспорта PDF.
+  - **6. Полная сквозная верификация на 3 мирах (`scripts/verify_3_worlds_e2e.py`, `tests/test_block_agent_architecture.py`)**:
+    - 33/33 модульных и Playwright-тестов пройдены (`OK`), `ruff check` — 0 ошибок.
+    - Последовательно сгенерированы и визуально проверены по скриншотам все 3 эталонных конспекта (`passed=true`, 0 межпредметных и LaTeX-утечек): Всемирная история («Холодная война 1946–1991», 17 стр., `historical_chronicle`), География («Атмосфера Земли и климат Казахстана», 16 стр., `visual_atlas`), Математика («Тригонометрия», 14 стр., `academic_textbook`).
+- **Что делать дальше / Важный контекст**:
+  - Протестировать обновлённого блочного агента в живом Telegram-боте (`@knowlytesting_bot`), в том числе с прикреплением собственных `.pdf` / `.pptx` / `.docx` материалов пользователя, либо перейти к аналогичному блочному редизайну генератора презентаций 16:9.
+
 ### `[Gemini]` — Редакционный редизайн уровня Cambridge/Springer, инлайнинг шрифтов KaTeX WOFF2, ликвидация пустых глав-заглушек, тавтологий и случайных Wikipedia-фото
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

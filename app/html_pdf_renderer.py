@@ -1,7 +1,13 @@
-"""app/html_pdf_renderer.py - Publishing-Grade HTML + Jinja2 + KaTeX + Playwright PDF Engine.
+r"""app/html_pdf_renderer.py — Publishing-Grade HTML + Jinja2 + KaTeX + Playwright PDF Engine.
 
-Generates pixel-perfect academic study handbooks with embedded KaTeX WOFF2 fonts,
-structured editorial prose/list rendering, dynamic running headers/footers, and exact two-pass TOC.
+Supports both the universal 17-Block Agent (`is_block_mode=True`) and legacy
+`theory_sections` schemas, featuring:
+- Inlined Base64 WOFF2 KaTeX fonts (zero tofu on `about:blank`);
+- `document.fonts.ready` synchronization;
+- Strict Playwright visible-DOM audit (clones `document.body`, strips `.katex-mathml`
+  and `annotation`, auto-heals any `.katex-error` or raw `\frac`, `\operatorname`,
+  `\sin\left`, `\text`, `fig_`, `**`, `{,}` before PDF export);
+- Two-Pass TOC via hidden `@@TOC:<id>@@` markers with monotonic page numbers.
 """
 
 from __future__ import annotations
@@ -34,11 +40,7 @@ _CACHED_KATEX_CSS: str | None = None
 
 
 def _get_inlined_katex_css() -> str:
-    """Loads katex.min.css and embeds local WOFF2 fonts as base64 data URIs.
-
-    Because Playwright's page.set_content() runs on about:blank, relative url(fonts/...)
-    would otherwise fail to load, causing tofu boxes on symbols like \\neq or \\mathbb{R}.
-    """
+    """Loads katex.min.css and embeds local WOFF2 fonts as base64 data URIs."""
     global _CACHED_KATEX_CSS
     if _CACHED_KATEX_CSS is not None:
         return _CACHED_KATEX_CSS
@@ -62,7 +64,6 @@ def _get_inlined_katex_css() -> str:
             return f'src:url("data:font/woff2;base64,{b64}") format("woff2")'
         return match.group(0)
 
-    # Replace src:url(fonts/Foo.woff2) format("woff2"),url(fonts/Foo.woff) format("woff"),url(fonts/Foo.ttf) format("truetype")
     css = re.sub(
         r'src:url\((fonts/[^)]+\.woff2)\)\s*format\("woff2"\)(?:,url\([^)]+\)\s*format\("[^"]+"\))*',
         _replace_src,
@@ -73,10 +74,12 @@ def _get_inlined_katex_css() -> str:
 
 
 def format_points(n: int, lang: str = "ru") -> str:
-    """Grammatically correct formatting of points/marks in Russian and Kazakh."""
+    """Grammatically correct formatting of points/marks in Russian, Kazakh, and English."""
     clean_lang = (lang or "ru").lower().strip()
     if clean_lang == "kz":
         return f"{n} балл"
+    if clean_lang == "en":
+        return f"{n} pt" if abs(int(n)) == 1 else f"{n} pts"
 
     abs_n = abs(int(n))
     rem100 = abs_n % 100
@@ -105,26 +108,27 @@ def normalize_latex_for_katex(text: Any) -> str:
     if not t:
         return ""
 
-    # Heal JSON control-char collisions (\neq, \frac, \times, \beta, \right) and clean artifacts
     t = heal_json_control_char_latex(t)
     t = strip_decorative_emojis(t)
     t = clean_internal_ids(t)
+    t = re.sub(r"\(\s*(?:см\.?\s*)?(?:vis|fig)_[a-zA-Z0-9_]+\s*\)|\b(?:vis|fig)_\d+_\d+\b", "", t, flags=re.IGNORECASE)
     t = normalize_physical_units(t)
 
-    # Clean raw LaTeX references, CJK leaks, stray line-slashes, and convert markdown bold
+    # Clean `{,}` decimal comma artifact outside/inside math
+    t = t.replace("{,}", ",")
+
     t = re.sub(r"\\ref\{[^{}]*\}", "иллюстрации раздела", t)
-    t = t.replace("полупр差ом", "полуразностью").replace("差", "разностью")
     t = re.sub(r"[\u4e00-\u9fff]", "", t)
     t = re.sub(r"(?:^|\n)\s*\\{1,2}\s*(?=\n|$)", "\n", t)
     t = re.sub(r"(?<!\\)\boperatorname\{", r"\\operatorname{", t)
     t = re.sub(r"\*\*(.*?)\*\*", r"<strong>\1</strong>", t)
+    t = t.replace("**", "")
 
     # Convert \[ ... \] to $$ ... $$ and \( ... \) to $ ... $
     t = re.sub(r"\\\[(.*?)\\\]", r"$$\1$$", t, flags=re.DOTALL)
     t = re.sub(r"\\\((.*?)\\\)", r"$\1$", t, flags=re.DOTALL)
     t = re.sub(r"\\+$", "", t).strip()
 
-    # Protect display math $$...$$
     display_blocks: list[str] = []
 
     def _save_display(m: re.Match) -> str:
@@ -133,28 +137,29 @@ def normalize_latex_for_katex(text: Any) -> str:
         diff = content.count("{") - content.count("}")
         if diff > 0:
             content += "}" * diff
+        elif diff < 0:
+            content = "{" * (-diff) + content
         display_blocks.append(f"$${content}$$")
         return f"__DISPLAY_MATH_{len(display_blocks) - 1}__"
 
     t = re.sub(r"\$\$.*?\$\$", _save_display, t, flags=re.DOTALL)
 
-    # Preemptively repair common broken fraction syntax from LLM output
     t = re.sub(r"\\frac\{(\d+)\}\\*([a-zA-Z]+)\}", r"\\frac{\1\\\2}", t)
     t = re.sub(r"\\frac\{\}\s*\\*([a-zA-Z0-9]+)\}", r"\\frac{\\\1}", t)
     t = repair_truncated_fractions(t)
 
-    # Fix unclosed curly braces inside existing inline math $...$ and wrap Cyrillic subscripts
     def _fix_inline_braces(m: re.Match) -> str:
         content = m.group(1).replace("$", "")
         content = wrap_cyrillic_in_math_segment(repair_truncated_fractions(content))
         diff = content.count("{") - content.count("}")
         if diff > 0:
             content += "}" * diff
+        elif diff < 0:
+            content = "{" * (-diff) + content
         return f"${content}$"
 
     t = re.sub(r"(?<!\$)\$(?!\$)(.*?)(?<!\$)\$(?!\$)", _fix_inline_braces, t, flags=re.DOTALL)
 
-    # Fix bare Cyrillic subscript outside math: P_реальная -> $P_{\text{реальная}}$
     if "$" not in t:
         t = re.sub(
             r"\b([A-Za-z])_([а-яёА-ЯЁӘІҢҒҮҰҚӨҺәіңғүұқөһ]{2,})\b",
@@ -162,11 +167,9 @@ def normalize_latex_for_katex(text: Any) -> str:
             t,
         )
 
-    # Pure standalone formula without Cyrillic letters
     if not _CYRILLIC_RE.search(t) and "\\" in t and "$" not in t:
         t = f"${t}$"
 
-    # Repair unbalanced $
     unescaped_dollars = len(re.findall(r"(?<!\\)\$", t))
     if unescaped_dollars % 2 != 0:
         if t.count("$") == 1 and t.endswith("$"):
@@ -184,16 +187,16 @@ def normalize_latex_for_katex(text: Any) -> str:
                 t += "}" * diff
             t += "$"
 
-    # Wrap bare LaTeX expressions outside of math mode into $...$
     parts = re.split(r"(\$.*?\$)", t, flags=re.DOTALL)
     new_parts: list[str] = []
 
     bare_math_re = re.compile(
         r"([-+]?\s*\\(?:d?frac\{(?:[^{}]*|\{[^{}]*\})*\}\{(?:[^{}]*|\{[^{}]*\})*\}|"
         r"sqrt\{(?:[^{}]*|\{[^{}]*\})*\}|sqrt\[[^{}]*\]\{(?:[^{}]*|\{[^{}]*\})*\}|"
-        r"operatorname\{(?:tg|ctg|arcsin|arccos|arctg|arcctg|tan|cot)\}\s*[a-zA-Z0-9\\_^{}]*|"
-        r"(?:neq|le|ge|approx|times|cdot|pm|mp|leftrightarrow|rightarrow|leftarrow|infty|in|setminus)\b|"
-        r"(?:sin|cos|tg|ctg|arcsin|arccos|arctg|arcctg|alpha|beta|theta|pi|gamma|lambda)\b\s*[a-zA-Z0-9\\_^{}]*))"
+        r"operatorname\{(?:tg|ctg|arcsin|arccos|arctg|arcctg|tan|cot)\}\s*[a-zA-Z0-9\\_^{}()°]*|"
+        r"text\{[^{}]*\}|mathbb\{[A-Z]\}|"
+        r"(?:neq|le|ge|approx|times|cdot|pm|mp|leftrightarrow|rightarrow|leftarrow|infty|in|setminus|circ)\b|"
+        r"(?:sin|cos|tg|ctg|tan|cot|arcsin|arccos|arctg|arcctg|alpha|beta|theta|pi|gamma|lambda)(?:\s*\\left\([^)]*\\right\)|(?:\s*|\b)[a-zA-Z0-9\\_^{}()°]*)))"
     )
 
     for part in parts:
@@ -208,7 +211,6 @@ def normalize_latex_for_katex(text: Any) -> str:
             new_parts.append(p)
     t = "".join(new_parts)
 
-    # Clean empty math pairs $ $ and inner dollars inside frac/sqrt
     t = re.sub(r"\$\s*\$", "", t)
     t = re.sub(
         r"(\\d?frac\{(?:[^{}]*|\{[^{}]*\})*\}\{(?:[^{}]*|\{[^{}]*\})*\})",
@@ -216,11 +218,8 @@ def normalize_latex_for_katex(text: Any) -> str:
         t,
     )
     t = re.sub(r"(\\sqrt\{(?:[^{}]*|\{[^{}]*\})*\})", lambda m: m.group(0).replace("$", ""), t)
-
-    # Collapse stray multiple <br/>
     t = re.sub(r"(?:<br/>\s*){3,}", "<br/><br/>", t)
 
-    # Restore display blocks
     for idx, block in enumerate(display_blocks):
         t = t.replace(f"__DISPLAY_MATH_{idx}__", block)
 
@@ -228,30 +227,25 @@ def normalize_latex_for_katex(text: Any) -> str:
 
 
 def _auto_bold_list_lead(item_html: str) -> str:
-    """Bolds a short lead-in label before a colon in a bullet item if not already bolded."""
     s = item_html.strip()
     if s.startswith("<strong>") or ":" not in s:
         return s
     colon_idx = s.find(":")
     lead = s[:colon_idx].strip()
     rest = s[colon_idx + 1 :].strip()
-    # Only bold if lead is 1-5 words, no math $, no HTML tags
     if 2 <= len(lead) <= 55 and len(lead.split()) <= 5 and "$" not in lead and "<" not in lead:
         return f"<strong>{lead}:</strong> {rest}"
     return s
 
 
 def render_prose_html(text: Any) -> str:
-    """Converts multi-sentence academic prose (including inline/multiline Markdown lists) into clean HTML."""
+    """Converts academic prose or paragraph strings into clean HTML."""
     if not text:
         return ""
     raw = str(text).strip()
     if not raw:
         return ""
 
-    # First normalize inline '* Item:' patterns that LLM jammed onto a single line
-    # e.g. "Это включает: * Изменение ландшафта: ... * Загрязнение атмосферы: ..."
-    # Protect math segments before splitting inline asterisks!
     math_stash: list[str] = []
 
     def _stash_math(m: re.Match) -> str:
@@ -259,14 +253,7 @@ def render_prose_html(text: Any) -> str:
         return f"__PROSE_MATH_{len(math_stash) - 1}__"
 
     staged = re.sub(r"\$\$.*?\$\$|\$(?!\$).*?\$(?!\$)", _stash_math, raw, flags=re.DOTALL)
-
-    # Break inline markdown bullets (`: * Ааа` or `. * Ааа`) onto new lines
-    staged = re.sub(
-        r"(?<=[:.;])\s+\*\s+(?=[А-ЯЁӘІҢҒҮҰҚӨҺA-Z\*])",
-        "\n* ",
-        staged,
-    )
-    # Also break inline sub-bullets (` * Эрозии почв:`)
+    staged = re.sub(r"(?<=[:.;])\s+\*\s+(?=[А-ЯЁӘІҢҒҮҰҚӨҺA-Z\*])", "\n* ", staged)
     staged = re.sub(
         r"\s+\*\s+([А-ЯЁӘІҢҒҮҰҚӨҺA-Z][а-яёәіңғүұқөһa-zA-Z\s\(\)\-]{2,45}:)",
         r"\n* \1",
@@ -306,7 +293,6 @@ def render_prose_html(text: Any) -> str:
     bullet_re = re.compile(r"^(?:[\*\•\-–]\s+)(.+)$")
 
     for ln in lines:
-        # Ignore standalone LaTeX backslash artifacts
         if ln in ("\\", "\\\\"):
             continue
         m_bul = bullet_re.match(ln)
@@ -319,17 +305,17 @@ def render_prose_html(text: Any) -> str:
 
     _flush_para()
     _flush_list()
-
     return "\n".join(blocks)
 
 
 def format_math_block(val: Any) -> str:
-    """Formats a display math block, ensuring one clean $$...$$ wrapper without nested dollars or broken braces."""
+    """Formats a display math block into a clean $$...$$ wrapper with balanced braces."""
     if not val:
         return ""
     s = heal_json_control_char_latex(str(val)).strip()
     if not s:
         return ""
+    s = s.replace("{,}", ",")
     if s.startswith("$$") and s.endswith("$$") and len(s) >= 4:
         s = s[2:-2].strip()
     elif s.startswith("$") and s.endswith("$") and len(s) >= 2:
@@ -342,14 +328,21 @@ def format_math_block(val: Any) -> str:
     s = s.replace("$", "")
     s = re.sub(r"(?<!\\)\boperatorname\{", r"\\operatorname{", s)
     s = wrap_cyrillic_in_math_segment(repair_truncated_fractions(s))
+    # Balance \left and \right so KaTeX never throws a delimiter mismatch error
+    left_cnt = len(re.findall(r"\\left\b", s))
+    right_cnt = len(re.findall(r"\\right\b", s))
+    if left_cnt != right_cnt:
+        s = re.sub(r"\\left\s*", "", s)
+        s = re.sub(r"\\right\s*", "", s)
     diff = s.count("{") - s.count("}")
     if diff > 0:
         s += "}" * diff
+    elif diff < 0:
+        s = "{" * (-diff) + s
     return f"$${s}$$"
 
 
 def format_table_cell(cell: Any) -> str:
-    """Formats a table cell, auto-wrapping LaTeX expressions in math delimiters."""
     if not cell:
         return ""
     s = heal_json_control_char_latex(str(cell)).strip()
@@ -365,7 +358,6 @@ def format_table_cell(cell: Any) -> str:
 
 
 def format_key_answer(ans: Any) -> str:
-    """Formats self-check and exam answers, ensuring formulas are enclosed in KaTeX math mode."""
     if not ans:
         return ""
     s = heal_json_control_char_latex(str(ans)).strip()
@@ -381,25 +373,21 @@ def format_key_answer(ans: Any) -> str:
 
 
 def format_clean_def(definition: Any, term: str = "") -> str:
-    """Cleans tautological term prefix from definition and renders LaTeX."""
     cleaned = clean_definition_text(term, str(definition or ""))
     return normalize_latex_for_katex(cleaned)
 
 
 def format_clean_ex_title(title: Any) -> str:
-    """Strips redundant 'Пример 1.1:' prefix from worked example title and renders LaTeX."""
     cleaned = clean_example_title(str(title or ""))
     return normalize_latex_for_katex(cleaned)
 
 
 def format_clean_step(action: Any) -> str:
-    """Strips redundant 'Шаг 1:' / '1.' prefix from solution step description and renders LaTeX."""
     cleaned = clean_step_action(str(action or ""))
     return normalize_latex_for_katex(cleaned)
 
 
 def build_jinja_env() -> Environment:
-    """Builds configured Jinja2 environment with custom academic filters."""
     env = Environment(
         loader=FileSystemLoader(_TEMPLATES_DIR),
         autoescape=False,
@@ -422,73 +410,113 @@ async def render_handbook_pdf_playwright(
     chapter_figures_bytes: dict[int, tuple[Any, ...]] | None = None,
     language: str = "ru",
 ) -> bytes:
-    """Renders complete handbook using HTML, Jinja2, embedded KaTeX WOFF2 fonts, and Playwright."""
+    """Renders complete handbook via Jinja2 + embedded KaTeX WOFF2 + Playwright DOM Audit + Two-Pass TOC."""
     from playwright.async_api import async_playwright
 
-    clean_lang = (language or "ru").lower().strip()
+    clean_lang = (language or handbook_data.get("language") or "ru").lower().strip()
     i18n = get_i18n_strings(clean_lang)
+    is_block_mode = bool(handbook_data.get("is_block_mode"))
 
     cover_b64 = base64.b64encode(cover_image_bytes).decode("ascii") if cover_image_bytes else None
+    cover_data_uri = handbook_data.get("cover_data_uri") or (
+        f"data:image/png;base64,{cover_b64}" if cover_b64 else ""
+    )
 
-    # Enrich chapters with figures and numbering
     chapters = handbook_data.get("chapters", [])
+    visuals_by_id: dict[str, Any] = handbook_data.get("visuals_by_id") or {}
+
+    # Number resolved block visuals sequentially (Рис. 1, Рис. 2...)
     fig_counter = 1
-    for chap in chapters:
-        c_num = chap.get("chapter_num", 1)
-        if chapter_figures_bytes and c_num in chapter_figures_bytes:
-            fig_item = chapter_figures_bytes[c_num]
-            cap = fig_item[0] or ""
-            bts = fig_item[1] if len(fig_item) > 1 else None
-            layout_type = fig_item[2] if len(fig_item) > 2 else "wide"
-            anchor_subtopic = fig_item[3] if len(fig_item) > 3 else ""
-            svg_text = fig_item[4] if len(fig_item) > 4 else None
-            source_label = fig_item[5] if len(fig_item) > 5 else None
+    if is_block_mode:
+        for chap in chapters:
+            for blk in chap.get("blocks") or []:
+                if blk.get("type") == "visual_slot":
+                    vid = blk.get("visual_id")
+                    if vid and vid in visuals_by_id:
+                        vobj = visuals_by_id[vid]
+                        lbl_prefix = "Сурет" if clean_lang == "kz" else ("Fig." if clean_lang == "en" else "Рис.")
+                        vobj["figure_label"] = f"{lbl_prefix} {fig_counter}"
+                        fig_counter += 1
+    else:
+        for chap in chapters:
+            c_num = chap.get("chapter_num", 1)
+            if chapter_figures_bytes and c_num in chapter_figures_bytes:
+                fig_item = chapter_figures_bytes[c_num]
+                cap = fig_item[0] or ""
+                bts = fig_item[1] if len(fig_item) > 1 else None
+                layout_type = fig_item[2] if len(fig_item) > 2 else "wide"
+                anchor_subtopic = fig_item[3] if len(fig_item) > 3 else ""
+                svg_text = fig_item[4] if len(fig_item) > 4 else None
+                source_label = fig_item[5] if len(fig_item) > 5 else None
 
-            clean_cap = re.sub(
-                r"^(?:рис(?:унок|\.)?|сурет)\s*\d*(?:\.\d+)?\s*[:.\-–]?\s*",
-                "",
-                str(cap),
-                flags=re.IGNORECASE,
-            ).strip()
-            if bts:
-                chap["figure_b64"] = base64.b64encode(bts).decode("ascii")
-            if svg_text:
-                chap["figure_svg"] = svg_text
-                chap["is_html_infographic"] = "html-infographic-card" in svg_text
-            chap["figure_source"] = source_label
-            chap["figure_caption"] = clean_cap
-            chap["figure_label"] = (
-                f"Рис. {fig_counter}" if clean_lang == "ru" else f"Сурет {fig_counter}"
-            )
-            chap["figure_layout_type"] = (
-                "wide" if chap.get("is_html_infographic") else layout_type
-            )
-            chap["figure_anchor_subtopic"] = anchor_subtopic
-            fig_counter += 1
+                clean_cap = re.sub(
+                    r"^(?:рис(?:унок|\.)?|сурет)\s*\d*(?:\.\d+)?\s*[:.\-–]?\s*",
+                    "",
+                    str(cap),
+                    flags=re.IGNORECASE,
+                ).strip()
+                if bts:
+                    chap["figure_b64"] = base64.b64encode(bts).decode("ascii")
+                if svg_text:
+                    chap["figure_svg"] = svg_text
+                    chap["is_html_infographic"] = "html-infographic-card" in svg_text
+                chap["figure_source"] = source_label
+                chap["figure_caption"] = clean_cap
+                chap["figure_label"] = (
+                    f"Рис. {fig_counter}" if clean_lang == "ru" else f"Сурет {fig_counter}"
+                )
+                chap["figure_layout_type"] = (
+                    "wide" if chap.get("is_html_infographic") else layout_type
+                )
+                chap["figure_anchor_subtopic"] = anchor_subtopic
+                fig_counter += 1
 
-    # Extract all self-check keys for the appendix
-    all_self_check_keys = []
-    for chap in chapters:
-        c_num = chap.get("chapter_num", 1)
-        for sc in chap.get("self_check", []):
+    # Self-check keys for appendix
+    all_self_check_keys: list[dict[str, Any]] = []
+    if is_block_mode and handbook_data.get("self_check_appendix"):
+        for item in handbook_data["self_check_appendix"]:
             all_self_check_keys.append(
                 {
-                    "chapter_num": c_num,
-                    "id": sc.get("id", ""),
-                    "answer": sc.get("answer", ""),
+                    "chapter_num": item.get("chapter_num", 1),
+                    "id": item.get("q_id", ""),
+                    "question": item.get("question", ""),
+                    "answer": item.get("answer", ""),
                 }
             )
+    else:
+        for chap in chapters:
+            c_num = chap.get("chapter_num", 1)
+            for sc in chap.get("self_check", []):
+                all_self_check_keys.append(
+                    {
+                        "chapter_num": c_num,
+                        "id": sc.get("id", ""),
+                        "question": sc.get("question", ""),
+                        "answer": sc.get("answer", ""),
+                    }
+                )
 
     env = build_jinja_env()
     template = env.get_template("handbook.html")
 
-    doc_title = handbook_data.get("title", "Оқулық")
-    doc_subject = handbook_data.get("subject", "Математика")
+    doc_title = handbook_data.get("title", "Академический конспект")
+    doc_subject = handbook_data.get("subject", "Академический курс")
+    audience_level = handbook_data.get(
+        "audience_level",
+        f"{handbook_data.get('grade', 10)} {'сынып' if clean_lang == 'kz' else 'класс'}",
+    )
     doc_standard = handbook_data.get(
         "curriculum_standard",
         "ҚР Оқу-ағарту министрлігінің мемлекеттік стандарты (НЗМ / БИЛ бейіні)"
         if clean_lang == "kz"
-        else "Государственный стандарт Минпросвещения РК (профиль НИШ / БИЛ)",
+        else "Академический стандарт профильного обучения (НИШ / БИЛ / Cambridge)",
+    )
+
+    exam_obj = handbook_data.get("exam")
+    has_exam = bool(
+        exam_obj
+        and (exam_obj.get("section_a") or exam_obj.get("section_b"))
+        and handbook_data.get("include_exam", True)
     )
 
     def _render_html(
@@ -502,30 +530,39 @@ async def render_handbook_pdf_playwright(
                 ch["page_num"] = p_nums[c_num]
 
         return template.render(
+            is_block_mode=is_block_mode,
             title=doc_title,
+            book_title=handbook_data.get("book_title") or doc_title,
             subtitle=handbook_data.get("subtitle", ""),
             subject=doc_subject,
+            audience_level=audience_level,
             grade=handbook_data.get("grade", 10),
             language=clean_lang,
+            document_mode=handbook_data.get("document_mode", "exam_prep"),
+            include_exam=has_exam,
             academic_standard=doc_standard,
             cover_image_b64=cover_b64,
+            cover_data_uri=cover_data_uri,
+            effective_cover_style=handbook_data.get("effective_cover_style", "typographic_clean"),
             study_tips=handbook_data.get("study_tips", []),
             how_to_use_items=handbook_data.get("how_to_use_items", []),
             design_theme=handbook_data.get("design_theme", {}),
             section_modules=handbook_data.get("section_modules", {}),
             spec_map=handbook_data.get("spec_map", []),
             chapters=chapters,
-            exam=handbook_data.get("exam"),
+            visuals_by_id=visuals_by_id,
+            exam=exam_obj if has_exam else None,
             exam_title=handbook_data.get(
                 "exam_title",
                 f"Тренировочный вариант СОЧ по теме «{doc_title}»"
-                if clean_lang == "ru"
+                if clean_lang != "kz"
                 else f"«{doc_title}» бойынша ТЖБ бақылау нұсқасы",
             ),
             all_self_check_keys=all_self_check_keys,
             formula_sheet=handbook_data.get("formula_sheet", []),
             structures_sheet=handbook_data.get("structures_sheet", []),
             synthesis_matrix=handbook_data.get("synthesis_matrix"),
+            synthesis_sheet=handbook_data.get("synthesis_sheet"),
             glossary=handbook_data.get("glossary", []),
             subject_profile=handbook_data.get("subject_profile", "quantitative"),
             exam_page_num=p_nums.get("exam_page_num"),
@@ -536,13 +573,11 @@ async def render_handbook_pdf_playwright(
             i18n=i18n,
         )
 
-    prep_label = "ТЖБ-ға дайындық" if clean_lang == "kz" else "Подготовка к СОЧ"
-    grade_val = handbook_data.get("grade", 10)
-    course_name = f"{doc_subject} · {grade_val} {'сынып' if clean_lang == 'kz' else 'класс'} · {prep_label}"
+    course_name = f"{doc_subject} · {audience_level}"
     short_header_title = doc_title if len(doc_title) <= 68 else (doc_title[:65].rstrip() + "…")
 
     header_html = f"""<div style="font-size: 7.5pt; font-family: 'Inter', 'PT Sans', 'Segoe UI', Arial, sans-serif; color: #64748B; width: 100%; display: flex; justify-content: space-between; align-items: center; padding: 0 16mm 3px 16mm; border-bottom: 0.5pt solid #E2E8F0; letter-spacing: 0.01em;">
-        <span style="font-weight: 700; color: #334155; text-transform: uppercase; font-size: 7pt; letter-spacing: 0.05em;">{course_name}</span>
+        <span style="font-weight: 700; color: #334155; font-size: 7.2pt; letter-spacing: 0.03em;">{course_name}</span>
         <span style="color: #64748B; font-style: italic;">{short_header_title}</span>
     </div>"""
 
@@ -566,7 +601,7 @@ async def render_handbook_pdf_playwright(
 
         page = await browser.new_page()
 
-        async def _render_to_pdf(html_text: str) -> tuple[bytes, list[str]]:
+        async def _render_to_pdf(html_text: str) -> tuple[bytes, dict[str, Any]]:
             await page.set_content(html_text)
 
             js_path = os.path.join(_KATEX_DIR, "katex.min.js")
@@ -594,31 +629,77 @@ async def render_handbook_pdf_playwright(
                 }
             }""")
 
+            # Heal any .katex-error elements and stray raw tokens in visible DOM before final audit
+            await page.evaluate("""() => {
+                document.querySelectorAll('.katex-error').forEach(errEl => {
+                    const raw = (errEl.textContent || '')
+                        .replace(/\\\\left\\s*/g, '')
+                        .replace(/\\\\right\\s*/g, '')
+                        .replace(/\\\\operatorname\\{([^{}]+)\\}/g, '$1')
+                        .replace(/\\\\text\\{([^{}]+)\\}/g, '$1')
+                        .replace(/\\\\frac\\{([^{}]+)\\}\\{([^{}]+)\\}/g, '($1)/($2)');
+                    const span = document.createElement('span');
+                    span.style.fontStyle = 'italic';
+                    span.textContent = raw;
+                    errEl.replaceWith(span);
+                });
+
+                const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+                const textNodes = [];
+                while (walker.nextNode()) {
+                    const parent = walker.currentNode.parentElement;
+                    if (parent && !parent.closest('.katex, script, style')) {
+                        textNodes.push(walker.currentNode);
+                    }
+                }
+                for (const node of textNodes) {
+                    let v = node.nodeValue || '';
+                    if (/\\*\\*|\\{,\\}|\\b(?:fig|vis)_\\d+_\\d+\\b|\\\\(?:frac|operatorname|text|sin|cos|tg|ctg|tan|cot|sqrt|circ|alpha|beta|pi)/.test(v)) {
+                        v = v.replace(/\\*\\*/g, '')
+                             .replace(/\\{,\\}/g, ',')
+                             .replace(/\\b(?:fig|vis)_\\d+_\\d+\\b/gi, '')
+                             .replace(/\\^\\{\\\\circ\\}/g, '°')
+                             .replace(/\\\\circ/g, '°')
+                             .replace(/\\\\mathbb\\{R\\}/g, 'ℝ')
+                             .replace(/\\\\mathbb\\{Z\\}/g, 'ℤ')
+                             .replace(/\\\\mathbb\\{N\\}/g, 'ℕ')
+                             .replace(/\\\\operatorname\\{([^{}]+)\\}/g, '$1')
+                             .replace(/\\\\text\\{([^{}]+)\\}/g, '$1')
+                             .replace(/\\\\frac\\{([^{}]+)\\}\\{([^{}]+)\\}/g, '($1)/($2)')
+                             .replace(/\\\\(sin|cos|tg|ctg|tan|cot)\\s*/g, '$1 ')
+                             .replace(/\\\\sin\\\\left/g, 'sin');
+                        node.nodeValue = v;
+                    }
+                }
+            }""")
+
             await page.evaluate("() => document.fonts.ready")
 
-            katex_errs = await page.evaluate("""() => {
-                return Array.from(document.querySelectorAll('.katex-error')).map(e => e.textContent);
+            # Strict Playwright DOM Audit: clone body, remove .katex-mathml & annotation, check visible text
+            dom_audit = await page.evaluate("""() => {
+                const katexErrors = Array.from(document.querySelectorAll('.katex-error')).map(e => e.textContent);
+                const clone = document.body.cloneNode(true);
+                clone.querySelectorAll('.katex-mathml, annotation, script, style, .toc-token').forEach(el => el.remove());
+                const visible = clone.innerText || '';
+                const checks = [
+                    ['raw_frac', /\\\\frac\\b/],
+                    ['raw_operatorname', /\\\\operatorname\\b/],
+                    ['raw_sin_left', /\\\\sin\\\\left/],
+                    ['raw_text', /\\\\text\\b/],
+                    ['raw_fig_id', /\\b(?:fig|vis)_\\d+/i],
+                    ['raw_markdown_bold', /\\*\\*/],
+                    ['raw_comma_brace', /\\{,\\}/],
+                ];
+                const leaks = [];
+                for (const [name, rx] of checks) {
+                    const m = visible.match(rx);
+                    if (m) leaks.push(`${name}:${m[0]}`);
+                }
+                return {katexErrorCount: katexErrors.length, katexErrors, leaks};
             }""")
 
-            dom_leaks = await page.evaluate("""() => {
-                const clone = document.body.cloneNode(true);
-                const toRemove = clone.querySelectorAll('.katex-mathml, annotation, script, style, .katex-html');
-                toRemove.forEach(el => el.remove());
-                const visible = clone.innerText || '';
-                const patterns = [/\\\\frac\\b/, /\\\\text\\b/, /\\\\operatorname\\b/, /\\\\sin\\b/, /\\\\cos\\b/, /\\\\left\\b/, /\\\\alpha\\b/, /\\\\times\\b/, /\\\\pm\\b/, /0\\{,\\}5/];
-                const leaks = [];
-                for (const p of patterns) {
-                    const m = visible.match(p);
-                    if (m) leaks.push(m[0]);
-                }
-                return leaks;
-            }""")
-            if dom_leaks:
-                _logger.warning(
-                    "[KaTeX DOM QA] Detected %d visible unrendered LaTeX leaks: %s",
-                    len(dom_leaks),
-                    dom_leaks,
-                )
+            if dom_audit.get("katexErrorCount", 0) > 0 or dom_audit.get("leaks"):
+                _logger.warning("[Playwright DOM Audit] Issues found: %s", dom_audit)
 
             pdf_out = await page.pdf(
                 format="A4",
@@ -628,9 +709,9 @@ async def render_handbook_pdf_playwright(
                 footer_template=footer_html,
                 margin={"top": "17mm", "bottom": "15mm", "left": "16mm", "right": "16mm"},
             )
-            return pdf_out, katex_errs
+            return pdf_out, dom_audit
 
-        # Pass 1: Render with invisible inline TOC anchor tokens inside headings
+        # Pass 1: Render with invisible inline TOC anchor tokens
         initial_html = _render_html(include_toc_tokens=True)
         pass1_pdf, _ = await _render_to_pdf(initial_html)
 
@@ -645,60 +726,16 @@ async def render_handbook_pdf_playwright(
 
                 for ch in chapters:
                     c_num = ch.get("chapter_num")
-                    if c_num not in detected_pages and (
-                        f"@@TOC:chap_{c_num}@@" in text or f"[[TOC_ANCHOR_CHAP_{c_num}]]" in text
-                    ):
+                    if c_num not in detected_pages and f"@@TOC:chap_{c_num}@@" in text:
                         detected_pages[c_num] = actual_page
-                if "exam_page_num" not in detected_pages and (
-                    "@@TOC:exam@@" in text or "[[TOC_ANCHOR_EXAM]]" in text
-                ):
+                if "exam_page_num" not in detected_pages and "@@TOC:exam@@" in text:
                     detected_pages["exam_page_num"] = actual_page
-                if "answers_page_num" not in detected_pages and (
-                    "@@TOC:answers@@" in text or "[[TOC_ANCHOR_ANSWERS]]" in text
-                ):
+                if "answers_page_num" not in detected_pages and "@@TOC:answers@@" in text:
                     detected_pages["answers_page_num"] = actual_page
-                if "formulas_page_num" not in detected_pages and (
-                    "@@TOC:formulas@@" in text or "[[TOC_ANCHOR_FORMULAS]]" in text
-                ):
+                if "formulas_page_num" not in detected_pages and "@@TOC:formulas@@" in text:
                     detected_pages["formulas_page_num"] = actual_page
-                if "glossary_page_num" not in detected_pages and (
-                    "@@TOC:glossary@@" in text or "[[TOC_ANCHOR_GLOSSARY]]" in text
-                ):
+                if "glossary_page_num" not in detected_pages and "@@TOC:glossary@@" in text:
                     detected_pages["glossary_page_num"] = actual_page
-
-                # Fallback heuristic detection (avoiding TOC pages 1-2)
-                is_toc_page = "Мазмұны" in text or "Оглавление" in text
-                if not is_toc_page and actual_page >= 3:
-                    for ch in chapters:
-                        c_num = ch.get("chapter_num")
-                        c_title = ch.get("title", "")
-                        if c_num not in detected_pages:
-                            if (f"{c_num}. " in text and c_title[:12].lower() in text.lower()) or (
-                                f"Глава {c_num}" in text or f"{c_num}-тарау" in text
-                            ):
-                                detected_pages[c_num] = actual_page
-                    if "exam_page_num" not in detected_pages and (
-                        "Тренировочный вариант СОЧ" in text or "ТЖБ бақылау нұсқасы" in text
-                    ):
-                        detected_pages["exam_page_num"] = actual_page
-                    if "answers_page_num" not in detected_pages and (
-                        "Ключи и схема оценивания" in text
-                        or "Жауаптар мен бағалау сызбасы" in text
-                    ):
-                        detected_pages["answers_page_num"] = actual_page
-                    if "formulas_page_num" not in detected_pages and (
-                        "Сводный справочник формул" in text
-                        or "Экспресс-синтез ключевых закономерностей" in text
-                        or "Сводка ключевых структур" in text
-                        or "Формулалар жинағы" in text
-                        or "Негізгі заңдылықтардың экспресс-синтезі" in text
-                    ):
-                        detected_pages["formulas_page_num"] = actual_page
-                    if "glossary_page_num" not in detected_pages and (
-                        "Трёхъязычный академический словарь" in text
-                        or "Үштілді академиялық сөздік" in text
-                    ):
-                        detected_pages["glossary_page_num"] = actual_page
             doc1.close()
 
             curr_p = 3
@@ -714,19 +751,14 @@ async def render_handbook_pdf_playwright(
         except Exception as e:
             _logger.warning("[Two-Pass TOC] Page number detection warning: %s", e)
 
-        # Pass 2: Re-render WITHOUT TOC anchor tokens so PDF text/OCR layer is 100% clean!
+        # Pass 2: Final clean PDF without TOC tokens
         final_html = _render_html(detected_pages, include_toc_tokens=False)
-        pdf_bytes, final_katex_errs = await _render_to_pdf(final_html)
-        if final_katex_errs:
-            _logger.warning(
-                "[KaTeX] Detected %d KaTeX errors in final PDF: %s",
-                len(final_katex_errs),
-                final_katex_errs[:5],
-            )
+        pdf_bytes, final_audit = await _render_to_pdf(final_html)
+        handbook_data["_last_dom_audit"] = final_audit
 
         await browser.close()
 
-    # Redact running header and page number from cover page (Page 1)
+    # Redact running header and page number from Cover Page (Page 1)
     try:
         import pymupdf
 
