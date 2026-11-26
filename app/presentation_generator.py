@@ -29,8 +29,75 @@ from pydantic import BaseModel, Field
 _log = logging.getLogger("knowly.presentation")
 
 
+def _rgb_tuple_to_hex(rgb: RGBColor | tuple[int, int, int]) -> str:
+    return f"#{int(rgb[0]):02X}{int(rgb[1]):02X}{int(rgb[2]):02X}"
+
+
+def build_wcag_presentation_palette(
+    *,
+    archetype: str = "academic_textbook",
+    primary_hex: str | None = None,
+    accent_hex: str | None = None,
+    soft_bg_hex: str | None = None,
+    tint_bg_hex: str | None = None,
+    is_dark: bool = False,
+) -> dict[str, Any]:
+    """Builds a WCAG 2.1 contrast-verified 16:9 presentation palette reusing Strategist rules."""
+    from app.strategist import (
+        DEFAULT_ARCHETYPE_PALETTES,
+        _hex_to_rgb,
+        ensure_light_tint,
+        ensure_wcag_contrast,
+    )
+
+    preset = DEFAULT_ARCHETYPE_PALETTES.get(
+        archetype, DEFAULT_ARCHETYPE_PALETTES["academic_textbook"]
+    )
+    p_hex = ensure_wcag_contrast(primary_hex or preset["primary_hex"], "#FFFFFF", min_ratio=4.5)
+    a_hex = ensure_wcag_contrast(accent_hex or preset["accent_hex"], "#FFFFFF", min_ratio=4.5)
+    bg_hex = ensure_light_tint(soft_bg_hex or preset["soft_bg_hex"], fallback="#F8FAFC")
+    tint_hex = ensure_light_tint(tint_bg_hex or preset["tint_bg_hex"], fallback="#EFF6FF")
+
+    pr, pg, pb = _hex_to_rgb(p_hex)
+    ar, ag, ab = _hex_to_rgb(a_hex)
+    sr, sg, sb = _hex_to_rgb(bg_hex)
+    tr, tg, tb = _hex_to_rgb(tint_hex)
+
+    return {
+        "primary": RGBColor(pr, pg, pb),
+        "primary_dark": RGBColor(
+            max(0, int(pr * 0.78)), max(0, int(pg * 0.78)), max(0, int(pb * 0.78))
+        ),
+        "primary_light": RGBColor(tr, tg, tb),
+        "badge_bg": RGBColor(tr, tg, tb),
+        "title": RGBColor(15, 23, 42) if not is_dark else RGBColor(248, 250, 252),
+        "body": RGBColor(51, 65, 85) if not is_dark else RGBColor(203, 213, 225),
+        "muted": RGBColor(100, 116, 139) if not is_dark else RGBColor(148, 163, 184),
+        "card_bg": RGBColor(255, 255, 255) if not is_dark else RGBColor(30, 41, 59),
+        "card_border": RGBColor(203, 213, 225) if not is_dark else RGBColor(51, 65, 85),
+        "accent": RGBColor(ar, ag, ab),
+        "slide_bg": RGBColor(sr, sg, sb) if not is_dark else RGBColor(15, 23, 42),
+        "is_dark": is_dark,
+        "name": archetype,
+        "primary_hex": p_hex,
+        "accent_hex": a_hex,
+    }
+
+
+def _palette_hex_pair(palette: dict[str, Any]) -> tuple[str, str]:
+    p_hex = str(palette.get("primary_hex") or "")
+    a_hex = str(palette.get("accent_hex") or "")
+    if not p_hex and "primary" in palette:
+        p_hex = _rgb_tuple_to_hex(palette["primary"])
+    if not a_hex and "accent" in palette:
+        a_hex = _rgb_tuple_to_hex(palette["accent"])
+    return p_hex or "#1E3A8A", a_hex or "#059669"
+
+
 def get_subject_palette(subject: str, theme: str | None = None) -> dict[str, Any]:
-    """Returns elegant academic color palette matching the discipline or explicit theme."""
+    """Returns elegant academic color palette matching the discipline, archetype, or explicit theme."""
+    if theme in ("academic_textbook", "visual_atlas", "field_guide", "historical_chronicle"):
+        return build_wcag_presentation_palette(archetype=theme)
     if theme == "dark_slate":
         return {
             "primary": RGBColor(56, 189, 248),  # Sky-400
@@ -354,60 +421,239 @@ def render_latex_formula(
         return b""
 
 
-async def fetch_presentation_image_asset(query: str, subject: str = "") -> bytes:
-    """Searches Wikimedia Commons for educational/scientific diagram/photo,
-    using query cascade (cleaned topic -> translated domain -> subject fallback),
-    downloads and verifies bytes."""
-    if not query:
+async def fetch_presentation_image_asset(
+    query: str,
+    subject: str = "",
+    *,
+    visual_kind: str = "diagram",
+    language: str = "ru",
+    used_urls: set[str] | None = None,
+    used_hashes: set[str] | None = None,
+) -> bytes:
+    """Retrieves a verified scientific/educational visual via the unified Media & Asset Orchestrator."""
+    if not query or os.getenv("KNOWLY_OFFLINE") == "1":
         return b""
     try:
+        from app.media_orchestrator import search_verified_images
         from app.reflex_gate import clean_research_topic
-        from app.web_image_search import download_verified_image, search_wikimedia_commons
 
-        clean_q = clean_research_topic(query)
+        clean_q = (
+            clean_research_topic(query) or re.sub(r"[^\w\s-]", " ", query, flags=re.UNICODE).strip()
+        )
         clean_q = re.sub(
-            r"\b(?:схема|структура|иллюстрация|рисунок|фото)\b", "", clean_q, flags=re.IGNORECASE
+            r"\b(?:схема|структура|иллюстрация|рисунок|фото)\b",
+            "",
+            clean_q,
+            flags=re.IGNORECASE,
         ).strip()
-        if not clean_q:
-            clean_q = re.sub(r"[^\w\s-]", " ", query, flags=re.UNICODE).strip()
+        search_queries = [q for q in (query.strip(), clean_q) if q]
+        if subject and subject not in ("Общее", ""):
+            search_queries.append(f"{clean_q} {subject}".strip())
 
-        queries = [clean_q]
-        # Domain keyword mapping for English search (higher coverage on Wikimedia Commons)
-        en_map = {
-            "квантов": "Quantum mechanics experiment",
-            "фотосинтез": "Photosynthesis chloroplast diagram",
-            "дыхани": "Cellular respiration mitochondria",
-            "относительност": "Theory of relativity spacetime",
-            "фокусиров": "Attention focus brain psychology",
-            "внимани": "Attention focus cognitive brain",
-            "электромагнит": "Electromagnetism physics field",
-            "термодинамик": "Thermodynamics heat cycle",
-            "днк": "DNA double helix molecular structure",
-            "нейросет": "Artificial neural network architecture diagram",
-            "машинн": "Machine learning algorithm diagram",
-            "алгоритм": "Computer science algorithm diagram",
-        }
-        for ru_key, en_val in en_map.items():
-            if ru_key in clean_q.lower():
-                queries.append(en_val)
-                break
-
-        if subject and subject != "Общее":
-            queries.append(f"{clean_q} {subject}")
-            queries.append(subject)
-
-        for q in queries:
-            results = await search_wikimedia_commons(q, count=2)
-            if results:
-                for item in results:
-                    url = item.get("url")
-                    if url:
-                        img_b, _, _ = await download_verified_image(url, timeout_seconds=6.0)
-                        if img_b and len(img_b) > 2048:
-                            return img_b
+        assets = await search_verified_images(
+            search_queries,
+            visual_kind=visual_kind,
+            language=language,
+            topic=clean_q or query,
+            count=1,
+            enable_vision=True,
+            used_urls=used_urls,
+            used_hashes=used_hashes,
+        )
+        if assets and len(assets[0].png_bytes) > 1500:
+            return assets[0].png_bytes
     except Exception as exc:
         _log.debug("Presentation image asset retrieval fallback for '%s': %s", query, exc)
     return b""
+
+
+async def fetch_presentation_media_bundle(
+    topic: str,
+    *,
+    subject: str = "",
+    language: str = "ru",
+    slide_requests: list[tuple[int, str, str]] | None = None,
+    user_files: list[str] | None = None,
+    include_videos: bool = True,
+    video_count: int = 3,
+) -> dict[str, Any]:
+    """Fetches per-slide unique verified visuals (user files + web_image) and educational videos concurrently."""
+    out: dict[str, Any] = {"slide_assets": {}, "videos": [], "user_assets": []}
+    if os.getenv("KNOWLY_OFFLINE") == "1":
+        return out
+
+    # 1. Extract images directly from user-uploaded PDFs/PPTX/DOCX/images first
+    user_assets: list[dict[str, Any]] = []
+    if user_files:
+        try:
+            from app.visual_orchestrator import extract_user_assets
+
+            user_assets = await asyncio.to_thread(extract_user_assets, user_files)
+            out["user_assets"] = user_assets
+        except Exception as exc:
+            _log.debug("User asset extraction in presentation skipped: %s", exc)
+
+    from app.media_orchestrator import search_educational_videos, search_verified_images
+
+    used_urls: set[str] = set()
+    used_hashes: set[str] = set()
+    slide_assets: dict[int, dict[str, Any]] = {}
+
+    reqs = list(slide_requests or [])
+    ua_idx = 0
+    remaining_reqs: list[tuple[int, str, str]] = []
+    for s_idx, raw_q, v_kind in reqs:
+        if ua_idx < len(user_assets):
+            ua = user_assets[ua_idx]
+            ua_idx += 1
+            slide_assets[s_idx] = {
+                "png_bytes": ua["png_bytes"],
+                "caption": ua.get("caption")
+                or f"Материал пользователя ({ua.get('origin_file', '')})",
+                "attribution": f"Файл пользователя: {ua.get('origin_file', 'doc')}",
+            }
+            if ua.get("md5"):
+                used_hashes.add(str(ua["md5"]))
+        else:
+            remaining_reqs.append((s_idx, raw_q, v_kind))
+
+    async def _fetch_slot(s_idx: int, raw_q: str, v_kind: str) -> None:
+        imgs = await search_verified_images(
+            [raw_q, topic] if raw_q != topic else [topic, f"{topic} {subject}".strip()],
+            visual_kind=v_kind or "diagram",
+            language=language,
+            topic=topic,
+            caption=raw_q,
+            count=1,
+            enable_vision=True,
+            used_hashes=used_hashes,
+            used_urls=used_urls,
+        )
+        if imgs:
+            asset = imgs[0]
+            slide_assets[s_idx] = {
+                "png_bytes": asset.png_bytes,
+                "caption": asset.title[:80],
+                "attribution": asset.attribution,
+                "source_url": asset.source_url,
+            }
+
+    tasks: list[Any] = [_fetch_slot(i, q, vk) for i, q, vk in remaining_reqs[:4]]
+    videos_coro = (
+        search_educational_videos(
+            topic, language=language, subject=subject, max_results=video_count
+        )
+        if include_videos
+        else asyncio.sleep(0, result=[])
+    )
+    results = await asyncio.gather(*tasks, videos_coro, return_exceptions=True)
+    vids_res = results[-1]
+    if isinstance(vids_res, list):
+        out["videos"] = [
+            {
+                "title": v.title,
+                "url": v.url,
+                "channel": v.channel,
+                "duration": v.duration_text,
+                "language": v.language,
+            }
+            for v in vids_res
+        ]
+    out["slide_assets"] = slide_assets
+    return out
+
+
+def render_presentation_chart_png(chart_data: dict[str, Any], palette: dict[str, Any]) -> bytes:
+    """Renders a 300 DPI theme-matched Matplotlib chart from quantitative slide data."""
+    labels = [str(x) for x in (chart_data.get("labels") or [])][:8]
+    raw_vals = chart_data.get("values") or []
+    values: list[float] = []
+    for v in raw_vals[: len(labels)]:
+        try:
+            values.append(float(v))
+        except Exception:
+            values.append(0.0)
+    if not labels or len(values) != len(labels):
+        return b""
+
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        from app.plot_style import apply_academic_style
+
+        p_hex, a_hex = _palette_hex_pair(palette)
+        is_dark = bool(palette.get("is_dark"))
+        apply_academic_style(p_hex, a_hex)
+
+        fig, ax = plt.subplots(figsize=(7.2, 4.4), dpi=220)
+        fig_bg = "#1E293B" if is_dark else "#FFFFFF"
+        ax_bg = "#0F172A" if is_dark else "#F8FAFC"
+        fg_txt = "#F8FAFC" if is_dark else "#0F172A"
+        fig.patch.set_facecolor(fig_bg)
+        ax.set_facecolor(ax_bg)
+
+        chart_type = str(chart_data.get("chart_type") or "bar").lower()
+        x_pos = list(range(len(labels)))
+        if chart_type == "line":
+            ax.plot(
+                x_pos,
+                values,
+                marker="o",
+                linewidth=2.8,
+                markersize=8,
+                color=p_hex,
+                markerfacecolor=a_hex,
+            )
+            ax.fill_between(x_pos, values, color=p_hex, alpha=0.14)
+        else:
+            bar_colors = [p_hex if i % 2 == 0 else a_hex for i in range(len(labels))]
+            bars = ax.bar(x_pos, values, color=bar_colors, width=0.58, edgecolor="none", zorder=3)
+            for bar in bars:
+                h = bar.get_height()
+                ax.text(
+                    bar.get_x() + bar.get_width() / 2.0,
+                    h,
+                    f"{h:g}",
+                    ha="center",
+                    va="bottom",
+                    fontsize=9.5,
+                    fontweight="bold",
+                    color=fg_txt,
+                )
+
+        ax.set_xticks(x_pos)
+        short_lbls = [lbl[:16] + ("…" if len(lbl) > 16 else "") for lbl in labels]
+        ax.set_xticklabels(
+            short_lbls,
+            rotation=14 if any(len(s) > 10 for s in short_lbls) else 0,
+            color=fg_txt,
+            fontsize=9.5,
+        )
+        ax.tick_params(axis="y", colors=fg_txt, labelsize=9.5)
+        ax.grid(axis="y", linestyle="--", alpha=0.25, zorder=0)
+        for spine in ("top", "right"):
+            ax.spines[spine].set_visible(False)
+        for spine in ("bottom", "left"):
+            ax.spines[spine].set_color("#475569" if is_dark else "#CBD5E1")
+
+        unit = str(chart_data.get("unit") or "").strip()
+        if unit:
+            ax.set_ylabel(unit, color=fg_txt, fontsize=10, fontweight="bold")
+        c_title = str(chart_data.get("title") or "").strip()
+        if c_title:
+            ax.set_title(c_title[:70], color=fg_txt, fontsize=11.5, fontweight="bold", pad=12)
+
+        plt.tight_layout()
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", dpi=220, facecolor=fig_bg)
+        plt.close(fig)
+        return buf.getvalue()
+    except Exception as exc:
+        _log.debug("Presentation chart render skipped: %s", exc)
+        return b""
 
 
 def add_slide_header(
@@ -1624,18 +1870,27 @@ def add_infographic_slide(
     p_rh.font.bold = True
     p_rh.font.color.rgb = palette["primary_dark"]
 
-    points = [
-        "Точные выноски указывают на анатомические и конструктивные элементы.",
-        "Векторы отражают направления сил, скоростей и перемещений.",
-        "Цветовое кодирование разделяет входные и выходные параметры.",
-        "Высокое разрешение (300 DPI) обеспечивает идеальную читаемость.",
-    ]
+    low_subj = (subject or "").lower()
+    if any(k in low_subj for k in ("физик", "математ", "механ")):
+        points = [
+            "Точные обозначения показывают ключевые элементы системы.",
+            "Векторы и кривые отражают направления величин и динамику.",
+            "Цветовое кодирование разделяет входные и выходные параметры.",
+            "Высокое разрешение (300 DPI) обеспечивает чёткость подписей.",
+        ]
+    else:
+        points = [
+            "Точные выноски выделяют ключевые структурные элементы.",
+            "Логические связи показывают последовательность процессов.",
+            "Цветовое кодирование группирует взаимосвязанные компоненты.",
+            "Высокое разрешение (300 DPI) обеспечивает чёткую читаемость.",
+        ]
 
     for pt in points:
         p_pt = tf_r.add_paragraph()
         p_pt.text = f"• {pt}"
         p_pt.font.name = "Segoe UI"
-        p_pt.font.size = Pt(11)
+        p_pt.font.size = Pt(13.5)
         p_pt.font.color.rgb = palette["body"]
         p_pt.space_before = Pt(8)
 
@@ -1658,16 +1913,28 @@ def add_cards_slide(
 
     clean_cards = cards[:3] if cards else []
     if not clean_cards:
-        clean_cards = [
-            {
-                "q": "В чем заключается фундаментальная суть изучаемого закона?",
-                "a": "В установлении точной математической связи между параметрами системы.",
-            },
-            {
-                "q": "Какие единицы измерения являются ключевыми в СИ?",
-                "a": "Метры, секунды, килограммы, амперы и производные единицы (Н, Дж, Па).",
-            },
-        ]
+        if any(k in (subject or "").lower() for k in ("физик", "хим")):
+            clean_cards = [
+                {
+                    "q": "В чём заключается фундаментальная суть изучаемого закона?",
+                    "a": "В установлении количественной взаимосвязи между основными параметрами системы.",
+                },
+                {
+                    "q": "Какие граничные условия определяют применимость модели?",
+                    "a": "Учёт ключевых взаимодействий, размерностей и ограничений среды.",
+                },
+            ]
+        else:
+            clean_cards = [
+                {
+                    "q": f"В чём состоит центральная идея темы по предмету «{subject}»?",
+                    "a": "В раскрытии ключевых механизмов, закономерностей и причинно-следственных связей.",
+                },
+                {
+                    "q": "Какие практические выводы следуют из рассмотренного материала?",
+                    "a": "Применение ключевых понятий при анализе реальных кейсов и источников.",
+                },
+            ]
 
     card_width = Inches(11.533 / len(clean_cards) - 0.2)
     start_x = Inches(0.9)
@@ -2207,26 +2474,26 @@ def add_comparison_slide(
     right_x = 6.933
 
     left_data = left_col or {
-        "title": "Классическая модель",
-        "subtitle": "Макроскопический масштаб",
-        "badge": "Концепт А",
+        "title": "Подход / Модель А",
+        "subtitle": "Базовый уровень анализа",
+        "badge": "Аспект А",
         "points": [
-            "Непрерывность физических величин и траекторий",
-            "Детерминизм: точное определение координат и импульса",
-            "Применима при v << c и действии S >> ℏ",
-            "Инвариантность времени в любых ИСО",
+            "Ключевые предпосылки и исходные условия",
+            "Базовый механизм и структура процесса",
+            "Типичные преимущества в стандартных условиях",
+            "Основные границы применимости подхода",
         ],
     }
 
     right_data = right_col or {
-        "title": "Квантово-релятивистская модель",
-        "subtitle": "Субмикроскопический масштаб",
-        "badge": "Концепт Б",
+        "title": "Подход / Модель Б",
+        "subtitle": "Альтернативный или современный ракурс",
+        "badge": "Аспект Б",
         "points": [
-            "Дискретность энергетических уровней и кванты",
-            "Принцип неопределенности Гейзенберга Δx·Δp ≥ ℏ/2",
-            "Относительность одновременности и замедление времени",
-            "Волновой дуализм частиц материи и излучения",
+            "Отличительные механизмы и регуляторные факторы",
+            "Сложность реализации и ресурсные требования",
+            "Устойчивость при изменении внешних условий",
+            "Практическое значение и перспективы развития",
         ],
     }
 
@@ -2619,6 +2886,396 @@ def add_split_web_image_slide(
         p_p.space_before = Pt(10)
 
 
+def _place_fitted_image_in_box(
+    slide: Any,
+    image_bytes: bytes,
+    box_left: float,
+    box_top: float,
+    box_w: float,
+    box_h: float,
+) -> bool:
+    """Places PNG/JPEG bytes centered and proportionally fitted inside the box."""
+    if not image_bytes:
+        return False
+    try:
+        from PIL import Image
+
+        pil_img = Image.open(io.BytesIO(image_bytes))
+        img_w, img_h = pil_img.size
+        if img_w > 0 and img_h > 0:
+            scale = min(box_w / img_w, box_h / img_h)
+            w_in = img_w * scale
+            h_in = img_h * scale
+            left_in = box_left + (box_w - w_in) / 2.0
+            top_in = box_top + (box_h - h_in) / 2.0
+        else:
+            w_in, h_in = box_w, box_h
+            left_in, top_in = box_left, box_top
+        slide.shapes.add_picture(
+            io.BytesIO(image_bytes),
+            Inches(left_in),
+            Inches(top_in),
+            width=Inches(w_in),
+            height=Inches(h_in),
+        )
+        return True
+    except Exception:
+        return False
+
+
+def add_split_right_image_slide(
+    prs: pptx.Presentation,
+    title: str,
+    image_bytes: bytes,
+    points: list[str],
+    image_caption: str = "",
+    subject: str = "Общее",
+    palette: dict[str, Any] | None = None,
+    subtitle: str = "Аналитический разбор и верифицированная иллюстрация",
+) -> None:
+    """Builds 16:9 split-right layout: structured text card left, proportional illustration + attribution right."""
+    palette = palette or get_subject_palette(subject)
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    add_slide_header(
+        slide,
+        title=title,
+        subtitle=subtitle,
+        subject=subject,
+        palette=palette,
+    )
+
+    # Left: Analysis card
+    card_l = slide.shapes.add_shape(
+        MSO_SHAPE.ROUNDED_RECTANGLE,
+        Inches(0.9),
+        Inches(2.0),
+        Inches(5.633),
+        Inches(4.65),
+    )
+    card_l.fill.solid()
+    card_l.fill.fore_color.rgb = palette["card_bg"]
+    card_l.line.color.rgb = palette["card_border"]
+    card_l.line.width = Pt(1.5)
+
+    l_top = slide.shapes.add_shape(
+        MSO_SHAPE.RECTANGLE,
+        Inches(0.9),
+        Inches(2.0),
+        Inches(5.633),
+        Inches(0.08),
+    )
+    l_top.fill.solid()
+    l_top.fill.fore_color.rgb = palette["primary"]
+    l_top.line.fill.background()
+
+    tf_box = slide.shapes.add_textbox(Inches(1.2), Inches(2.22), Inches(5.05), Inches(4.25))
+    tf = tf_box.text_frame
+    tf.word_wrap = True
+    p_lt = tf.paragraphs[0]
+    p_lt.text = "Ключевые положения"
+    p_lt.font.name = "Segoe UI"
+    p_lt.font.size = Pt(16)
+    p_lt.font.bold = True
+    p_lt.font.color.rgb = palette["title"]
+
+    for pt in (points or [f"Ключевой аспект темы «{clean_md(title)}»"])[:5]:
+        p_p = tf.add_paragraph()
+        p_p.text = f"◆  {truncate_words(clean_md(pt), 120)}"
+        p_p.font.name = "Segoe UI"
+        p_p.font.size = Pt(14.5)
+        p_p.font.color.rgb = palette["body"]
+        p_p.space_before = Pt(10)
+
+    # Right: Visual image container
+    placed = _place_fitted_image_in_box(slide, image_bytes, 6.85, 2.0, 5.58, 4.35)
+    if not placed:
+        try:
+            from app.infographics import generate_infographic_png
+
+            fb_png = generate_infographic_png(
+                title, subject=subject, theme=palette.get("name", "minimal_light")
+            )
+            placed = _place_fitted_image_in_box(slide, fb_png, 6.85, 2.0, 5.58, 4.35)
+        except Exception:
+            placed = False
+
+    if not placed:
+        fb_card = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(6.85),
+            Inches(2.0),
+            Inches(5.58),
+            Inches(4.35),
+        )
+        fb_card.fill.solid()
+        fb_card.fill.fore_color.rgb = palette["primary_light"]
+        fb_card.line.color.rgb = palette["primary"]
+        p_fb = fb_card.text_frame.paragraphs[0]
+        p_fb.text = f"Схема: {clean_md(title)}"
+        p_fb.font.name = "Segoe UI"
+        p_fb.font.size = Pt(16)
+        p_fb.font.bold = True
+        p_fb.font.color.rgb = palette["primary_dark"]
+
+    if image_caption:
+        cap_box = slide.shapes.add_textbox(Inches(6.85), Inches(6.48), Inches(5.58), Inches(0.4))
+        p_cap = cap_box.text_frame.paragraphs[0]
+        p_cap.text = f"📷 {image_caption[:80]}"
+        p_cap.font.name = "Segoe UI"
+        p_cap.font.size = Pt(11)
+        p_cap.font.color.rgb = palette["muted"]
+
+
+def add_full_bleed_hero_slide(
+    prs: pptx.Presentation,
+    title: str,
+    subtitle: str = "",
+    points: list[str] | None = None,
+    image_bytes: bytes = b"",
+    image_caption: str = "",
+    subject: str = "Общее",
+    palette: dict[str, Any] | None = None,
+) -> None:
+    """Builds a high-impact editorial hero slide with wide featured illustration and focal thesis card."""
+    palette = palette or get_subject_palette(subject)
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    add_slide_header(
+        slide,
+        title=title,
+        subtitle=subtitle or f"Визуальный фокус и панорама темы «{clean_md(title)}»",
+        subject=subject,
+        palette=palette,
+    )
+
+    placed = _place_fitted_image_in_box(slide, image_bytes, 0.9, 1.98, 11.533, 3.25)
+    if not placed:
+        hero_band = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(0.9),
+            Inches(1.98),
+            Inches(11.533),
+            Inches(2.8),
+        )
+        hero_band.fill.solid()
+        hero_band.fill.fore_color.rgb = palette["primary_light"]
+        hero_band.line.color.rgb = palette["primary"]
+        hero_band.line.width = Pt(1.5)
+        p_hb = hero_band.text_frame.paragraphs[0]
+        p_hb.text = clean_md(title)
+        p_hb.font.name = "Segoe UI"
+        p_hb.font.size = Pt(24)
+        p_hb.font.bold = True
+        p_hb.font.color.rgb = palette["primary_dark"]
+        p_hb.alignment = PP_ALIGN.CENTER
+
+    # Bottom thesis strip
+    y_bot = 5.38 if placed else 5.0
+    h_bot = 1.45 if placed else 1.75
+    bot_card = slide.shapes.add_shape(
+        MSO_SHAPE.ROUNDED_RECTANGLE,
+        Inches(0.9),
+        Inches(y_bot),
+        Inches(11.533),
+        Inches(h_bot),
+    )
+    bot_card.fill.solid()
+    bot_card.fill.fore_color.rgb = palette["card_bg"]
+    bot_card.line.color.rgb = palette["card_border"]
+    bot_card.line.width = Pt(1.2)
+
+    tf = bot_card.text_frame
+    tf.word_wrap = True
+    tf.margin_top = Inches(0.14)
+    tf.margin_left = Inches(0.28)
+    tf.margin_right = Inches(0.28)
+    pts = [clean_md(p) for p in (points or [subtitle or title]) if p][:3]
+    for i, pt in enumerate(pts):
+        p_el = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+        p_el.text = f"▸  {truncate_words(pt, 140)}"
+        p_el.font.name = "Segoe UI"
+        p_el.font.size = Pt(14)
+        p_el.font.bold = i == 0
+        p_el.font.color.rgb = palette["title"] if i == 0 else palette["body"]
+        if i > 0:
+            p_el.space_before = Pt(4)
+
+    if image_caption and placed:
+        cap_box = slide.shapes.add_textbox(Inches(0.9), Inches(6.88), Inches(11.5), Inches(0.28))
+        p_cap = cap_box.text_frame.paragraphs[0]
+        p_cap.text = f"📷 {image_caption[:90]}"
+        p_cap.font.name = "Segoe UI"
+        p_cap.font.size = Pt(11)
+        p_cap.font.color.rgb = palette["muted"]
+
+
+def add_data_chart_slide(
+    prs: pptx.Presentation,
+    title: str,
+    chart_data: dict[str, Any] | None = None,
+    chart_png: bytes = b"",
+    points: list[str] | None = None,
+    subject: str = "Общее",
+    palette: dict[str, Any] | None = None,
+    subtitle: str = "Количественные данные и аналитическая диаграмма",
+) -> None:
+    """Builds a slide pairing a theme-matched Matplotlib data plot on the left with takeaways on the right."""
+    palette = palette or get_subject_palette(subject)
+    png_bytes = chart_png
+    if not png_bytes and isinstance(chart_data, dict):
+        png_bytes = render_presentation_chart_png(chart_data, palette)
+
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    add_slide_header(
+        slide,
+        title=title,
+        subtitle=subtitle,
+        subject=subject,
+        palette=palette,
+    )
+
+    placed = _place_fitted_image_in_box(slide, png_bytes, 0.9, 2.0, 7.25, 4.65)
+    if not placed:
+        fb = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(0.9),
+            Inches(2.0),
+            Inches(7.25),
+            Inches(4.65),
+        )
+        fb.fill.solid()
+        fb.fill.fore_color.rgb = palette["primary_light"]
+        fb.line.color.rgb = palette["primary"]
+        p_f = fb.text_frame.paragraphs[0]
+        p_f.text = f"Аналитика: {clean_md(title)}"
+        p_f.font.name = "Segoe UI"
+        p_f.font.size = Pt(18)
+        p_f.font.bold = True
+        p_f.font.color.rgb = palette["primary_dark"]
+
+    card_r = slide.shapes.add_shape(
+        MSO_SHAPE.ROUNDED_RECTANGLE,
+        Inches(8.4),
+        Inches(2.0),
+        Inches(4.033),
+        Inches(4.65),
+    )
+    card_r.fill.solid()
+    card_r.fill.fore_color.rgb = palette["card_bg"]
+    card_r.line.color.rgb = palette["card_border"]
+    card_r.line.width = Pt(1.5)
+
+    tf = card_r.text_frame
+    tf.word_wrap = True
+    tf.margin_top = Inches(0.25)
+    tf.margin_left = Inches(0.25)
+    tf.margin_right = Inches(0.25)
+    p_h = tf.paragraphs[0]
+    p_h.text = "📊 Ключевые выводы"
+    p_h.font.name = "Segoe UI"
+    p_h.font.size = Pt(16)
+    p_h.font.bold = True
+    p_h.font.color.rgb = palette["primary_dark"]
+
+    notes_list = points or [
+        "Визуализация отражает соотношение основных параметров темы.",
+        "Сравнение показателей помогает выявить ведущие закономерности.",
+    ]
+    for pt in notes_list[:4]:
+        p_i = tf.add_paragraph()
+        p_i.text = f"•  {truncate_words(clean_md(pt), 105)}"
+        p_i.font.name = "Segoe UI"
+        p_i.font.size = Pt(14)
+        p_i.font.color.rgb = palette["body"]
+        p_i.space_before = Pt(10)
+
+
+def add_video_resources_slide(
+    prs: pptx.Presentation,
+    topic: str,
+    videos: list[dict[str, Any]],
+    subject: str = "Общее",
+    palette: dict[str, Any] | None = None,
+    title: str = "Рекомендуемые видеоуроки и материалы",
+) -> None:
+    """Builds a clean closing slide listing verified educational YouTube videos with clickable links."""
+    if not videos:
+        return
+    palette = palette or get_subject_palette(subject)
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    add_slide_header(
+        slide,
+        title=title,
+        subtitle=f"Проверенные видеоразборы по теме «{clean_md(topic)}» для закрепления",
+        subject=subject,
+        palette=palette,
+    )
+
+    items = videos[:3]
+    card_h = Inches(1.38)
+    start_y = Inches(2.05)
+    for i, vid in enumerate(items):
+        pos_y = start_y + i * (card_h + Inches(0.22))
+        card = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(0.9),
+            pos_y,
+            Inches(11.533),
+            card_h,
+        )
+        card.fill.solid()
+        card.fill.fore_color.rgb = palette["card_bg"]
+        card.line.color.rgb = palette["primary"]
+        card.line.width = Pt(1.4)
+
+        strip = slide.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE,
+            Inches(0.9),
+            pos_y,
+            Inches(0.16),
+            card_h,
+        )
+        strip.fill.solid()
+        strip.fill.fore_color.rgb = palette["accent"]
+        strip.line.fill.background()
+
+        tf = card.text_frame
+        tf.word_wrap = True
+        tf.margin_top = Inches(0.18)
+        tf.margin_left = Inches(0.36)
+        tf.margin_right = Inches(0.3)
+
+        v_title = truncate_words(clean_md(str(vid.get("title") or f"Видеоурок {i + 1}")), 90)
+        v_url = str(vid.get("url") or "").strip()
+        v_chan = str(vid.get("channel") or "YouTube").strip()
+        v_dur = str(vid.get("duration") or vid.get("duration_text") or "").strip()
+
+        p1 = tf.paragraphs[0]
+        run1 = p1.add_run()
+        run1.text = f"🎬  {v_title}"
+        run1.font.name = "Segoe UI"
+        run1.font.size = Pt(15.5)
+        run1.font.bold = True
+        run1.font.color.rgb = palette["primary_dark"]
+        if v_url.startswith("http"):
+            try:
+                run1.hyperlink.address = v_url
+            except Exception:
+                pass
+
+        p2 = tf.add_paragraph()
+        meta_txt = f"Канал: {v_chan}"
+        if v_dur:
+            meta_txt += f" · Длительность: {v_dur}"
+        if v_url:
+            meta_txt += f" · {v_url}"
+        run2 = p2.add_run()
+        run2.text = meta_txt
+        run2.font.name = "Segoe UI"
+        run2.font.size = Pt(13)
+        run2.font.color.rgb = palette["body"]
+        p2.space_before = Pt(6)
+
+
 def add_modern_table_slide(
     prs: pptx.Presentation,
     title: str,
@@ -2712,19 +3369,31 @@ def add_modern_table_slide(
 class SlidePlanSchema(BaseModel):
     slide_type: str = Field(
         default="content",
-        description="Type: cover, hero_quote, objectives, split_image, table, timeline, metrics, qa, conclusions, cards",
+        description="Type: cover, hero_quote, full_bleed_hero, objectives, split_image, split_right, two_column_comparison, table, data_chart, timeline, metrics, qa, conclusions, cards",
     )
     title: str = Field(default="Слайд", description="Slide title")
     subtitle: str = Field(default="", description="Subtitle or focus")
     badge: str = Field(default="", description="Short pill tag e.g. ФАЗА 1, KPI, ИТОГ")
-    quote: str = Field(default="", description="Quote text for hero_quote slide")
+    quote: str = Field(default="", description="Quote text for hero_quote / full_bleed_hero slide")
     author: str = Field(default="", description="Author or context for quote")
     points: list[str] = Field(default_factory=list, description="Bullet points or key takeaways")
+    left_col: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Left column {'title', 'subtitle', 'badge', 'points'} for two_column_comparison",
+    )
+    right_col: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Right column {'title', 'subtitle', 'badge', 'points'} for two_column_comparison",
+    )
     table_headers: list[str] = Field(
         default_factory=list, description="Column headers for comparison table"
     )
     table_rows: list[list[str]] = Field(
         default_factory=list, description="Rows for comparison table"
+    )
+    chart_data: dict[str, Any] = Field(
+        default_factory=dict,
+        description="For data_chart: {'chart_type': 'bar'|'line', 'title': '...', 'labels': [...], 'values': [...], 'unit': '...'}",
     )
     steps: list[dict[str, str]] = Field(
         default_factory=list, description="Steps [{'step': '01', 'title': '...', 'desc': '...'}]"
@@ -2739,15 +3408,24 @@ class SlidePlanSchema(BaseModel):
     takeaways: list[dict[str, str]] = Field(
         default_factory=list, description="Takeaways [{'title': '...', 'desc': '...'}]"
     )
-    image_query: str = Field(default="", description="Query for web image search")
+    image_query: str = Field(
+        default="",
+        description="Specific English scientific/academic query for web image retrieval (e.g. 'Photosynthesis chloroplast diagram')",
+    )
+    visual_kind: str = Field(
+        default="diagram",
+        description="Visual asset type: diagram | map | chemical | photo",
+    )
     caption: str = Field(default="", description="Image caption")
 
 
 class PresentationDeckSchema(BaseModel):
     title: str = Field(description="Presentation title")
     subtitle: str = Field(default="", description="Deck subtitle")
-    subject: str = Field(default="Общее", description="Discipline")
+    subject: str = Field(default="Естествознание", description="Exact academic discipline")
     theme: str = Field(default="minimal_light", description="Theme name")
+    primary_hex: str = Field(default="", description="Optional WCAG primary color hex")
+    accent_hex: str = Field(default="", description="Optional WCAG accent color hex")
     audience: str = Field(default="Студенты и специалисты", description="Target audience")
     slides: list[SlidePlanSchema] = Field(default_factory=list, description="Array of slides")
 
@@ -3159,12 +3837,22 @@ def build_domain_adaptive_deck_offline(
 
 
 async def architect_presentation_deck(
-    prompt: str, subject: str = "", timeout: float = 25.0
+    prompt: str,
+    subject: str = "",
+    timeout: float = 28.0,
+    *,
+    user_files: list[str] | None = None,
+    language: str = "ru",
+    include_videos: bool = True,
+    enable_media: bool = True,
 ) -> dict[str, Any]:
-    """Two-tier prompt-adaptive presentation engine:
-    Tier 1: Analyzes prompt intent, audience, tone, theme, and layout archetypes.
-    Tier 2: Strong AI model architects a bespoke multi-slide deck with deep domain content.
-    Resilient Fallback: Domain-adaptive generative engine covering 10+ subjects without boilerplate.
+    """Unified Strategist -> Architect -> Media Orchestrator -> 16:9 Slide Pipeline.
+
+    Tier 1: Fast intent/audience/theme + Strategist WCAG archetype classification.
+    Tier 2: Structured multi-layout slide deck (including full_bleed_hero, split_image,
+            split_right, two_column_comparison, table, data_chart, timeline, metrics, qa, conclusions).
+    Media: Fetches distinct per-slide verified visuals (user files + PubChem/Wikimedia/Openverse
+           via 4-stage + Vision gatekeeper), theme-matched Matplotlib charts, and verified educational videos.
     """
     analysis = analyze_presentation_intent_fast(prompt, subject=subject)
     topic = analysis["topic"]
@@ -3181,43 +3869,106 @@ async def architect_presentation_deck(
 
             router = FreeAIRouter()
             if router.get_providers():
+                req_slides = analysis.get("requested_slides") or "8-10"
+                lang_note = (
+                    "На казахском языке (текст слайдов), но поисковые image_query на английском!"
+                    if language == "kz"
+                    else (
+                        "In clear academic English."
+                        if language == "en"
+                        else "На академическом русском языке (текст слайдов), а поисковые `image_query` для схем и карт пиши кратко на АНГЛИЙСКОМ языке (например, 'Chloroplast structure diagram')!"
+                    )
+                )
                 sys_prompt = (
-                    "Ты ведущий методист и спикер мирового уровня. Создай глубокую, профессиональную, "
-                    "полностью готовую презентацию без общих фраз и шаблонов.\n"
+                    "Ты ведущий академический методист и дизайнер презентаций 16:9. Создай глубокую, "
+                    "структурированную, визуально разнообразную презентацию без шаблонных фраз.\n"
                     "ТРЕБОВАНИЯ К КАЧЕСТВУ:\n"
-                    f"1. Тема презентации: «{topic}». Предмет: {eff_subj}. Аудитория: {audience}. Тон: {tone}.\n"
-                    "2. НИКАКОГО шаблонного текста! Каждый слайд должен быть наполнен конкретными фактами, "
-                    "терминами, процессами, цифрами и формулами строго по указанной теме.\n"
-                    "3. Если предмет НЕ физика — категорически запрещено упоминать систему СИ, проекции векторов "
-                    "или скорость света!\n"
-                    "4. Создай от 7 до 9 разнообразных слайдов со следующими типами (slide_type):\n"
+                    f"1. Тема: «{topic}». Предмет: {eff_subj}. Аудитория: {audience}. Тон: {tone}. Язык: {lang_note}\n"
+                    "2. НИКАКОЙ межпредметной путаницы! Категорически запрещено вставлять чужие термины "
+                    "(систему СИ, векторы, скорость света в истории/биологии/литературе и т.д.).\n"
+                    f"3. Создай {req_slides} разнообразных слайдов, ЧЕРЕДУЯ макеты (slide_type):\n"
                     "   - cover: обложка (title, subtitle, subject)\n"
-                    "   - hero_quote: яркий тезис или цитата (quote, author, badge)\n"
-                    "   - objectives: цели изучения с 3 смысловыми блоками (cards)\n"
-                    "   - split_image: визуальный слайд с точным поисковым запросом для иллюстрации (image_query, points, caption)\n"
-                    "   - table: сравнительная таблица с 3 колонками и 3-4 строками (title, table_headers, table_rows)\n"
-                    "   - timeline: 4 последовательных этапа процесса (steps с step, title, desc)\n"
-                    "   - metrics: 3 ключевых числовых показателя темы (metrics с val, label, desc)\n"
-                    "   - qa: 2-3 интерактивных вопроса для аудитории с ответами (questions с q, a)\n"
-                    "   - conclusions: 3 главных содержательных вывода темы (takeaways)\n"
+                    "   - full_bleed_hero: панорамный слайд с иллюстрацией/схемой сверху и ключевыми тезисами снизу (title, subtitle, points, image_query, visual_kind)\n"
+                    "   - hero_quote: яркий тезис/закон/цитата первоисточника (quote, author, badge)\n"
+                    "   - objectives: цели изучения (cards из 3 блоков)\n"
+                    "   - split_image: визуал СЛЕВА + текст СПРАВА (image_query, visual_kind, points, caption)\n"
+                    "   - split_right: текст СЛЕВА + визуал СПРАВА (image_query, visual_kind, points, caption)\n"
+                    "   - two_column_comparison: сопоставление двух моделей/эпох/процессов (left_col, right_col с title/subtitle/badge/points)\n"
+                    "   - data_chart: диаграмма Matplotlib (chart_data={'chart_type':'bar'|'line','title':'...','labels':[...],'values':[...],'unit':'...'}, points) — используй только при реальных числовых величинах темы!\n"
+                    "   - table: сравнительная таблица 3x3..4 (title, table_headers, table_rows)\n"
+                    "   - timeline: 4 последовательных этапа процесса или хронологии (steps: step, title, desc)\n"
+                    "   - metrics: 3 количественные метрики/факта (metrics: val, label, desc)\n"
+                    "   - qa: 2-3 вопроса для аудитории с ответами (questions: q, a)\n"
+                    "   - conclusions: 3 главных содержательных вывода (takeaways)\n"
+                    "4. Для полноценного доклада (если явно не просили <8 слайдов) обязательно включи базовый каркас "
+                    "(cover, hero_quote, objectives, table, timeline, metrics, qa, conclusions) И дополни его 1-3 визуальными слайдами "
+                    "(split_image, split_right, full_bleed_hero, data_chart или two_column_comparison).\n"
+                    "5. Для слайдов с картинками задавай РАЗНЫЕ конкретные `image_query` (2-4 слова на EN) и точный `visual_kind`: 'diagram' | 'map' | 'chemical' | 'photo'.\n"
                 )
                 deck_res = await asyncio.wait_for(
                     router.chat_structured(
                         schema=PresentationDeckSchema,
-                        prompt=f"Создай презентацию по теме: «{topic}» (предмет: {eff_subj}). Тема стиля: {theme}.",
+                        prompt=f"Спроектируй 16:9 презентацию по теме: «{topic}» (предмет: {eff_subj}). Рекомендуемая палитра: {theme}.",
                         system_prompt=sys_prompt,
                     ),
                     timeout=timeout,
                 )
                 if deck_res and deck_res.slides:
-                    slides_dict = []
-                    for s in deck_res.slides:
-                        slides_dict.append(s.model_dump())
+                    slides_dict = [s.model_dump() for s in deck_res.slides]
+                    # Guarantee full structural coverage unless constrained to fewer slides
+                    if not analysis.get("requested_slides"):
+                        fb_deck = build_domain_adaptive_deck_offline(
+                            prompt, subject=eff_subj, analysis=analysis
+                        )
+                        existing_types = {
+                            str(sl.get("slide_type") or sl.get("type") or "") for sl in slides_dict
+                        }
+                        core_req = (
+                            "cover",
+                            "hero_quote",
+                            "objectives",
+                            "table",
+                            "timeline",
+                            "metrics",
+                            "qa",
+                            "conclusions",
+                        )
+                        fb_by_type = {
+                            str(sl.get("slide_type") or ""): sl for sl in fb_deck.get("slides", [])
+                        }
+                        missing_core = [
+                            fb_by_type[t]
+                            for t in core_req
+                            if t not in existing_types and t in fb_by_type
+                        ]
+                        if missing_core:
+                            concl_idx = next(
+                                (
+                                    idx
+                                    for idx, sl in enumerate(slides_dict)
+                                    if (sl.get("slide_type") or sl.get("type"))
+                                    in ("conclusions", "summary")
+                                ),
+                                len(slides_dict),
+                            )
+                            non_cover_missing = [
+                                m
+                                for m in missing_core
+                                if m.get("slide_type") not in ("cover", "conclusions")
+                            ]
+                            slides_dict[concl_idx:concl_idx] = non_cover_missing
+                            for m in missing_core:
+                                if m.get("slide_type") == "cover":
+                                    slides_dict.insert(0, m)
+                                elif m.get("slide_type") == "conclusions":
+                                    slides_dict.append(m)
                     final_deck = {
                         "title": deck_res.title or analysis["clean_title"],
                         "topic": topic,
                         "subject": deck_res.subject or eff_subj,
                         "theme": deck_res.theme or theme,
+                        "primary_hex": deck_res.primary_hex,
+                        "accent_hex": deck_res.accent_hex,
                         "audience": deck_res.audience or audience,
                         "slides": slides_dict,
                     }
@@ -3227,17 +3978,69 @@ async def architect_presentation_deck(
     if not final_deck:
         final_deck = build_domain_adaptive_deck_offline(prompt, subject=eff_subj, analysis=analysis)
 
-    # Automatic open-source asset fetch for split_image slide
-    for s in final_deck.get("slides", []):
-        if s.get("slide_type") == "split_image" and not s.get("image_bytes"):
-            query = s.get("image_query") or f"{topic} {eff_subj}"
-            try:
-                img_bytes = await fetch_presentation_image_asset(query, subject=eff_subj)
-                if img_bytes:
-                    s["image_bytes"] = img_bytes
-                    final_deck["web_image_bytes"] = img_bytes
-            except Exception as exc:
-                _log.debug("Slide asset fetch fallback: %s", exc)
+    # Render quantitative Matplotlib data_chart slides using deck's WCAG palette
+    deck_palette = (
+        build_wcag_presentation_palette(
+            primary_hex=final_deck.get("primary_hex") or None,
+            accent_hex=final_deck.get("accent_hex") or None,
+        )
+        if final_deck.get("primary_hex")
+        else get_subject_palette(
+            final_deck.get("subject") or eff_subj, theme=final_deck.get("theme")
+        )
+    )
+
+    slides_list = final_deck.get("slides", [])
+    visual_requests: list[tuple[int, str, str]] = []
+    for idx, s in enumerate(slides_list):
+        stype = s.get("slide_type") or s.get("type") or ""
+        if (
+            stype == "data_chart"
+            and isinstance(s.get("chart_data"), dict)
+            and not s.get("image_bytes")
+        ):
+            c_png = render_presentation_chart_png(s["chart_data"], deck_palette)
+            if c_png:
+                s["image_bytes"] = c_png
+        elif stype in (
+            "split_image",
+            "split_right",
+            "full_bleed_hero",
+            "hero_banner",
+        ) and not s.get("image_bytes"):
+            q = (s.get("image_query") or s.get("title") or topic).strip()
+            vk = str(s.get("visual_kind") or "diagram").strip()
+            visual_requests.append((idx, q, vk))
+
+    # Media & Asset Orchestrator: per-slide unique verified visuals + educational videos
+    if enable_media and os.getenv("KNOWLY_OFFLINE") != "1":
+        try:
+            bundle = await fetch_presentation_media_bundle(
+                topic=topic,
+                subject=final_deck.get("subject") or eff_subj,
+                language=language,
+                slide_requests=visual_requests,
+                user_files=user_files,
+                include_videos=include_videos,
+                video_count=3,
+            )
+            slide_assets = bundle.get("slide_assets") or {}
+            for s_idx, asset_info in slide_assets.items():
+                if 0 <= s_idx < len(slides_list):
+                    slides_list[s_idx]["image_bytes"] = asset_info["png_bytes"]
+                    if asset_info.get("attribution"):
+                        slides_list[s_idx]["caption"] = (
+                            f"{asset_info.get('caption', '')} · {asset_info['attribution']}"
+                        ).strip(" ·")
+                    elif asset_info.get("caption") and not slides_list[s_idx].get("caption"):
+                        slides_list[s_idx]["caption"] = asset_info["caption"]
+                    if not final_deck.get("web_image_bytes"):
+                        final_deck["web_image_bytes"] = asset_info["png_bytes"]
+
+            if bundle.get("videos"):
+                final_deck["videos"] = bundle["videos"]
+        except Exception as exc:
+            _log.debug("Presentation Media Orchestrator fallback: %s", exc)
 
     return final_deck
 
@@ -3316,7 +4119,14 @@ def generate_presentation(
         subject = detect_subject_from_topic(title)
 
     selected_theme = theme or notes.get("theme")
-    palette = get_subject_palette(subject, theme=selected_theme)
+    if notes.get("primary_hex") and not theme:
+        palette = build_wcag_presentation_palette(
+            archetype=str(selected_theme or "academic_textbook"),
+            primary_hex=str(notes.get("primary_hex")),
+            accent_hex=str(notes.get("accent_hex") or "") or None,
+        )
+    else:
+        palette = get_subject_palette(subject, theme=selected_theme)
 
     slides = notes.get("slides")
     prs = pptx.Presentation()
@@ -3325,6 +4135,8 @@ def generate_presentation(
     prs.slide_height = Inches(7.5)
 
     if slides and isinstance(slides, list):
+        fallback_shared_used = False
+        has_video_slide = False
         for s in slides:
             stype = s.get("slide_type") or s.get("type") or "content"
 
@@ -3347,6 +4159,22 @@ def generate_presentation(
                         palette=palette,
                         badge=s.get("badge") or "КЛЮЧЕВОЙ ТЕЗИС",
                     )
+            elif stype in ("full_bleed_hero", "hero_banner"):
+                img_b = s.get("image_bytes")
+                if not img_b and not fallback_shared_used:
+                    img_b = notes.get("web_image_bytes") or infographic_png or b""
+                    if img_b:
+                        fallback_shared_used = True
+                add_full_bleed_hero_slide(
+                    prs,
+                    title=s.get("title") or title,
+                    subtitle=s.get("subtitle", ""),
+                    points=s.get("points") or ([s["quote"]] if s.get("quote") else None),
+                    image_bytes=img_b or b"",
+                    image_caption=s.get("caption", ""),
+                    subject=subject,
+                    palette=palette,
+                )
             elif stype == "objectives":
                 add_objectives_slide(
                     prs,
@@ -3358,7 +4186,11 @@ def generate_presentation(
                     subtitle=s.get("subtitle"),
                 )
             elif stype == "split_image":
-                img_b = s.get("image_bytes") or notes.get("web_image_bytes") or infographic_png
+                img_b = s.get("image_bytes")
+                if not img_b and not fallback_shared_used:
+                    img_b = notes.get("web_image_bytes") or infographic_png
+                    if img_b:
+                        fallback_shared_used = True
                 add_split_web_image_slide(
                     prs,
                     title=s.get("title", f"Иллюстрация: {title}"),
@@ -3367,6 +4199,43 @@ def generate_presentation(
                     image_caption=s.get("caption", "Открытый научно-образовательный архив"),
                     subject=subject,
                     palette=palette,
+                )
+            elif stype == "split_right":
+                img_b = s.get("image_bytes")
+                if not img_b and not fallback_shared_used:
+                    img_b = notes.get("web_image_bytes") or infographic_png
+                    if img_b:
+                        fallback_shared_used = True
+                add_split_right_image_slide(
+                    prs,
+                    title=s.get("title", f"Ключевая структура: {title}"),
+                    image_bytes=img_b or b"",
+                    points=s.get("points", [f"Ключевые связи темы «{title}»"]),
+                    image_caption=s.get("caption", "Открытый научно-образовательный архив"),
+                    subject=subject,
+                    palette=palette,
+                    subtitle=s.get("subtitle")
+                    or "Аналитический разбор и верифицированная иллюстрация",
+                )
+            elif stype in ("two_column_comparison", "comparison"):
+                add_comparison_slide(
+                    prs,
+                    title=s.get("title", "Сравнительный анализ"),
+                    left_col=s.get("left_col") or s.get("left"),
+                    right_col=s.get("right_col") or s.get("right"),
+                    subject=subject,
+                    palette=palette,
+                )
+            elif stype == "data_chart":
+                add_data_chart_slide(
+                    prs,
+                    title=s.get("title", f"Диаграмма: {title}"),
+                    chart_data=s.get("chart_data"),
+                    chart_png=s.get("image_bytes") or b"",
+                    points=s.get("points"),
+                    subject=subject,
+                    palette=palette,
+                    subtitle=s.get("subtitle") or "Количественные данные и аналитическая диаграмма",
                 )
             elif stype == "table":
                 t_headers = (
@@ -3421,6 +4290,16 @@ def generate_presentation(
                     title=s.get("title", "Ключевые выводы и итоги"),
                     subtitle=s.get("subtitle"),
                 )
+            elif stype == "video_resources":
+                has_video_slide = True
+                add_video_resources_slide(
+                    prs,
+                    topic=title,
+                    videos=s.get("videos") or notes.get("videos") or [],
+                    subject=subject,
+                    palette=palette,
+                    title=s.get("title", "Рекомендуемые видеоуроки и материалы"),
+                )
             elif stype == "infographic":
                 if infographic_png:
                     add_infographic_slide(
@@ -3437,6 +4316,14 @@ def generate_presentation(
                     subject=subject,
                     palette=palette,
                 )
+        if not has_video_slide and notes.get("videos"):
+            add_video_resources_slide(
+                prs,
+                topic=title,
+                videos=notes["videos"],
+                subject=subject,
+                palette=palette,
+            )
     else:
         # Structured presentation from study notes dictionary
         summary = notes.get("summary", "")
@@ -3588,6 +4475,14 @@ def generate_presentation(
             summary_text=summary,
             palette=palette,
         )
+        if notes.get("videos"):
+            add_video_resources_slide(
+                prs,
+                topic=title,
+                videos=notes["videos"],
+                subject=subject,
+                palette=palette,
+            )
 
     buf = io.BytesIO()
     prs.save(buf)
@@ -3792,14 +4687,58 @@ def export_presentation_pdf(notes: dict[str, Any], infographic_png: bytes | None
                 else:
                     story.append(Paragraph(f"• {t_item}", body_p))
                     story.append(Spacer(1, 8))
-        elif stype in ("split_image", "image", "infographic", "chart", "diagram"):
+        elif stype in ("two_column_comparison", "comparison"):
+            story.append(Paragraph(s.get("title", "Сравнительный анализ"), title_p))
+            story.append(Spacer(1, 15))
+            lcol = s.get("left_col") or s.get("left") or {}
+            rcol = s.get("right_col") or s.get("right") or {}
+            for col in (lcol, rcol):
+                if col:
+                    story.append(Paragraph(f"<b>{col.get('title', 'Аспект')}</b>", sub_p))
+                    for pt in col.get("points", [])[:4]:
+                        story.append(Paragraph(f"◆ {pt}", body_p))
+                    story.append(Spacer(1, 10))
+        elif stype == "video_resources":
+            story.append(Paragraph(s.get("title", "Рекомендуемые видеоуроки и материалы"), title_p))
+            story.append(Spacer(1, 15))
+            for vid in (s.get("videos") or notes.get("videos") or [])[:4]:
+                v_t = vid.get("title", "Видеоурок")
+                v_u = vid.get("url", "")
+                v_c = vid.get("channel", "YouTube")
+                v_d = vid.get("duration") or vid.get("duration_text") or ""
+                story.append(
+                    Paragraph(
+                        f'🎬 <a href="{v_u}"><b>{v_t}</b></a> ({v_c}{f", {v_d}" if v_d else ""})',
+                        sub_p,
+                    )
+                )
+                if v_u:
+                    story.append(Paragraph(v_u, body_p))
+                story.append(Spacer(1, 10))
+        elif stype in (
+            "split_image",
+            "split_right",
+            "full_bleed_hero",
+            "hero_banner",
+            "data_chart",
+            "image",
+            "infographic",
+            "chart",
+            "diagram",
+        ):
             from PIL import Image as PILImage
             from reportlab.platypus import Image as PlatypusImage
 
             story.append(Paragraph(s.get("title", "Наглядная визуализация"), title_p))
             story.append(Spacer(1, 15))
 
-            img_bytes = s.get("image_bytes") or notes.get("web_image_bytes") or infographic_png
+            img_bytes = s.get("image_bytes")
+            if not img_bytes and stype == "data_chart" and isinstance(s.get("chart_data"), dict):
+                img_bytes = render_presentation_chart_png(
+                    s["chart_data"], get_subject_palette(subject, theme=notes.get("theme"))
+                )
+            if not img_bytes:
+                img_bytes = notes.get("web_image_bytes") or infographic_png
             pts = s.get("points") or []
             pts_flowables = []
             for p_text in pts:
@@ -3815,7 +4754,10 @@ def export_presentation_pdf(notes: dict[str, Any], infographic_png: bytes | None
                     target_w = max(10, int(w_i * scale))
                     target_h = max(10, int(h_i * scale))
                     p_img = PlatypusImage(io.BytesIO(img_bytes), width=target_w, height=target_h)
-                    layout_table = Table([[p_img, pts_flowables]], colWidths=[380, 360])
+                    cols_row = (
+                        [pts_flowables, p_img] if stype == "split_right" else [p_img, pts_flowables]
+                    )
+                    layout_table = Table([cols_row], colWidths=[370, 370])
                     layout_table.setStyle(
                         TableStyle(
                             [
@@ -3841,6 +4783,27 @@ def export_presentation_pdf(notes: dict[str, Any], infographic_png: bytes | None
 
         if idx < len(slides) - 1:
             story.append(PageBreak())
+
+    if notes.get("videos") and not any(
+        (sl.get("slide_type") or sl.get("type")) == "video_resources" for sl in slides
+    ):
+        story.append(PageBreak())
+        story.append(Paragraph("Рекомендуемые видеоуроки и материалы", title_p))
+        story.append(Spacer(1, 15))
+        for vid in notes["videos"][:4]:
+            v_t = vid.get("title", "Видеоурок")
+            v_u = vid.get("url", "")
+            v_c = vid.get("channel", "YouTube")
+            v_d = vid.get("duration") or vid.get("duration_text") or ""
+            story.append(
+                Paragraph(
+                    f'🎬 <a href="{v_u}"><b>{v_t}</b></a> ({v_c}{f", {v_d}" if v_d else ""})',
+                    sub_p,
+                )
+            )
+            if v_u:
+                story.append(Paragraph(v_u, body_p))
+            story.append(Spacer(1, 10))
 
     doc.build(story, canvasmaker=NumberedCanvas)
     return buf.getvalue()

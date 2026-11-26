@@ -336,7 +336,7 @@ class TestMediaOrchestrator(CalendarFixture):
             providers = FreeAIRouter().get_providers("vision")
             models = [p["model"] for p in providers]
             self.assertGreaterEqual(len(models), 2)
-            self.assertIn("gemini-2.5-flash-lite", models)
+            self.assertIn("gemini-3.5-flash-lite", models)
 
     async def test_video_and_image_routing_and_web_consent_preserved(self):
         # Video routing in Reflex Gate & Orchestrator

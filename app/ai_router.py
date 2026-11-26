@@ -53,7 +53,7 @@ class FreeAIRouter:
                     "roles": ("vision", "reasoning_code", "fast_nlu"),
                 }
             )
-            lite_gem_model = os.getenv("GEMINI_VISION_FALLBACK_MODEL", "gemini-2.5-flash-lite")
+            lite_gem_model = os.getenv("GEMINI_VISION_FALLBACK_MODEL", "gemini-3.5-flash-lite")
             if lite_gem_model and lite_gem_model != primary_gem_model:
                 providers.append(
                     {

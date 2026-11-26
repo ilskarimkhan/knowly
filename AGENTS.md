@@ -38,6 +38,24 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Этап 3: Перестройка генератора 16:9 презентаций на WCAG-палитры, уникальные медиа на слайд, новые макеты и видеоресурсы
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Единый пайплайн 16:9 презентаций (`app/presentation_generator.py`, `app/agentic_engine.py`)**:
+    - В `app/presentation_generator.py` добавлена поддержка WCAG 2.1 палитр из `app/strategist.py` (`build_wcag_presentation_palette` и 4 архетипа: `academic_textbook`, `visual_atlas`, `field_guide`, `historical_chronicle`).
+    - `fetch_presentation_image_asset` переведён на `app.media_orchestrator.search_verified_images`, добавлен `fetch_presentation_media_bundle` (извлечение `user_assets` из файлов пользователя, отдельные верифицированные иллюстрации на каждый визуальный слайд без дублирования через `used_hashes`/`used_urls`, поиск видеоуроков `search_educational_videos`).
+    - Реализован `render_presentation_chart_png` (Matplotlib 220 DPI в точной палитре презентации) и новые макеты слайдов для PPTX и 16:9 PDF (`full_bleed_hero`, `split_right`, `two_column_comparison`, `data_chart`, `video_resources` с кликабельными ссылками на видеоуроки).
+    - Удалены остаточные физические заглушки из `add_infographic_slide`, `add_cards_slide` и `add_comparison_slide`; исправлен микрошрифт `Pt(11)` → `Pt(13.5)`.
+    - В `architect_presentation_deck` добавлен пост-валидатор обязательного каркаса слайдов; в `GenerateStudyArtifactTool` (`app/agentic_engine.py`) передаются `user_files` и язык документа.
+  - **2. Фикс Vision Fallback в `app/ai_router.py` и `tests/test_media_orchestrator.py`**:
+    - Устаревшая модель `gemini-2.5-flash-lite` (HTTP 404) заменена на рабочую `gemini-3.5-flash-lite` (проверено живым API-запросом `200 OK`).
+  - **3. Верификация (`tests/test_presentation_generator.py`)**:
+    - `ruff check app/ tests/ run_telegram_bot.py` и `ruff format --check` — 0 ошибок (`All checks passed!`).
+    - Пройдены 71/71 оффлайн и API-тестов (`test_presentation_generator`, `test_prompt_adaptive_presentations_and_flux`, `test_visual_editing_and_presentation_variety`, `test_visual_and_export_quality` [43/43], а также `test_media_orchestrator`, `test_context_and_memory`, `test_brain_orchestrator`, `test_tiered_integration` и `test_api_chat_pptx_generation` [28/28]).
+    - Живой E2E-прогон Stage 3 по теме «Атмосфера Земли и климат» сформировал 11-слайдовый `.pptx` (`501 КБ`) и `.pdf` (`734 КБ`) с двумя разными иллюстрациями (`AtmosphereLayers.svg`, `NASA depiction of earth global atmospheric circulation.jpg`) и 3 релевантными видеоуроками.
+- **Что делать дальше / Важный контекст**:
+  - Следующие этапы по общему плану: **Этап 4** — доработка текстового чата, цитирования веб-источников и быстрых inline-кнопок/ответов; **Этап 5** — сквозное тестирование Telegram-бота и всех форматов экспорта (включая загруженные файлы пользователя в презентациях и конспектах).
+
 ### `[Gemini]` — Этап 2: Единый `Media & Asset Orchestrator` для поиска и верификации изображений, видео и веб-источников
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

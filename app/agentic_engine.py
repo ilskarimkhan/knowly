@@ -859,26 +859,47 @@ class GenerateStudyArtifactTool(AgentTool):
         elif fmt in ("pptx", "presentation_pdf"):
             if on_status:
                 try:
-                    await on_status(f"🧠 ИИ проектирует слайды презентации по теме «{topic}»...")
+                    await on_status(
+                        f"🧠 ИИ проектирует слайды презентации 16:9 по теме «{topic}»..."
+                    )
                 except Exception:
                     pass
+            from app.handbook_i18n import detect_document_language
             from app.presentation_generator import (
                 architect_presentation_deck,
                 export_presentation_pdf,
+                fetch_presentation_image_asset,
                 generate_presentation,
             )
 
-            deck_analysis = await architect_presentation_deck(topic, subject=subject)
+            prs_lang = detect_document_language(raw_query or topic)
+            if (
+                prs_lang == "ru"
+                and prof
+                and getattr(prof, "preferred_language", "") in ("kz", "en")
+                and "на русском" not in (raw_query or "").lower()
+            ):
+                prs_lang = prof.preferred_language
+
+            deck_analysis = await architect_presentation_deck(
+                topic,
+                subject=subject,
+                user_files=user_files,
+                language=prs_lang,
+            )
             # Authoritative deck override: bespoke LLM deck MUST override template fields
             meta["slides"] = deck_analysis.get("slides") or meta.get("slides")
-            if deck_analysis.get("title"):
-                meta["title"] = deck_analysis["title"]
-            if deck_analysis.get("subject"):
-                meta["subject"] = deck_analysis["subject"]
-            if deck_analysis.get("theme"):
-                meta["theme"] = deck_analysis["theme"]
-            if deck_analysis.get("web_image_bytes"):
-                meta["web_image_bytes"] = deck_analysis["web_image_bytes"]
+            for key in (
+                "title",
+                "subject",
+                "theme",
+                "primary_hex",
+                "accent_hex",
+                "web_image_bytes",
+                "videos",
+            ):
+                if deck_analysis.get(key):
+                    meta[key] = deck_analysis[key]
             for k, v in deck_analysis.items():
                 if k not in meta or not meta[k]:
                     meta[k] = v
@@ -888,24 +909,18 @@ class GenerateStudyArtifactTool(AgentTool):
 
             if on_status:
                 try:
-                    await on_status("🔍 Загружаю научные схемы и рендерю формулы LaTeX...")
+                    await on_status("🔍 Проверяю научные иллюстрации, графики и видеоресурсы...")
                 except Exception:
                     pass
 
-            if not meta.get("web_image_bytes") and subject in (
-                "Биология",
-                "Химия",
-                "История",
-                "География",
-                "Информатика",
-                "Искусство",
-                "Психология",
-                "Физика",
-            ):
+            has_per_slide_images = any(
+                isinstance(sl, dict) and sl.get("image_bytes") for sl in (meta.get("slides") or [])
+            )
+            if not has_per_slide_images and not meta.get("web_image_bytes"):
                 try:
-                    from app.presentation_generator import fetch_presentation_image_asset
-
-                    img_b = await fetch_presentation_image_asset(topic, subject=subject)
+                    img_b = await fetch_presentation_image_asset(
+                        topic, subject=subject, language=prs_lang
+                    )
                     if img_b:
                         meta["web_image_bytes"] = img_b
                         meta["web_image_caption"] = topic
