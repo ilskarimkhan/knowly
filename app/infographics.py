@@ -1107,9 +1107,15 @@ def classify_visual_track(user_query: str, recent_context: str = "") -> str:
         sig in clean_query
         for sig in (
             "найди фото",
+            "скинь фото",
+            "покажи фото",
             "поищи фото",
             "скачай фото",
             "найди картинку",
+            "скинь картинку",
+            "покажи картинку",
+            "найди схему",
+            "покажи схему",
             "найди схему в интернете",
             "фото из интернета",
             "найди изображение",
@@ -1839,9 +1845,13 @@ async def generate_educational_image(
 
             for res in results:
                 try:
-                    img_bytes, mime, meta = await download_verified_image(
-                        res["url"], timeout_seconds=10.0
-                    )
+                    cached_bytes = res.get("_cached_png_bytes")
+                    if isinstance(cached_bytes, (bytes, bytearray)) and len(cached_bytes) > 1000:
+                        img_bytes = bytes(cached_bytes)
+                    else:
+                        img_bytes, mime, meta = await download_verified_image(
+                            res["url"], timeout_seconds=10.0
+                        )
                     if img_bytes:
                         source_title = res.get("title") or effective_topic
                         source_domain = res.get("source") or "Wikimedia Commons"
@@ -1901,6 +1911,7 @@ async def generate_educational_image(
 # Modern Publishing-Grade Structured HTML/CSS Infographics (Zero Emojis)
 # ===========================================================================
 
+
 def render_html_bar_composition(data: dict[str, Any], palette: dict[str, str] | None = None) -> str:
     """Renders an Economist/Cambridge-style stacked bar & metric composition."""
     pal = palette or {"primary": "#0F4C75", "accent": "#D97706", "soft_bg": "#F8FAFC"}
@@ -1920,7 +1931,14 @@ def render_html_bar_composition(data: dict[str, Any], palette: dict[str, str] | 
 
     bar_segments = []
     legend_items = []
-    default_colors = [primary, "#0284C7", "#0D9488", pal.get("accent", "#D97706"), "#475569", "#94A3B8"]
+    default_colors = [
+        primary,
+        "#0284C7",
+        "#0D9488",
+        pal.get("accent", "#D97706"),
+        "#475569",
+        "#94A3B8",
+    ]
 
     for idx, (it, val) in enumerate(zip(items, raw_vals, strict=False)):
         norm_w = max(2.5, (val / total_val) * 100.0)
@@ -1937,7 +1955,7 @@ def render_html_bar_composition(data: dict[str, Any], palette: dict[str, str] | 
             <div style="width:10px; height:10px; border-radius:2px; background:{color}; flex-shrink:0; margin-top:3px;"></div>
             <div style="min-width:0;">
                 <div style="font-size:8.5pt; font-weight:700; color:#0F172A; line-height:1.25;">{label} <span style="color:{primary}; font-weight:800; margin-left:3px;">{pct}</span></div>
-                {f'<div style="font-size:7.5pt; color:#475569; line-height:1.3; margin-top:2px;">{desc}</div>' if desc else ''}
+                {f'<div style="font-size:7.5pt; color:#475569; line-height:1.3; margin-top:2px;">{desc}</div>' if desc else ""}
             </div>
         </div>
         """)
@@ -1982,11 +2000,11 @@ def render_html_vertical_layers(data: dict[str, Any], palette: dict[str, str] | 
         <div style="display:flex; align-items:stretch; border:0.5pt solid #CBD5E1; border-radius:4px; overflow:hidden; background:#FFFFFF;">
             <div style="width:145px; background:{bg}; color:#FFFFFF; padding:6px 10px; display:flex; flex-direction:column; justify-content:center; flex-shrink:0;">
                 <div style="font-size:8.5pt; font-weight:700; line-height:1.2;">{name}</div>
-                {f'<div style="font-size:7.2pt; opacity:0.88; margin-top:2px; font-weight:500;">{alt}</div>' if alt else ''}
+                {f'<div style="font-size:7.2pt; opacity:0.88; margin-top:2px; font-weight:500;">{alt}</div>' if alt else ""}
             </div>
             <div style="flex:1; padding:6px 10px; display:flex; align-items:center; justify-content:space-between; gap:8px;">
                 <div style="font-size:8pt; color:#1E293B; line-height:1.32; flex:1;">{desc}</div>
-                {f'<div style="font-size:7.5pt; font-weight:700; color:{accent}; background:#F8FAFC; border:0.5pt solid #E2E8F0; padding:2px 7px; border-radius:3px; white-space:nowrap; flex-shrink:0;">{temp}</div>' if temp else ''}
+                {f'<div style="font-size:7.5pt; font-weight:700; color:{accent}; background:#F8FAFC; border:0.5pt solid #E2E8F0; padding:2px 7px; border-radius:3px; white-space:nowrap; flex-shrink:0;">{temp}</div>' if temp else ""}
             </div>
         </div>
         """)
@@ -2056,7 +2074,9 @@ def render_html_process_flow(data: dict[str, Any], palette: dict[str, str] | Non
     """
 
 
-def render_html_comparison_cards(data: dict[str, Any], palette: dict[str, str] | None = None) -> str:
+def render_html_comparison_cards(
+    data: dict[str, Any], palette: dict[str, str] | None = None
+) -> str:
     """Renders 2-3 side-by-side analytical comparison cards."""
     pal = palette or {"primary": "#0F4C75", "accent": "#D97706", "soft_bg": "#F8FAFC"}
     primary = pal.get("primary", "#0F4C75")
@@ -2083,7 +2103,7 @@ def render_html_comparison_cards(data: dict[str, Any], palette: dict[str, str] |
         <div style="flex:1; min-width:150px; background:#F8FAFC; border:0.5pt solid #CBD5E1; border-top:2.5pt solid {color}; border-radius:4px; padding:8px 10px; display:flex; flex-direction:column;">
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px; margin-bottom:5px; padding-bottom:4px; border-bottom:0.5pt solid #E2E8F0;">
                 <span style="font-size:8.8pt; font-weight:700; color:#0F172A; line-height:1.2;">{c_title}</span>
-                {f'<span style="font-size:7pt; font-weight:700; color:{color}; background:#FFFFFF; border:0.5pt solid #CBD5E1; padding:1px 5px; border-radius:3px; white-space:nowrap;">{badge}</span>' if badge else ''}
+                {f'<span style="font-size:7pt; font-weight:700; color:{color}; background:#FFFFFF; border:0.5pt solid #CBD5E1; padding:1px 5px; border-radius:3px; white-space:nowrap;">{badge}</span>' if badge else ""}
             </div>
             <ul style="margin:0; padding-left:14px;">
                 {bullets}
@@ -2128,7 +2148,7 @@ def render_html_timeline(data: dict[str, Any], palette: dict[str, str] | None = 
             <div style="width:8px; height:8px; border-radius:50%; background:{accent}; border:1.5px solid #FFFFFF; box-shadow:0 0 0 1px {primary}; margin-top:3px; flex-shrink:0; position:relative; z-index:2;"></div>
             <div style="flex:1; padding-left:10px;">
                 <span style="font-size:8.5pt; font-weight:700; color:#0F172A;">{ev_title}.</span>
-                {f'<span style="font-size:7.8pt; color:#475569; line-height:1.3; margin-left:4px;">{desc}</span>' if desc else ''}
+                {f'<span style="font-size:7.8pt; color:#475569; line-height:1.3; margin-left:4px;">{desc}</span>' if desc else ""}
             </div>
         </div>
         """)
@@ -2147,7 +2167,9 @@ def render_html_timeline(data: dict[str, Any], palette: dict[str, str] | None = 
     """
 
 
-def render_html_infographic(kind: str, data: dict[str, Any], palette: dict[str, str] | None = None) -> str:
+def render_html_infographic(
+    kind: str, data: dict[str, Any], palette: dict[str, str] | None = None
+) -> str:
     """Universal dispatcher for the 5 publishing-grade HTML/CSS infographics."""
     clean_k = (kind or "").strip().lower()
     if clean_k in ("bar_composition", "bar", "composition"):
@@ -2161,4 +2183,3 @@ def render_html_infographic(kind: str, data: dict[str, Any], palette: dict[str, 
     elif clean_k in ("timeline", "chronology"):
         return render_html_timeline(data, palette)
     return render_html_process_flow(data, palette)
-

@@ -49,9 +49,41 @@ _log = logging.getLogger(__name__)
 USER_AGENT = "KnowlyAcademicAgent/2.0 (https://knowly.ai; academic-research)"
 
 FOREIGN_LOCALE_CODES = {
-    "ar", "zh", "ja", "he", "fa", "ko", "hi", "bn", "ur", "th", "vi", "id",
-    "uk", "de", "fr", "es", "pt", "it", "pl", "tr", "nl", "sv", "cs", "hu",
-    "ro", "el", "bg", "sr", "hr", "fi", "da", "no", "ca", "eu", "eo",
+    "ar",
+    "zh",
+    "ja",
+    "he",
+    "fa",
+    "ko",
+    "hi",
+    "bn",
+    "ur",
+    "th",
+    "vi",
+    "id",
+    "uk",
+    "de",
+    "fr",
+    "es",
+    "pt",
+    "it",
+    "pl",
+    "tr",
+    "nl",
+    "sv",
+    "cs",
+    "hu",
+    "ro",
+    "el",
+    "bg",
+    "sr",
+    "hr",
+    "fi",
+    "da",
+    "no",
+    "ca",
+    "eu",
+    "eo",
 }
 
 JUNK_FILENAME_TOKENS = (
@@ -107,7 +139,9 @@ MAP_DIAGRAM_FORBIDDEN_TOKENS = (
     "concert",
 )
 
-NON_TARGET_SCRIPTS_RE = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0590-\u05FF]")
+NON_TARGET_SCRIPTS_RE = re.compile(
+    r"[\u0600-\u06FF\u0750-\u077F\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0590-\u05FF]"
+)
 
 
 @dataclass
@@ -142,9 +176,12 @@ class OrchestratedVisualBundle:
     by_chapter: dict[int, list[ResolvedVisual]] = field(default_factory=dict)
     cover_data_uri: str = ""
     effective_cover_style: str = "typographic_clean"
+    videos: list[dict[str, str]] = field(default_factory=list)
 
 
-def _normalize_image_to_rgb_png(raw_bytes: bytes, max_width: int = 1350) -> tuple[bytes, int, int, float] | None:
+def _normalize_image_to_rgb_png(
+    raw_bytes: bytes, max_width: int = 1350
+) -> tuple[bytes, int, int, float] | None:
     """Validates raw image bytes with Pillow, composites RGBA onto white, returns (png_bytes, w, h, corner_luma)."""
     if not raw_bytes or len(raw_bytes) < 1200:
         return None
@@ -271,7 +308,9 @@ def extract_user_assets(user_files: list[Any] | None) -> list[UserAssetItem]:
                         if zname.startswith("word/media/"):
                             _try_register(zf.read(zname), f"{fname}:{Path(zname).name}")
         except Exception as exc:
-            _log.warning("[VisualOrchestrator] Failed extracting user asset from %s: %s", fname, exc)
+            _log.warning(
+                "[VisualOrchestrator] Failed extracting user asset from %s: %s", fname, exc
+            )
 
     return assets
 
@@ -303,7 +342,9 @@ def _passes_stage1_and_stage2(
     if doc_lang == "kz":
         allowed_locales.add("kk")
         allowed_locales.add("ru")
-    for m in re.finditer(r"(?:[-_(\s])([a-z]{2})(?:[-_.)\s]|\.(?:svg|png|jpg|jpeg|webp))", fname_part):
+    for m in re.finditer(
+        r"(?:[-_(\s])([a-z]{2})(?:[-_.)\s]|\.(?:svg|png|jpg|jpeg|webp))", fname_part
+    ):
         code = m.group(1)
         if code in FOREIGN_LOCALE_CODES and code not in allowed_locales:
             return False
@@ -323,7 +364,11 @@ async def _fetch_wikipedia_candidates(
     doc_lang: str,
 ) -> list[dict[str, str]]:
     """Source 1: Wikipedia REST Page Media List API in doc_lang ('ru'/'kk') and 'en'."""
-    wiki_langs = ["kk", "ru", "en"] if doc_lang == "kz" else ([doc_lang, "en"] if doc_lang != "en" else ["en"])
+    wiki_langs = (
+        ["kk", "ru", "en"]
+        if doc_lang == "kz"
+        else ([doc_lang, "en"] if doc_lang != "en" else ["en"])
+    )
     results: list[dict[str, str]] = []
     seen_urls: set[str] = set()
 
@@ -357,7 +402,9 @@ async def _fetch_wikipedia_candidates(
                             sdata = search_resp.json()
                             if isinstance(sdata, list) and len(sdata) >= 2 and sdata[1]:
                                 resolved_titles = [sdata[1][0]]
-                                enc2 = urllib.parse.quote(resolved_titles[0].replace(" ", "_"), safe="")
+                                enc2 = urllib.parse.quote(
+                                    resolved_titles[0].replace(" ", "_"), safe=""
+                                )
                                 resp = await client.get(
                                     f"https://{wlang}.wikipedia.org/api/rest_v1/page/media-list/{enc2}"
                                 )
@@ -372,7 +419,9 @@ async def _fetch_wikipedia_candidates(
                     continue
                 item_title = str(item.get("title") or "")
                 caption_obj = item.get("caption") or {}
-                caption_txt = str(caption_obj.get("text") or "") if isinstance(caption_obj, dict) else ""
+                caption_txt = (
+                    str(caption_obj.get("text") or "") if isinstance(caption_obj, dict) else ""
+                )
 
                 best_src = ""
                 srcset = item.get("srcset") or []
@@ -388,11 +437,12 @@ async def _fetch_wikipedia_candidates(
                     clean_file = item_title.split(":", 1)[-1]
                     best_src = (
                         f"https://commons.wikimedia.org/w/index.php?title=Special:Redirect/file/"
-                        f"{urllib.parse.quote(clean_file)}&width=1200"
+                        f"{urllib.parse.quote(clean_file)}&width=1280"
                     )
 
-                # Upgrade tiny Wikipedia 320px/640px thumbs to 1200px when possible
-                best_src = re.sub(r"/(\d{2,3})px-", "/1200px-", best_src)
+                from app.media_orchestrator import normalize_wikimedia_thumb_url
+
+                best_src = normalize_wikimedia_thumb_url(best_src, width=1280)
 
                 if best_src and best_src not in seen_urls:
                     seen_urls.add(best_src)
@@ -430,7 +480,7 @@ async def _fetch_commons_candidates(
             "gsrlimit": "8",
             "prop": "imageinfo",
             "iiprop": "url|size|mime|extmetadata",
-            "iiurlwidth": "1200",
+            "iiurlwidth": "1280",
             "format": "json",
         }
         try:
@@ -454,7 +504,9 @@ async def _fetch_commons_candidates(
                 extmeta = iinfo.get("extmetadata") or {}
                 desc = str((extmeta.get("ImageDescription") or {}).get("value") or "")
                 desc = re.sub(r"<[^>]+>", " ", desc)[:240]
-                license_short = str((extmeta.get("LicenseShortName") or {}).get("value") or "CC BY-SA")
+                license_short = str(
+                    (extmeta.get("LicenseShortName") or {}).get("value") or "CC BY-SA"
+                )
                 seen_urls.add(dl_url)
                 results.append(
                     {
@@ -525,7 +577,9 @@ def _build_vision_contact_sheet(candidates: list[dict[str, Any]]) -> bytes:
     for idx, cand in enumerate(candidates):
         x0 = pad + idx * (cell_w + pad)
         y0 = pad + 26
-        draw.rectangle([x0 - 2, y0 - 26, x0 + cell_w + 2, y0 + cell_h + 2], outline=(30, 58, 138), width=2)
+        draw.rectangle(
+            [x0 - 2, y0 - 26, x0 + cell_w + 2, y0 + cell_h + 2], outline=(30, 58, 138), width=2
+        )
         draw.rectangle([x0 - 2, y0 - 26, x0 + 96, y0 - 2], fill=(30, 58, 138))
         draw.text((x0 + 8, y0 - 21), f"INDEX [{idx}]", fill=(255, 255, 255))
 
@@ -558,7 +612,11 @@ async def _run_vision_gatekeeper(
     sheet_bytes = _build_vision_contact_sheet(downloaded_candidates[:3])
     sheet_b64 = base64.b64encode(sheet_bytes).decode("utf-8")
 
-    lang_label = {"ru": "русский (допустимы также английские научные подписи или чистые карты без текста)", "kz": "казахский/русский/английский", "en": "английский"}.get(doc_lang, doc_lang)
+    lang_label = {
+        "ru": "русский (допустимы также английские научные подписи или чистые карты без текста)",
+        "kz": "казахский/русский/английский",
+        "en": "английский",
+    }.get(doc_lang, doc_lang)
     meta_lines = "\n".join(
         f"[{i}] Файл: {c['title']} | Описание: {c['description'][:120]}"
         for i, c in enumerate(downloaded_candidates[:3])
@@ -578,7 +636,7 @@ async def _run_vision_gatekeeper(
         f"2. Если нужен `map` или `diagram`, ОТКЛОНИ случайные пейзажи, молнии, закаты, портреты людей, обложки книг или флаги.\n"
         f"3. ОТКЛОНИ изображения с чёрным/тёмным фоном, нечитаемо мелким текстом или не относящиеся к теме раздела.\n\n"
         f"Выбери ЛУЧШИЙ индекс (0, 1 или 2) или null, если ни один не подходит идеально.\n"
-        f"Верни СТРОГО JSON: {{\"best_index\": 0 | 1 | 2 | null, \"reason\": \"краткое объяснение\"}}"
+        f'Верни СТРОГО JSON: {{"best_index": 0 | 1 | 2 | null, "reason": "краткое объяснение"}}'
     )
 
     try:
@@ -615,19 +673,42 @@ async def _run_vision_gatekeeper(
             return best_idx, reason
         return None, reason or "Rejected by Vision Gatekeeper"
     except Exception as exc:
-        _log.warning("[VisionGatekeeper] Multimodal check error (%s); falling back to strict metadata check.", exc)
+        _log.warning(
+            "[VisionGatekeeper] Multimodal check error (%s); falling back to strict metadata check.",
+            exc,
+        )
         # Strict multi-keyword metadata fallback when Vision API hits 429 rate limit
-        stop_words = {"diagram", "image", "photo", "chart", "graph", "figure", "illustration", "representation", "схема", "карта", "график", "рисунок", "представление"}
+        stop_words = {
+            "diagram",
+            "image",
+            "photo",
+            "chart",
+            "graph",
+            "figure",
+            "illustration",
+            "representation",
+            "схема",
+            "карта",
+            "график",
+            "рисунок",
+            "представление",
+        }
         req_words = list(
             dict.fromkeys(
                 w.lower()
-                for w in re.findall(r"[A-Za-zА-Яа-яЁёӘәІіҢңҒғҮүҰұҚқӨөҺһ]{5,}", f"{chapter_title} {spec.caption} {' '.join(spec.search_queries_en)}")
+                for w in re.findall(
+                    r"[A-Za-zА-Яа-яЁёӘәІіҢңҒғҮүҰұҚқӨөҺһ]{5,}",
+                    f"{chapter_title} {spec.caption} {' '.join(spec.search_queries_en)}",
+                )
                 if w.lower() not in stop_words
             )
         )
         for idx, cand in enumerate(downloaded_candidates[:3]):
             hay = f"{cand['title']} {cand['description']}".lower()
-            if any(chem in hay for chem in ("quadruplex", "protein_data_bank", "pdb_", "crystal_structure")):
+            if any(
+                chem in hay
+                for chem in ("quadruplex", "protein_data_bank", "pdb_", "crystal_structure")
+            ):
                 continue
             hits = sum(1 for w in req_words if w in hay)
             if hits >= 2 or (len(req_words) == 1 and hits == 1):
@@ -647,15 +728,27 @@ async def resolve_web_image_slot(
 ) -> ResolvedVisual:
     """Runs the 3-source search + 4-stage filter + 1 simplified retry for a `web_image` slot."""
 
-    async def _attempt_pass(articles: list[str], queries_en: list[str], queries_loc: list[str]) -> tuple[dict[str, Any] | None, str]:
+    async def _attempt_pass(
+        articles: list[str], queries_en: list[str], queries_loc: list[str]
+    ) -> tuple[dict[str, Any] | None, str]:
+        from app.media_orchestrator import (
+            _fetch_optional_keyed_images,
+            _fetch_pubchem_candidates,
+            download_image_with_fallback,
+        )
+
         raw_pool: list[dict[str, str]] = []
+        merged_queries = list(dict.fromkeys([*queries_en, *queries_loc]))
+        if spec.visual_kind in ("diagram", "chemical", "schema", "auto") and merged_queries:
+            raw_pool.extend(await _fetch_pubchem_candidates(client, sem, merged_queries))
         if articles:
             raw_pool.extend(await _fetch_wikipedia_candidates(client, sem, articles, doc_lang))
-        merged_queries = list(dict.fromkeys([*queries_en, *queries_loc]))
         if merged_queries:
             raw_pool.extend(await _fetch_commons_candidates(client, sem, merged_queries))
         if len(raw_pool) < 5 and queries_en:
             raw_pool.extend(await _fetch_openverse_candidates(client, sem, queries_en[:2]))
+        if len(raw_pool) < 5 and queries_en:
+            raw_pool.extend(await _fetch_optional_keyed_images(client, sem, queries_en[:2]))
 
         # Stage 1 & 2 filter
         stage12_passed: list[dict[str, str]] = []
@@ -663,7 +756,9 @@ async def resolve_web_image_slot(
             u = cand["url"]
             if u in used_urls:
                 continue
-            if not _passes_stage1_and_stage2(f"{cand['title']} {u}", cand["description"], doc_lang, spec.visual_kind):
+            if "pubchem.ncbi" not in u and not _passes_stage1_and_stage2(
+                f"{cand['title']} {u}", cand["description"], doc_lang, spec.visual_kind
+            ):
                 continue
             stage12_passed.append(cand)
             if len(stage12_passed) >= 8:
@@ -675,16 +770,15 @@ async def resolve_web_image_slot(
             if len(stage3_passed) >= 3:
                 break
             try:
-                async with sem:
-                    dl = await client.get(cand["url"])
-                if dl.status_code != 200:
+                raw_dl = await download_image_with_fallback(client, cand["url"], sem=sem)
+                if not raw_dl:
                     continue
-                norm = _normalize_image_to_rgb_png(dl.content, max_width=1300)
+                norm = _normalize_image_to_rgb_png(raw_dl, max_width=1300)
                 if not norm:
                     continue
                 png_bytes, w, h, corner_luma = norm
-                # Stage 3 checks: width >= 550, aspect ratio 0.5..2.5, corner brightness >= 35 for maps/diagrams
-                if w < 550 or not (0.5 <= (w / h) <= 2.5):
+                min_w = 280 if "pubchem.ncbi" in cand["url"] else 550
+                if w < min_w or not (0.5 <= (w / h) <= 2.5):
                     continue
                 if spec.visual_kind in ("map", "diagram") and corner_luma < 35.0:
                     continue
@@ -706,21 +800,33 @@ async def resolve_web_image_slot(
         if not stage3_passed:
             return None, "No candidates survived Stage 1-3 filters"
 
-        best_idx, reason = await _run_vision_gatekeeper(stage3_passed, chapter_title, spec, doc_lang)
+        best_idx, reason = await _run_vision_gatekeeper(
+            stage3_passed, chapter_title, spec, doc_lang
+        )
         if best_idx is not None:
             return stage3_passed[best_idx], reason
         return None, reason
 
     # Pass 1: Full Architect queries
-    winner, reason = await _attempt_pass(spec.wiki_articles, spec.search_queries_en, spec.search_queries_local)
+    winner, reason = await _attempt_pass(
+        spec.wiki_articles, spec.search_queries_en, spec.search_queries_local
+    )
 
     # Pass 2: 1 retry with simplified 2-3 word English queries if Pass 1 returned null
     if winner is None and spec.search_queries_en:
         simplified_en = []
         for q in spec.search_queries_en:
-            words = [w for w in re.findall(r"[A-Za-z0-9]+", q) if w.lower() not in ("the", "and", "with", "detailed", "high", "resolution")]
+            words = [
+                w
+                for w in re.findall(r"[A-Za-z0-9]+", q)
+                if w.lower() not in ("the", "and", "with", "detailed", "high", "resolution")
+            ]
             if words:
-                suffix = "map" if spec.visual_kind == "map" and "map" not in [x.lower() for x in words[:3]] else ""
+                suffix = (
+                    "map"
+                    if spec.visual_kind == "map" and "map" not in [x.lower() for x in words[:3]]
+                    else ""
+                )
                 simplified_en.append(" ".join((words[:3] + ([suffix] if suffix else []))).strip())
         if simplified_en:
             winner, reason = await _attempt_pass([], simplified_en, [])
@@ -729,7 +835,9 @@ async def resolve_web_image_slot(
         used_urls.add(winner["url"])
         used_hashes.add(winner["md5"])
         b64 = base64.b64encode(winner["png_bytes"]).decode("utf-8")
-        src_prefix = "Дереккөз" if doc_lang == "kz" else ("Source" if doc_lang == "en" else "Источник")
+        src_prefix = (
+            "Дереккөз" if doc_lang == "kz" else ("Source" if doc_lang == "en" else "Источник")
+        )
         return ResolvedVisual(
             visual_id=spec.visual_id,
             chapter_num=chapter_num,
@@ -906,7 +1014,11 @@ async def resolve_python_plot_slot(
                 vision_reason="Verified Matplotlib vector-raster plot",
             )
 
-    _log.warning("[VisualOrchestrator] python_plot '%s' failed after 3 attempts (%s); omitting cleanly.", spec.visual_id, feedback_err)
+    _log.warning(
+        "[VisualOrchestrator] python_plot '%s' failed after 3 attempts (%s); omitting cleanly.",
+        spec.visual_id,
+        feedback_err,
+    )
     return ResolvedVisual(
         visual_id=spec.visual_id,
         chapter_num=chapter_num,
@@ -961,7 +1073,10 @@ def compose_verified_cover_visual(
         canvas.paste(hero_copy, (px, py))
         buf = io.BytesIO()
         canvas.save(buf, format="PNG", optimize=True)
-        return f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}", "hero_banner"
+        return (
+            f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}",
+            "hero_banner",
+        )
 
     if len(unique_imgs) < 2:
         return "", "typographic_clean"
@@ -992,7 +1107,10 @@ def compose_verified_cover_visual(
 
     buf = io.BytesIO()
     canvas.save(buf, format="PNG", optimize=True)
-    return f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}", "visual_mosaic_2x2"
+    return (
+        f"data:image/png;base64,{base64.b64encode(buf.getvalue()).decode('utf-8')}",
+        "visual_mosaic_2x2",
+    )
 
 
 async def orchestrate_book_visuals(
@@ -1018,7 +1136,11 @@ async def orchestrate_book_visuals(
                     idx = spec.user_asset_index if spec.user_asset_index is not None else 0
                     chosen = assets[idx % len(assets)]
                     b64 = base64.b64encode(chosen.png_bytes).decode("utf-8")
-                    src_lbl = "Материал пользователя" if strategy.language == "ru" else ("Пайдаланушы файлы" if strategy.language == "kz" else "User Material")
+                    src_lbl = (
+                        "Материал пользователя"
+                        if strategy.language == "ru"
+                        else ("Пайдаланушы файлы" if strategy.language == "kz" else "User Material")
+                    )
                     rv = ResolvedVisual(
                         visual_id=spec.visual_id,
                         chapter_num=ch.chapter_num,
@@ -1075,4 +1197,29 @@ async def orchestrate_book_visuals(
     )
     bundle.cover_data_uri = cover_uri
     bundle.effective_cover_style = eff_style
+
+    if os.getenv("KNOWLY_OFFLINE") != "1":
+        try:
+            from app.media_orchestrator import search_educational_videos
+
+            vids = await asyncio.wait_for(
+                search_educational_videos(
+                    architecture.book_title or strategy.subject_name,
+                    language=strategy.language,
+                    subject=strategy.subject_name,
+                    max_results=2,
+                ),
+                timeout=5.0,
+            )
+            bundle.videos = [
+                {
+                    "title": v.title,
+                    "url": v.url,
+                    "channel": v.channel,
+                    "duration": v.duration_text,
+                }
+                for v in vids
+            ]
+        except Exception:
+            pass
     return bundle

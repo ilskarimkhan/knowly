@@ -38,6 +38,24 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Этап 2: Единый `Media & Asset Orchestrator` для поиска и верификации изображений, видео и веб-источников
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Новый единый модуль `app/media_orchestrator.py` и кэш `media_asset_cache` (`app/brain_schema.py`, `app/ai_router.py`)**:
+    - В `app/brain_schema.py` добавлена таблица `media_asset_cache` для персистентного дискового и SQL-кэширования медиа-ассетов, видео и веб-результатов с TTL и возвратом флага `cached=True` на RAM/диск-попаданиях.
+    - В `app/ai_router.py` добавлен провайдер `Google AI Studio (Vision Fallback)` (`gemini-2.5-flash-lite`) для `role="vision"` при исчерпании квоты основной модели.
+    - В `app/media_orchestrator.py` реализованы `search_verified_images` (PubChem PUG REST с fast-path за ~0.7с, Wikipedia REST Media API, Wikimedia Commons с валидными превью `1280px`/`960px` в обход HTTP 400 для `1200px`, Openverse, опциональные Unsplash/Pexels/Tavily/Brave/Google CSE, 4-ступенчатая фильтрация, параллельный сбор кандидатов, детерминированный `score_image_candidate` с анти-планетарным фильтром и Vision-гейткипер), `search_educational_videos` (YouTube Data API v3 / Brave Video / keyless `ytInitialData` с отсевом Shorts/музыки), `fetch_youtube_transcript_or_summary` (oEmbed + субтитры XML), `search_educational_web` (Wikipedia RU/KK/EN, OpenAlex с relevance-сортировкой и фильтром по ключевым основам без `cited_by_count`-шума, arXiv) и единый `resolve_media_bundle`.
+  - **2. Интеграция во все подсистемы (`app/visual_orchestrator.py`, `app/web_image_fetcher.py`, `app/web_image_search.py`, `app/research_engine.py`, `app/infographics.py`, `app/reflex_gate.py`, `app/agentic_engine.py`, `app/brain_orchestrator.py`)**:
+    - Везде исправлен Wikimedia thumb width `1200px` → `1280px` + фоллбек `960px`.
+    - В `app/reflex_gate.py` добавлен `IntentType.MEDIA_VIDEO` и триггеры явного поиска картинок/схем; в `app/agentic_engine.py` зарегистрированы инструменты `SearchEducationalVideosTool` и `SearchVerifiedMediaTool`, а `GenerateStudyArtifactTool` умеет извлекать контекст YouTube-лекций по ссылке.
+    - В `app/brain_orchestrator.py` добавлен обработчик видеоуроков, веб-граундинг `_fast_chat_reply` со списком `🔗 Источники:`, сохранена изоляция consent-gate для `web_search` в `app/worker.py`.
+  - **3. Верификация и доработка Stage 2 (`tests/test_media_orchestrator.py`)**:
+    - `ruff check app/ tests/ run_telegram_bot.py` и `ruff format --check` — 0 ошибок (`All checks passed!`).
+    - Пройдены 105/105 тестов (`test_media_orchestrator` [11/11], `test_context_and_memory`, `test_brain_orchestrator`, `test_tiered_integration`, `test_web_search`, `test_telegram_voice`, `test_research_engine`, `test_clean_topic_sanitizer`, `test_block_agent_architecture`, `test_complete_handbook_pipeline`, `test_latex_sanitizer`).
+    - Живой аудит Stage 2 подтвердил выбор `AtmosphereLayers.svg` (1280×1119), `Glucose 2D Chemical Structure` за 0.68с, `Simple_photosynthesis_overview-ru.svg`, 4/4 релевантных веб-источника и 3/3 русских видеоурока.
+- **Что делать дальше / Важный контекст**:
+  - Следующий шаг — **Этап 3: перестройка генератора 16:9 презентаций (`app/presentation_generator.py`)** на единую архитектуру (темы из `Strategist`/WCAG, `Media & Asset Orchestrator` с отдельными иллюстрациями на слайд, новые layout-типы, matplotlib-графики в палитре слайдов и блок видеоресурсов на финальных слайдах).
+
 ### `[Gemini]` — Этап 1: Многослойная память диалога, профиль ученика, загрузка файлов в чат и single-turn уточнения
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

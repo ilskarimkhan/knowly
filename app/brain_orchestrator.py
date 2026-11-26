@@ -18,8 +18,6 @@ from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-import httpx
-
 from app.agentic_engine import (
     CompareOptionsMCDATool,
     CuratedNewsDigestTool,
@@ -29,6 +27,7 @@ from app.agentic_engine import (
     ManageTasksTool,
     ProactiveDigestTool,
     ResearchTopicTool,
+    SearchEducationalVideosTool,
     StageTaskProposalTool,
     WebWatchTargetTool,
     consume_staged_proposal,
@@ -156,12 +155,18 @@ def _parse_deadline_str(deadline_raw: str, timezone_name: str | ZoneInfo = "UTC"
 
 
 async def _fetch_fast_wiki_grounding(query: str) -> str:
-    """Lightweight factual grounding snippet from Wikipedia for chat questions (<=1.8s)."""
+    """Backward-compatible wrapper returning plain factual grounding text."""
+    text, _ = await _fetch_fast_web_grounding(query)
+    return text
+
+
+async def _fetch_fast_web_grounding(query: str) -> tuple[str, list[dict[str, str]]]:
+    """Multi-source factual web grounding (Wikipedia + OpenAlex + arXiv + keyed search) for chat."""
     if os.getenv("KNOWLY_OFFLINE") == "1":
-        return ""
+        return "", []
     clean = str(query or "").strip()
     if len(clean) < 12:
-        return ""
+        return "", []
     low = clean.lower()
     if not any(
         kw in low
@@ -180,63 +185,29 @@ async def _fetch_fast_wiki_grounding(query: str) -> str:
             "принцип ",
             "эффект ",
             "определение",
+            "факты ",
+            "актуальн",
         )
     ):
-        return ""
-
-    search_q = re.sub(
-        r"^(?:расскажи(?:\s+про)?|объясни|что\s+такое|кто\s+так(?:ой|ая)|почему|когда|где\s+находится)\s+",
-        "",
-        clean,
-        flags=re.IGNORECASE,
-    ).strip(" ?!.,")
-    if len(search_q) < 3:
-        return ""
+        return "", []
 
     try:
-        headers = {"User-Agent": "KnowlyAcademicAgent/2.0 (fast-chat-grounding)"}
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(1.8, connect=0.8), headers=headers
-        ) as client:
-            sr = await client.get(
-                "https://ru.wikipedia.org/w/api.php",
-                params={
-                    "action": "query",
-                    "list": "search",
-                    "srsearch": search_q[:100],
-                    "srlimit": 2,
-                    "format": "json",
-                },
-            )
-            if sr.status_code != 200:
-                return ""
-            hits = (sr.json().get("query") or {}).get("search") or []
-            if not hits:
-                return ""
-            title = str(hits[0].get("title") or "").strip()
-            if not title:
-                return ""
-            ex = await client.get(
-                "https://ru.wikipedia.org/w/api.php",
-                params={
-                    "action": "query",
-                    "prop": "extracts",
-                    "exintro": 1,
-                    "explaintext": 1,
-                    "titles": title,
-                    "format": "json",
-                },
-            )
-            if ex.status_code != 200:
-                return ""
-            pages = (ex.json().get("query") or {}).get("pages") or {}
-            for page in pages.values():
-                extract = str(page.get("extract") or "").strip()
-                if extract:
-                    return f"Фактологическая справка (Wikipedia: {title}): {extract[:650]}"
+        from app.media_orchestrator import search_educational_web
+
+        hits = await asyncio.wait_for(
+            search_educational_web(clean, language="ru", max_results=3),
+            timeout=2.8,
+        )
+        if not hits:
+            return "", []
+        lines: list[str] = ["Проверенные источники для ответа (можешь опираться на [1], [2]):"]
+        src_refs: list[dict[str, str]] = []
+        for idx, s in enumerate(hits, 1):
+            lines.append(f"[{idx}] {s.title} ({s.domain}): {s.snippet[:320]}")
+            src_refs.append({"title": s.title[:60], "url": s.url, "domain": s.domain})
+        return "\n".join(lines), src_refs
     except Exception:
-        return ""
-    return ""
+        return "", []
 
 
 async def _fast_chat_reply(
@@ -262,7 +233,7 @@ async def _fast_chat_reply(
             if eff_messages is None:
                 eff_messages = get_conversation_messages_for_llm(user_id, limit=8)
 
-        grounding = await _fetch_fast_wiki_grounding(text)
+        grounding_text, grounding_sources = await _fetch_fast_web_grounding(text)
 
         sys_prompt = (
             "Ты — Knowly, доброжелательный и точный учебный ИИ-помощник.\n"
@@ -278,8 +249,8 @@ async def _fast_chat_reply(
         )
         if eff_context:
             sys_prompt += f"\n\n{eff_context}"
-        if grounding:
-            sys_prompt += f"\n\n{grounding}"
+        if grounding_text:
+            sys_prompt += f"\n\n{grounding_text}"
 
         reply = ""
         try:
@@ -308,7 +279,11 @@ async def _fast_chat_reply(
         if reply and reply.strip():
             from app.telegram_format import _math
 
-            return _math(reply.strip())
+            formatted = _math(reply.strip())
+            if grounding_sources:
+                links = " · ".join(f"[{s['domain']}]({s['url']})" for s in grounding_sources[:2])
+                formatted += f"\n\n🔗 Источники: {links}"
+            return formatted
     except Exception as exc:
         _log.debug("Fast chat LLM fallback triggered: %s", exc)
 
@@ -898,6 +873,30 @@ async def _process_user_request_inner(
             metadata=res.metadata,
         )
 
+    if intent == IntentType.MEDIA_VIDEO:
+        from app.session_context import get_user_session
+
+        prof = get_user_session(user_id).user_profile
+        lang = (
+            prof.preferred_language
+            if prof and prof.preferred_language in ("ru", "kz", "en")
+            else "ru"
+        )
+        res = await SearchEducationalVideosTool().execute(
+            {
+                "topic": structured.attributes.get("topic") or clean_text,
+                "subject": structured.attributes.get("subject", ""),
+                "language": lang,
+            },
+            user_id=user_id,
+        )
+        return OrchestratorResult(
+            text=res.output,
+            reply_markup=res.reply_markup,
+            action_type="media_video",
+            metadata=res.metadata,
+        )
+
     if structured.direct_reply:
         reply_text = structured.direct_reply
     else:
@@ -1136,12 +1135,17 @@ async def orchestrate_telegram_turn(
     if not clean:
         return None
 
-    # 1. Personal document search always delegates to private RAG engine (agent.chat)
+    # 1. Personal document search & consent-guarded Brave commands delegate to worker paths
     if re.search(
         r"\b(?:в|по)\s+мо(?:их|им)\s+(?:материал[а-я]*|документ[а-я]*|файл[а-я]*|запис[а-я]*)",
         clean,
         re.IGNORECASE,
     ):
+        return None
+
+    from app.web_search import intent as web_search_intent
+
+    if web_search_intent(clean) is not None:
         return None
 
     # 1.5 Explicit memory commands or pending clarification flow

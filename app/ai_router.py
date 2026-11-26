@@ -42,16 +42,29 @@ class FreeAIRouter:
         # 1. Google AI Studio (OpenAI-compatible endpoint)
         gemini_key = os.getenv("GEMINI_API_KEY")
         if gemini_key:
+            primary_gem_model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
             providers.append(
                 {
                     "name": "Google AI Studio",
                     "api_key": gemini_key,
                     "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-                    "model": os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+                    "model": primary_gem_model,
                     "supports_json_schema": True,
                     "roles": ("vision", "reasoning_code", "fast_nlu"),
                 }
             )
+            lite_gem_model = os.getenv("GEMINI_VISION_FALLBACK_MODEL", "gemini-2.5-flash-lite")
+            if lite_gem_model and lite_gem_model != primary_gem_model:
+                providers.append(
+                    {
+                        "name": "Google AI Studio (Vision Fallback)",
+                        "api_key": gemini_key,
+                        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                        "model": lite_gem_model,
+                        "supports_json_schema": True,
+                        "roles": ("vision", "fast_nlu"),
+                    }
+                )
 
         # 2. Groq (Ultra-fast inference & reasoning)
         groq_key = os.getenv("GROQ_API_KEY")
@@ -152,7 +165,7 @@ class FreeAIRouter:
             priority = {"Groq": 0, "Cerebras": 1, "Google AI Studio": 2}
             providers.sort(key=lambda p: priority.get(p["name"], 99))
         elif role == "vision":
-            priority = {"Google AI Studio": 0}
+            priority = {"Google AI Studio": 0, "Google AI Studio (Vision Fallback)": 1}
             providers.sort(key=lambda p: priority.get(p["name"], 99))
 
         import time

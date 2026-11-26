@@ -61,7 +61,7 @@ async def search_wikimedia_candidates(
         "gsrlimit": limit,
         "prop": "imageinfo",
         "iiprop": "url|size|mime|extmetadata",
-        "iiurlwidth": 1200,
+        "iiurlwidth": 1280,
         "format": "json",
     }
 

@@ -35,4 +35,18 @@ CREATE TABLE IF NOT EXISTS user_memory_facts(
   UNIQUE(user_id, fact_key)
 );
 CREATE INDEX IF NOT EXISTS user_memory_facts_owner ON user_memory_facts(user_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS media_asset_cache(
+  cache_key TEXT PRIMARY KEY,
+  media_type TEXT NOT NULL,
+  query TEXT NOT NULL,
+  source_name TEXT NOT NULL,
+  source_url TEXT NOT NULL,
+  attribution TEXT NOT NULL,
+  metadata_json TEXT NOT NULL,
+  local_path TEXT NOT NULL DEFAULT '',
+  content_hash TEXT NOT NULL DEFAULT '',
+  created_at DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS media_asset_cache_created ON media_asset_cache(media_type, created_at);
 """

@@ -83,6 +83,19 @@ class DiagramAsset:
 
 
 @dataclass
+class VideoAsset:
+    """Verified educational video asset."""
+
+    title: str
+    url: str
+    channel: str = "YouTube"
+    duration: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
 class ResearchSection:
     """Analytical report section with structured key points and citations."""
 
@@ -104,6 +117,7 @@ class ResearchReport:
     sections: list[ResearchSection] = field(default_factory=list)
     sources: list[SourceReference] = field(default_factory=list)
     diagrams: list[DiagramAsset] = field(default_factory=list)
+    videos: list[VideoAsset] = field(default_factory=list)
     formulas: list[str] = field(default_factory=list)
     tradeoffs: list[dict[str, Any]] = field(default_factory=list)
 
@@ -115,6 +129,7 @@ class ResearchReport:
             "sections": [s.to_dict() for s in self.sections],
             "sources": [src.to_dict() for src in self.sources],
             "diagrams": [d.to_dict() for d in self.diagrams],
+            "videos": [v.to_dict() for v in self.videos],
             "formulas": self.formulas,
             "tradeoffs": self.tradeoffs,
         }
@@ -167,6 +182,14 @@ class ResearchReport:
             lines.append("## 🖼 Наглядные схемы и модели")
             for diag in self.diagrams:
                 lines.append(f"- **{diag.title}:** [{diag.caption}]({diag.url})")
+            lines.append("")
+
+        # Educational Videos
+        if self.videos:
+            lines.append("## 🎬 Рекомендуемые видеоматериалы")
+            for vid in self.videos:
+                dur = f" ({vid.duration})" if vid.duration else ""
+                lines.append(f"- [{vid.title}]({vid.url}) — *{vid.channel}*{dur}")
             lines.append("")
 
         # Bibliography
@@ -494,10 +517,34 @@ async def fetch_wikipedia_sources(
 
 
 async def fetch_wikimedia_diagrams(query: str, limit: int = 2) -> list[DiagramAsset]:
-    """Retrieves verified scientific schematics from Wikimedia Commons."""
+    """Retrieves verified scientific schematics via unified Media Orchestrator."""
     if os.getenv("KNOWLY_OFFLINE") == "1":
         return []
-    diagrams = []
+    diagrams: list[DiagramAsset] = []
+    try:
+        from app.media_orchestrator import search_verified_images
+
+        imgs = await search_verified_images(
+            [query],
+            visual_kind="diagram",
+            language="ru",
+            topic=query,
+            count=limit,
+            enable_vision=False,
+        )
+        for img in imgs:
+            diagrams.append(
+                DiagramAsset(
+                    title=img.title or query,
+                    url=img.source_url or img.url,
+                    caption=f"{img.attribution}: {img.title}",
+                )
+            )
+        if diagrams:
+            return diagrams[:limit]
+    except Exception as exc:
+        logger.debug("MediaOrchestrator diagram fetch fallback: %s", exc)
+
     endpoint = "https://commons.wikimedia.org/w/api.php"
     params = {
         "action": "query",
@@ -758,10 +805,28 @@ async def perform_deep_research(
     ru_tasks = [fetch_wikipedia_sources(clean_top, lang="ru", limit=max_sources)]
     ru_tasks.extend(fetch_wikipedia_sources(sq, lang="ru", limit=2) for sq in subqueries)
     diagram_task = fetch_wikimedia_diagrams(clean_top, limit=2)
+    web_extra_task = None
+    video_extra_task = None
+    if os.getenv("KNOWLY_OFFLINE") != "1":
+        from app.media_orchestrator import search_educational_videos, search_educational_web
 
-    results = await asyncio.gather(*ru_tasks, diagram_task, return_exceptions=True)
+        web_extra_task = search_educational_web(
+            clean_top, language="ru", subject=subject, max_results=max_sources
+        )
+        video_extra_task = search_educational_videos(
+            clean_top, language="ru", subject=subject, max_results=2
+        )
+
+    gather_items: list[Any] = [*ru_tasks, diagram_task]
+    if web_extra_task is not None:
+        gather_items.append(web_extra_task)
+    if video_extra_task is not None:
+        gather_items.append(video_extra_task)
+
+    results = await asyncio.gather(*gather_items, return_exceptions=True)
 
     diagrams: list[DiagramAsset] = []
+    videos: list[VideoAsset] = []
     for r in results:
         if isinstance(r, list):
             for item in r:
@@ -772,6 +837,28 @@ async def perform_deep_research(
                         collected_sources.append(item)
                 elif isinstance(item, DiagramAsset):
                     diagrams.append(item)
+                elif hasattr(item, "domain") and hasattr(item, "snippet") and hasattr(item, "url"):
+                    if item.url not in seen_urls:
+                        seen_urls.add(item.url)
+                        collected_sources.append(
+                            SourceReference(
+                                source_id=len(collected_sources) + 1,
+                                title=item.title,
+                                url=item.url,
+                                domain=item.domain,
+                                snippet=item.snippet,
+                                reliability_score=float(getattr(item, "reliability_score", 0.92)),
+                            )
+                        )
+                elif hasattr(item, "video_id") and hasattr(item, "channel"):
+                    videos.append(
+                        VideoAsset(
+                            title=item.title,
+                            url=item.url,
+                            channel=item.channel,
+                            duration=getattr(item, "duration_text", ""),
+                        )
+                    )
 
     # 3. If < max_sources on RU Wikipedia, query EN Wikipedia (topic + subqueries)
     if len(collected_sources) < max_sources and os.getenv("KNOWLY_OFFLINE") != "1":
@@ -841,14 +928,17 @@ async def perform_deep_research(
         diagrams=diagrams,
     )
     if llm_report is not None:
+        llm_report.videos = videos
         return llm_report
 
-    return build_default_report_from_sources(
+    default_rep = build_default_report_from_sources(
         topic=clean_top,
         subject=subject,
         sources=final_sources,
         diagrams=diagrams,
     )
+    default_rep.videos = videos
+    return default_rep
 
 
 def deep_research_sync(

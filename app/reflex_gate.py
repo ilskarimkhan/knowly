@@ -34,6 +34,7 @@ class IntentType(str, Enum):
     INTEGRATIONS = "integrations"
     PROACTIVE_DIGEST = "proactive_digest"
     NEWS_DIGEST = "news_digest"
+    MEDIA_VIDEO = "media_video"
     PLUGIN_INFO = "plugin_info"
     COMPLEX_AGENTIC = "complex_agentic"
 
@@ -1006,7 +1007,7 @@ def extract_deterministic_intent(
             requires_agentic_loop=False,
         )
 
-    # 11. Visual generation (diagram / 2D / photo / scheme)
+    # 11. Visual generation (diagram / 2D / photo / scheme / web image search)
     if any(
         kw in low
         for kw in (
@@ -1021,6 +1022,15 @@ def extract_deterministic_intent(
             "инфографик",
             "фото с объяснением",
             "сделай фото поезда",
+            "найди фото",
+            "скинь фото",
+            "покажи фото",
+            "найди картинку",
+            "скинь картинку",
+            "покажи картинку",
+            "найди изображение",
+            "найди схему",
+            "покажи схему",
             "рисунок",
             "векторы кинематики",
         )
@@ -1117,6 +1127,47 @@ def extract_deterministic_intent(
                 "topic": clean_top,
                 "subject": _detect_subject(low),
                 "export_format": export_fmt,
+            },
+            requires_agentic_loop=False,
+        )
+
+    # 15. Educational Video Search & Recommendation
+    if any(
+        kw in low
+        for kw in (
+            "найди видео",
+            "поищи видео",
+            "покажи видео",
+            "скинь видео",
+            "подбери видео",
+            "посоветуй видео",
+            "видеоурок",
+            "видео урок",
+            "видео про ",
+            "видео по ",
+            "ролик про ",
+            "ролик по ",
+            "ютуб про ",
+            "ютуб по ",
+        )
+    ) or (
+        ("youtube.com/" in low or "youtu.be/" in low)
+        and "конспект" not in low
+        and "презентац" not in low
+    ):
+        vid_topic = re.sub(
+            r"^(?:найди|поищи|покажи|скинь|подбери|посоветуй)\s+(?:обучающ[а-я]*\s+)?(?:видео(?:урок[и]?)?|ролик[и]?|ютуб)\s*(?:по|про|о|об|на\s+тему)?\s*",
+            "",
+            clean,
+            flags=re.IGNORECASE,
+        ).strip(" :.,;?")
+        return StructuredIntent(
+            intent=IntentType.MEDIA_VIDEO,
+            confidence=0.91,
+            attributes={
+                "topic": (vid_topic or clean)[:120],
+                "subject": "" if _detect_subject(low) == "Общее" else _detect_subject(low),
+                "raw_query": clean,
             },
             requires_agentic_loop=False,
         )

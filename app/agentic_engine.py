@@ -578,6 +578,36 @@ class GenerateStudyArtifactTool(AgentTool):
         subject = str(args.get("subject") or "").strip()[:60]
         if subject in ("Общее", "General", "None", "null"):
             subject = ""
+
+        if os.getenv("KNOWLY_OFFLINE") != "1":
+            m_yt = re.search(
+                r"https?://(?:www\.)?(?:youtube\.com/(?:watch\?[^\s]*v=|shorts/)|youtu\.be/)[A-Za-z0-9_-]{11}[^\s]*",
+                f"{raw_query} {teacher_context}",
+            )
+            if m_yt:
+                try:
+                    from app.media_orchestrator import fetch_youtube_transcript_or_summary
+
+                    yt_info = await fetch_youtube_transcript_or_summary(m_yt.group(0))
+                    if yt_info:
+                        if not topic or "youtube" in topic.lower() or "youtu.be" in topic.lower():
+                            topic = yt_info["title"][:120]
+                        yt_block = (
+                            f"Источник (видеоурок): «{yt_info['title']}» (канал: {yt_info['channel']}, {yt_info['url']})\n"
+                            + (
+                                f"Расшифровка/субтитры видео:\n{yt_info['transcript'][:2000]}"
+                                if yt_info.get("transcript")
+                                else ""
+                            )
+                        ).strip()
+                        teacher_context = (
+                            f"{teacher_context}\n{yt_block}".strip()[:2600]
+                            if teacher_context
+                            else yt_block[:2600]
+                        )
+                except Exception:
+                    pass
+
         fmt = str(args.get("format") or "pdf").strip().lower()
 
         if on_status:
@@ -2521,6 +2551,124 @@ class MultiAgentCollaborativePipeline:
         return res
 
 
+class SearchEducationalVideosTool(AgentTool):
+    name = "search_educational_videos"
+    description = "Searches verified educational YouTube videos for any topic and extracts captions when a YouTube URL is provided."
+    parameters = {
+        "type": "object",
+        "properties": {
+            "topic": {"type": "string", "description": "Educational topic or video query"},
+            "subject": {"type": "string", "description": "Subject domain"},
+            "language": {"type": "string", "description": "ru | kz | en"},
+        },
+        "required": ["topic"],
+    }
+
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
+        from app.media_orchestrator import (
+            fetch_youtube_transcript_or_summary,
+            search_educational_videos,
+        )
+
+        topic = str(args.get("topic") or "").strip()
+        subject = str(args.get("subject") or "").strip()
+        lang = str(args.get("language") or "ru").strip() or "ru"
+        if "youtube.com/" in topic or "youtu.be/" in topic:
+            info = await fetch_youtube_transcript_or_summary(topic)
+            if info:
+                preview = (
+                    info.get("transcript") or "Субтитры недоступны; можно открыть ролик по ссылке."
+                )
+                return ToolResult(
+                    name=self.name,
+                    output=(
+                        f"🎬 **Видео:** [{info['title']}]({info['url']})\n"
+                        f"📺 Канал: {info['channel']}\n\n"
+                        f"📝 Конспект/фрагмент расшифровки:\n{preview[:900]}"
+                    ),
+                    metadata={"video": info},
+                )
+
+        videos = await search_educational_videos(
+            topic, language=lang, subject=subject, max_results=3
+        )
+        if not videos:
+            return ToolResult(
+                name=self.name,
+                output=(
+                    f"🎬 Не удалось получить онлайн-список видео по теме «{topic}» "
+                    "(проверьте подключение или уточните запрос)."
+                ),
+                metadata={"topic": topic, "videos": []},
+            )
+        lines = [f"🎬 **Подборка видеоматериалов по теме «{topic}»:**"]
+        for i, v in enumerate(videos, 1):
+            dur = f" · `{v.duration_text}`" if v.duration_text else ""
+            lines.append(f"{i}. [{v.title}]({v.url}) — *{v.channel}*{dur}")
+        lines.append(
+            "\n💡 Напиши *«сделай конспект по этому видео»* и вставь ссылку, чтобы получить PDF по субтитрам."
+        )
+        return ToolResult(
+            name=self.name,
+            output="\n".join(lines),
+            metadata={"topic": topic, "videos": [v.__dict__ for v in videos]},
+        )
+
+
+class SearchVerifiedMediaTool(AgentTool):
+    name = "search_verified_media"
+    description = (
+        "Searches verified educational web images (PubChem, Wikipedia, Wikimedia Commons, Openverse) "
+        "and authoritative web sources (Wikipedia, OpenAlex, arXiv) with attribution."
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "Search query for images and sources"},
+            "visual_kind": {"type": "string", "enum": ["diagram", "map", "photo"]},
+            "language": {"type": "string"},
+        },
+        "required": ["query"],
+    }
+
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
+        from app.media_orchestrator import resolve_media_bundle
+
+        q = str(args.get("query") or "").strip()
+        vkind = str(args.get("visual_kind") or "diagram").strip()
+        lang = str(args.get("language") or "ru").strip() or "ru"
+        bundle = await resolve_media_bundle(
+            q, language=lang, visual_kind=vkind, image_count=1, video_count=1, web_count=3
+        )
+        lines: list[str] = [f"🔎 **Найденные материалы по запросу «{q}»:**"]
+        if bundle.web_sources:
+            for i, src in enumerate(bundle.web_sources, 1):
+                lines.append(
+                    f"[{i}] [{src.title}]({src.url}) — *{src.domain}*\n> {src.snippet[:200]}"
+                )
+        if bundle.videos:
+            v = bundle.videos[0]
+            lines.append(f"\n🎬 Видео: [{v.title}]({v.url}) ({v.channel})")
+        photo_bytes = bundle.images[0].png_bytes if bundle.images else None
+        if bundle.images:
+            lines.append(f"\n🖼 {bundle.images[0].attribution}")
+        return ToolResult(
+            name=self.name,
+            output="\n".join(lines),
+            photo_bytes=photo_bytes,
+            photo_filename="media_asset.png" if photo_bytes else None,
+            metadata={
+                "sources_count": len(bundle.web_sources),
+                "has_image": bool(photo_bytes),
+                "videos_count": len(bundle.videos),
+            },
+        )
+
+
 _DEFAULT_ENGINE: AgenticEngine | None = None
 
 
@@ -2541,6 +2689,8 @@ def get_default_engine() -> AgenticEngine:
         engine.register_tool(IntegrationsHubTool())
         engine.register_tool(ProactiveDigestTool())
         engine.register_tool(CuratedNewsDigestTool())
+        engine.register_tool(SearchEducationalVideosTool())
+        engine.register_tool(SearchVerifiedMediaTool())
         engine.register_tool(UniversalMCPTool())
 
         try:
