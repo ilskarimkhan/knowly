@@ -1033,6 +1033,19 @@ async def process_attachment(user, payload):
                 payload["message_id"],
                 [document_origin(ident, "agent" if agent else "source")],
             )
+            try:
+                from app.session_context import record_uploaded_file, use_session_db
+
+                with use_session_db(c):
+                    record_uploaded_file(
+                        user,
+                        filename=attachment["filename"],
+                        doc_id=ident,
+                        ext=ext,
+                        preview_text=scrub(parsed["text"])[:1600],
+                    )
+            except Exception:
+                pass
             for i in range(0, len(parsed["text"]), 1500):
                 chunk_id = str(uuid5(NAMESPACE_URL, ident + ":" + str(i)))
                 c.execute(

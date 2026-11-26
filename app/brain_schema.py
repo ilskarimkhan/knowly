@@ -24,4 +24,15 @@ CREATE TABLE IF NOT EXISTS smart_choice_matrices(
   created_at DOUBLE PRECISION NOT NULL
 );
 CREATE INDEX IF NOT EXISTS smart_choice_matrices_owner ON smart_choice_matrices(user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS user_memory_facts(
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  fact_key TEXT NOT NULL,
+  fact_value TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'profile',
+  updated_at DOUBLE PRECISION NOT NULL,
+  UNIQUE(user_id, fact_key)
+);
+CREATE INDEX IF NOT EXISTS user_memory_facts_owner ON user_memory_facts(user_id, updated_at);
 """

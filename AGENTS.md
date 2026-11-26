@@ -38,6 +38,30 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Этап 1: Многослойная память диалога, профиль ученика, загрузка файлов в чат и single-turn уточнения
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Долговечная схема и слой памяти (`app/brain_schema.py`, `app/session_context.py`)**:
+    - В БД добавлена таблица `user_memory_facts` (`user_id`, `fact_key`, `fact_value`, `category`, `updated_at`, `UNIQUE(user_id, fact_key)`).
+    - `UserSessionContext` расширен: окно `recent_turns` увеличено с 6 до 16 реплик (с полями `topic`, `action_type` и дедупликацией), добавлены `UserMemoryProfile` (`grade`, `preferred_language`, `exam_track`, `current_focus_topic`, `weak_topics`, `facts`), `uploaded_files` (`UploadedFileRef`), `recent_documents` и слот `pending_clarification` с обратной совместимостью десериализации.
+    - Реализованы `save_user_memory_fact`, `list_user_memory_facts`, `clear_user_memory_facts`, `clear_conversation_context`, `extract_and_update_user_memory`, `format_user_memory_summary`, `record_uploaded_file`, `get_conversation_messages_for_llm`, а также резолвер `resolve_study_artifact_context(...)` для анафор («по этому», «по прошлой теме», «по этому файлу») и определения пустых запросов без темы.
+    - Обновлён `get_session_summary_for_llm(user_id, include_turns=True)`: помимо активных визуалов/документов включает профиль ученика, факты, загруженные файлы с превью текста и историю недавнего диалога.
+  - **2. Многоходовая история в AI Router, Engine и Reflex Gate (`app/ai_router.py`, `app/agentic_engine.py`, `app/reflex_gate.py`)**:
+    - В `FreeAIRouter.chat_or_code` и `chat_plain` добавлен параметр `messages: list[dict[str, Any]] | None = None` для передачи нативной истории `user`/`assistant` без дублирования текущего запроса.
+    - В `GenerateStudyArtifactTool.execute` передаются `teacher_context`, `grade` и `preferred_language` из профиля, а также свежие загруженные файлы пользователя в `generate_complete_handbook_pipeline(...)`. В `AgenticEngine.run` подключаются сессионный контекст и история диалога.
+    - В `app/reflex_gate.py` добавлена функция `extract_strict_study_topic(...)` (возвращает пустую строку для голых запросов без темы) и защита концептуальных объяснений («объясни/расскажи/что такое ...» без задачи и чисел) от ложного ухода в `SOCRATIC_STEP`.
+  - **3. Оркестратор, команды памяти, Telegram/API-ингест файлов (`app/brain_orchestrator.py`, `app/service.py`, `app/worker.py`, `run_telegram_bot.py`)**:
+    - Централизована запись реплик в память диалога через `_finalize_turn_memory` на всех путях `process_user_request` (плюс запись на путях `app/worker.py`).
+    - Добавлены команды управления памятью (`/memory`, «что ты обо мне помнишь?», «запомни/учти...», «очисти контекст / новая тема / очисти память полностью»), lightweight Wikipedia-grounding и `messages`-история в `_fast_chat_reply` (таймаут увеличен до `8.0s` с фоллбеком на `reasoning_code`).
+    - Реализовано 1-ходовое уточнение (`pending_clarification` / `clarify_topic` / `clarify_cancel`) при запросах вроде «сделай конспект» без темы и контекста.
+    - В `run_telegram_bot.py` добавлен `_ingest_telegram_file` для приёма `document` и `photo`, парсинга текста через `parse_bytes(ext, data)`, сохранения в `work/uploads/<uid>/`, записи в `session_context` и быстрых inline-кнопок (`clarify_doc:pdf` / `pptx` / `explain`), а в `app/service.py` `process_attachment` добавлена синхронизация в `record_uploaded_file`.
+  - **4. Верификация (`tests/test_context_and_memory.py`)**:
+    - `ruff check app/ tests/ run_telegram_bot.py` — 0 ошибок (`All checks passed!`).
+    - Пройдены 64/64 модульных и Playwright-тестов (`test_context_and_memory` [7/7], `test_brain_orchestrator`, `test_tiered_integration`, `test_clean_topic_sanitizer`, `test_block_agent_architecture`, `test_complete_handbook_pipeline`, `test_latex_sanitizer`, `test_chat_actions`), а также все 10 тестов `test_full_catalog_brain`.
+- **Что делать дальше / Важный контекст**:
+  - Следующий шаг по общему плану — **Этап 2: улучшение поиска изображений, видео и веб-ассетов в интернете** (многоязычные запросы и провайдеры изображений/видео для конспектов, презентаций и ответов в чате, мультимодальная фильтрация и верифицированное цитирование источников).
+  - Протестировать обновлённую память и загрузку файлов в живом Telegram-боте (`@knowlytesting_bot`).
+
 ### `[Gemini]` — Фундаментальная перестройка в универсальный Block-Based Agent + Tool Orchestrator (17 блоков, 4 архетипа, 3 источника иллюстраций + 4-ступенчатый фильтр, сквозная приёмка на 3 мирах)
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

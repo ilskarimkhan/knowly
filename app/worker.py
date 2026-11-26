@@ -921,6 +921,22 @@ async def dispatch(job):
                         structured_data=structured_data,
                     )
                     if action_result:
+                        if precomputed_brain_action is None:
+                            try:
+                                from app.session_context import (
+                                    record_conversation_turn,
+                                    use_session_db,
+                                )
+
+                                with use_session_db(c):
+                                    record_conversation_turn(user, "user", m["text"])
+                                    record_conversation_turn(
+                                        user,
+                                        "assistant",
+                                        str(action_result.get("text") or "")[:900],
+                                    )
+                            except Exception:
+                                pass
                         from app.telegram_format import format_reply
 
                         formatted_text, entities = format_reply(action_result["text"])
@@ -1297,6 +1313,14 @@ async def dispatch(job):
                 )
                 + m["id"],
             )
+            try:
+                from app.session_context import record_conversation_turn, use_session_db
+
+                with use_session_db(c):
+                    record_conversation_turn(user, "user", m["text"])
+                    record_conversation_turn(user, "assistant", r.get("reply") or reply)
+            except Exception:
+                pass
         return {"status": "reply_queued"}
     if job["kind"] == "reply":
         if job.get("dedupe_key", "").startswith("reply:") and "context_origins" not in payload:

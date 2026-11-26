@@ -4,7 +4,9 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
+import time
 from pathlib import Path
 
 import dotenv
@@ -20,6 +22,11 @@ dotenv.load_dotenv(ROOT / ".env")
 from app.ai_router import FreeAIRouter  # noqa: E402
 from app.brain_orchestrator import apply_staged_proposal, process_user_request  # noqa: E402
 from app.db import db  # noqa: E402
+from app.session_context import (  # noqa: E402
+    consume_pending_clarification,
+    record_conversation_turn,
+    record_uploaded_file,
+)
 from app.telegram_format import _math, format_telegram_html  # noqa: E402
 
 logging.basicConfig(
@@ -140,6 +147,76 @@ async def send_smart_document(
         await tg_post(client, "sendDocument", data=data, files=files)
 
 
+async def _ingest_telegram_file(
+    client: httpx.AsyncClient, msg: dict, user_id: str, update_id: int
+) -> tuple[str | None, str]:
+    """Downloads an uploaded document or photo from Telegram, extracts preview text, and records in session memory."""
+    doc = msg.get("document")
+    photos = msg.get("photo")
+    if doc:
+        file_id = doc.get("file_id", "")
+        raw_name = str(doc.get("file_name") or f"document_{update_id}.bin")
+        file_size = int(doc.get("file_size") or 0)
+    elif photos:
+        best = photos[-1]
+        file_id = best.get("file_id", "")
+        raw_name = f"photo_{update_id}.jpg"
+        file_size = int(best.get("file_size") or 0)
+    else:
+        return None, ""
+
+    if not file_id or file_size > 12 * 1024 * 1024:
+        return None, "Файл слишком большой (макс. 12 МБ)."
+
+    f_res = await tg_post(client, "getFile", json={"file_id": file_id})
+    if not f_res.get("ok"):
+        return None, "Не удалось получить файл от Telegram."
+
+    tg_path = f_res["result"]["file_path"]
+    dl_url = f"https://api.telegram.org/file/bot{BOT_TOKEN}/{tg_path}"
+    resp = await client.get(dl_url)
+    resp.raise_for_status()
+    file_bytes = resp.content
+
+    safe_uid = re.sub(r"[^a-zA-Z0-9_-]", "_", str(user_id))[:40] or "user"
+    safe_name = re.sub(r"[^\w.\-() ]", "_", raw_name).strip("._") or f"upload_{update_id}"
+    ext = os.path.splitext(safe_name)[1].lstrip(".").lower()
+    if not ext and "." in tg_path:
+        ext = os.path.splitext(tg_path)[1].lstrip(".").lower()
+        safe_name = f"{safe_name}.{ext}" if ext else safe_name
+
+    upload_dir = ROOT / "work" / "uploads" / safe_uid
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = upload_dir / f"{int(time.time())}_{safe_name}"
+    await asyncio.to_thread(dest_path.write_bytes, file_bytes)
+
+    preview_text = (msg.get("caption") or "").strip()
+    if ext in ("pdf", "docx", "pptx", "xlsx", "txt", "vtt", "srt", "md"):
+        try:
+            from app.documents import parse_bytes
+
+            parse_ext = "txt" if ext == "md" else ext
+            parsed = await asyncio.to_thread(parse_bytes, parse_ext, file_bytes)
+            extracted = str((parsed or {}).get("text") or "").strip()
+            if not extracted and ext in ("txt", "md"):
+                extracted = file_bytes.decode("utf-8", errors="ignore").strip()
+            if extracted:
+                preview_text = f"{preview_text}\n{extracted}".strip() if preview_text else extracted
+        except Exception as exc:
+            logger.debug("Attachment parse preview skipped for %s: %s", safe_name, exc)
+            if ext in ("txt", "md") and not preview_text:
+                preview_text = file_bytes.decode("utf-8", errors="ignore").strip()
+
+    record_uploaded_file(
+        user_id,
+        filename=safe_name,
+        path=str(dest_path),
+        ext=ext or "bin",
+        preview_text=preview_text[:1600],
+    )
+    return safe_name, preview_text
+
+
 async def handle_update(client: httpx.AsyncClient, update: dict):
     """Process a single incoming Telegram update."""
     update_id = update.get("update_id", 0)
@@ -195,6 +272,51 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
             except Exception as exc:
                 logger.exception("Voice STT error: %s", exc)
                 await send_smart_message(client, chat_id, f"⚠️ Ошибка транскрибации речи: {exc}")
+                return
+        elif "document" in msg or "photo" in msg:
+            try:
+                await tg_post(
+                    client, "sendChatAction", json={"chat_id": chat_id, "action": "typing"}
+                )
+                uploaded_name, preview_txt = await _ingest_telegram_file(
+                    client, msg, user_id, update_id
+                )
+            except Exception as exc:
+                logger.exception("File ingest error: %s", exc)
+                await send_smart_message(client, chat_id, f"⚠️ Не удалось обработать файл: {exc}")
+                return
+
+            if not uploaded_name:
+                await send_smart_message(
+                    client, chat_id, f"⚠️ {preview_txt or 'Не удалось загрузить файл.'}"
+                )
+                return
+
+            text = (msg.get("caption") or "").strip()
+            if not text:
+                record_conversation_turn(user_id, "user", f"[Загружен файл: {uploaded_name}]")
+                snippet = f"\n\nФрагмент текста: _{preview_txt[:220]}..._" if preview_txt else ""
+                reply_txt = (
+                    f"📎 Файл «**{uploaded_name}**» сохранён в память диалога.{snippet}\n\n"
+                    "Напиши, что сделать (например: *«сделай конспект по этому файлу»*), или выбери действие ниже:"
+                )
+                record_conversation_turn(user_id, "assistant", reply_txt)
+                kb = {
+                    "inline_keyboard": [
+                        [
+                            {"text": "📄 PDF конспект", "callback_data": "clarify_doc:pdf"},
+                            {"text": "📊 PPTX презентация", "callback_data": "clarify_doc:pptx"},
+                        ],
+                        [
+                            {
+                                "text": "📝 Разобрать / объяснить",
+                                "callback_data": "clarify_doc:explain",
+                            },
+                            {"text": "✖️ Закрыть", "callback_data": "clarify_cancel"},
+                        ],
+                    ]
+                }
+                await send_smart_message(client, chat_id, reply_txt, reply_markup=kb)
                 return
         else:
             text = (msg.get("text") or msg.get("caption") or "").strip()
@@ -725,6 +847,48 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                                 client, chat_id, a_text, reply_markup={"inline_keyboard": rows}
                             )
                             return
+
+        if data == "clarify_cancel":
+            consume_pending_clarification(user_id)
+            await send_smart_message(
+                client, chat_id, "👌 Хорошо, отменил. Напиши новый вопрос или тему."
+            )
+            return
+
+        if data.startswith("clarify_doc:"):
+            mode_key = data.split(":", 1)[1]
+            prompts_map = {
+                "pdf": "Сделай конспект по этому загруженному файлу в формате pdf",
+                "pptx": "Сделай презентацию по этому загруженному файлу в формате pptx",
+                "explain": "Кратко объясни главные идеи и тезисы из загруженного файла",
+            }
+            prompt = prompts_map.get(mode_key, prompts_map["explain"])
+            await tg_post(
+                client,
+                "sendChatAction",
+                json={
+                    "chat_id": chat_id,
+                    "action": "upload_document" if mode_key in ("pdf", "pptx") else "typing",
+                },
+            )
+            res = await process_user_request(text=prompt, user_id=user_id)
+            if res.text:
+                await send_smart_message(
+                    client,
+                    chat_id,
+                    res.text,
+                    reply_markup=None if res.file_bytes else res.reply_markup,
+                )
+            if res.file_bytes and res.filename:
+                await send_smart_document(
+                    client,
+                    chat_id,
+                    res.file_bytes,
+                    filename=res.filename,
+                    caption=f"📎 {res.filename}",
+                    reply_markup=res.reply_markup,
+                )
+            return
 
         # Proposal confirmations (Human-in-the-Loop)
         if data.startswith("k:prop:apply:") or data.startswith("k:task:create:"):

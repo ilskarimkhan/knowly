@@ -11,11 +11,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import httpx
 
 from app.agentic_engine import (
     CompareOptionsMCDATool,
@@ -152,15 +155,119 @@ def _parse_deadline_str(deadline_raw: str, timezone_name: str | ZoneInfo = "UTC"
     return candidate
 
 
-async def _fast_chat_reply(text: str, recent_context: str = "") -> str:
+async def _fetch_fast_wiki_grounding(query: str) -> str:
+    """Lightweight factual grounding snippet from Wikipedia for chat questions (<=1.8s)."""
+    if os.getenv("KNOWLY_OFFLINE") == "1":
+        return ""
+    clean = str(query or "").strip()
+    if len(clean) < 12:
+        return ""
+    low = clean.lower()
+    if not any(
+        kw in low
+        for kw in (
+            "кто такой",
+            "кто такая",
+            "что такое",
+            "что означает",
+            "когда ",
+            "в каком году",
+            "почему ",
+            "столица",
+            "закон ",
+            "теорема",
+            "формула",
+            "принцип ",
+            "эффект ",
+            "определение",
+        )
+    ):
+        return ""
+
+    search_q = re.sub(
+        r"^(?:расскажи(?:\s+про)?|объясни|что\s+такое|кто\s+так(?:ой|ая)|почему|когда|где\s+находится)\s+",
+        "",
+        clean,
+        flags=re.IGNORECASE,
+    ).strip(" ?!.,")
+    if len(search_q) < 3:
+        return ""
+
+    try:
+        headers = {"User-Agent": "KnowlyAcademicAgent/2.0 (fast-chat-grounding)"}
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(1.8, connect=0.8), headers=headers
+        ) as client:
+            sr = await client.get(
+                "https://ru.wikipedia.org/w/api.php",
+                params={
+                    "action": "query",
+                    "list": "search",
+                    "srsearch": search_q[:100],
+                    "srlimit": 2,
+                    "format": "json",
+                },
+            )
+            if sr.status_code != 200:
+                return ""
+            hits = (sr.json().get("query") or {}).get("search") or []
+            if not hits:
+                return ""
+            title = str(hits[0].get("title") or "").strip()
+            if not title:
+                return ""
+            ex = await client.get(
+                "https://ru.wikipedia.org/w/api.php",
+                params={
+                    "action": "query",
+                    "prop": "extracts",
+                    "exintro": 1,
+                    "explaintext": 1,
+                    "titles": title,
+                    "format": "json",
+                },
+            )
+            if ex.status_code != 200:
+                return ""
+            pages = (ex.json().get("query") or {}).get("pages") or {}
+            for page in pages.values():
+                extract = str(page.get("extract") or "").strip()
+                if extract:
+                    return f"Фактологическая справка (Wikipedia: {title}): {extract[:650]}"
+    except Exception:
+        return ""
+    return ""
+
+
+async def _fast_chat_reply(
+    text: str,
+    recent_context: str = "",
+    messages: list[dict[str, str]] | None = None,
+    user_id: str = "",
+) -> str:
     """Generates a concise, helpful Russian academic reply via fast NLU provider with safe fallback."""
     try:
         from app.ai_router import FreeAIRouter
+        from app.session_context import (
+            get_conversation_messages_for_llm,
+            get_session_summary_for_llm,
+        )
 
         router = FreeAIRouter()
+        eff_context = recent_context
+        eff_messages = messages
+        if user_id:
+            if not eff_context:
+                eff_context = get_session_summary_for_llm(user_id, include_turns=False)
+            if eff_messages is None:
+                eff_messages = get_conversation_messages_for_llm(user_id, limit=8)
+
+        grounding = await _fetch_fast_wiki_grounding(text)
+
         sys_prompt = (
             "Ты — Knowly, доброжелательный и точный учебный ИИ-помощник.\n"
-            "Отвечай на грамотном русском языке без лишней воды и англицизмов.\n"
+            "Отвечай на грамотном русском языке без лишней воды и англицизмов, опираясь на историю диалога и профиль ученика.\n"
+            "Если пользователь ссылается на предыдущий вопрос, загруженный файл или просит уточнить — продолжай контекст.\n"
             "ПРАВИЛА ОФОРМЛЕНИЯ ТЕКСТА И ФОРМУЛ ДЛЯ TELEGRAM:\n"
             "• **Жирный шрифт** для названий законов, определений и акцентов.\n"
             "• _Курсив_ для физического смысла, условий и пояснений (например: _где v = 0 на вершине_).\n"
@@ -169,12 +276,35 @@ async def _fast_chat_reply(text: str, recent_context: str = "") -> str:
             "• Используй символы: ², ³, √, ≈, ·, ±, °, ₀, ₁, ₂, ½, Δ, π, α, β.\n"
             "• Категорически запрещено писать сырой LaTeX-код (\\frac, \\sqrt, \\approx, $, $$, {, }, \\)."
         )
-        if recent_context:
-            sys_prompt += f"\n\n{recent_context}"
-        reply = await asyncio.wait_for(
-            router.chat_or_code(text, system_prompt=sys_prompt, temperature=0.3, role="fast_nlu"),
-            timeout=3.5,
-        )
+        if eff_context:
+            sys_prompt += f"\n\n{eff_context}"
+        if grounding:
+            sys_prompt += f"\n\n{grounding}"
+
+        reply = ""
+        try:
+            reply = await asyncio.wait_for(
+                router.chat_or_code(
+                    text,
+                    system_prompt=sys_prompt,
+                    temperature=0.3,
+                    role="fast_nlu",
+                    messages=eff_messages,
+                ),
+                timeout=8.0,
+            )
+        except Exception as fast_err:
+            _log.debug("fast_nlu chat fallback to reasoning_code: %s", fast_err)
+            reply = await asyncio.wait_for(
+                router.chat_or_code(
+                    text,
+                    system_prompt=sys_prompt,
+                    temperature=0.3,
+                    role="reasoning_code",
+                    messages=eff_messages,
+                ),
+                timeout=8.0,
+            )
         if reply and reply.strip():
             from app.telegram_format import _math
 
@@ -187,6 +317,86 @@ async def _fast_chat_reply(text: str, recent_context: str = "") -> str:
         "Я могу помочь разобрать задачу по шагам, построить точную 2D-схему или конспект 300 DPI, "
         "провести исследование с источниками, сравнить варианты (MCDA) или поставить расписание на мониторинг."
     )
+
+
+def _handle_memory_or_context_command(user_id: str, clean_text: str) -> OrchestratorResult | None:
+    """Handles explicit memory inspection, saving, and context-reset directives."""
+    from app.session_context import (
+        clear_conversation_context,
+        extract_and_update_user_memory,
+        format_user_memory_summary,
+    )
+
+    low = clean_text.lower().strip()
+    if re.match(
+        r"^(?:/memory|/память|что\s+ты(?:\s+обо\s+мне)?\s+помнишь|что\s+в\s+(?:моей\s+)?памяти|покажи\s+память|что\s+ты\s+запомнил)\b[?!.]*$",
+        low,
+    ):
+        return OrchestratorResult(
+            text=format_user_memory_summary(user_id),
+            action_type="memory_info",
+        )
+
+    if re.match(
+        r"^(?:/clear_context|/clear|/reset_context|(?:очисти|сбрось|забудь)\s+(?:контекст|диалог|историю|память|вс[её])(?:\s+полностью)?|новая\s+тема|начн[её]м\s+с\s+нуля)\b[?!.]*$",
+        low,
+    ):
+        wipe_facts = any(w in low for w in ("полностью", "память", "профиль", "забудь вс", "факты"))
+        clear_conversation_context(user_id, clear_facts=wipe_facts)
+        msg = (
+            "🧹 Контекст диалога и сохранённые факты профиля полностью очищены."
+            if wipe_facts
+            else "🧹 Контекст текущего диалога сброшен. Готов к новой теме! (Профиль учёбы сохранён.)"
+        )
+        return OrchestratorResult(
+            text=msg, action_type="memory_clear", metadata={"wiped_facts": wipe_facts}
+        )
+
+    if re.match(r"^(?:пожалуйста\s+)?(?:запомни|учти|сохрани(?:\s+в\s+памяти)?)\b", low):
+        saved = extract_and_update_user_memory(user_id, clean_text)
+        if saved:
+            return OrchestratorResult(
+                text="🧠 Запомнил и учту в дальнейших ответах и конспектах:\n"
+                + "\n".join(f"• {item}" for item in saved),
+                action_type="memory_save",
+                metadata={"saved": saved},
+            )
+    return None
+
+
+def _finalize_turn_memory(
+    user_id: str,
+    user_text: str,
+    result: OrchestratorResult,
+) -> OrchestratorResult:
+    """Records both user turn and assistant reply into durable session memory."""
+    if not user_text or result.action_type in ("memory_clear",):
+        return result
+    from app.session_context import record_conversation_turn
+
+    meta = result.metadata or {}
+    turn_topic = str(meta.get("topic") or meta.get("title") or meta.get("entity") or "").strip()
+    if turn_topic.lower() in ("общее", "учебная тема", "general"):
+        turn_topic = ""
+    try:
+        record_conversation_turn(
+            user_id,
+            "user",
+            user_text,
+            topic=turn_topic,
+            action_type=result.action_type,
+        )
+        if result.text:
+            record_conversation_turn(
+                user_id,
+                "assistant",
+                result.text,
+                topic=turn_topic,
+                action_type=result.action_type,
+            )
+    except Exception as exc:
+        _log.debug("Turn memory persistence skipped: %s", exc)
+    return result
 
 
 async def process_user_request(
@@ -204,6 +414,38 @@ async def process_user_request(
             text="Отправьте вопрос, задачу или тему для разбора.",
             action_type="chat",
         )
+    res = await _process_user_request_inner(
+        clean_text=clean_text,
+        user_id=user_id,
+        channel=channel,
+        session_ctx=session_ctx,
+        preclassified=preclassified,
+        on_status=on_status,
+    )
+    return _finalize_turn_memory(user_id=user_id, user_text=clean_text, result=res)
+
+
+async def _process_user_request_inner(
+    clean_text: str,
+    user_id: str,
+    channel: str = "telegram",
+    session_ctx: dict[str, Any] | None = None,
+    preclassified: StructuredIntent | None = None,
+    on_status: Any = None,
+) -> OrchestratorResult:
+    from app.session_context import (
+        consume_pending_clarification,
+        extract_and_update_user_memory,
+        get_conversation_messages_for_llm,
+        get_pending_clarification,
+        set_pending_clarification,
+    )
+
+    mem_cmd_res = _handle_memory_or_context_command(user_id, clean_text)
+    if mem_cmd_res is not None:
+        return mem_cmd_res
+
+    extract_and_update_user_memory(user_id, clean_text)
 
     # 0. Active Socratic Tutoring Fast-Path (<50ms) with Smart Escape
     soc_state = get_socratic_state(user_id)
@@ -230,9 +472,59 @@ async def process_user_request(
             )
 
     active_vis_dict = _active_visual_to_dict(user_id)
-    recent_summary = get_session_summary_for_llm(user_id)
+    recent_summary = get_session_summary_for_llm(user_id, include_turns=True)
     if session_ctx and session_ctx.get("recent_context"):
         recent_summary = f"{recent_summary}\n{session_ctx['recent_context']}".strip()
+
+    # 0.5 Pending Clarification Slot (single-turn topic follow-up)
+    if preclassified is None:
+        pending = get_pending_clarification(user_id)
+        if pending and pending.get("intent") == "study_artifact":
+            low_p = clean_text.lower()
+            if any(w in low_p for w in ("отмена", "отмени", "не надо", "отбой", "cancel")):
+                consume_pending_clarification(user_id)
+                return OrchestratorResult(
+                    text="👌 Хорошо, отменил создание материала. Напиши новый вопрос или тему.",
+                    action_type="clarify_cancelled",
+                )
+            det_follow = await classify_intent_fast(
+                clean_text, recent_context=recent_summary, active_visual=active_vis_dict
+            )
+            if (
+                det_follow.intent in (IntentType.CHAT, IntentType.SOCRATIC_STEP)
+                and "?" not in clean_text
+                and not any(w in low_p for w in ("реши", "задач", "помоги"))
+                and not clean_text.startswith("/")
+            ):
+                consume_pending_clarification(user_id)
+                pend_fmt = str(pending.get("format") or "pdf")
+                cleaned_reply_topic = re.sub(
+                    r"^(?:по\s+теме|на\s+тему|про|по|о|об)\s+",
+                    "",
+                    clean_text,
+                    flags=re.IGNORECASE,
+                ).strip(" :.,;!?")
+                from app.reflex_gate import _detect_subject
+
+                preclassified = StructuredIntent(
+                    intent=IntentType.STUDY_ARTIFACT,
+                    confidence=0.98,
+                    attributes={
+                        "format": pend_fmt,
+                        "topic": (cleaned_reply_topic or clean_text)[:120],
+                        "subject": pending.get("subject")
+                        or (
+                            _detect_subject(clean_text.lower())
+                            if _detect_subject(clean_text.lower()) != "Общее"
+                            else ""
+                        ),
+                        "raw_query": f"Сделай {pend_fmt} по теме {clean_text}",
+                    },
+                    requires_agentic_loop=False,
+                )
+            else:
+                consume_pending_clarification(user_id)
+                preclassified = det_follow
 
     # 1. Level 1: Reflex Gate (<250ms semantic classification)
     structured = preclassified or await classify_intent_fast(
@@ -469,13 +761,66 @@ async def process_user_request(
         )
 
     if intent == IntentType.STUDY_ARTIFACT:
+        from app.session_context import get_user_session, resolve_study_artifact_context
+
         fmt = structured.attributes.get("format", "pdf")
+        resolved = resolve_study_artifact_context(
+            raw_query=clean_text,
+            extracted_topic=str(structured.attributes.get("topic") or ""),
+            fmt=fmt,
+            user_id=user_id,
+            extracted_subject=str(structured.attributes.get("subject") or ""),
+        )
+        if resolved.get("needs_clarification"):
+            if resolved.get("reason") == "missing_file":
+                return OrchestratorResult(
+                    text=(
+                        "📎 Я не вижу загруженного файла в этом чате.\n"
+                        "Отправь файл (PDF, DOCX, PPTX, TXT или фото) прямо сюда или напиши тему текстом!"
+                    ),
+                    action_type="clarify_topic",
+                    metadata={"reason": "missing_file", "format": fmt},
+                )
+            set_pending_clarification(
+                user_id,
+                {
+                    "intent": "study_artifact",
+                    "format": fmt,
+                    "subject": resolved.get("subject") or "",
+                },
+            )
+            fmt_labels = {
+                "pdf": "конспект (PDF)",
+                "pptx": "презентацию (PPTX)",
+                "docx": "документ (DOCX)",
+                "xlsx": "таблицу (XLSX)",
+                "html": "веб-конспект (HTML)",
+                "audio": "аудио-урок (MP3)",
+                "bundle": "учебный комплект (ZIP)",
+            }
+            fmt_label = fmt_labels.get(fmt, f"материал ({fmt.upper()})")
+            from app.telegram_ui import button, inline
+
+            return OrchestratorResult(
+                text=(
+                    f"📝 **По какой теме сделать {fmt_label}?**\n"
+                    "Напиши название темы (и класс при желании), например: *«Термодинамика 10 класс»*, или просто прикрепи файл."
+                ),
+                reply_markup=inline([button("✖️ Отмена", "clarify_cancel")]),
+                action_type="clarify_topic",
+                metadata={"reason": "missing_topic", "format": fmt},
+            )
+
+        prof = get_user_session(user_id).user_profile
         res = await GenerateStudyArtifactTool().execute(
             {
                 "raw_query": clean_text,
-                "topic": structured.attributes.get("topic") or clean_text,
+                "topic": resolved["topic"],
                 "format": fmt,
-                "subject": structured.attributes.get("subject") or "",
+                "subject": resolved.get("subject") or "",
+                "teacher_context": resolved.get("context_notes") or "",
+                "user_files": resolved.get("user_files") or None,
+                **({"grade": prof.grade} if prof and prof.grade else {}),
             },
             user_id=user_id,
             on_status=on_status,
@@ -553,9 +898,19 @@ async def process_user_request(
             metadata=res.metadata,
         )
 
-    reply_text = structured.direct_reply or await _fast_chat_reply(
-        clean_text, recent_context=recent_summary
-    )
+    if structured.direct_reply:
+        reply_text = structured.direct_reply
+    else:
+        chat_summary = get_session_summary_for_llm(user_id, include_turns=False)
+        if session_ctx and session_ctx.get("recent_context"):
+            chat_summary = f"{chat_summary}\n{session_ctx['recent_context']}".strip()
+        history_msgs = get_conversation_messages_for_llm(user_id, limit=8)
+        reply_text = await _fast_chat_reply(
+            clean_text,
+            recent_context=chat_summary,
+            messages=history_msgs,
+            user_id=user_id,
+        )
     return OrchestratorResult(
         text=reply_text,
         action_type="chat",
@@ -788,6 +1143,15 @@ async def orchestrate_telegram_turn(
         re.IGNORECASE,
     ):
         return None
+
+    # 1.5 Explicit memory commands or pending clarification flow
+    from app.session_context import get_pending_clarification
+
+    if _handle_memory_or_context_command(user_id, clean) is not None or get_pending_clarification(
+        user_id
+    ):
+        res = await process_user_request(clean, user_id=user_id, channel="telegram")
+        return _pack_telegram_envelope(res, clean)
 
     # 2. Active Socratic fast-path BEFORE NLU call (with Smart Escape)
     soc_state = get_socratic_state(user_id)

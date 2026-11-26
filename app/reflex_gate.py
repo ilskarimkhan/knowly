@@ -262,6 +262,18 @@ def _is_external_export_phrase(low: str) -> bool:
     )
 
 
+def extract_strict_study_topic(raw_text: str) -> str:
+    """Returns empty string when query only contains artifact request/pronouns with no concrete topic."""
+    if not raw_text:
+        return ""
+    from app.session_context import is_placeholder_topic
+
+    cleaned = clean_research_topic(raw_text)
+    if is_placeholder_topic(cleaned) or is_placeholder_topic(raw_text):
+        return ""
+    return cleaned
+
+
 def _extract_study_artifact_attrs(clean: str) -> dict[str, Any]:
     low = clean.lower()
     table_type = "auto"
@@ -320,15 +332,16 @@ def _extract_study_artifact_attrs(clean: str) -> dict[str, Any]:
     else:
         fmt = "pdf"
 
-    topic = clean_research_topic(clean)
-    if not topic:
-        topic = clean[:100]
+    topic = extract_strict_study_topic(clean)
+    detected_subj = _detect_subject(low)
+    if detected_subj == "Общее":
+        detected_subj = ""
 
     return {
         "format": fmt,
         "table_type": table_type,
         "topic": topic[:120],
-        "subject": _detect_subject(low),
+        "subject": detected_subj,
         "raw_query": clean,
     }
 
@@ -1027,7 +1040,12 @@ def extract_deterministic_intent(
         )
 
     # 12. Socratic tutoring / problem solving
-    if any(
+    is_pure_conceptual_explanation = (
+        bool(re.match(r"^(?:объясни|расскажи|что\s+такое)\b", low))
+        and "задач" not in low
+        and not re.search(r"\d", low)
+    )
+    if not is_pure_conceptual_explanation and any(
         kw in low
         for kw in (
             "помоги решить",

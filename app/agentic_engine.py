@@ -534,11 +534,18 @@ class GenerateStudyArtifactTool(AgentTool):
     async def execute(
         self, args: dict[str, Any], user_id: str = "", on_status: Any = None
     ) -> ToolResult:
+        import os
+
         from app.db import db
         from app.document_export import export_docx, export_html
         from app.infographics import generate_infographic_png, generate_infographic_svg
         from app.presentation_generator import generate_presentation
-        from app.session_context import record_audio_artifact, record_document_artifact
+        from app.session_context import (
+            get_recent_uploaded_files,
+            get_user_session,
+            record_audio_artifact,
+            record_document_artifact,
+        )
         from app.sheets_generator import export_xlsx
         from app.study_notes import generate_deep_study_notes, generate_study_notes, translit
         from app.telegram_ui import button, inline
@@ -547,6 +554,27 @@ class GenerateStudyArtifactTool(AgentTool):
         topic = str(args.get("topic") or "Учебная тема").strip()[:120]
         raw_query = str(args.get("raw_query") or topic).strip()[:600]
         user_files = args.get("user_files") or None
+        teacher_context = str(args.get("teacher_context") or "").strip()[:2600]
+        session = get_user_session(eff_user)
+        prof = getattr(session, "user_profile", None)
+        try:
+            eff_grade = int(args.get("grade") or (prof.grade if prof and prof.grade else 10) or 10)
+        except Exception:
+            eff_grade = 10
+        eff_grade = max(1, min(eff_grade, 12))
+        if not user_files:
+            recent_uploads = get_recent_uploaded_files(eff_user, max_age_sec=1800.0)
+            valid_paths = [f.path for f in recent_uploads if f.path and os.path.exists(f.path)]
+            if valid_paths:
+                user_files = valid_paths[-3:]
+            if recent_uploads and not teacher_context:
+                snips = [
+                    f"Файл «{f.filename}»: {f.preview_text[:900]}"
+                    for f in recent_uploads[-2:]
+                    if f.preview_text
+                ]
+                if snips:
+                    teacher_context = "\n".join(snips)[:2400]
         subject = str(args.get("subject") or "").strip()[:60]
         if subject in ("Общее", "General", "None", "null"):
             subject = ""
@@ -598,11 +626,21 @@ class GenerateStudyArtifactTool(AgentTool):
         import os
         import uuid
 
-        if fmt in ("pdf", "handbook_pdf", "soch_pdf", "uchebnik_pdf") and os.getenv("KNOWLY_OFFLINE") != "1":
+        if (
+            fmt in ("pdf", "handbook_pdf", "soch_pdf", "uchebnik_pdf")
+            and os.getenv("KNOWLY_OFFLINE") != "1"
+        ):
             from app.handbook_i18n import detect_document_language, normalize_topic_title
             from app.handbook_pipeline import generate_complete_handbook_pipeline
 
             doc_lang = detect_document_language(raw_query or topic)
+            if (
+                doc_lang == "ru"
+                and prof
+                and getattr(prof, "preferred_language", "") in ("kz", "en")
+                and "на русском" not in raw_query.lower()
+            ):
+                doc_lang = prof.preferred_language
             clean_topic = normalize_topic_title(topic, language=doc_lang)
             if on_status:
                 try:
@@ -620,8 +658,9 @@ class GenerateStudyArtifactTool(AgentTool):
                 pipe_res = await generate_complete_handbook_pipeline(
                     topic=clean_topic,
                     subject=subject,
-                    grade=10,
+                    grade=eff_grade,
                     language=doc_lang,
+                    teacher_context=teacher_context,
                     on_status=on_status,
                     raw_query=raw_query,
                     user_files=user_files,
@@ -2055,12 +2094,31 @@ class AgenticEngine:
             )
 
         max_steps = max(1, min(max_steps, 3))
-        messages: list[dict[str, str]] = [
+        merged_context = context
+        history_msgs: list[dict[str, str]] = []
+        if user_id:
+            from app.session_context import (
+                get_conversation_messages_for_llm,
+                get_session_summary_for_llm,
+            )
+
+            if not merged_context:
+                merged_context = get_session_summary_for_llm(user_id, include_turns=False)
+            history_msgs = get_conversation_messages_for_llm(user_id, limit=4)
+
+        messages: list[dict[str, str]] = []
+        for hm in history_msgs:
+            if hm.get("content", "").strip() == user_query.strip():
+                continue
+            messages.append(hm)
+        messages.append(
             {
                 "role": "user",
-                "content": f"Context: {context}\nRequest: {user_query}" if context else user_query,
+                "content": f"Context: {merged_context}\nRequest: {user_query}"
+                if merged_context
+                else user_query,
             }
-        ]
+        )
 
         accumulated_photo: bytes | None = None
         accumulated_photo_filename: str = ""

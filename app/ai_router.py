@@ -159,7 +159,9 @@ class FreeAIRouter:
 
         now_m = time.monotonic()
         active = [
-            p for p in providers if self._cooldown_until.get(f"{p['name']}:{p['model']}", 0.0) <= now_m
+            p
+            for p in providers
+            if self._cooldown_until.get(f"{p['name']}:{p['model']}", 0.0) <= now_m
         ]
         return active if active else providers
 
@@ -185,6 +187,7 @@ class FreeAIRouter:
         role: str | None = None,
         image_b64: str | None = None,
         json_mode: bool = False,
+        messages: list[dict[str, Any]] | None = None,
     ) -> str:
         """Sends chat completion with automatic fallback across free providers on 429/5xx."""
         providers = self.get_providers(role=role)
@@ -212,12 +215,26 @@ class FreeAIRouter:
                     },
                 ]
 
+            msg_payload: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+            if messages:
+                for m in messages:
+                    if not isinstance(m, dict):
+                        continue
+                    m_role = str(m.get("role") or "").strip().lower()
+                    m_content = m.get("content")
+                    if m_role in ("user", "assistant") and m_content:
+                        msg_payload.append({"role": m_role, "content": m_content})
+            if not (
+                messages
+                and isinstance(user_content, str)
+                and msg_payload[-1].get("role") == "user"
+                and str(msg_payload[-1].get("content") or "").strip() == user_content.strip()
+            ):
+                msg_payload.append({"role": "user", "content": user_content})
+
             body: dict[str, Any] = {
                 "model": p["model"],
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_content},
-                ],
+                "messages": msg_payload,
                 "temperature": temperature,
                 "max_tokens": max_tokens,
             }
@@ -258,7 +275,11 @@ class FreeAIRouter:
                     resp.raise_for_status()
                     data = resp.json()
                     content = data["choices"][0]["message"]["content"]
-                    if content and role not in ("code_only", "vision", "reasoning_code") and not json_mode:
+                    if (
+                        content
+                        and role not in ("code_only", "vision", "reasoning_code")
+                        and not json_mode
+                    ):
                         from app.telegram_format import _math
 
                         content = _math(content)
@@ -292,6 +313,7 @@ class FreeAIRouter:
         role: str | None = None,
         image_b64: str | None = None,
         json_mode: bool = False,
+        messages: list[dict[str, Any]] | None = None,
     ) -> str:
         """Alias for chat_or_code to support plain text completions."""
         return await self.chat_or_code(
@@ -302,6 +324,7 @@ class FreeAIRouter:
             role=role,
             image_b64=image_b64,
             json_mode=json_mode,
+            messages=messages,
         )
 
     async def chat_structured(
