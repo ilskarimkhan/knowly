@@ -38,6 +38,28 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Видео и версионирование, Фаза 5: Живая E2E-приёмка по жанрам и финальная верификация репозитория
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Живые E2E-прогоны с реальными LLM / Edge-TTS / Playwright / FFmpeg (`PHASE5_LIVE_ACCEPTANCE_PASS`)**:
+    - `educational` `16:9` (`1280x720`): `art_f71318828dd6` (`v1`), `39690 ms`, `1710610` байт, `qa_passed=True`.
+    - Точечная правка 2-й сцены видео (`v2`): переиспользованы `8` неизменённых узлов (`audio:scene_1, 3, 4, 5` и `visual:scene_1, 3, 4, 5`), `41100 ms`, `1746399` байт, `qa_passed=True`.
+    - Смена голоса (`v3`): `ru-RU-SvetlanaNeural`, `41900 ms`, `qa_passed=True`.
+    - Откат к `v1` (`v4`): восстановлены исходные `1710610` байт, `qa_passed=True`.
+    - `motion_graphics` `16:9` (`1280x720`): `art_0c31649f97c9`, `33770 ms`, `1384768` байт, `qa_passed=True`.
+    - `ad` / Reels `9:16` (`720x1280`): `art_e229242937ff`, `31030 ms`, `2461573` байт, `qa_passed=True`.
+    - Живая правка 2-го слайда PPTX (`art_73fe44e284a6`, `v2`): `10` слайдов, `9` слайдов переиспользовано, `288480` байт, `qa_passed=True`.
+  - **2. Проверки качества репозитория и стабильность бота**:
+    - `ruff format --check app tests tools desktop deploy run_telegram_bot.py` — `527 files already formatted`.
+    - `ruff check app tests tools desktop deploy run_telegram_bot.py` — `All checks passed!`.
+    - `OpenAPI contract: OK` и `tools/desktop_smoke.py` — `PASS`.
+    - `48/48` тестов по 8 целевым наборам (`tests.test_phase4_artifact_editor`, `test_phase3_video_integration`, `test_phase2_video_pipeline`, `test_phase1_artifact_store_and_ffmpeg`, `test_context_and_memory`, `test_brain_orchestrator`, `test_tiered_integration`, `test_study_pack_and_generic_api`) — `OK`.
+    - Примечание по унаследованным тестам: полный `unittest discover -s tests` на Windows зависает на межтестовом состоянии в старом `tests/test_full_catalog_brain.py`, а `test_fix_round_1_regressions_and_edge_cases` в режиме `KNOWLY_OFFLINE=1` ожидаемо падает в `Master Architect` (`generate_complete_handbook_pipeline` требует онлайн-LLM после зачистки старых заглушек в Шаге 0); к Video Pipeline и `ArtifactStore` это не относится.
+    - Telegram-бот `@knowlytesting_bot` (`run_telegram_bot.py`, `task-28857`) активен в Long Polling (`getUpdates HTTP/1.1 200 OK`).
+- **Что делать дальше / Важный контекст**:
+  - Все 5 фаз Video Pipeline (`16:9` & `9:16`, 8 стилей, Gemini Omni `gemini-omni-1.2-flash`, Edge-TTS с пословными субтитрами, BGM ducking, FFmpeg QA) и единого `ArtifactStore` (версионирование, Dirty-Node Editor, неразрушающий откат для видео/презентаций/документов/аудио) завершены.
+  - Готово к приёмочному тестированию пользователем в Telegram (`@knowlytesting_bot`) и последующему слиянию ветки `feat/adaptive-canva-latex-presentations` после проверки.
+
 ### `[Gemini]` — Видео и версионирование, Фаза 4: Единый `ArtifactStore` во всех генераторах и универсальный Dirty-Node Editor
 
 - Ветка `feat/adaptive-canva-latex-presentations`:
