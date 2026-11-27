@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from app import artifact_store, ffmpeg_engine, video_audio_assets, voice_tts
+from app import artifact_store, ffmpeg_engine, video_ai_provider, video_audio_assets, voice_tts
 from app.ai_router import ai_router
 from app.video_scene_renderer import PlaywrightSceneRenderer, render_scene_clip
 from app.video_schema import (
@@ -633,6 +633,9 @@ async def generate_video_artifact(
     media_attributions: list[str] = []
     used_hashes: set[str] = set()
     used_urls: set[str] = set()
+    omni_interactions: dict[str, str] = {}
+    if ai_video_renderer is None and video_ai_provider.is_omni_video_available():
+        ai_video_renderer = video_ai_provider.create_omni_video_renderer(omni_interactions)
 
     async with PlaywrightSceneRenderer() as renderer:
         for idx, sc in enumerate(spec.scenes):
@@ -677,6 +680,11 @@ async def generate_video_artifact(
                     "target_dur_sec": round(target_scene_durs[idx], 2),
                     "width": width,
                     "height": height,
+                    **(
+                        {"omni_interaction_id": omni_interactions[sc.scene_id]}
+                        if sc.scene_id in omni_interactions
+                        else {}
+                    ),
                 }
             scene_clip_paths.append(clip_path)
 

@@ -35,6 +35,7 @@ class IntentType(str, Enum):
     PROACTIVE_DIGEST = "proactive_digest"
     NEWS_DIGEST = "news_digest"
     MEDIA_VIDEO = "media_video"
+    GENERATE_VIDEO = "generate_video"
     PLUGIN_INFO = "plugin_info"
     COMPLEX_AGENTIC = "complex_agentic"
 
@@ -143,6 +144,83 @@ def _extract_schedule_attrs(clean: str) -> dict[str, Any]:
         "duration_minutes": duration,
         "deadline": f"{day_part} в {time_part}",
     }
+
+
+_VIDEO_CREATE_PHRASES = (
+    "сделай видео",
+    "создай видео",
+    "сгенерируй видео",
+    "собери видео",
+    "сними видео",
+    "сделай ролик",
+    "создай ролик",
+    "сгенерируй ролик",
+    "собери ролик",
+    "сделай рилс",
+    "создай рилс",
+    "сделай reels",
+    "создай reels",
+    "сделай shorts",
+    "создай shorts",
+    "сделай шортс",
+    "создай шортс",
+    "launch video",
+    "рекламный ролик",
+    "промо-ролик",
+    "промо ролик",
+    "анимационное видео",
+    "моушн видео",
+    "моушн-видео",
+    "create a video",
+    "generate a video",
+    "make a video",
+    "create video",
+    "generate video",
+    "make a reels",
+    "make a short",
+    "make a promo video",
+)
+
+_VIDEO_CREATE_RX = re.compile(
+    r"\b(?:сделай|создай|сгенерируй|собери|запиши|подготовь|make|create|generate)\b"
+    r".{0,40}\b(?:видео(?:ролик)?|ролик|reels|рилс|shorts|шортс|video)\b"
+)
+
+_VIDEO_SEARCH_RX = re.compile(
+    r"\b(?:найди|поищи|подбери|посоветуй|покажи|скинь)\b"
+    r".{0,25}\b(?:видео(?:урок[а-я]*)?|ролик|ютуб|youtube)\b"
+)
+
+
+def _is_video_generation_request(low: str) -> bool:
+    if "youtube.com/" in low or "youtu.be/" in low:
+        return False
+    if any(w in low for w in ("конспект", "презентац", "pptx", "pdf", "docx", "xlsx")):
+        return False
+    if _VIDEO_SEARCH_RX.search(low) and not any(p in low for p in _VIDEO_CREATE_PHRASES):
+        return False
+    if any(p in low for p in _VIDEO_CREATE_PHRASES):
+        return True
+    return bool(_VIDEO_CREATE_RX.search(low))
+
+
+def _extract_video_generation_topic(clean: str) -> str:
+    stripped = re.sub(
+        r"^(?:сделай|создай|сгенерируй|собери|запиши|подготовь|сними|make|create|generate)\s+"
+        r"(?:мне\s+|пожалуйста\s+)?"
+        r"(?:(?:a|an)\s+)?"
+        r"(?:(?:коротк[а-я]+|обучающ[а-я]+|рекламн[а-я]+|анимационн[а-я]+|моушн[- ]?графическ[а-я]+|информативн[а-я]+|развлекательн[а-я]+|вертикальн[а-я]+|горизонтальн[а-я]+|short|educational|promo|launch|animated)\s+)*"
+        r"(?:видео(?:ролик)?|ролик|reels|рилс|shorts|шортс|video)\s*"
+        r"(?:(?:для\s+(?:reels|рилс|shorts|шортс|tiktok|youtube|ютуб)\s*)?"
+        r"(?:в\s+формате\s+(?:16:9|9:16)\s*)?"
+        r"(?:по\s+теме|на\s+тему|про|о|об|для|about|on|for)\s+)?",
+        "",
+        clean.strip(),
+        flags=re.IGNORECASE,
+    ).strip(" :.,;?!\"'«»")
+    if stripped.lower() in ("видео", "ролик", "video", "reels", "shorts", "рилс", "шортс", ""):
+        return ""
+    return stripped[:180]
 
 
 def _detect_subject(low: str) -> str:
@@ -930,6 +1008,25 @@ def extract_deterministic_intent(
             intent=IntentType.MANAGE_TASKS,
             confidence=0.9,
             attributes={"operation": "postpone", "query": post_query or m_post.group(1).strip()},
+            requires_agentic_loop=False,
+        )
+
+    # 9b. Video Generation Pipeline (16:9 & 9:16, 8 genres)
+    if _is_video_generation_request(low):
+        from app.video_schema import detect_video_intent_defaults
+
+        defaults = detect_video_intent_defaults(clean)
+        vid_topic = _extract_video_generation_topic(clean)
+        return StructuredIntent(
+            intent=IntentType.GENERATE_VIDEO,
+            confidence=0.94,
+            attributes={
+                "topic": vid_topic,
+                "style": defaults["style"],
+                "aspect_ratio": defaults["aspect_ratio"],
+                "language": defaults["language"],
+                "raw_query": clean,
+            },
             requires_agentic_loop=False,
         )
 

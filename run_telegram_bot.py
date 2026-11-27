@@ -186,6 +186,61 @@ async def send_smart_document(
         await tg_post(client, "sendDocument", data=data, files=files)
 
 
+async def send_smart_video(
+    client: httpx.AsyncClient,
+    chat_id: int,
+    video_bytes: bytes,
+    filename: str = "video.mp4",
+    caption: str = "",
+    width: int | None = None,
+    height: int | None = None,
+    duration: int | None = None,
+    reply_markup: dict | None = None,
+):
+    """Sends MP4 video with streaming enabled, optional dimensions, HTML caption, and fallback."""
+    html_caption = format_telegram_html(caption)[:1024] if caption else ""
+    data: dict[str, str] = {
+        "chat_id": str(chat_id),
+        "supports_streaming": "true",
+    }
+    if html_caption:
+        data["caption"] = html_caption
+        data["parse_mode"] = "HTML"
+    if width and int(width) > 0:
+        data["width"] = str(int(width))
+    if height and int(height) > 0:
+        data["height"] = str(int(height))
+    if duration and int(duration) > 0:
+        data["duration"] = str(int(duration))
+    if reply_markup:
+        data["reply_markup"] = json.dumps(reply_markup)
+
+    files = {"video": (filename, video_bytes, "video/mp4")}
+    res = await tg_post(client, "sendVideo", data=data, files=files)
+    if res.get("ok"):
+        return
+
+    # Retry without HTML parse_mode first
+    if "parse_mode" in data:
+        data.pop("parse_mode", None)
+        if caption:
+            data["caption"] = _math(caption)[:1024]
+        files = {"video": (filename, video_bytes, "video/mp4")}
+        res2 = await tg_post(client, "sendVideo", data=data, files=files)
+        if res2.get("ok"):
+            return
+
+    # Ultimate fallback as document
+    await send_smart_document(
+        client,
+        chat_id,
+        video_bytes,
+        filename=filename,
+        caption=caption,
+        reply_markup=reply_markup,
+    )
+
+
 async def _ingest_telegram_file(
     client: httpx.AsyncClient, msg: dict, user_id: str, update_id: int
 ) -> tuple[str | None, str]:
@@ -603,8 +658,32 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                 )
                 return
 
-            # Check if there is a raw file attachment (.xlsx, .pptx, .pdf)
+            # Check if there is a raw file attachment (.mp4, .xlsx, .pptx, .pdf)
             if res.file_bytes and res.filename:
+                is_video = (res.format == "mp4") or res.filename.lower().endswith(".mp4")
+                if is_video:
+                    await tg_post(
+                        client,
+                        "sendChatAction",
+                        json={"chat_id": chat_id, "action": "upload_video"},
+                    )
+                    meta = res.metadata or {}
+                    caption = res.text if (res.text and len(res.text) <= 900) else ""
+                    if res.text and not caption:
+                        await send_smart_message(client, chat_id, res.text)
+                    await send_smart_video(
+                        client,
+                        chat_id,
+                        res.file_bytes,
+                        filename=res.filename,
+                        caption=caption or f"🎬 {res.filename}",
+                        width=meta.get("width"),
+                        height=meta.get("height"),
+                        duration=meta.get("duration_sec"),
+                        reply_markup=res.reply_markup,
+                    )
+                    return
+
                 # First send the textual explanation
                 if res.text:
                     await send_smart_message(client, chat_id, res.text)
@@ -910,7 +989,11 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
             action_kind = (
                 "upload_photo"
                 if action_key == "visual"
-                else ("upload_document" if action_key in ("pdf", "pptx") else "typing")
+                else (
+                    "upload_video"
+                    if action_key == "genvideo"
+                    else ("upload_document" if action_key in ("pdf", "pptx") else "typing")
+                )
             )
             await tg_post(
                 client, "sendChatAction", json={"chat_id": chat_id, "action": action_kind}
@@ -931,7 +1014,24 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
             except Exception:
                 pass
 
-            res = await process_user_request(text=prompt, user_id=user_id)
+            async def _on_cq_status(status_text: str) -> None:
+                if not st_msg_id:
+                    return
+                try:
+                    await tg_post(
+                        client,
+                        "editMessageText",
+                        json={
+                            "chat_id": chat_id,
+                            "message_id": st_msg_id,
+                            "text": f"🤖 <b>Knowly:</b>\n⏳ <i>{status_text}</i>",
+                            "parse_mode": "HTML",
+                        },
+                    )
+                except Exception:
+                    pass
+
+            res = await process_user_request(text=prompt, user_id=user_id, on_status=_on_cq_status)
             if st_msg_id:
                 try:
                     await tg_post(
@@ -952,16 +1052,34 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                     reply_markup=res.reply_markup,
                 )
             elif res.file_bytes and res.filename:
-                if res.text:
-                    await send_smart_message(client, chat_id, res.text)
-                await send_smart_document(
-                    client,
-                    chat_id,
-                    res.file_bytes,
-                    filename=res.filename,
-                    caption=f"📎 {res.filename}",
-                    reply_markup=res.reply_markup,
-                )
+                is_video = (res.format == "mp4") or res.filename.lower().endswith(".mp4")
+                if is_video:
+                    meta = res.metadata or {}
+                    caption = res.text if (res.text and len(res.text) <= 900) else ""
+                    if res.text and not caption:
+                        await send_smart_message(client, chat_id, res.text)
+                    await send_smart_video(
+                        client,
+                        chat_id,
+                        res.file_bytes,
+                        filename=res.filename,
+                        caption=caption or f"🎬 {res.filename}",
+                        width=meta.get("width"),
+                        height=meta.get("height"),
+                        duration=meta.get("duration_sec"),
+                        reply_markup=res.reply_markup,
+                    )
+                else:
+                    if res.text:
+                        await send_smart_message(client, chat_id, res.text)
+                    await send_smart_document(
+                        client,
+                        chat_id,
+                        res.file_bytes,
+                        filename=res.filename,
+                        caption=f"📎 {res.filename}",
+                        reply_markup=res.reply_markup,
+                    )
             else:
                 await send_smart_message(client, chat_id, res.text, reply_markup=res.reply_markup)
             return

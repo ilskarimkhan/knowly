@@ -1115,6 +1115,141 @@ class GenerateStudyArtifactTool(AgentTool):
         )
 
 
+_VIDEO_STYLE_LABELS: dict[str, str] = {
+    "educational": "Обучающее видео",
+    "breakdown": "Подробный разбор",
+    "informative": "Информативный обзор",
+    "story": "Сторителлинг",
+    "motion_graphics": "Анимация / Motion Graphics",
+    "ad": "Рекламный / промо-ролик",
+    "launch_video": "Launch Video (анонс)",
+    "entertainment": "Развлекательный ролик",
+}
+
+
+class GenerateVideoTool(AgentTool):
+    name = "generate_video"
+    description = (
+        "Generates complete MP4 videos (16:9 or 9:16) with voiceover, synchronized subtitles, "
+        "motion graphics, diagrams, charts, verified/AI visuals, and background music across 8 styles "
+        "(educational, breakdown, informative, story, motion_graphics, ad, launch_video, entertainment)."
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "prompt": {"type": "string", "description": "User prompt or detailed video brief"},
+            "topic": {"type": "string", "description": "Main video topic (optional)"},
+            "style": {
+                "type": "string",
+                "enum": list(_VIDEO_STYLE_LABELS.keys()),
+                "description": "Video genre/style preset",
+            },
+            "aspect_ratio": {
+                "type": "string",
+                "enum": ["16:9", "9:16"],
+                "description": "Target aspect ratio (16:9 landscape or 9:16 Reels/Shorts)",
+            },
+            "language": {"type": "string", "description": "Target narration language (ru, en, kk)"},
+            "voice": {"type": "string", "description": "Optional voice preset or Edge-TTS voice"},
+            "quality": {"type": "string", "enum": ["fast", "hd"], "default": "fast"},
+            "user_files": {
+                "type": "array",
+                "items": {"type": "object"},
+                "description": "Optional user files attached in context",
+            },
+        },
+        "required": ["prompt"],
+    }
+
+    async def execute(
+        self,
+        args: dict[str, Any],
+        user_id: str = "default_user",
+        on_status=None,
+    ) -> ToolResult:
+        from app.telegram_ui import button, inline
+        from app.video_orchestrator import generate_video_artifact
+
+        raw_prompt = str(args.get("prompt") or args.get("topic") or "").strip()
+        if not raw_prompt:
+            return ToolResult(name=self.name, output="Укажи тему или идею для создания видео.")
+
+        stage_labels = {
+            "storyboard": "🎬 Пишу сценарий и раскадровку видео...",
+            "tts": "🎙 Озвучиваю сцены и синхронизирую субтитры...",
+            "scenes": "🎨 Рендерю сцены, графику и визуалы...",
+            "assembly": "🎞 Склеиваю видео, свожу фоновую музыку и вшиваю субтитры...",
+            "saving": "💾 Сохраняю версию артефакта и готовлю файл...",
+        }
+
+        async def _progress(stage: str, pct: int) -> None:
+            if on_status is None:
+                return
+            msg = stage_labels.get(stage, f"🎬 Обработка видео ({pct}%)...")
+            try:
+                maybe = on_status(msg)
+                if hasattr(maybe, "__await__"):
+                    await maybe
+            except Exception:
+                pass
+
+        res = await generate_video_artifact(
+            raw_prompt,
+            user_id=user_id or "default_user",
+            style=args.get("style"),
+            aspect_ratio=args.get("aspect_ratio"),
+            language=str(args.get("language") or ""),
+            voice=str(args.get("voice") or ""),
+            quality=str(args.get("quality") or "fast"),
+            max_size_mb=45.0,
+            user_files=args.get("user_files"),
+            progress_callback=_progress if on_status else None,
+        )
+
+        with open(res.output_path, "rb") as fh:
+            mp4_bytes = fh.read()
+
+        slug = re.sub(r"[^A-Za-z0-9_\-]+", "_", res.title)[:42].strip("_") or "Knowly_Video"
+        filename = f"Knowly_{slug}_{res.aspect_ratio.replace(':', 'x')}.mp4"
+        style_label = _VIDEO_STYLE_LABELS.get(res.style, res.style)
+        dur_sec = max(1, round(res.duration_ms / 1000.0))
+
+        lines = [
+            f"🎬 **Видео готово: {res.title}**",
+            f"• Формат: **{style_label}** (`{res.aspect_ratio}`, {res.width}×{res.height})",
+            f"• Длительность: **{dur_sec} сек** ({res.scene_count} сцен, субтитры вшиты)",
+            f"• Артефакт: `{res.artifact_id}` (`v{res.version_num}`)",
+        ]
+        if res.media_attributions:
+            lines.append(f"• Источники медиа: {', '.join(res.media_attributions[:4])}")
+        lines.append("\n💡 Можешь попросить переделать конкретную сцену или сменить голос!")
+
+        quick_kb = inline(
+            [button("📄 Конспект (PDF)", "cq:pdf"), button("📊 Презентация 16:9", "cq:pptx")]
+        )
+        return ToolResult(
+            name=self.name,
+            output="\n".join(lines),
+            reply_markup=quick_kb,
+            file_bytes=mp4_bytes,
+            filename=filename,
+            metadata={
+                "format": "mp4",
+                "artifact_id": res.artifact_id,
+                "version_num": res.version_num,
+                "width": res.width,
+                "height": res.height,
+                "duration_sec": dur_sec,
+                "style": res.style,
+                "aspect_ratio": res.aspect_ratio,
+                "subtitles_srt_path": res.subtitles_srt_path,
+                "subtitles_ass_path": res.subtitles_ass_path,
+                "qa_report": res.qa_report,
+                "topic": res.title,
+            },
+        )
+
+
 class ManageTasksTool(AgentTool):
     name = "manage_tasks"
     description = (
@@ -2815,6 +2950,7 @@ def get_default_engine() -> AgenticEngine:
         engine.register_tool(CompareOptionsMCDATool())
         engine.register_tool(StageTaskProposalTool())
         engine.register_tool(GenerateStudyArtifactTool())
+        engine.register_tool(GenerateVideoTool())
         engine.register_tool(ManageTasksTool())
         engine.register_tool(FsrsReviewTool())
         engine.register_tool(SocraticTutorTool())

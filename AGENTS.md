@@ -38,6 +38,24 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Видео и версионирование, Фаза 3: Gemini Omni (`gemini-omni-1.2-flash`), `GenerateVideoTool`, роутинг `GENERATE_VIDEO` и доставка MP4 в Telegram
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Адаптер AI-видео Gemini Omni (`app/video_ai_provider.py`, `google-genai==3.6.1`)**:
+    - В `.venv` установлен `google-genai==3.6.1`.
+    - В `app/video_ai_provider.py` реализованы `is_omni_video_available`, `sanitize_omni_error` (редакция `GEMINI_API_KEY`, `AIza...`, `Bearer ...`), `_resolve_omni_params` (`3–15s`, `16:9`/`9:16`, `720p`/`1080p`), `generate_omni_video_clip` (Interactions API `gemini-omni-1.2-flash` + загрузка референса/первого кадра + вырезание аудиодорожки через FFmpeg под озвучку диктора) и `create_omni_video_renderer` с сохранением `omni_interaction_id` в манифест `app/video_orchestrator.py`.
+  - **2. Инструмент агента и роутинг (`app/agentic_engine.py`, `app/reflex_gate.py`, `app/brain_orchestrator.py`)**:
+    - В `app/agentic_engine.py` добавлен и зарегистрирован в `get_default_engine()` инструмент `GenerateVideoTool` (`generate_video`) с пробросом пошаговых прогресс-статусов.
+    - В `app/reflex_gate.py` добавлен `IntentType.GENERATE_VIDEO` с детекцией запросов на создание видео/роликов/Reels/Shorts/launch video без поломки поиска на YouTube (`MEDIA_VIDEO`) и конспектов по видео (`STUDY_ARTIFACT`/`COMPLEX_AGENTIC`).
+    - В `app/brain_orchestrator.py` подключены ветка `GENERATE_VIDEO`, сценарий уточнения пустой темы (`clarify_topic` + `pending_clarification`) и быстрый пресет `genvideo`.
+  - **3. Нативная доставка MP4 в Telegram (`run_telegram_bot.py`)**:
+    - Добавлена `send_smart_video` (`sendVideo` с `supports_streaming="true"`, размерами `width`/`height`/`duration`, HTML-подписью и fallback на `send_smart_document`) и прогресс-колбэк `_on_cq_status`; подключена в основном обработчике сообщений и в `k:cq:` callback-кнопках.
+  - **4. Верификация (`tests/test_phase3_video_integration.py`)**:
+    - `ruff check app/ tests/ run_telegram_bot.py` — `All checks passed!`; `ruff format` — чисто.
+    - Пройдены `37/37` тестов (`tests.test_phase3_video_integration`, `test_phase2_video_pipeline`, `test_phase1_artifact_store_and_ffmpeg`, `test_context_and_memory`, `test_brain_orchestrator`, `test_tiered_integration`).
+- **Что делать дальше / Важный контекст**:
+  - Следующий шаг — **Фаза 4**: подключение единого `ArtifactStore` во все генераторы (конспекты, презентации `presentation_generator.py`, DOCX/HTML, изображения, аудио, видео) и универсальный **Dirty-Node Editor** для точечных команд правки («переделай 3-й слайд», «смени голос», «сократи конспект», «пересними вторую сцену») и отката версий.
+
 ### `[Gemini]` — Видео и версионирование, Фаза 2: Ядро Video Pipeline (`16:9` & `9:16`, 8 стилей, Motion SVG/KaTeX, BGM ducking, Dirty-Node пересборка)
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

@@ -23,6 +23,7 @@ from app.agentic_engine import (
     CuratedNewsDigestTool,
     FsrsReviewTool,
     GenerateStudyArtifactTool,
+    GenerateVideoTool,
     IntegrationsHubTool,
     ManageTasksTool,
     ProactiveDigestTool,
@@ -425,6 +426,7 @@ def resolve_chat_quick_prompt(user_id: str, action_key: str) -> tuple[str | None
         "pptx": f"Сделай презентацию по теме «{topic}» в формате pptx",
         "visual": f"Покажи наглядную схему по теме «{topic}»",
         "video": f"Найди видеоурок по теме «{topic}»",
+        "genvideo": f"Сделай короткое обучающее видео по теме «{topic}»",
         "quiz": f"Задай 3 вопроса для самопроверки с ответами в конце по теме «{topic}»",
     }
     return prompts.get(clean_key), topic
@@ -590,7 +592,8 @@ async def _process_user_request_inner(
     # 0.5 Pending Clarification Slot (single-turn topic follow-up)
     if preclassified is None:
         pending = get_pending_clarification(user_id)
-        if pending and pending.get("intent") == "study_artifact":
+        if pending and pending.get("intent") in ("study_artifact", "generate_video"):
+            pend_intent = str(pending.get("intent") or "study_artifact")
             low_p = clean_text.lower()
             if any(w in low_p for w in ("отмена", "отмени", "не надо", "отбой", "cancel")):
                 consume_pending_clarification(user_id)
@@ -608,31 +611,46 @@ async def _process_user_request_inner(
                 and not clean_text.startswith("/")
             ):
                 consume_pending_clarification(user_id)
-                pend_fmt = str(pending.get("format") or "pdf")
                 cleaned_reply_topic = re.sub(
                     r"^(?:по\s+теме|на\s+тему|про|по|о|об)\s+",
                     "",
                     clean_text,
                     flags=re.IGNORECASE,
                 ).strip(" :.,;!?")
-                from app.reflex_gate import _detect_subject
+                resolved_reply = (cleaned_reply_topic or clean_text)[:120]
+                if pend_intent == "generate_video":
+                    preclassified = StructuredIntent(
+                        intent=IntentType.GENERATE_VIDEO,
+                        confidence=0.98,
+                        attributes={
+                            "topic": resolved_reply,
+                            "style": pending.get("style"),
+                            "aspect_ratio": pending.get("aspect_ratio"),
+                            "language": pending.get("language") or "",
+                            "raw_query": f"Сделай видео про {clean_text}",
+                        },
+                        requires_agentic_loop=False,
+                    )
+                else:
+                    pend_fmt = str(pending.get("format") or "pdf")
+                    from app.reflex_gate import _detect_subject
 
-                preclassified = StructuredIntent(
-                    intent=IntentType.STUDY_ARTIFACT,
-                    confidence=0.98,
-                    attributes={
-                        "format": pend_fmt,
-                        "topic": (cleaned_reply_topic or clean_text)[:120],
-                        "subject": pending.get("subject")
-                        or (
-                            _detect_subject(clean_text.lower())
-                            if _detect_subject(clean_text.lower()) != "Общее"
-                            else ""
-                        ),
-                        "raw_query": f"Сделай {pend_fmt} по теме {clean_text}",
-                    },
-                    requires_agentic_loop=False,
-                )
+                    preclassified = StructuredIntent(
+                        intent=IntentType.STUDY_ARTIFACT,
+                        confidence=0.98,
+                        attributes={
+                            "format": pend_fmt,
+                            "topic": resolved_reply,
+                            "subject": pending.get("subject")
+                            or (
+                                _detect_subject(clean_text.lower())
+                                if _detect_subject(clean_text.lower()) != "Общее"
+                                else ""
+                            ),
+                            "raw_query": f"Сделай {pend_fmt} по теме {clean_text}",
+                        },
+                        requires_agentic_loop=False,
+                    )
             else:
                 consume_pending_clarification(user_id)
                 preclassified = det_follow
@@ -1006,6 +1024,67 @@ async def _process_user_request_inner(
             text=res.output,
             reply_markup=res.reply_markup,
             action_type="news_digest",
+            metadata=res.metadata,
+        )
+
+    if intent == IntentType.GENERATE_VIDEO:
+        from app.session_context import get_user_session, resolve_study_artifact_context
+        from app.telegram_ui import button, inline
+
+        attrs = structured.attributes or {}
+        raw_vid_topic = str(attrs.get("topic") or "").strip()
+        resolved = resolve_study_artifact_context(
+            raw_query=clean_text,
+            extracted_topic=raw_vid_topic,
+            fmt="mp4",
+            user_id=user_id,
+        )
+        if resolved.get("needs_clarification"):
+            set_pending_clarification(
+                user_id,
+                {
+                    "intent": "generate_video",
+                    "style": attrs.get("style"),
+                    "aspect_ratio": attrs.get("aspect_ratio"),
+                    "language": attrs.get("language") or "",
+                },
+            )
+            return OrchestratorResult(
+                text=(
+                    "🎬 **По какой теме сделать видео?**\n"
+                    "Напиши тему или идею ролика (например: *«Как работает фотосинтез»* или *«Рекламный Reels для курса Python»*), либо прикрепи файл."
+                ),
+                reply_markup=inline([button("✖️ Отмена", "clarify_cancel")]),
+                action_type="clarify_topic",
+                metadata={"reason": "missing_topic", "format": "mp4"},
+            )
+
+        prof = get_user_session(user_id).user_profile
+        lang = str(
+            attrs.get("language")
+            or (prof.preferred_language if prof and prof.preferred_language else "")
+        )
+        video_prompt = str(attrs.get("raw_query") or clean_text)
+        res = await GenerateVideoTool().execute(
+            {
+                "prompt": video_prompt,
+                "topic": resolved.get("topic") or raw_vid_topic,
+                "style": attrs.get("style"),
+                "aspect_ratio": attrs.get("aspect_ratio"),
+                "language": lang,
+                "quality": "fast",
+                "user_files": resolved.get("user_files") or None,
+            },
+            user_id=user_id,
+            on_status=on_status,
+        )
+        return OrchestratorResult(
+            text=res.output,
+            reply_markup=res.reply_markup,
+            file_bytes=res.file_bytes,
+            filename=res.filename,
+            format="mp4",
+            action_type="generate_video",
             metadata=res.metadata,
         )
 
