@@ -307,3 +307,131 @@ class TestContextAndMemory(CalendarFixture):
                             up_dir.rmdir()
                         except OSError:
                             pass
+
+    async def test_stage4_chat_citations_quick_buttons_and_chunking(self):
+        from app.brain_orchestrator import resolve_chat_quick_prompt
+        from app.media_orchestrator import MediaWebSource
+
+        fake_sources = [
+            MediaWebSource(
+                title="Тропосфера — Википедия (RU)",
+                url="https://ru.wikipedia.org/wiki/%D0%A2%D1%80%D0%BE%D0%BF%D0%BE%D1%81%D1%84%D0%B5%D1%80%D0%B0",
+                domain="ru.wikipedia.org",
+                snippet="Тропосфера — нижний, наиболее изученный слой атмосферы.",
+            )
+        ]
+        with (
+            patch.dict(os.environ, {"KNOWLY_OFFLINE": "0"}),
+            patch(
+                "app.media_orchestrator.search_educational_web",
+                new=AsyncMock(return_value=fake_sources),
+            ),
+            patch(
+                "app.ai_router.FreeAIRouter.chat_or_code",
+                new=AsyncMock(
+                    return_value="**Тропосфера** — нижний слой атмосферы Земли, содержащий до 80% всей массы воздуха [1]."
+                ),
+            ),
+        ):
+            res_chat = await process_user_request(
+                "Почему погода формируется в тропосфере?", user_id=self.user
+            )
+
+        self.assertEqual(res_chat.action_type, "chat")
+        self.assertIn("🔗 **Источники:**", res_chat.text)
+        self.assertIn("[Тропосфера — Википедия (RU)](https://ru.wikipedia.org/", res_chat.text)
+        self.assertTrue(res_chat.metadata.get("sources"))
+        self.assertIsNotNone(res_chat.reply_markup)
+        cbs = [
+            btn.get("callback_data", "")
+            for row in res_chat.reply_markup.get("inline_keyboard", [])
+            for btn in row
+        ]
+        self.assertIn("k:cq:pdf", cbs)
+        self.assertIn("k:cq:pptx", cbs)
+        self.assertIn("k:cq:quiz", cbs)
+
+        # Resolve follow-up quick action from stored focus topic
+        q_prompt, q_topic = resolve_chat_quick_prompt(self.user, "pptx")
+        self.assertIsNotNone(q_prompt)
+        self.assertIn("pptx", q_prompt)
+        self.assertTrue(len(q_topic) > 3)
+
+        # Trivial greeting should not spam study action buttons
+        with patch(
+            "app.ai_router.FreeAIRouter.chat_or_code",
+            new=AsyncMock(return_value="Привет! Чем помочь с учёбой?"),
+        ):
+            res_hi = await process_user_request("Привет", user_id="fresh_greeting_u")
+        self.assertEqual(res_hi.action_type, "chat")
+        self.assertIsNone(res_hi.reply_markup)
+
+        # Verify Telegram chunk splitting helper & k:cq:pptx callback handling
+        with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "test_bot_token"}):
+            import run_telegram_bot
+
+            long_text = (
+                ("Абзац учебного материала. " * 80) + "\n\n" + ("Второй большой блок. " * 80)
+            )
+            chunks = run_telegram_bot._split_telegram_chunks(long_text, limit=1200)
+            self.assertGreaterEqual(len(chunks), 2)
+            self.assertTrue(all(len(c) <= 1200 for c in chunks))
+
+            dispatched: list[str] = []
+
+            async def _fake_process(text, user_id="", **kwargs):
+                from app.brain_orchestrator import OrchestratorResult
+
+                dispatched.append(text)
+                return OrchestratorResult(text="Готово!", action_type="chat")
+
+            async def _fake_tg_post(client, method, **kwargs):
+                return {"ok": True, "result": {}}
+
+            async def _fake_send_msg(client, chat_id, text, reply_markup=None):
+                return None
+
+            with (
+                patch.object(run_telegram_bot, "tg_post", new=_fake_tg_post),
+                patch.object(run_telegram_bot, "send_smart_message", new=_fake_send_msg),
+                patch.object(run_telegram_bot, "process_user_request", new=_fake_process),
+            ):
+                await run_telegram_bot.handle_update(
+                    AsyncMock(),
+                    {
+                        "update_id": 2002,
+                        "callback_query": {
+                            "id": "cq_1",
+                            "data": "k:cq:pptx",
+                            "message": {"chat": {"id": int("99887711")}},
+                        },
+                    },
+                )
+            # No active topic for unseen user -> prompts cleanly without crashing
+            self.assertEqual(dispatched, [])
+
+            with (
+                patch.object(run_telegram_bot, "tg_post", new=_fake_tg_post),
+                patch.object(run_telegram_bot, "send_smart_message", new=_fake_send_msg),
+                patch.object(run_telegram_bot, "process_user_request", new=_fake_process),
+                patch(
+                    "app.brain_orchestrator.resolve_chat_quick_prompt",
+                    return_value=(
+                        "Сделай презентацию по теме «Тропосфера» в формате pptx",
+                        "Тропосфера",
+                    ),
+                ),
+            ):
+                await run_telegram_bot.handle_update(
+                    AsyncMock(),
+                    {
+                        "update_id": 2003,
+                        "callback_query": {
+                            "id": "cq_2",
+                            "data": "k:cq:pptx",
+                            "message": {"chat": {"id": 99887711}},
+                        },
+                    },
+                )
+            self.assertEqual(len(dispatched), 1)
+            self.assertIn("Тропосфера", dispatched[0])

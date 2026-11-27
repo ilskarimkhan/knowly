@@ -86,3 +86,21 @@ class TelegramFormat(unittest.TestCase):
         self.assertIn("<u>Важное замечание:</u>", html_val)
         self.assertIn("<s>сила не всегда постоянна</s>", html_val)
         self.assertIn("<i>Применимо для материальной точки.</i>", html_val)
+
+    def test_markdown_links_headings_and_bullets_to_telegram_html(self):
+        raw = (
+            "### Фотосинтез\n"
+            "- Световая фаза идёт на тилакоидах [1]\n"
+            "* Темновая фаза — цикл Кальвина\n\n"
+            "🔗 **Источники:**\n"
+            "• [1] [Фотосинтез — Википедия (RU)](https://ru.wikipedia.org/wiki/Photosynthesis)"
+        )
+        html_val = format_telegram_html(raw)
+        self.assertIn("<b>Фотосинтез</b>", html_val)
+        self.assertNotIn("###", html_val)
+        self.assertIn("• Световая фаза идёт на тилакоидах [1]", html_val)
+        self.assertIn("• Темновая фаза — цикл Кальвина", html_val)
+        self.assertIn(
+            '<a href="https://ru.wikipedia.org/wiki/Photosynthesis">Фотосинтез — Википедия (RU)</a>',
+            html_val,
+        )

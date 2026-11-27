@@ -154,91 +154,137 @@ def _parse_deadline_str(deadline_raw: str, timezone_name: str | ZoneInfo = "UTC"
     return candidate
 
 
+_TRIVIAL_CHAT_RE = re.compile(
+    r"^(?:привет|здравствуй(?:те)?|хай|салют|с[әа]лем|hello|hi|спасибо|благодарю|ок|ладно|понял|понятно|круто|супер|класс|хорошо|давай|ясно|как\s+дела|что\s+ты\s+умеешь|помощь|help)\b[?!.,\s]*$",
+    re.IGNORECASE,
+)
+
+
+def _should_fetch_web_grounding(query: str) -> bool:
+    clean = str(query or "").strip()
+    if len(clean) < 10 or _TRIVIAL_CHAT_RE.match(clean):
+        return False
+    low = clean.lower()
+    if "?" in clean:
+        return True
+    return any(
+        kw in low
+        for kw in (
+            "кто такой",
+            "кто такая",
+            "кто открыл",
+            "кто изобр",
+            "что такое",
+            "что означает",
+            "когда ",
+            "в каком году",
+            "почему ",
+            "зачем ",
+            "как работает",
+            "как устроен",
+            "как происходит",
+            "в чём разница",
+            "в чем разница",
+            "чем отличается",
+            "какие причины",
+            "какие последствия",
+            "расскажи про",
+            "объясни",
+            "столица",
+            "закон ",
+            "теорем",
+            "формул",
+            "принцип ",
+            "эффект ",
+            "определени",
+            "факты ",
+            "актуальн",
+            "процесс ",
+            "цикл ",
+            "истори",
+            "климат",
+            "фотосинтез",
+        )
+    )
+
+
 async def _fetch_fast_wiki_grounding(query: str) -> str:
     """Backward-compatible wrapper returning plain factual grounding text."""
     text, _ = await _fetch_fast_web_grounding(query)
     return text
 
 
-async def _fetch_fast_web_grounding(query: str) -> tuple[str, list[dict[str, str]]]:
+async def _fetch_fast_web_grounding(
+    query: str, language: str = "ru"
+) -> tuple[str, list[dict[str, str]]]:
     """Multi-source factual web grounding (Wikipedia + OpenAlex + arXiv + keyed search) for chat."""
     if os.getenv("KNOWLY_OFFLINE") == "1":
         return "", []
     clean = str(query or "").strip()
-    if len(clean) < 12:
-        return "", []
-    low = clean.lower()
-    if not any(
-        kw in low
-        for kw in (
-            "кто такой",
-            "кто такая",
-            "что такое",
-            "что означает",
-            "когда ",
-            "в каком году",
-            "почему ",
-            "столица",
-            "закон ",
-            "теорема",
-            "формула",
-            "принцип ",
-            "эффект ",
-            "определение",
-            "факты ",
-            "актуальн",
-        )
-    ):
+    if not _should_fetch_web_grounding(clean):
         return "", []
 
     try:
         from app.media_orchestrator import search_educational_web
 
         hits = await asyncio.wait_for(
-            search_educational_web(clean, language="ru", max_results=3),
-            timeout=2.8,
+            search_educational_web(clean, language=language, max_results=3),
+            timeout=3.2,
         )
         if not hits:
             return "", []
-        lines: list[str] = ["Проверенные источники для ответа (можешь опираться на [1], [2]):"]
+        lines: list[str] = [
+            "Проверенные источники для ответа (ссылайся в тексте как [1], [2] рядом с фактами):"
+        ]
         src_refs: list[dict[str, str]] = []
         for idx, s in enumerate(hits, 1):
             lines.append(f"[{idx}] {s.title} ({s.domain}): {s.snippet[:320]}")
-            src_refs.append({"title": s.title[:60], "url": s.url, "domain": s.domain})
+            src_refs.append({"title": s.title[:65], "url": s.url, "domain": s.domain})
         return "\n".join(lines), src_refs
     except Exception:
         return "", []
 
 
-async def _fast_chat_reply(
+async def _fast_chat_reply_rich(
     text: str,
     recent_context: str = "",
     messages: list[dict[str, str]] | None = None,
     user_id: str = "",
-) -> str:
-    """Generates a concise, helpful Russian academic reply via fast NLU provider with safe fallback."""
+) -> tuple[str, list[dict[str, str]]]:
+    """Generates a grounded academic chat reply with clickable citations and structured sources."""
     try:
         from app.ai_router import FreeAIRouter
+        from app.handbook_i18n import detect_document_language
         from app.session_context import (
             get_conversation_messages_for_llm,
             get_session_summary_for_llm,
+            get_user_session,
         )
 
         router = FreeAIRouter()
         eff_context = recent_context
         eff_messages = messages
+        lang = detect_document_language(text)
         if user_id:
+            session = get_user_session(user_id)
+            if (
+                lang == "ru"
+                and session.user_profile
+                and session.user_profile.preferred_language in ("kz", "en")
+            ):
+                lang = session.user_profile.preferred_language
             if not eff_context:
                 eff_context = get_session_summary_for_llm(user_id, include_turns=False)
             if eff_messages is None:
                 eff_messages = get_conversation_messages_for_llm(user_id, limit=8)
 
-        grounding_text, grounding_sources = await _fetch_fast_web_grounding(text)
+        grounding_text, grounding_sources = await _fetch_fast_web_grounding(text, language=lang)
 
         sys_prompt = (
             "Ты — Knowly, доброжелательный и точный учебный ИИ-помощник.\n"
-            "Отвечай на грамотном русском языке без лишней воды и англицизмов, опираясь на историю диалога и профиль ученика.\n"
+            "Отвечай на грамотном русском языке (или на языке вопроса) без лишней воды, опираясь на историю диалога и профиль ученика.\n"
             "Если пользователь ссылается на предыдущий вопрос, загруженный файл или просит уточнить — продолжай контекст.\n"
+            "Если ниже переданы проверенные источники [1], [2] — встраивай ссылки [1], [2] в утверждения ответа и НЕ придумывай несуществующие URL.\n"
             "ПРАВИЛА ОФОРМЛЕНИЯ ТЕКСТА И ФОРМУЛ ДЛЯ TELEGRAM:\n"
             "• **Жирный шрифт** для названий законов, определений и акцентов.\n"
             "• _Курсив_ для физического смысла, условий и пояснений (например: _где v = 0 на вершине_).\n"
@@ -281,9 +327,12 @@ async def _fast_chat_reply(
 
             formatted = _math(reply.strip())
             if grounding_sources:
-                links = " · ".join(f"[{s['domain']}]({s['url']})" for s in grounding_sources[:2])
-                formatted += f"\n\n🔗 Источники: {links}"
-            return formatted
+                src_lines = [
+                    f"• [{idx}] [{s['title']}]({s['url']}) — _{s['domain']}_"
+                    for idx, s in enumerate(grounding_sources[:3], 1)
+                ]
+                formatted += "\n\n🔗 **Источники:**\n" + "\n".join(src_lines)
+            return formatted, grounding_sources
     except Exception as exc:
         _log.debug("Fast chat LLM fallback triggered: %s", exc)
 
@@ -291,7 +340,94 @@ async def _fast_chat_reply(
         "👋 Привет! Я учебный агент **Knowly**.\n\n"
         "Я могу помочь разобрать задачу по шагам, построить точную 2D-схему или конспект 300 DPI, "
         "провести исследование с источниками, сравнить варианты (MCDA) или поставить расписание на мониторинг."
+    ), []
+
+
+async def _fast_chat_reply(
+    text: str,
+    recent_context: str = "",
+    messages: list[dict[str, str]] | None = None,
+    user_id: str = "",
+) -> str:
+    """Backward-compatible wrapper returning formatted chat reply string."""
+    reply_text, _ = await _fast_chat_reply_rich(
+        text=text,
+        recent_context=recent_context,
+        messages=messages,
+        user_id=user_id,
     )
+    return reply_text
+
+
+def build_chat_followup_markup(
+    topic: str = "",
+    *,
+    include_visual: bool = True,
+    include_video: bool = True,
+    include_quiz: bool = True,
+) -> dict[str, Any]:
+    """Builds compact contextual quick-action buttons below substantive chat replies."""
+    from app.telegram_ui import button, inline
+
+    rows: list[list[dict[str, str]]] = [
+        [button("📄 Конспект (PDF)", "cq:pdf"), button("📊 Презентация 16:9", "cq:pptx")]
+    ]
+    row2: list[dict[str, str]] = []
+    if include_visual:
+        row2.append(button("🖼 Схема / фото", "cq:visual"))
+    if include_video:
+        row2.append(button("🎬 Видеоурок", "cq:video"))
+    if row2:
+        rows.append(row2)
+    if include_quiz:
+        rows.append([button("🧠 Мини-тест по теме", "cq:quiz")])
+    return inline(*rows)
+
+
+def resolve_chat_quick_prompt(user_id: str, action_key: str) -> tuple[str | None, str]:
+    """Resolves a quick-action button click into a focused follow-up prompt using session memory."""
+    from app.session_context import (
+        _extract_topic_candidate_from_turn,
+        get_user_session,
+        is_placeholder_topic,
+    )
+
+    session = get_user_session(user_id)
+    topic = str(session.user_profile.current_focus_topic or "").strip()
+    if not topic or is_placeholder_topic(topic):
+        for turn in reversed(session.recent_turns):
+            t_top = str(turn.get("topic") or "").strip()
+            if t_top and not is_placeholder_topic(t_top):
+                topic = t_top
+                break
+            if turn.get("role") == "user":
+                cand = _extract_topic_candidate_from_turn(str(turn.get("text") or ""))
+                if cand:
+                    topic = cand
+                    break
+
+    if (
+        not topic
+        and session.active_document
+        and not is_placeholder_topic(session.active_document.topic)
+    ):
+        topic = session.active_document.topic
+    if not topic and session.uploaded_files:
+        uf = session.uploaded_files[-1]
+        topic = re.sub(r"[_-]+", " ", os.path.splitext(uf.filename)[0]).strip() or uf.filename
+
+    clean_key = (action_key or "").strip().lower()
+    if not topic:
+        return None, ""
+
+    prompts = {
+        "pdf": f"Сделай подробный конспект по теме «{topic}» в формате pdf",
+        "pptx": f"Сделай презентацию по теме «{topic}» в формате pptx",
+        "visual": f"Покажи наглядную схему по теме «{topic}»",
+        "video": f"Найди видеоурок по теме «{topic}»",
+        "quiz": f"Задай 3 вопроса для самопроверки с ответами в конце по теме «{topic}»",
+    }
+    return prompts.get(clean_key), topic
 
 
 def _handle_memory_or_context_command(user_id: str, clean_text: str) -> OrchestratorResult | None:
@@ -874,7 +1010,7 @@ async def _process_user_request_inner(
         )
 
     if intent == IntentType.MEDIA_VIDEO:
-        from app.session_context import get_user_session
+        from app.session_context import _extract_topic_candidate_from_turn, get_user_session
 
         prof = get_user_session(user_id).user_profile
         lang = (
@@ -882,21 +1018,30 @@ async def _process_user_request_inner(
             if prof and prof.preferred_language in ("ru", "kz", "en")
             else "ru"
         )
+        vid_topic = (
+            structured.attributes.get("topic")
+            or _extract_topic_candidate_from_turn(clean_text)
+            or clean_text
+        )
         res = await SearchEducationalVideosTool().execute(
             {
-                "topic": structured.attributes.get("topic") or clean_text,
+                "topic": vid_topic,
                 "subject": structured.attributes.get("subject", ""),
                 "language": lang,
             },
             user_id=user_id,
         )
+        kb = res.reply_markup or build_chat_followup_markup(
+            vid_topic, include_video=False, include_quiz=False
+        )
         return OrchestratorResult(
             text=res.output,
-            reply_markup=res.reply_markup,
+            reply_markup=kb,
             action_type="media_video",
-            metadata=res.metadata,
+            metadata={**(res.metadata or {}), "topic": vid_topic},
         )
 
+    chat_sources: list[dict[str, str]] = []
     if structured.direct_reply:
         reply_text = structured.direct_reply
     else:
@@ -904,16 +1049,43 @@ async def _process_user_request_inner(
         if session_ctx and session_ctx.get("recent_context"):
             chat_summary = f"{chat_summary}\n{session_ctx['recent_context']}".strip()
         history_msgs = get_conversation_messages_for_llm(user_id, limit=8)
-        reply_text = await _fast_chat_reply(
+        reply_text, chat_sources = await _fast_chat_reply_rich(
             clean_text,
             recent_context=chat_summary,
             messages=history_msgs,
             user_id=user_id,
         )
+
+    from app.session_context import _extract_topic_candidate_from_turn, get_user_session
+
+    chat_topic = ""
+    if not _TRIVIAL_CHAT_RE.match(clean_text):
+        chat_topic = _extract_topic_candidate_from_turn(clean_text)
+    if chat_topic and any(
+        w in chat_topic.lower() for w in ("вопрос", "самопровер", "тест по теме")
+    ):
+        chat_topic = str(get_user_session(user_id).user_profile.current_focus_topic or "")
+
+    reply_kb = None
+    is_substantive = bool(
+        (chat_topic or chat_sources or len(reply_text) >= 150)
+        and not _TRIVIAL_CHAT_RE.match(clean_text)
+        and not structured.direct_reply
+        and "вопрос" not in clean_text.lower()[:30]
+    )
+    if is_substantive:
+        reply_kb = build_chat_followup_markup(chat_topic)
+
     return OrchestratorResult(
         text=reply_text,
+        reply_markup=reply_kb,
         action_type="chat",
-        metadata={"confidence": structured.confidence, "channel": channel},
+        metadata={
+            "confidence": structured.confidence,
+            "channel": channel,
+            **({"topic": chat_topic} if chat_topic else {}),
+            **({"sources": chat_sources} if chat_sources else {}),
+        },
     )
 
 

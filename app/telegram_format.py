@@ -282,6 +282,28 @@ def format_telegram_html(text: str) -> str:
 
     text = re.sub(r"`([^`\n]+)`", repl_code, text)
 
+    # 2b. Extract safe Markdown links [label](https://...) BEFORE html.escape
+    def repl_link(m):
+        url_txt = m.group(2).strip()
+        if not url_txt.startswith(("https://", "http://")):
+            return m.group(0)
+        idx = len(placeholders)
+        label_txt = html.escape(m.group(1).strip() or url_txt)
+        safe_url = html.escape(url_txt, quote=True)
+        placeholders.append(f'<a href="{safe_url}">{label_txt}</a>')
+        return f"§§PLCODE{idx}§§"
+
+    text = re.sub(r"\[([^\]\n]{1,140})\]\((https?://[^\s)\n]+)\)", repl_link, text)
+
+    # 2c. Normalize Markdown headings & unordered list bullets before italic parsing
+    text = re.sub(
+        r"^#{1,4}\s+(.+?)\s*$",
+        lambda m: f"**{m.group(1).strip('* ').strip()}**",
+        text,
+        flags=re.MULTILINE,
+    )
+    text = re.sub(r"^[ \t]*[-*]\s+", "• ", text, flags=re.MULTILINE)
+
     # 3. HTML escape remaining plain text
     text = html.escape(text)
 

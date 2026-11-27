@@ -38,6 +38,23 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Этап 4: Полировка текстового чата, кликабельные цитаты веб-источников, быстрые inline-кнопки и длинные сообщения в Telegram
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Кликабельные ссылки, заголовки и списки (`app/telegram_format.py`, `run_telegram_bot.py`)**:
+    - В `format_telegram_html` добавлена безопасная конвертация Markdown-ссылок `[label](https?://...)` в `<a href="...">...</a>`, Markdown-заголовков `#...` в `<b>...</b>` и маркеров списков `- ` / `* ` в `• `.
+    - В `run_telegram_bot.py` добавлен `_split_telegram_chunks` (безопасное разбиение ответов > 3600 символов по абзацам/строкам с переносом `reply_markup` на финальный чанк) и `disable_web_page_preview=True` для ответов со ссылками.
+  - **2. Умный веб-граундинг, нумерованные цитаты `[1]` и контекстные быстрые действия (`app/brain_orchestrator.py`, `app/agentic_engine.py`)**:
+    - В `app/brain_orchestrator.py` расширен триггер `_should_fetch_web_grounding` (исключая приветствия `_TRIVIAL_CHAT_RE`), учтён язык профиля в `_fetch_fast_web_grounding`, добавлена функция `_fast_chat_reply_rich` (встроенные ссылки `[1]`, `[2]` + блок `🔗 Источники:` + `metadata["sources"]`).
+    - Реализованы `build_chat_followup_markup` (`k:cq:pdf`, `k:cq:pptx`, `k:cq:visual`, `k:cq:video`, `k:cq:quiz`) и `resolve_chat_quick_prompt`, которые привязываются к текущей теме диалога без переполнения 64-байтового лимита `callback_data`. В `run_telegram_bot.py` добавлен обработчик callback-кнопок `k:cq:*` / `chat_quick:*`.
+    - В `SearchEducationalVideosTool` и `SearchVerifiedMediaTool` (`app/agentic_engine.py`) добавлены кнопки быстрых действий по найденной теме.
+    - В `app/media_orchestrator.py` и `app/strategist.py` убрано ложное срабатывание стемма `"холодн"` → `"Холодная война"` (заменено на `"холодная войн"` / `"холодной войн"`).
+  - **3. Верификация (`tests/test_telegram_format.py`, `tests/test_context_and_memory.py`)**:
+    - Пройден `ruff check` и `ruff format --check` по всему репозиторию (`0` ошибок).
+    - Пройдены 67/67 тестов (`test_telegram_format`, `test_context_and_memory`, `test_media_orchestrator`, `test_brain_orchestrator`, `test_tiered_integration`, `test_web_search`, `test_telegram_voice`, `test_api_chat_pptx_generation`) + живая E2E-проверка веб-граундинга, кликабельных `<a href=...>` ссылок и `k:cq:*` кнопок.
+- **Что делать дальше / Важный контекст**:
+  - Следующий и заключительный шаг общего плана — **Этап 5**: сквозное тестирование Telegram-бота и всех форматов экспорта (DOCX, HTML, Study Pack ZIP, загруженные файлы пользователя в презентациях/конспектах и проверка на финальный зелёный прогон всего бэкенда `python -m tools.check_backend`).
+
 ### `[Gemini]` — Этап 3: Перестройка генератора 16:9 презентаций на WCAG-палитры, уникальные медиа на слайд, новые макеты и видеоресурсы
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

@@ -180,7 +180,8 @@ RU_TO_EN_DOMAIN_TERMS: dict[str, str] = {
     "стратосфер": "Stratosphere ozone layer atmosphere diagram",
     "климат": "Climate zone world map",
     "казахстан": "Kazakhstan physical map geography",
-    "холодн": "Cold War Europe map alliances",
+    "холодная войн": "Cold War Europe map alliances",
+    "холодной войн": "Cold War Europe map alliances",
     "тригонометр": "Unit circle trigonometry",
     "закон ома": "Ohm law electric circuit diagram",
     "закон кулон": "Coulomb law electric field diagram",
@@ -243,7 +244,11 @@ RU_TO_EN_SCHOLARLY_TERMS: dict[str, tuple[str, tuple[str, ...]]] = {
         "trigonometry trigonometric functions unit circle",
         ("trigonometr", "sine", "cosine", "radian"),
     ),
-    "холодн": (
+    "холодная войн": (
+        "Cold War geopolitics NATO Warsaw Pact history",
+        ("cold war", "soviet", "nato", "warsaw"),
+    ),
+    "холодной войн": (
         "Cold War geopolitics NATO Warsaw Pact history",
         ("cold war", "soviet", "nato", "warsaw"),
     ),
@@ -1259,7 +1264,8 @@ _RU_EN_WIKI_ARTICLES: dict[str, tuple[str, str]] = {
     "хлоропласт": ("Хлоропласт", "Chloroplast"),
     "митохондр": ("Митохондрия", "Mitochondrion"),
     "закон ома": ("Закон Ома", "Ohm's law"),
-    "холодн": ("Холодная война", "Cold War"),
+    "холодная войн": ("Холодная война", "Cold War"),
+    "холодной войн": ("Холодная война", "Cold War"),
     "тригонометр": ("Тригонометрия", "Trigonometry"),
     "казахстан": ("Казахстан", "Geography of Kazakhstan"),
 }

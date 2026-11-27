@@ -57,34 +57,73 @@ async def tg_post(client: httpx.AsyncClient, method: str, **kwargs) -> dict:
         return {"ok": False, "error": str(exc)}
 
 
+def _split_telegram_chunks(text: str, limit: int = 3800) -> list[str]:
+    """Splits long chat replies along paragraph/line boundaries so Telegram never rejects with MESSAGE_TOO_LONG."""
+    raw = str(text or "")
+    if len(raw) <= limit:
+        return [raw]
+    chunks: list[str] = []
+    cur = ""
+    for para in raw.split("\n\n"):
+        sep = "\n\n" if cur else ""
+        if len(cur) + len(sep) + len(para) <= limit:
+            cur = f"{cur}{sep}{para}"
+        else:
+            if cur:
+                chunks.append(cur)
+                cur = ""
+            if len(para) <= limit:
+                cur = para
+            else:
+                for line in para.split("\n"):
+                    lsep = "\n" if cur else ""
+                    if len(cur) + len(lsep) + len(line) <= limit:
+                        cur = f"{cur}{lsep}{line}"
+                    else:
+                        if cur:
+                            chunks.append(cur)
+                        while len(line) > limit:
+                            chunks.append(line[:limit])
+                            line = line[limit:]
+                        cur = line
+    if cur:
+        chunks.append(cur)
+    return chunks or [raw[:limit]]
+
+
 async def send_smart_message(
     client: httpx.AsyncClient,
     chat_id: int,
     text: str,
     reply_markup: dict | None = None,
 ):
-    """Sends text message with rich Telegram HTML formatting, falling back on syntax error."""
-    html_text = format_telegram_html(text)
+    """Sends text message with rich Telegram HTML formatting, chunking >3800 chars safely and disabling huge link previews."""
+    raw_chunks = _split_telegram_chunks(text, limit=3600)
+    disable_preview = "http://" in text or "https://" in text
 
-    payload = {
-        "chat_id": chat_id,
-        "text": html_text,
-        "parse_mode": "HTML",
-    }
-    if reply_markup:
-        payload["reply_markup"] = reply_markup
+    for idx, raw_chunk in enumerate(raw_chunks):
+        is_last = idx == len(raw_chunks) - 1
+        html_text = format_telegram_html(raw_chunk)
+        payload: dict = {
+            "chat_id": chat_id,
+            "text": html_text,
+            "parse_mode": "HTML",
+        }
+        if disable_preview:
+            payload["disable_web_page_preview"] = True
+        if is_last and reply_markup:
+            payload["reply_markup"] = reply_markup
 
-    res = await tg_post(client, "sendMessage", json=payload)
-    if not res.get("ok"):
-        logger.warning(
-            "Telegram HTML parse rejected for chat %s: %s. Falling back to plain text.",
-            chat_id,
-            res.get("description", res),
-        )
-        # Fallback to plain text without parse_mode, but guarantee clean Unicode math!
-        payload["text"] = _math(text)
-        payload.pop("parse_mode", None)
-        await tg_post(client, "sendMessage", json=payload)
+        res = await tg_post(client, "sendMessage", json=payload)
+        if not res.get("ok"):
+            logger.warning(
+                "Telegram HTML parse rejected for chat %s: %s. Falling back to plain text.",
+                chat_id,
+                res.get("description", res),
+            )
+            payload["text"] = _math(raw_chunk)
+            payload.pop("parse_mode", None)
+            await tg_post(client, "sendMessage", json=payload)
 
 
 async def send_smart_photo(
@@ -853,6 +892,78 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
             await send_smart_message(
                 client, chat_id, "👌 Хорошо, отменил. Напиши новый вопрос или тему."
             )
+            return
+
+        if data.startswith(("k:cq:", "chat_quick:")):
+            action_key = data.split(":")[-1]
+            from app.brain_orchestrator import resolve_chat_quick_prompt
+
+            prompt, resolved_topic = resolve_chat_quick_prompt(user_id, action_key)
+            if not prompt:
+                await send_smart_message(
+                    client,
+                    chat_id,
+                    "📝 Не нашёл активную тему в диалоге. Напиши тему текстом — и я сразу выполню действие!",
+                )
+                return
+
+            action_kind = (
+                "upload_photo"
+                if action_key == "visual"
+                else ("upload_document" if action_key in ("pdf", "pptx") else "typing")
+            )
+            await tg_post(
+                client, "sendChatAction", json={"chat_id": chat_id, "action": action_kind}
+            )
+            st_msg_id = None
+            try:
+                st_resp = await tg_post(
+                    client,
+                    "sendMessage",
+                    json={
+                        "chat_id": chat_id,
+                        "text": f"🤖 <b>Knowly:</b>\n⏳ <i>Готовлю материал по теме «{resolved_topic}»...</i>",
+                        "parse_mode": "HTML",
+                    },
+                )
+                if isinstance(st_resp, dict) and st_resp.get("ok"):
+                    st_msg_id = st_resp.get("result", {}).get("message_id")
+            except Exception:
+                pass
+
+            res = await process_user_request(text=prompt, user_id=user_id)
+            if st_msg_id:
+                try:
+                    await tg_post(
+                        client,
+                        "deleteMessage",
+                        json={"chat_id": chat_id, "message_id": st_msg_id},
+                    )
+                except Exception:
+                    pass
+
+            if res.photo_bytes:
+                await send_smart_photo(
+                    client,
+                    chat_id,
+                    res.photo_bytes,
+                    filename=res.photo_filename or "diagram.png",
+                    caption=res.text,
+                    reply_markup=res.reply_markup,
+                )
+            elif res.file_bytes and res.filename:
+                if res.text:
+                    await send_smart_message(client, chat_id, res.text)
+                await send_smart_document(
+                    client,
+                    chat_id,
+                    res.file_bytes,
+                    filename=res.filename,
+                    caption=f"📎 {res.filename}",
+                    reply_markup=res.reply_markup,
+                )
+            else:
+                await send_smart_message(client, chat_id, res.text, reply_markup=res.reply_markup)
             return
 
         if data.startswith("clarify_doc:"):

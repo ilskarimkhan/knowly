@@ -63,25 +63,25 @@ ExampleStyleLiteral = Literal[
 DEFAULT_ARCHETYPE_PALETTES: dict[str, dict[str, str]] = {
     "academic_textbook": {
         "primary_hex": "#1E3A8A",  # Sapphire Navy
-        "accent_hex": "#B45309",   # Academic Amber
+        "accent_hex": "#B45309",  # Academic Amber
         "soft_bg_hex": "#F8FAFC",
         "tint_bg_hex": "#EFF6FF",
     },
     "visual_atlas": {
         "primary_hex": "#0F4C5C",  # Deep Ocean Teal
-        "accent_hex": "#B45309",   # Warm Terracotta Ochre
+        "accent_hex": "#B45309",  # Warm Terracotta Ochre
         "soft_bg_hex": "#F6FBFB",
         "tint_bg_hex": "#E6F4F6",
     },
     "field_guide": {
         "primary_hex": "#14532D",  # Botanical Forest Green
-        "accent_hex": "#0369A1",   # Mineral Sky Blue
+        "accent_hex": "#0369A1",  # Mineral Sky Blue
         "soft_bg_hex": "#F7FAF8",
         "tint_bg_hex": "#ECFDF5",
     },
     "historical_chronicle": {
         "primary_hex": "#7C2D12",  # Archival Burgundy-Umber
-        "accent_hex": "#92400E",   # Parchment Bronze
+        "accent_hex": "#92400E",  # Parchment Bronze
         "soft_bg_hex": "#FAF8F5",
         "tint_bg_hex": "#FEF3C7",
     },
@@ -104,12 +104,48 @@ _FORBIDDEN_SUBJECT_NAMES = {
 }
 
 _TRANSLIT_MAP = {
-    "а": "a", "б": "b", "в": "v", "г": "g", "ғ": "gh", "д": "d", "е": "e", "ё": "yo",
-    "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "қ": "q", "л": "l", "м": "m",
-    "н": "n", "ң": "ng", "о": "o", "ө": "o", "п": "p", "р": "r", "с": "s", "т": "t",
-    "у": "u", "ұ": "u", "ү": "u", "ф": "f", "х": "kh", "һ": "h", "ц": "ts", "ч": "ch",
-    "ш": "sh", "щ": "shch", "ъ": "", "ы": "y", "і": "i", "ь": "", "э": "e", "ю": "yu",
-    "я": "ya", "ә": "a",
+    "а": "a",
+    "б": "b",
+    "в": "v",
+    "г": "g",
+    "ғ": "gh",
+    "д": "d",
+    "е": "e",
+    "ё": "yo",
+    "ж": "zh",
+    "з": "z",
+    "и": "i",
+    "й": "y",
+    "к": "k",
+    "қ": "q",
+    "л": "l",
+    "м": "m",
+    "н": "n",
+    "ң": "ng",
+    "о": "o",
+    "ө": "o",
+    "п": "p",
+    "р": "r",
+    "с": "s",
+    "т": "t",
+    "у": "u",
+    "ұ": "u",
+    "ү": "u",
+    "ф": "f",
+    "х": "kh",
+    "һ": "h",
+    "ц": "ts",
+    "ч": "ch",
+    "ш": "sh",
+    "щ": "shch",
+    "ъ": "",
+    "ы": "y",
+    "і": "i",
+    "ь": "",
+    "э": "e",
+    "ю": "yu",
+    "я": "ya",
+    "ә": "a",
 }
 
 
@@ -125,7 +161,9 @@ def make_ascii_slug(text: str, max_words: int = 4) -> str:
     return "_".join(filtered[:max_words])[:44]
 
 
-def _hex_to_rgb(hex_color: str, default: tuple[int, int, int] = (30, 58, 138)) -> tuple[int, int, int]:
+def _hex_to_rgb(
+    hex_color: str, default: tuple[int, int, int] = (30, 58, 138)
+) -> tuple[int, int, int]:
     clean = (hex_color or "").strip().lstrip("#")
     if len(clean) == 3:
         clean = "".join(c * 2 for c in clean)
@@ -188,13 +226,86 @@ def infer_discipline_from_text(text: str, lang: str = "ru") -> str:
     """Deterministic safety classifier used ONLY if an LLM ever returns an empty/forbidden subject."""
     t = (text or "").lower()
     rules_ru = [
-        (("холодн", "войн", "истори", "импери", "революц", "ссср", "век", "династ", "тарих"), "Всемирная история"),
-        (("атмосфер", "климат", "географ", "рельеф", "океан", "почв", "материк", "широт", "муссон", "циклон"), "География"),
-        (("тригонометр", "синус", "косинус", "производн", "интеграл", "логарифм", "уравнен", "алгебр", "геометр", "функци", "математ"), "Математика"),
-        (("нейрон", "клетк", "биолог", "генетик", "днк", "эволюц", "фотосинтез", "ткани", "физиолог", "анатом"), "Биология"),
-        (("кинемат", "динамик", "физик", "термодинам", "электр", "магнит", "оптик", "квант", "механик"), "Физика"),
+        (
+            (
+                "холодная войн",
+                "холодной войн",
+                "войн",
+                "истори",
+                "импери",
+                "революц",
+                "ссср",
+                "век",
+                "династ",
+                "тарих",
+            ),
+            "Всемирная история",
+        ),
+        (
+            (
+                "атмосфер",
+                "климат",
+                "географ",
+                "рельеф",
+                "океан",
+                "почв",
+                "материк",
+                "широт",
+                "муссон",
+                "циклон",
+            ),
+            "География",
+        ),
+        (
+            (
+                "тригонометр",
+                "синус",
+                "косинус",
+                "производн",
+                "интеграл",
+                "логарифм",
+                "уравнен",
+                "алгебр",
+                "геометр",
+                "функци",
+                "математ",
+            ),
+            "Математика",
+        ),
+        (
+            (
+                "нейрон",
+                "клетк",
+                "биолог",
+                "генетик",
+                "днк",
+                "эволюц",
+                "фотосинтез",
+                "ткани",
+                "физиолог",
+                "анатом",
+            ),
+            "Биология",
+        ),
+        (
+            (
+                "кинемат",
+                "динамик",
+                "физик",
+                "термодинам",
+                "электр",
+                "магнит",
+                "оптик",
+                "квант",
+                "механик",
+            ),
+            "Физика",
+        ),
         (("хими", "молекул", "валент", "реакци", "кислот", "щелоч", "органик", "изомер"), "Химия"),
-        (("алгоритм", "программир", "python", "базы данных", "информатик", "сети", "код"), "Информатика"),
+        (
+            ("алгоритм", "программир", "python", "базы данных", "информатик", "сети", "код"),
+            "Информатика",
+        ),
         (("инфляц", "ввп", "рынок", "экономик", "спрос", "предложен", "макроэконом"), "Экономика"),
         (("конституц", "право", "закон", "государств", "гражданск", "юрис"), "Правоведение"),
         (("роман", "поэзи", "литератур", "драма", "сюжет", "лирик"), "Литература"),
@@ -230,7 +341,11 @@ def infer_discipline_from_text(text: str, lang: str = "ru") -> str:
                 }
                 return en_map.get(label_ru, label_ru)
             return label_ru
-    return "Академические исследования" if lang == "ru" else ("Академиялық пән" if lang == "kz" else "Academic Studies")
+    return (
+        "Академические исследования"
+        if lang == "ru"
+        else ("Академиялық пән" if lang == "kz" else "Academic Studies")
+    )
 
 
 class DesignThemeSpec(BaseModel):
@@ -247,8 +362,12 @@ class DesignThemeSpec(BaseModel):
         defaults = DEFAULT_ARCHETYPE_PALETTES.get(
             self.archetype, DEFAULT_ARCHETYPE_PALETTES["academic_textbook"]
         )
-        self.soft_bg_hex = ensure_light_tint(self.soft_bg_hex or defaults["soft_bg_hex"], defaults["soft_bg_hex"], 0.92)
-        self.tint_bg_hex = ensure_light_tint(self.tint_bg_hex or defaults["tint_bg_hex"], defaults["tint_bg_hex"], 0.87)
+        self.soft_bg_hex = ensure_light_tint(
+            self.soft_bg_hex or defaults["soft_bg_hex"], defaults["soft_bg_hex"], 0.92
+        )
+        self.tint_bg_hex = ensure_light_tint(
+            self.tint_bg_hex or defaults["tint_bg_hex"], defaults["tint_bg_hex"], 0.87
+        )
         self.primary_hex = ensure_wcag_contrast(
             self.primary_hex or defaults["primary_hex"], self.soft_bg_hex, min_ratio=4.6
         )
@@ -306,7 +425,16 @@ class StrategySpec(BaseModel):
         topic_low = self.topic_title.lower()
         is_humanities_history = any(
             k in subj_low or k in topic_low
-            for k in ("истори", "тарих", "history", "литератур", "әдебиет", "философ", "право", "политолог")
+            for k in (
+                "истори",
+                "тарих",
+                "history",
+                "литератур",
+                "әдебиет",
+                "философ",
+                "право",
+                "политолог",
+            )
         )
         is_geography_earth = any(
             k in subj_low or k in topic_low
@@ -320,7 +448,16 @@ class StrategySpec(BaseModel):
         # Prevent out-of-place math proof blocks in History/Literature/Law
         if is_humanities_history:
             seen = [b for b in seen if b not in ("formula_card", "theorem_proof")]
-            for must_b in ("prose", "timeline", "event_card", "cause_effect_chain", "primary_source", "comparison_table", "visual_slot", "key_takeaways"):
+            for must_b in (
+                "prose",
+                "timeline",
+                "event_card",
+                "cause_effect_chain",
+                "primary_source",
+                "comparison_table",
+                "visual_slot",
+                "key_takeaways",
+            ):
                 if must_b not in seen and len(seen) < 9:
                     seen.append(must_b)  # type: ignore[arg-type]
             if self.example_style == "calculation":
@@ -330,14 +467,34 @@ class StrategySpec(BaseModel):
 
         elif is_geography_earth:
             seen = [b for b in seen if b != "theorem_proof"]
-            for must_b in ("prose", "definition_list", "infographic_layers", "infographic_bars", "cause_effect_chain", "comparison_table", "visual_slot", "worked_example", "key_takeaways"):
+            for must_b in (
+                "prose",
+                "definition_list",
+                "infographic_layers",
+                "infographic_bars",
+                "cause_effect_chain",
+                "comparison_table",
+                "visual_slot",
+                "worked_example",
+                "key_takeaways",
+            ):
                 if must_b not in seen and len(seen) < 9:
                     seen.append(must_b)  # type: ignore[arg-type]
             if self.design_theme.end_summary_type == "formula_cheatsheet":
                 self.design_theme.end_summary_type = "one_page_synthesis"
 
         elif is_exact_math_phys:
-            for must_b in ("prose", "definition_list", "formula_card", "theorem_proof", "worked_example", "comparison_table", "visual_slot", "common_traps", "self_check"):
+            for must_b in (
+                "prose",
+                "definition_list",
+                "formula_card",
+                "theorem_proof",
+                "worked_example",
+                "comparison_table",
+                "visual_slot",
+                "common_traps",
+                "self_check",
+            ):
                 if must_b not in seen and len(seen) < 9:
                     seen.append(must_b)  # type: ignore[arg-type]
             self.example_style = "calculation"
@@ -417,8 +574,16 @@ async def run_editorial_strategist(
     teacher_context: str = "",
 ) -> StrategySpec:
     """Runs the Think-First Editorial Strategist with up to 3 self-correcting attempts."""
-    detected_lang = language_hint if language_hint in ("ru", "kz", "en") else detect_document_language(raw_query)
-    clean_hint_subj = "" if (subject_hint or "").strip().lower() in _FORBIDDEN_SUBJECT_NAMES else subject_hint.strip()
+    detected_lang = (
+        language_hint
+        if language_hint in ("ru", "kz", "en")
+        else detect_document_language(raw_query)
+    )
+    clean_hint_subj = (
+        ""
+        if (subject_hint or "").strip().lower() in _FORBIDDEN_SUBJECT_NAMES
+        else subject_hint.strip()
+    )
 
     base_user_prompt = (
         f"Запрос пользователя: {raw_query.strip()}\n"
@@ -453,7 +618,8 @@ async def run_editorial_strategist(
             _log.warning("[Strategist] Structured call attempt %d failed: %s", attempt, e_struct)
             try:
                 raw = await ai_router.chat_or_code(
-                    prompt=prompt + "\nВерни строго JSON с полями: reasoning, subject_name, topic_title, file_slug, language, audience_level, grade_num, document_mode, include_exam, include_glossary, example_style, allowed_block_types, block_selection_rationale, design_theme.",
+                    prompt=prompt
+                    + "\nВерни строго JSON с полями: reasoning, subject_name, topic_title, file_slug, language, audience_level, grade_num, document_mode, include_exam, include_glossary, example_style, allowed_block_types, block_selection_rationale, design_theme.",
                     system_prompt=STRATEGIST_SYSTEM_PROMPT,
                     temperature=0.15,
                     max_tokens=4096,
@@ -464,7 +630,9 @@ async def run_editorial_strategist(
                 return StrategySpec.model_validate(parsed)
             except Exception as e_plain:
                 last_err = str(e_plain)
-                _log.warning("[Strategist] Plain JSON fallback attempt %d failed: %s", attempt, e_plain)
+                _log.warning(
+                    "[Strategist] Plain JSON fallback attempt %d failed: %s", attempt, e_plain
+                )
 
     # If all 3 LLM retries failed (e.g. total network outage), construct a domain-accurate StrategySpec
     # strictly from the user's query text without ANY foreign subject content.
@@ -488,7 +656,11 @@ async def run_editorial_strategist(
         ex_style = "case_analysis"
     else:
         arch = "academic_textbook"
-        summary_t = "formula_cheatsheet" if any(k in subj_l for k in ("математ", "физик", "math", "physics")) else "one_page_synthesis"
+        summary_t = (
+            "formula_cheatsheet"
+            if any(k in subj_l for k in ("математ", "физик", "math", "physics"))
+            else "one_page_synthesis"
+        )
         doc_mode = "exam_prep"
         ex_style = "calculation" if summary_t == "formula_cheatsheet" else "case_analysis"
 
@@ -504,7 +676,9 @@ async def run_editorial_strategist(
         topic_title=norm_topic,
         file_slug=make_ascii_slug(norm_topic),
         language=detected_lang,  # type: ignore[arg-type]
-        audience_level=f"{grade_hint} класс" if detected_lang == "ru" else (f"{grade_hint}-сынып" if detected_lang == "kz" else f"Grade {grade_hint}"),
+        audience_level=f"{grade_hint} класс"
+        if detected_lang == "ru"
+        else (f"{grade_hint}-сынып" if detected_lang == "kz" else f"Grade {grade_hint}"),
         grade_num=grade_hint,
         document_mode=doc_mode,
         include_exam=not no_exam,

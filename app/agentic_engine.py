@@ -2625,9 +2625,16 @@ class SearchEducationalVideosTool(AgentTool):
         lines.append(
             "\n💡 Напиши *«сделай конспект по этому видео»* и вставь ссылку, чтобы получить PDF по субтитрам."
         )
+        from app.telegram_ui import button, inline
+
+        quick_kb = inline(
+            [button("📄 Конспект (PDF)", "cq:pdf"), button("📊 Презентация 16:9", "cq:pptx")],
+            [button("🧠 Мини-тест", "cq:quiz")],
+        )
         return ToolResult(
             name=self.name,
             output="\n".join(lines),
+            reply_markup=quick_kb,
             metadata={"topic": topic, "videos": [v.__dict__ for v in videos]},
         )
 
@@ -2671,12 +2678,20 @@ class SearchVerifiedMediaTool(AgentTool):
         photo_bytes = bundle.images[0].png_bytes if bundle.images else None
         if bundle.images:
             lines.append(f"\n🖼 {bundle.images[0].attribution}")
+        from app.telegram_ui import button, inline
+
+        quick_kb = inline(
+            [button("📄 Конспект (PDF)", "cq:pdf"), button("📊 Презентация 16:9", "cq:pptx")],
+            [button("🎬 Видеоуроки", "cq:video")],
+        )
         return ToolResult(
             name=self.name,
             output="\n".join(lines),
+            reply_markup=quick_kb,
             photo_bytes=photo_bytes,
             photo_filename="media_asset.png" if photo_bytes else None,
             metadata={
+                "topic": q,
                 "sources_count": len(bundle.web_sources),
                 "has_image": bool(photo_bytes),
                 "videos_count": len(bundle.videos),
