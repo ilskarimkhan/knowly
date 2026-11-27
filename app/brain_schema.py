@@ -49,4 +49,35 @@ CREATE TABLE IF NOT EXISTS media_asset_cache(
   created_at DOUBLE PRECISION NOT NULL
 );
 CREATE INDEX IF NOT EXISTS media_asset_cache_created ON media_asset_cache(media_type, created_at);
+
+CREATE TABLE IF NOT EXISTS artifacts(
+  artifact_id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  artifact_type TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  root_prompt TEXT NOT NULL DEFAULT '',
+  current_version INTEGER NOT NULL DEFAULT 1,
+  current_version_id TEXT NOT NULL DEFAULT '',
+  created_at DOUBLE PRECISION NOT NULL,
+  updated_at DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS artifacts_owner ON artifacts(user_id, updated_at);
+CREATE INDEX IF NOT EXISTS artifacts_owner_type ON artifacts(user_id, artifact_type, updated_at);
+
+CREATE TABLE IF NOT EXISTS artifact_versions(
+  version_id TEXT PRIMARY KEY,
+  artifact_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  version_num INTEGER NOT NULL,
+  parent_version_id TEXT NOT NULL DEFAULT '',
+  edit_instruction TEXT NOT NULL DEFAULT '',
+  spec_json TEXT NOT NULL DEFAULT '{}',
+  assets_manifest_json TEXT NOT NULL DEFAULT '{}',
+  output_file_path TEXT NOT NULL DEFAULT '',
+  output_mime TEXT NOT NULL DEFAULT '',
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  created_at DOUBLE PRECISION NOT NULL,
+  UNIQUE(artifact_id, version_num)
+);
+CREATE INDEX IF NOT EXISTS artifact_versions_artifact ON artifact_versions(artifact_id, version_num);
 """

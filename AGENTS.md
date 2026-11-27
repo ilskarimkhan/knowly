@@ -38,6 +38,26 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Видео и версионирование, Фаза 1: Единый `ArtifactStore`, пословные тайминги TTS и движок `FFmpeg`
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Схема БД и единый сервис версионирования (`app/brain_schema.py`, `app/artifact_store.py`, `app/session_context.py`)**:
+    - В `app/brain_schema.py` добавлены таблицы `artifacts` и `artifact_versions` (SQLite/PostgreSQL-совместимый DDL).
+    - В новом модуле `app/artifact_store.py` реализованы `create_artifact`, `append_version`, `get_artifact`, `list_user_artifacts`, `list_artifact_versions`, неразрушающий `rollback_artifact` (откат создаёт новую версию), атомарное сохранение файлов (`save_artifact_blob`) и движок диффа `compute_node_hash` / `compute_dirty_nodes` (с проверкой наличия кэшированных файлов на диске).
+    - В `app/session_context.py` добавлены поля `last_artifact_id` / `last_artifact_ids_by_type` и функции `record_versioned_artifact` / `resolve_target_artifact_id`.
+  - **2. Audio-First TTS с пословными таймингами и субтитрами (`app/voice_tts.py`)**:
+    - Добавлены пресеты голосов `VOICE_PRESETS` / `resolve_voice`, структуры `WordTiming` / `SubtitleCue` / `TimedSpeechResult`, `synthesize_speech_with_timings` (нативный `WordBoundary` через `edge-tts` с конвертацией 100-нс тиков в мс + fallback на `SentenceBoundary` и пропорциональную оценку + замер длительности через `probe_audio_duration_ms`).
+    - Реализованы `group_words_into_cues`, `build_timeline_cues`, `format_srt` и `format_ass` (адаптация `16:9` / `9:16`, safe-zone `MarginV=340` для вертикальных видео, караоке-теги `\kf`).
+  - **3. Движок `FFmpeg` и пакет `imageio-ffmpeg` (`app/ffmpeg_engine.py`)**:
+    - В `.venv` установлен `imageio-ffmpeg==0.8.2` (FFmpeg 9.0.2 без ручной системной установки).
+    - В `app/ffmpeg_engine.py` реализованы `probe_media`, `probe_audio_duration_ms`, `generate_silence_audio`, `concat_audio_with_pauses`, `render_image_motion_clip` (`static`, `ken_burns_in`, `ken_burns_out`, `pan_left`, `pan_right` с 2x апскейлом), `concat_video_clips` (с `xfade`), `mix_audio_with_bgm` (`sidechaincompress` ducking), `mux_video_audio_subtitles` (Windows-безопасное экранирование пути `ass=` и авто-ужатие под `max_size_mb`) и `validate_video_qa`.
+  - **4. Верификация (`tests/test_phase1_artifact_store_and_ffmpeg.py`)**:
+    - `ruff check app/ tests/ run_telegram_bot.py` — `All checks passed!`; `ruff format` — чисто.
+    - Пройдены `37/37` оффлайн-тестов (`tests.test_phase1_artifact_store_and_ffmpeg`, `tests.test_context_and_memory`, `tests.test_study_pack_and_generic_api`, `tests.test_telegram_voice`), включая реальную сквозную FFmpeg-сборку с BGM ducking и вшитыми `.ass`-субтитрами.
+    - Живой тест `synthesize_speech_with_timings` подтвердил нативный `WordBoundary` (`29952` байт, `4990 ms`, `6` слов, `2` субтитров).
+- **Что делать дальше / Важный контекст**:
+  - Следующий шаг — **Фаза 2 (Ядро Video Pipeline)**: `app/video_schema.py` и `app/video_orchestrator.py` (8 форматов/стилей видео, гибридная стратегия `16:9` / `9:16`, Playwright/SVG/Matplotlib motion-сцены, Ken Burns поверх `media_orchestrator` и Flux, процедурный BGM/SFX, вшивание субтитров и QA).
+
 ### `[Gemini]` — Этап 5: Обогащение DOCX/HTML, кросс-форматный Study Pack с единым MediaBundle и форматирование всего репозитория
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

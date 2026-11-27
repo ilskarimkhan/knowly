@@ -129,6 +129,8 @@ class UserSessionContext:
     recent_documents: list[dict[str, Any]] = field(default_factory=list)
     user_profile: UserMemoryProfile = field(default_factory=UserMemoryProfile)
     pending_clarification: dict[str, Any] | None = None
+    last_artifact_id: str = ""
+    last_artifact_ids_by_type: dict[str, str] = field(default_factory=dict)
 
 
 # In-memory session registry (fast per-process cache)
@@ -165,6 +167,10 @@ def _serialize_session(session: UserSessionContext) -> str:
         if session.user_profile
         else asdict(UserMemoryProfile()),
         "pending_clarification": session.pending_clarification,
+        "last_artifact_id": str(session.last_artifact_id or ""),
+        "last_artifact_ids_by_type": {
+            str(k): str(v) for k, v in (session.last_artifact_ids_by_type or {}).items()
+        },
     }
     return json.dumps(payload, ensure_ascii=False)
 
@@ -186,6 +192,12 @@ def _deserialize_session(user_id: str, raw_json: str) -> UserSessionContext:
     raw_recent_docs = data.get("recent_documents") or []
     recent_docs = [d for d in raw_recent_docs if isinstance(d, dict)][-8:]
     pending = data.get("pending_clarification")
+    raw_by_type = data.get("last_artifact_ids_by_type")
+    by_type = (
+        {str(k): str(v) for k, v in raw_by_type.items() if k and v}
+        if isinstance(raw_by_type, dict)
+        else {}
+    )
     return UserSessionContext(
         user_id=user_id,
         active_visual=VisualArtifact(**_safe_dc_kwargs(VisualArtifact, vis))
@@ -207,6 +219,8 @@ def _deserialize_session(user_id: str, raw_json: str) -> UserSessionContext:
         if isinstance(prof, dict)
         else UserMemoryProfile(),
         pending_clarification=pending if isinstance(pending, dict) else None,
+        last_artifact_id=str(data.get("last_artifact_id") or ""),
+        last_artifact_ids_by_type=by_type,
     )
 
 
@@ -1467,3 +1481,49 @@ def resolve_contextual_query(user_query: str, user_id: str) -> dict[str, Any]:
         "previous_code": previous_code,
         "active_visual": active_v,
     }
+
+
+def record_versioned_artifact(
+    user_id: str,
+    artifact_id: str,
+    artifact_type: str,
+    title: str = "",
+    version_num: int = 1,
+) -> None:
+    """Records the latest versioned artifact ID in session context (overall and by type)."""
+    eff_user = str(user_id or "default_user").strip() or "default_user"
+    eff_id = str(artifact_id or "").strip()
+    eff_type = str(artifact_type or "").strip().lower()
+    if not eff_id:
+        return
+    session = get_user_session(eff_user)
+    session.last_artifact_id = eff_id
+    if eff_type:
+        session.last_artifact_ids_by_type[eff_type] = eff_id
+    _save_user_session(session)
+
+
+def resolve_target_artifact_id(
+    user_id: str,
+    artifact_type: str | None = None,
+) -> str:
+    """Resolves the target versioned artifact ID from session context or ArtifactStore SQL."""
+    eff_user = str(user_id or "default_user").strip() or "default_user"
+    eff_type = str(artifact_type or "").strip().lower() or None
+    session = get_user_session(eff_user)
+    if eff_type:
+        candidate = str(session.last_artifact_ids_by_type.get(eff_type) or "").strip()
+        if candidate:
+            return candidate
+    elif session.last_artifact_id:
+        return str(session.last_artifact_id).strip()
+
+    try:
+        from app.artifact_store import get_latest_artifact_for_user
+
+        latest = get_latest_artifact_for_user(eff_user, artifact_type=eff_type)
+        if latest:
+            return latest.artifact_id
+    except Exception:
+        pass
+    return ""
