@@ -38,6 +38,24 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Видео и версионирование, Фаза 4: Единый `ArtifactStore` во всех генераторах и универсальный Dirty-Node Editor
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Универсальный Dirty-Node Editor и откат версий (`app/artifact_editor.py`)**:
+    - Реализованы `sanitize_spec_for_storage` / `rehydrate_spec_assets` (вынос бинарных `bytes` в контентно-адресуемые узлы `artifacts/nodes/blob_*` и отслеживание per-slide хэшей `slide:i`), `parse_ordinal_index`, `infer_target_artifact_type`, `parse_edit_command` (`history` / `rollback` / `edit`), `resolve_target_artifact` и `edit_artifact_surgically`.
+    - Поддержаны точечные правки для `video` (пересъёмка/удаление/добавление одной сцены с dirty-node переиспользованием остальных, смена голоса, переключение субтитров/BGM/темы/16:9↔9:16), `presentation` (редактирование/удаление/добавление одного слайда, смена темы, сохранение неизменённых слайдов), `handbook`/`document` (сокращение/дополнение DOCX, HTML, XLSX, PDF) и `audio` (смена голоса, сокращение), а также история версий и неразрушающий откат `rollback_artifact`.
+  - **2. Подключение `ArtifactStore` во все генераторы (`app/agentic_engine.py`, `app/brain_orchestrator.py`)**:
+    - В `GenerateStudyArtifactTool.execute` подключено сохранение `v1` в `ArtifactStore` для `study_pack`, онлайн-конспектов `handbook` (PDF), `pptx`, `presentation_pdf`, `docx`, `html`, `xlsx`, `audio` и оффлайн `pdf`.
+    - В `app/brain_orchestrator.py` подключено версионирование `image`-артефактов для `GENERATE_VISUAL` / `MODIFY_VISUAL`.
+  - **3. Инструмент агента и роутинг (`app/agentic_engine.py`, `app/reflex_gate.py`, `app/brain_orchestrator.py`)**:
+    - Зарегистрирован `EditArtifactTool` (`edit_artifact`) в `get_default_engine()`.
+    - Добавлен `IntentType.EDIT_ARTIFACT` (`_is_artifact_edit_request`) и ветка обработки в `app/brain_orchestrator.py` без конфликтов с `MODIFY_VISUAL` и `STUDY_ARTIFACT`.
+  - **4. Верификация (`tests/test_phase4_artifact_editor.py`)**:
+    - `ruff check app/ tests/ run_telegram_bot.py` — `All checks passed!`; `ruff format` — чисто.
+    - Пройдены `48/48` тестов по 8 наборам (`tests.test_phase4_artifact_editor`, `test_phase3_video_integration`, `test_phase2_video_pipeline`, `test_phase1_artifact_store_and_ffmpeg`, `test_context_and_memory`, `test_brain_orchestrator`, `test_tiered_integration`, `test_study_pack_and_generic_api`).
+- **Что делать дальше / Важный контекст**:
+  - Следующий и финальный шаг плана — **Фаза 5 (E2E-тестирование и приёмка)**: живые прогоны по жанрам видео (`educational` 16:9, `motion_graphics` 16:9, `ad`/`launch_video` 9:16) и точечным правкам версий, финальный `ruff check` и `python -m tools.check_backend`.
+
 ### `[Gemini]` — Видео и версионирование, Фаза 3: Gemini Omni (`gemini-omni-1.2-flash`), `GenerateVideoTool`, роутинг `GENERATE_VIDEO` и доставка MP4 в Telegram
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

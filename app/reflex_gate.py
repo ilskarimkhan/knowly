@@ -36,6 +36,7 @@ class IntentType(str, Enum):
     NEWS_DIGEST = "news_digest"
     MEDIA_VIDEO = "media_video"
     GENERATE_VIDEO = "generate_video"
+    EDIT_ARTIFACT = "edit_artifact"
     PLUGIN_INFO = "plugin_info"
     COMPLEX_AGENTIC = "complex_agentic"
 
@@ -221,6 +222,53 @@ def _extract_video_generation_topic(clean: str) -> str:
     if stripped.lower() in ("видео", "ролик", "video", "reels", "shorts", "рилс", "шортс", ""):
         return ""
     return stripped[:180]
+
+
+_EDIT_HISTORY_OR_ROLLBACK_PHRASES = (
+    "история версий",
+    "историю версий",
+    "истории версий",
+    "покажи версии",
+    "какие версии",
+    "список версий",
+    "откати версию",
+    "откати назад",
+    "верни прошлую версию",
+    "верни предыдущую версию",
+    "верни версию",
+    "отмени последнюю правку",
+    "отмени правку",
+    "rollback",
+)
+
+_EDIT_ARTIFACT_PATTERNS = (
+    re.compile(
+        r"\b(?:переделай|измени|обнови|поменяй|удали|убери|сократи|дополни|исправь|добавь)\b.{0,32}\bслайд[а-я]*\b"
+    ),
+    re.compile(
+        r"\bслайд[а-я]*\s*(?:№|#)?\d+\b.{0,28}\b(?:переделай|измени|удали|сократи|обнови)\b"
+    ),
+    re.compile(
+        r"\b(?:пересними|переделай|измени|обнови|поменяй|удали|убери|добавь|сократи)\b.{0,32}\bсцен[а-я]*\b"
+    ),
+    re.compile(r"\b(?:смени|поменяй|измени|переключи)\b.{0,22}\bголос[а-я]*\b"),
+    re.compile(
+        r"\b(?:убери|выключи|включи|отключи)\b.{0,22}\b(?:субтитр[а-я]*|фонов\w*\s+музык[а-я]*|музык[а-я]*)\b"
+    ),
+    re.compile(
+        r"\b(?:сократи|упрости|дополни|переделай|исправь)\b.{0,24}\b(?:конспект|документ|презентац|аудио)\b"
+    ),
+)
+
+
+def _is_artifact_edit_request(low: str) -> bool:
+    if any(w in low for w in ("перекрась", "на этом фото", "поезд", "вектор")):
+        return False
+    if any(p in low for p in _EDIT_HISTORY_OR_ROLLBACK_PHRASES):
+        return True
+    if any(w in low for w in ("другой голос", "голос на женск", "голос на мужск")):
+        return True
+    return any(rx.search(low) for rx in _EDIT_ARTIFACT_PATTERNS)
 
 
 def _detect_subject(low: str) -> str:
@@ -1008,6 +1056,16 @@ def extract_deterministic_intent(
             intent=IntentType.MANAGE_TASKS,
             confidence=0.9,
             attributes={"operation": "postpone", "query": post_query or m_post.group(1).strip()},
+            requires_agentic_loop=False,
+        )
+
+    # 9a. Surgical Dirty-Node Artifact Edits & Version Rollback
+    if _is_artifact_edit_request(low):
+        return StructuredIntent(
+            intent=IntentType.EDIT_ARTIFACT,
+            confidence=0.95,
+            attributes={"instruction": clean, "raw_query": clean},
+            is_modification=True,
             requires_agentic_loop=False,
         )
 

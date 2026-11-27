@@ -639,12 +639,40 @@ class GenerateStudyArtifactTool(AgentTool):
                 summary=res_pack.summary_text[:140],
                 format="zip",
             )
+            pack_art_id = ""
+            try:
+                from app import artifact_store
+
+                pack_art = artifact_store.create_artifact(
+                    user_id=eff_user,
+                    artifact_type="study_pack",
+                    title=f"Учебный комплект: {topic}",
+                    root_prompt=raw_query or topic,
+                    spec={
+                        "topic": topic,
+                        "subject": subject,
+                        "language": pack_lang,
+                        "items_count": len(res_pack.items),
+                    },
+                    output_bytes=res_pack.zip_bytes,
+                    output_filename=res_pack.zip_filename,
+                    output_mime="application/zip",
+                    metadata={"topic": topic, "format": "zip", "items_count": len(res_pack.items)},
+                )
+                pack_art_id = pack_art.artifact_id
+            except Exception:
+                pass
             return ToolResult(
                 name=self.name,
                 output=res_pack.summary_text,
                 file_bytes=res_pack.zip_bytes,
                 filename=res_pack.zip_filename,
-                metadata={"topic": topic, "format": "zip", "items_count": len(res_pack.items)},
+                metadata={
+                    "topic": topic,
+                    "format": "zip",
+                    "items_count": len(res_pack.items),
+                    **({"artifact_id": pack_art_id, "version_num": 1} if pack_art_id else {}),
+                },
             )
 
         if fmt not in (
@@ -736,6 +764,32 @@ class GenerateStudyArtifactTool(AgentTool):
                 summary=summary_blurb,
                 format="pdf",
             )
+            hb_art_id = ""
+            try:
+                from app import artifact_store
+
+                hb_art = artifact_store.create_artifact(
+                    user_id=eff_user,
+                    artifact_type="handbook",
+                    title=resolved_title,
+                    root_prompt=raw_query or topic,
+                    spec={
+                        "title": resolved_title,
+                        "topic": resolved_title,
+                        "subject": eff_subject,
+                        "language": doc_lang,
+                        "grade": eff_grade,
+                        "summary": summary_blurb,
+                        "format": "pdf",
+                    },
+                    output_bytes=file_bytes or None,
+                    output_filename=filename,
+                    output_mime="application/pdf",
+                    metadata={"document_id": doc_id, "format": "pdf", "subject": eff_subject},
+                )
+                hb_art_id = hb_art.artifact_id
+            except Exception:
+                pass
             label = (
                 f"📚 **{'Академический конспект' if doc_lang != 'kz' else 'Академиялық оқулық'}: "
                 f"{resolved_title} ({eff_subject})**"
@@ -753,6 +807,7 @@ class GenerateStudyArtifactTool(AgentTool):
                     "format": "pdf",
                     "title": resolved_title,
                     "subject": eff_subject,
+                    **({"artifact_id": hb_art_id, "version_num": 1} if hb_art_id else {}),
                 },
             )
 
@@ -1099,6 +1154,49 @@ class GenerateStudyArtifactTool(AgentTool):
                 else inline([button("📎 Документы", "documents")])
             )
 
+        art_id = ""
+        try:
+            from app import artifact_store
+            from app.artifact_editor import _FORMAT_TO_MIME, sanitize_spec_for_storage
+
+            if fmt in ("pptx", "presentation_pdf"):
+                art_type = "presentation"
+            elif fmt in ("pdf", "handbook_pdf", "soch_pdf", "uchebnik_pdf"):
+                art_type = "handbook"
+            elif fmt == "audio":
+                art_type = "audio"
+            else:
+                art_type = "document"
+
+            spec_src = dict(meta)
+            spec_src["format"] = fmt
+            if fmt == "audio":
+                spec_src.setdefault("voice", "ru-RU-DmitryNeural")
+            if fmt == "xlsx":
+                spec_src.setdefault(
+                    "table_type", str(args.get("table_type") or meta.get("table_type") or "auto")
+                )
+            clean_spec, manifest = sanitize_spec_for_storage(spec_src)
+            art_rec = artifact_store.create_artifact(
+                user_id=eff_user,
+                artifact_type=art_type,
+                title=notes["title"],
+                root_prompt=raw_query or topic,
+                spec=clean_spec,
+                assets_manifest=manifest,
+                output_bytes=file_bytes or None,
+                output_filename=filename,
+                output_mime=_FORMAT_TO_MIME.get(fmt, "application/octet-stream"),
+                metadata={
+                    "document_id": notes["document_id"],
+                    "format": fmt,
+                    "subject": eff_subject,
+                },
+            )
+            art_id = art_rec.artifact_id
+        except Exception:
+            pass
+
         output = f"{label}\n\n{notes['summary_text']}\n\n📎 Файл: `{filename}`"
         return ToolResult(
             name=self.name,
@@ -1111,6 +1209,7 @@ class GenerateStudyArtifactTool(AgentTool):
                 "format": fmt,
                 "title": notes["title"],
                 "subject": eff_subject,
+                **({"artifact_id": art_id, "version_num": 1} if art_id else {}),
             },
         )
 
@@ -1246,6 +1345,74 @@ class GenerateVideoTool(AgentTool):
                 "subtitles_ass_path": res.subtitles_ass_path,
                 "qa_report": res.qa_report,
                 "topic": res.title,
+            },
+        )
+
+
+class EditArtifactTool(AgentTool):
+    name = "edit_artifact"
+    description = (
+        "Surgically edits a previously generated artifact (presentation slide, video scene/voice/subtitles/aspect, "
+        "study note/document, audio lesson) with dirty-node caching, lists version history, or rolls back to a prior version."
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "instruction": {
+                "type": "string",
+                "description": "Edit, rollback, or version-history instruction (e.g. 'переделай 3-й слайд', 'смени голос', 'верни версию 1')",
+            },
+            "artifact_id": {
+                "type": "string",
+                "description": "Optional target artifact ID (art_...)",
+            },
+        },
+        "required": ["instruction"],
+    }
+
+    async def execute(
+        self,
+        args: dict[str, Any],
+        user_id: str = "default_user",
+        on_status=None,
+    ) -> ToolResult:
+        from app.artifact_editor import edit_artifact_surgically
+        from app.telegram_ui import button, inline
+
+        instruction = str(args.get("instruction") or "").strip()
+        artifact_id = str(args.get("artifact_id") or "").strip()
+        if not instruction:
+            return ToolResult(
+                name=self.name, output="Уточни, что именно нужно изменить в результате."
+            )
+
+        ed = await edit_artifact_surgically(
+            user_id=user_id or "default_user",
+            instruction=instruction,
+            artifact_id=artifact_id,
+            on_status=on_status,
+        )
+        kb = (
+            inline(
+                [button("📄 Конспект (PDF)", "cq:pdf"), button("📊 Презентация 16:9", "cq:pptx")]
+            )
+            if ed.file_bytes
+            else None
+        )
+        return ToolResult(
+            name=self.name,
+            output=ed.summary_text,
+            reply_markup=kb,
+            file_bytes=ed.file_bytes,
+            filename=ed.filename,
+            metadata={
+                **ed.metadata,
+                "artifact_id": ed.artifact_id,
+                "artifact_type": ed.artifact_type,
+                "version_num": ed.version_num,
+                "reused_nodes": ed.reused_nodes,
+                "dirty_nodes": ed.dirty_nodes,
+                "format": ed.output_format,
             },
         )
 
@@ -2951,6 +3118,7 @@ def get_default_engine() -> AgenticEngine:
         engine.register_tool(StageTaskProposalTool())
         engine.register_tool(GenerateStudyArtifactTool())
         engine.register_tool(GenerateVideoTool())
+        engine.register_tool(EditArtifactTool())
         engine.register_tool(ManageTasksTool())
         engine.register_tool(FsrsReviewTool())
         engine.register_tool(SocraticTutorTool())

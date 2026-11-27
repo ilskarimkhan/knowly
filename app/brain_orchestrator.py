@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from app.agentic_engine import (
     CompareOptionsMCDATool,
     CuratedNewsDigestTool,
+    EditArtifactTool,
     FsrsReviewTool,
     GenerateStudyArtifactTool,
     GenerateVideoTool,
@@ -781,6 +782,54 @@ async def _process_user_request_inner(
             code=code_or_src if track == "code" else prev_code,
             caption=caption,
         )
+        vis_art_id = ""
+        vis_ver_num = 1
+        try:
+            from app import artifact_store
+
+            vis_spec = {
+                "title": topic,
+                "topic": topic,
+                "subject": subject,
+                "entity": entity,
+                "track": track,
+                "code": code_or_src if track == "code" else prev_code,
+                "caption": caption,
+            }
+            existing_vis = (
+                artifact_store.get_latest_artifact_for_user(user_id, artifact_type="image")
+                if is_mod
+                else None
+            )
+            if existing_vis:
+                ver_v = artifact_store.append_version(
+                    artifact_id=existing_vis.artifact_id,
+                    user_id=user_id,
+                    edit_instruction=clean_text,
+                    spec=vis_spec,
+                    output_bytes=img_bytes,
+                    output_filename="diagram.png",
+                    output_mime="image/png",
+                    metadata={"entity": entity, "track": track},
+                )
+                vis_art_id = existing_vis.artifact_id
+                vis_ver_num = ver_v.version_num
+            else:
+                art_v = artifact_store.create_artifact(
+                    user_id=user_id,
+                    artifact_type="image",
+                    title=topic,
+                    root_prompt=clean_text,
+                    spec=vis_spec,
+                    output_bytes=img_bytes,
+                    output_filename="diagram.png",
+                    output_mime="image/png",
+                    metadata={"entity": entity, "track": track},
+                )
+                vis_art_id = art_v.artifact_id
+                vis_ver_num = 1
+        except Exception:
+            pass
         color = structured.attributes.get("color_hex") or structured.attributes.get("color", "")
         action_name = "modify_visual" if is_mod else "generate_visual"
         return OrchestratorResult(
@@ -795,6 +844,7 @@ async def _process_user_request_inner(
                 "color": color,
                 "track": track,
                 "is_modification": is_mod,
+                **({"artifact_id": vis_art_id, "version_num": vis_ver_num} if vis_art_id else {}),
             },
         )
 
@@ -1024,6 +1074,22 @@ async def _process_user_request_inner(
             text=res.output,
             reply_markup=res.reply_markup,
             action_type="news_digest",
+            metadata=res.metadata,
+        )
+
+    if intent == IntentType.EDIT_ARTIFACT:
+        res = await EditArtifactTool().execute(
+            {"instruction": clean_text},
+            user_id=user_id,
+            on_status=on_status,
+        )
+        return OrchestratorResult(
+            text=res.output,
+            reply_markup=res.reply_markup,
+            file_bytes=res.file_bytes,
+            filename=res.filename,
+            format=str((res.metadata or {}).get("format") or "text"),
+            action_type="edit_artifact",
             metadata=res.metadata,
         )
 
