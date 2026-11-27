@@ -98,11 +98,7 @@ async def generate_structured_html_infographic(
         "You are an academic textbook infographic art director. "
         "Generate valid JSON matching one of the 5 infographic formats without emojis."
     )
-    attr = (
-        "Аналитическая схема издания"
-        if language == "ru"
-        else "Басылымның аналитикалық сызбасы"
-    )
+    attr = "Аналитическая схема издания" if language == "ru" else "Басылымның аналитикалық сызбасы"
 
     try:
         data = await ai_router.chat_structured(

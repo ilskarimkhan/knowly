@@ -2132,8 +2132,37 @@ def export_pdf(notes: dict[str, Any], infographic_png: bytes | None = None) -> b
     return buf.read()
 
 
+def _add_formatted_docx_paragraph(doc: Any, raw_text: str) -> None:
+    """Renders markdown headings, bold/code inline spans, and bullets cleanly in Word."""
+    for raw_line in raw_text.split("\n"):
+        line = raw_line.strip()
+        if not line:
+            continue
+        m_head = re.match(r"^#{1,4}\s+(.+?)\s*$", line)
+        if m_head:
+            doc.add_heading(m_head.group(1).strip("* ").strip(), level=3)
+            continue
+        if re.match(r"^[-*]\s+", line):
+            line = "• " + re.sub(r"^[-*]\s+", "", line, count=1)
+
+        p = doc.add_paragraph()
+        tokens = re.split(r"(\*\*[^*\n]+\*\*|`[^`\n]+`)", line)
+        for tok in tokens:
+            if not tok:
+                continue
+            if tok.startswith("**") and tok.endswith("**") and len(tok) > 4:
+                r = p.add_run(tok[2:-2])
+                r.bold = True
+            elif tok.startswith("`") and tok.endswith("`") and len(tok) > 2:
+                r = p.add_run(tok[1:-1])
+                r.font.name = "Consolas"
+                r.font.color.rgb = RGBColor(0x1E, 0x3A, 0x8A)
+            else:
+                p.add_run(tok)
+
+
 def export_docx(notes: dict[str, Any], infographic_png: bytes | None = None) -> bytes:
-    """Export study notes to Microsoft Word (.docx) document."""
+    """Export study notes to Microsoft Word (.docx) document with verified visuals, videos, and sources."""
     doc = docx.Document()
 
     # Style definitions
@@ -2145,7 +2174,7 @@ def export_docx(notes: dict[str, Any], infographic_png: bytes | None = None) -> 
 
     # Document Header
     subject_p = doc.add_paragraph()
-    subj_run = subject_p.add_run(f"ПРЕДМЕТ: {notes.get('subject', 'Общее').upper()}")
+    subj_run = subject_p.add_run(f"ПРЕДМЕТ: {notes.get('subject', 'Учебная дисциплина').upper()}")
     subj_run.bold = True
     subj_run.font.size = Pt(10)
     subj_run.font.color.rgb = RGBColor(0x3B, 0x82, 0xF6)
@@ -2156,11 +2185,38 @@ def export_docx(notes: dict[str, Any], infographic_png: bytes | None = None) -> 
     title_run.font.size = Pt(20)
     title_run.font.color.rgb = RGBColor(0x0F, 0x17, 0x2A)
 
-    # Embedded Infographic (if provided)
+    # Embedded verified visuals (user uploads + web media) and/or infographic
+    placed_hashes: set[str] = set()
+    visual_items = list(notes.get("visuals") or [])
+    if not visual_items and notes.get("web_image_bytes"):
+        visual_items.append(
+            {
+                "png_bytes": notes["web_image_bytes"],
+                "caption": notes.get("web_image_caption") or "Верифицированная научная иллюстрация",
+            }
+        )
     if infographic_png:
+        visual_items.append({"png_bytes": infographic_png, "caption": "Учебная схема Knowly"})
+
+    for vis in visual_items[:3]:
+        raw_img = vis.get("png_bytes") if isinstance(vis, dict) else None
+        if not raw_img:
+            continue
+        import hashlib as _hs
+
+        digest = _hs.md5(raw_img).hexdigest()
+        if digest in placed_hashes:
+            continue
+        placed_hashes.add(digest)
         try:
-            doc.add_picture(io.BytesIO(infographic_png), width=Inches(6.2))
-            doc.add_paragraph()
+            doc.add_picture(io.BytesIO(raw_img), width=Inches(6.0))
+            cap_txt = str((vis.get("caption") or vis.get("attribution") or "")).strip()
+            if cap_txt:
+                cap_p = doc.add_paragraph()
+                cap_r = cap_p.add_run(f"Рисунок: {cap_txt}")
+                cap_r.italic = True
+                cap_r.font.size = Pt(9.5)
+                cap_r.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
         except Exception:
             pass
 
@@ -2192,7 +2248,7 @@ def export_docx(notes: dict[str, Any], infographic_png: bytes | None = None) -> 
             clean = p_text.strip()
             if not clean:
                 continue
-            doc.add_paragraph(clean)
+            _add_formatted_docx_paragraph(doc, clean)
 
     # Flashcards
     cards = notes.get("cards", [])
@@ -2209,6 +2265,33 @@ def export_docx(notes: dict[str, Any], infographic_png: bytes | None = None) -> 
             row[0].paragraphs[0].add_run(card.get("q", ""))
             row[1].paragraphs[0].add_run(card.get("a", ""))
 
+    # Video resources & web sources
+    videos = notes.get("videos") or []
+    if videos:
+        doc.add_heading("Рекомендуемые видеоуроки", level=2)
+        for v in videos[:4]:
+            vp = doc.add_paragraph()
+            vr = vp.add_run(f"• {v.get('title', 'Видеоурок')}")
+            vr.bold = True
+            chan = v.get("channel") or "YouTube"
+            dur = v.get("duration") or v.get("duration_text") or ""
+            url = v.get("url") or ""
+            vp.add_run(f" — {chan}{f' ({dur})' if dur else ''}")
+            if url:
+                vp.add_run(f"\n  {url}").font.color.rgb = RGBColor(0x25, 0x63, 0xEB)
+
+    web_sources = notes.get("web_sources") or []
+    if web_sources:
+        doc.add_heading("Проверенные источники", level=2)
+        for idx, src in enumerate(web_sources[:5], 1):
+            sp = doc.add_paragraph()
+            sp.add_run(f"[{idx}] {src.get('title', 'Источник')} ")
+            if src.get("domain"):
+                sp.add_run(f"({src['domain']}) ")
+            if src.get("url"):
+                ur = sp.add_run(f"— {src['url']}")
+                ur.font.color.rgb = RGBColor(0x25, 0x63, 0xEB)
+
     buf = io.BytesIO()
     doc.save(buf)
     buf.seek(0)
@@ -2216,9 +2299,11 @@ def export_docx(notes: dict[str, Any], infographic_png: bytes | None = None) -> 
 
 
 def export_html(notes: dict[str, Any], infographic_svg: str | None = None) -> str:
-    """Export study notes to responsive, printable HTML5 document."""
+    """Export study notes to responsive, printable HTML5 document with visuals, videos, and sources."""
+    import base64 as _b64
+
     title = html.escape(notes.get("title", "Конспект"))
-    subject = html.escape(notes.get("subject", "Общее"))
+    subject = html.escape(notes.get("subject", "Учебная дисциплина"))
     formulas = notes.get("formulas", [])
     summary = notes.get("summary", "")
     cards = notes.get("cards", [])
@@ -2229,15 +2314,27 @@ def export_html(notes: dict[str, Any], infographic_svg: str | None = None) -> st
         f'<button class="copy-btn" title="Копировать" onclick="navigator.clipboard.writeText(this.previousElementSibling.innerText); this.innerText=\'✓\'; setTimeout(()=>this.innerText=\'📋\', 1500)">📋</button></div>'
         for f in formulas
     )
+    formulas_section = (
+        f'<h2>Ключевые формулы и законы</h2><div class="formulas-wrap">{formula_items}</div>'
+        if formulas
+        else ""
+    )
 
-    # Format summary (convert markdown bold and inline code)
+    # Format summary (convert markdown headings, bullets, bold, and inline code)
     paragraphs = summary.split("\n\n")
     summary_html_parts = []
     for p in paragraphs:
         clean = p.strip()
         if not clean:
             continue
+        m_head = re.match(r"^#{1,4}\s+(.+?)\s*$", clean)
+        if m_head:
+            summary_html_parts.append(
+                f"<h3>{html.escape(m_head.group(1).strip('* ').strip())}</h3>"
+            )
+            continue
         escaped = html.escape(clean)
+        escaped = re.sub(r"^[ \t]*[-*]\s+", "• ", escaped, flags=re.MULTILINE)
         escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
         escaped = re.sub(r"`(.+?)`", r"<code>\1</code>", escaped)
         escaped = escaped.replace("\n", "<br/>")
@@ -2259,9 +2356,58 @@ def export_html(notes: dict[str, Any], infographic_svg: str | None = None) -> st
         )
     cards_html = "".join(cards_html_parts)
 
-    svg_section = (
-        f'<div class="infographic-container">{infographic_svg}</div>' if infographic_svg else ""
-    )
+    # Verified raster visuals + fallback SVG
+    visual_figs: list[str] = []
+    visual_items = list(notes.get("visuals") or [])
+    if not visual_items and notes.get("web_image_bytes"):
+        visual_items.append(
+            {
+                "png_bytes": notes["web_image_bytes"],
+                "caption": notes.get("web_image_caption") or "Верифицированная иллюстрация",
+            }
+        )
+    for vis in visual_items[:2]:
+        raw_img = vis.get("png_bytes") if isinstance(vis, dict) else None
+        if raw_img:
+            img_b64 = _b64.b64encode(raw_img).decode("ascii")
+            cap = html.escape(str(vis.get("caption") or vis.get("attribution") or ""))
+            cap_html = (
+                f'<figcaption style="font-size:13px;color:var(--muted);margin-top:6px">{cap}</figcaption>'
+                if cap
+                else ""
+            )
+            visual_figs.append(
+                f'<figure class="infographic-container"><img src="data:image/png;base64,{img_b64}" '
+                f'style="max-width:100%;max-height:420px;border-radius:10px;border:1px solid var(--border)" alt="{title}"/>{cap_html}</figure>'
+            )
+    if infographic_svg and not visual_figs:
+        visual_figs.append(f'<div class="infographic-container">{infographic_svg}</div>')
+    svg_section = "\n".join(visual_figs)
+
+    videos_section = ""
+    if notes.get("videos"):
+        v_parts: list[str] = []
+        for v in (notes.get("videos") or [])[:4]:
+            v_url = html.escape(str(v.get("url") or "#"), quote=True)
+            v_title = html.escape(str(v.get("title") or "Видеоурок"))
+            v_chan = html.escape(str(v.get("channel") or "YouTube"))
+            v_dur_raw = str(v.get("duration") or v.get("duration_text") or "").strip()
+            v_dur = f", {html.escape(v_dur_raw)}" if v_dur_raw else ""
+            v_parts.append(
+                f'<div class="card-item"><a href="{v_url}" target="_blank" rel="noopener" '
+                f'style="color:var(--accent);font-weight:600;text-decoration:none">🎬 {v_title}</a> '
+                f'<span style="color:var(--muted);font-size:13px">({v_chan}{v_dur})</span></div>'
+            )
+        videos_section = f"<h2>Рекомендуемые видеоуроки</h2><div>{''.join(v_parts)}</div>"
+
+    sources_section = ""
+    if notes.get("web_sources"):
+        s_items = "".join(
+            f'<li><a href="{html.escape(str(s.get("url") or "#"), quote=True)}" target="_blank" rel="noopener" style="color:var(--accent)">{html.escape(str(s.get("title") or "Источник"))}</a> '
+            f'<span style="color:var(--muted);font-size:13px">— {html.escape(str(s.get("domain") or ""))}</span></li>'
+            for s in (notes.get("web_sources") or [])[:5]
+        )
+        sources_section = f"<h2>Проверенные источники</h2><ul>{s_items}</ul>"
 
     return f"""<!DOCTYPE html>
 <html lang="ru">
@@ -2425,12 +2571,13 @@ def export_html(notes: dict[str, Any], infographic_svg: str | None = None) -> st
     <div class="subject-tag">{subject}</div>
     <h1>{title}</h1>
     {svg_section}
-    <h2>Ключевые формулы и законы</h2>
-    <div class="formulas-wrap">{formula_items}</div>
+    {formulas_section}
     <h2>Теоретический конспект</h2>
     <div class="summary-wrap">{summary_html}</div>
     <h2>Карточки для самопроверки</h2>
     <div class="cards-wrap">{cards_html}</div>
+    {videos_section}
+    {sources_section}
   </div>
 </body>
 </html>

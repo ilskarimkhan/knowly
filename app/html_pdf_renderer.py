@@ -111,7 +111,12 @@ def normalize_latex_for_katex(text: Any) -> str:
     t = heal_json_control_char_latex(t)
     t = strip_decorative_emojis(t)
     t = clean_internal_ids(t)
-    t = re.sub(r"\(\s*(?:см\.?\s*)?(?:vis|fig)_[a-zA-Z0-9_]+\s*\)|\b(?:vis|fig)_\d+_\d+\b", "", t, flags=re.IGNORECASE)
+    t = re.sub(
+        r"\(\s*(?:см\.?\s*)?(?:vis|fig)_[a-zA-Z0-9_]+\s*\)|\b(?:vis|fig)_\d+_\d+\b",
+        "",
+        t,
+        flags=re.IGNORECASE,
+    )
     t = normalize_physical_units(t)
 
     # Clean `{,}` decimal comma artifact outside/inside math
@@ -434,7 +439,11 @@ async def render_handbook_pdf_playwright(
                     vid = blk.get("visual_id")
                     if vid and vid in visuals_by_id:
                         vobj = visuals_by_id[vid]
-                        lbl_prefix = "Сурет" if clean_lang == "kz" else ("Fig." if clean_lang == "en" else "Рис.")
+                        lbl_prefix = (
+                            "Сурет"
+                            if clean_lang == "kz"
+                            else ("Fig." if clean_lang == "en" else "Рис.")
+                        )
                         vobj["figure_label"] = f"{lbl_prefix} {fig_counter}"
                         fig_counter += 1
     else:

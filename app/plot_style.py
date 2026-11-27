@@ -170,8 +170,20 @@ def setup_math_axes(
 
     if origin_arrows:
         ax.plot(
-            1, 0, marker=">", linestyle="none", transform=ax.get_yaxis_transform(), clip_on=False, color=PALETTE["axis"]
+            1,
+            0,
+            marker=">",
+            linestyle="none",
+            transform=ax.get_yaxis_transform(),
+            clip_on=False,
+            color=PALETTE["axis"],
         )
         ax.plot(
-            0, 1, marker="^", linestyle="none", transform=ax.get_xaxis_transform(), clip_on=False, color=PALETTE["axis"]
+            0,
+            1,
+            marker="^",
+            linestyle="none",
+            transform=ax.get_xaxis_transform(),
+            clip_on=False,
+            color=PALETTE["axis"],
         )

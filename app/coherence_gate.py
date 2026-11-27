@@ -52,7 +52,9 @@ def scan_for_deterministic_leaks(
     found_leaks: list[str] = []
     clean_subj = f"{subject} {topic}".lower()
 
-    if not any(k in clean_subj for k in ("биолог", "анатом", "физиолог", "клетк", "медицин", "нейро")):
+    if not any(
+        k in clean_subj for k in ("биолог", "анатом", "физиолог", "клетк", "медицин", "нейро")
+    ):
         m = LEAK_SIGNATURES["biology_in_non_biology"].search(text or "")
         if m:
             found_leaks.append(f"Biology leak ({m.group(0)}) in {subject}")
@@ -86,9 +88,9 @@ async def _regenerate_single_mcq(
         f"Тема пособия: «{topic}», раздел: «{chapter_title}».\n"
         f"Сгенерируй ОДНО проверенное тестовое задание №{num} (1 балл) с 4 вариантами (A, B, C, D) "
         f"и ровно одним верным ответом строго по разделу «{chapter_title}».\n"
-        f"Верни ТОЛЬКО JSON: {{\"num\": {num}, \"goal_code\": \"{grade}.1.1.{num}\", \"question\": \"...\", "
-        f"\"options\": {{\"A\": \"...\", \"B\": \"...\", \"C\": \"...\", \"D\": \"...\"}}, "
-        f"\"points\": 1, \"correct\": \"A\", \"explanation\": \"...\"}}"
+        f'Верни ТОЛЬКО JSON: {{"num": {num}, "goal_code": "{grade}.1.1.{num}", "question": "...", '
+        f'"options": {{"A": "...", "B": "...", "C": "...", "D": "..."}}, '
+        f'"points": 1, "correct": "A", "explanation": "..."}}'
     )
     try:
         raw = await ai_router.chat_or_code(
@@ -145,21 +147,20 @@ async def run_block_coherence_gate(
     # 2. Single lightweight LLM digest audit
     digest = {
         "chapters": [
-            {"chapter_num": c.get("chapter_num"), "title": c.get("title")}
-            for c in chapters
+            {"chapter_num": c.get("chapter_num"), "title": c.get("title")} for c in chapters
         ],
         "mcq_stems": [
-            {"num": q.get("num"), "question": str(q.get("question", ""))[:160]}
-            for q in sec_a
+            {"num": q.get("num"), "question": str(q.get("question", ""))[:160]} for q in sec_a
         ],
         "section_b_stems": [
-            {"num": t.get("num"), "context": str(t.get("context", ""))[:180]}
-            for t in sec_b
+            {"num": t.get("num"), "context": str(t.get("context", ""))[:180]} for t in sec_b
         ],
         "visual_captions": [
             {
                 "visual_id": vid,
-                "caption": (v.get("caption", "") if isinstance(v, dict) else getattr(v, "caption", ""))[:140],
+                "caption": (
+                    v.get("caption", "") if isinstance(v, dict) else getattr(v, "caption", "")
+                )[:140],
             }
             for vid, v in visual_map.items()
         ],
@@ -222,7 +223,9 @@ async def run_block_coherence_gate(
                 c["blocks"] = [
                     b
                     for b in c["blocks"]
-                    if not (b.get("type") == "visual_slot" and b.get("visual_id") in flagged_vis_ids)
+                    if not (
+                        b.get("type") == "visual_slot" and b.get("visual_id") in flagged_vis_ids
+                    )
                 ]
 
     return assembled_data
@@ -234,7 +237,9 @@ async def audit_and_heal_handbook_coherence(
     language: str = "ru",
 ) -> dict[str, Any]:
     """Backward-compatible entry point for legacy tests."""
-    subject = getattr(blueprint, "subject_display", "") or getattr(blueprint, "subject_name", "Курс")
+    subject = getattr(blueprint, "subject_display", "") or getattr(
+        blueprint, "subject_name", "Курс"
+    )
     topic = getattr(blueprint, "topic", "") or getattr(blueprint, "topic_title", "")
     return await run_block_coherence_gate(
         assembled_data=handbook_dict,

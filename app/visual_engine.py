@@ -84,12 +84,8 @@ class VisualEngine:
             return False
 
         # 2. Map & Diagram disqualifiers
-        is_map_or_diagram = (
-            visual_kind in ("map", "diagram")
-            or any(
-                k in visual_kind.lower()
-                for k in ("map", "карт", "diagram", "схем", "график")
-            )
+        is_map_or_diagram = visual_kind in ("map", "diagram") or any(
+            k in visual_kind.lower() for k in ("map", "карт", "diagram", "схем", "график")
         )
         if is_map_or_diagram:
             if MAP_DISQUALIFIER_REGEX.search(combined):
@@ -218,7 +214,9 @@ class VisualEngine:
                 if not title:
                     continue
                 # 2. Get media list for article
-                media_url = f"https://{lang_subdomain}.wikipedia.org/api/rest_v1/page/media-list/{title}"
+                media_url = (
+                    f"https://{lang_subdomain}.wikipedia.org/api/rest_v1/page/media-list/{title}"
+                )
                 try:
                     m_resp = await client.get(media_url)
                     if m_resp.status_code != 200:
@@ -242,12 +240,14 @@ class VisualEngine:
                         if self.is_candidate_acceptable_by_metadata(
                             src, file_title, visual_kind=visual_kind, language=language
                         ):
-                            candidates.append({
-                                "url": src,
-                                "title": file_title,
-                                "caption": caption,
-                                "source": f"Wikipedia ({lang_subdomain.upper()})",
-                            })
+                            candidates.append(
+                                {
+                                    "url": src,
+                                    "title": file_title,
+                                    "caption": caption,
+                                    "source": f"Wikipedia ({lang_subdomain.upper()})",
+                                }
+                            )
                 except Exception:
                     pass
 
@@ -297,12 +297,14 @@ class VisualEngine:
                         meta = info.get("extmetadata", {})
                         credit = meta.get("Artist", {}).get("value", "") or "Wikimedia Commons"
                         clean_credit = re.sub(r"<[^>]+>", "", credit).strip()[:50]
-                        candidates.append({
-                            "url": url,
-                            "title": title,
-                            "caption": meta.get("ImageDescription", {}).get("value", "")[:120],
-                            "source": f"Wikimedia Commons ({clean_credit})",
-                        })
+                        candidates.append(
+                            {
+                                "url": url,
+                                "title": title,
+                                "caption": meta.get("ImageDescription", {}).get("value", "")[:120],
+                                "source": f"Wikimedia Commons ({clean_credit})",
+                            }
+                        )
             except Exception as e:
                 _logger.warning("[Visual Engine] Wikimedia Commons search error: %s", e)
 
@@ -379,11 +381,20 @@ class VisualEngine:
                 temperature=0.0,
             )
             best_idx = qa_res.get("best_index")
-            if best_idx is not None and isinstance(best_idx, int) and 0 <= best_idx < len(verified_candidates):
+            if (
+                best_idx is not None
+                and isinstance(best_idx, int)
+                and 0 <= best_idx < len(verified_candidates)
+            ):
                 return verified_candidates[best_idx]
-            _logger.info("[Visual Engine] Editorial QA rejected candidates: %s", qa_res.get("reason"))
+            _logger.info(
+                "[Visual Engine] Editorial QA rejected candidates: %s", qa_res.get("reason")
+            )
         except Exception as e:
-            _logger.warning("[Visual Engine] Editorial QA unavailable (%s) — rejecting unverified web image in favor of clean infographic.", e)
+            _logger.warning(
+                "[Visual Engine] Editorial QA unavailable (%s) — rejecting unverified web image in favor of clean infographic.",
+                e,
+            )
             return None
 
         return None
@@ -411,7 +422,9 @@ class VisualEngine:
 
         for q in wiki_queries[:3]:
             try:
-                cands = await self.fetch_from_wikipedia(q, language=language, visual_kind=visual_kind)
+                cands = await self.fetch_from_wikipedia(
+                    q, language=language, visual_kind=visual_kind
+                )
                 all_candidates.extend(cands)
                 if len(all_candidates) >= 4:
                     break
@@ -420,9 +433,11 @@ class VisualEngine:
 
         # 2. Wikimedia Commons API
         if len(all_candidates) < 4:
-            for q in (search_queries or [topic, f"{subject} {topic}"]):
+            for q in search_queries or [topic, f"{subject} {topic}"]:
                 try:
-                    cands = await self.fetch_from_wikimedia_commons(q, visual_kind=visual_kind, language=language)
+                    cands = await self.fetch_from_wikimedia_commons(
+                        q, visual_kind=visual_kind, language=language
+                    )
                     all_candidates.extend(cands)
                     if len(all_candidates) >= 6:
                         break

@@ -38,6 +38,20 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Этап 5: Обогащение DOCX/HTML, кросс-форматный Study Pack с единым MediaBundle и форматирование всего репозитория
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Обогащённый экспорт DOCX/HTML (`app/document_export.py`, `app/agentic_engine.py`)**:
+    - Добавлен `_add_formatted_docx_paragraph` для корректного форматирования жирного/курсивного/кодового текста, интегрировано встраивание мульти-визуалов (`visuals` / `web_image_bytes`), разделы рекомендованных видеоуроков и веб-источников в `export_docx` и `export_html`; скрыт пустой блок формул в HTML.
+    - В одиночные экспорты `docx`/`html` в `GenerateStudyArtifactTool` (`app/agentic_engine.py`) подключены `extract_user_assets` и `resolve_media_bundle`.
+  - **2. Кросс-форматный Study Pack (`app/study_pack.py`)**:
+    - В `build_study_pack_bundle` добавлены параметры `user_files` и `language`, а также единый вызов `resolve_media_bundle` + `extract_user_assets` для всех 6 форматов пакета (добавлен `06_Документ_Word_*.docx` и список источников/видео в `00_README.md`); в `generate_deep_study_notes` добавлен offline-guard.
+  - **3. Верификация и форматирование**:
+    - Добавлен тест `test_stage5_cross_format_media_reuse_in_studypack_docx_html` в `tests/test_study_pack_and_generic_api.py`. Пройдены `18/18` тестов (`tests.test_study_pack_and_generic_api` и `tests.test_visual_and_export_quality`).
+    - Применено форматирование `ruff format` к 13 файлам (`514` файлов отформатированы); пройдены `ruff check`, `OpenAPI contract: OK` и `tools/desktop_smoke.py` (`PASS`). Долгая полная проверка `task-28439` остановлена по запросу пользователя после успешного прохождения целевых проверок.
+- **Что делать дальше / Важный контекст**:
+  - Следующий шаг — согласование и поэтапная реализация универсального **Video Pipeline (`16:9` & `9:16`)** и единого **ArtifactStore (версионирование и точечное редактирование артефактов)**. Код и пакеты для этого этапа пока не устанавливались — ждём утверждения архитектуры от пользователя.
+
 ### `[Gemini]` — Этап 4: Полировка текстового чата, кликабельные цитаты веб-источников, быстрые inline-кнопки и длинные сообщения в Telegram
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

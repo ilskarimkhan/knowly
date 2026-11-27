@@ -65,7 +65,9 @@ class ProseBlock(BaseModel):
         if isinstance(d, dict):
             d = dict(d)
             if not d.get("paragraphs"):
-                raw = d.get("body") or d.get("text") or d.get("content") or d.get("explanation") or ""
+                raw = (
+                    d.get("body") or d.get("text") or d.get("content") or d.get("explanation") or ""
+                )
                 if isinstance(raw, list):
                     d["paragraphs"] = [str(x).strip() for x in raw if str(x).strip()]
                 elif str(raw).strip():
@@ -158,7 +160,9 @@ class WorkedStep(BaseModel):
 class WorkedExampleBlock(BaseModel):
     type: Literal["worked_example"] = "worked_example"
     title: str
-    example_kind: Literal["calculation", "case_analysis", "source_analysis", "code_walkthrough"] = "case_analysis"
+    example_kind: Literal["calculation", "case_analysis", "source_analysis", "code_walkthrough"] = (
+        "case_analysis"
+    )
     points: int = 3
     problem: str
     steps: list[WorkedStep] = Field(default_factory=list, min_length=1)
@@ -197,7 +201,9 @@ class TimelineEventItem(BaseModel):
             if not d.get("date"):
                 d["date"] = str(d.get("year") or d.get("period") or "")
             if not d.get("significance"):
-                d["significance"] = str(d.get("summary") or d.get("desc") or d.get("description") or "")
+                d["significance"] = str(
+                    d.get("summary") or d.get("desc") or d.get("description") or ""
+                )
         return d
 
 
@@ -225,9 +231,15 @@ class EventCardBlock(BaseModel):
                 d["date"] = str(d["date_or_period"])
             if not d.get("actors") and d.get("participants"):
                 p = d["participants"]
-                d["actors"] = p if isinstance(p, list) else [x.strip() for x in str(p).split(",") if x.strip()]
+                d["actors"] = (
+                    p
+                    if isinstance(p, list)
+                    else [x.strip() for x in str(p).split(",") if x.strip()]
+                )
             if not d.get("summary"):
-                d["summary"] = str(d.get("what_happened") or d.get("description") or d.get("cause") or "")
+                d["summary"] = str(
+                    d.get("what_happened") or d.get("description") or d.get("cause") or ""
+                )
             if not d.get("outcome"):
                 d["outcome"] = str(d.get("consequence") or d.get("significance") or "")
         return d

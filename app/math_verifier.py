@@ -76,7 +76,20 @@ def verify_identity_numerically(latex_eq: str) -> tuple[bool, str]:
     # Skip set membership, domain notes, +/- multi-valued formulas, or degree constants
     if any(
         tok in latex_eq
-        for tok in (r"\in", r"\mathbb", r"\pm", r"\mp", r"\neq", r"\approx", r"\le", r"\ge", r"\circ", "°", r"\dots", "k")
+        for tok in (
+            r"\in",
+            r"\mathbb",
+            r"\pm",
+            r"\mp",
+            r"\neq",
+            r"\approx",
+            r"\le",
+            r"\ge",
+            r"\circ",
+            "°",
+            r"\dots",
+            "k",
+        )
     ):
         return True, "Skipped multi-valued or parameterized expression"
 
@@ -346,7 +359,9 @@ def verify_block_chapter_math(
                 if m_str and "=" in m_str and len(m_str) < 120:
                     ok, reason = verify_identity_numerically(m_str)
                     if not ok:
-                        failed_identities.append(f"Example '{blk.get('title')}' step math '{m_str}': {reason}")
+                        failed_identities.append(
+                            f"Example '{blk.get('title')}' step math '{m_str}': {reason}"
+                        )
         elif btype == "comparison_table":
             t_title = str(blk.get("title") or "").lower()
             if ("четверт" in t_title or "ширек" in t_title) and "знак" in t_title:

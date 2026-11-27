@@ -124,15 +124,11 @@ class DocumentBlueprintSpec(BaseModel):
         "earth_life_science",
         description="Domain family controlling pedagogy and visual rules",
     )
-    document_mode: Literal["exam_textbook", "visual_atlas", "concise_guide"] = (
-        Field(
-            "exam_textbook",
-            description="Overall genre: full textbook + exam prep, visual atlas, or concise guide",
-        )
+    document_mode: Literal["exam_textbook", "visual_atlas", "concise_guide"] = Field(
+        "exam_textbook",
+        description="Overall genre: full textbook + exam prep, visual atlas, or concise guide",
     )
-    section_modules: SectionModulesSpec = Field(
-        default_factory=SectionModulesSpec
-    )
+    section_modules: SectionModulesSpec = Field(default_factory=SectionModulesSpec)
     design_theme: DesignThemeSpec = Field(default_factory=DesignThemeSpec)
     short_slug: str = Field(
         ...,
@@ -197,9 +193,7 @@ def contrast_ratio(hex1: str, hex2: str) -> float:
     return (lighter + 0.05) / (darker + 0.05)
 
 
-def ensure_dark_contrast(
-    hex_str: str, bg_hex: str = "#FFFFFF", min_ratio: float = 4.5
-) -> str:
+def ensure_dark_contrast(hex_str: str, bg_hex: str = "#FFFFFF", min_ratio: float = 4.5) -> str:
     """Darkens a color until it reaches the required contrast ratio against a light background."""
     clean = _normalize_hex(hex_str)
     cr = contrast_ratio(clean, bg_hex)
@@ -231,36 +225,28 @@ ARCHETYPE_PRESETS: dict[str, dict[str, str]] = {
         "accent_hex": "#D97706",  # Warm Sun Amber
         "soft_bg_hex": "#F8FAFC",
         "callout_bg_hex": "#F1F5F9",
-        "cover_gradient_or_bg": (
-            "linear-gradient(135deg, #0F4C75 0%, #1B262C 100%)"
-        ),
+        "cover_gradient_or_bg": ("linear-gradient(135deg, #0F4C75 0%, #1B262C 100%)"),
     },
     "academic_rigorous": {
         "primary_hex": "#1E3A8A",  # Cambridge Deep Navy
         "accent_hex": "#0284C7",  # Technical Sky Blue
         "soft_bg_hex": "#F8FAFC",
         "callout_bg_hex": "#F1F5F9",
-        "cover_gradient_or_bg": (
-            "linear-gradient(135deg, #1E3A8A 0%, #0F172A 100%)"
-        ),
+        "cover_gradient_or_bg": ("linear-gradient(135deg, #1E3A8A 0%, #0F172A 100%)"),
     },
     "field_guide": {
         "primary_hex": "#166534",  # Botanical Forest Green
         "accent_hex": "#0D9488",  # Teal Accent
         "soft_bg_hex": "#F0FDF4",
         "callout_bg_hex": "#DCFCE7",
-        "cover_gradient_or_bg": (
-            "linear-gradient(135deg, #166534 0%, #14532D 100%)"
-        ),
+        "cover_gradient_or_bg": ("linear-gradient(135deg, #166534 0%, #14532D 100%)"),
     },
     "chronicle_magazine": {
         "primary_hex": "#831843",  # Deep Burgundy / Historic Wine
         "accent_hex": "#B45309",  # Antique Bronze
         "soft_bg_hex": "#FFFBEB",
         "callout_bg_hex": "#FEF3C7",
-        "cover_gradient_or_bg": (
-            "linear-gradient(135deg, #831843 0%, #4C0519 100%)"
-        ),
+        "cover_gradient_or_bg": ("linear-gradient(135deg, #831843 0%, #4C0519 100%)"),
     },
 }
 
@@ -522,20 +508,12 @@ def detect_fallback_blueprint(
     slug = re.sub(r"[^a-z0-9]+", "_", raw_slug).strip("_")[:40] or "uchebnik"
 
     how_to_use = [
-        (
-            "Внимательно изучайте карточки определений и анализируйте"
-            " иллюстрации."
-        ),
-        (
-            "Разбирайте типовые примеры суммативного оценивания с эталонными"
-            " решениями."
-        ),
+        ("Внимательно изучайте карточки определений и анализируйте иллюстрации."),
+        ("Разбирайте типовые примеры суммативного оценивания с эталонными решениями."),
         "Используйте экспресс-сводку в конце для быстрой самопроверки.",
     ]
     if has_formulas:
-        how_to_use.insert(
-            1, "Используйте строгий вывод формул и проверяйте размерности."
-        )
+        how_to_use.insert(1, "Используйте строгий вывод формул и проверяйте размерности.")
 
     return DocumentBlueprintSpec(
         subject_display=subject,
@@ -559,10 +537,7 @@ def detect_fallback_blueprint(
             soft_bg_hex=preset["soft_bg_hex"],
             callout_bg_hex=preset["callout_bg_hex"],
             cover_gradient_or_bg=preset["cover_gradient_or_bg"],
-            cover_tagline=(
-                f"Фундаментальное академическое руководство по предмету"
-                f" «{subject}»"
-            ),
+            cover_tagline=(f"Фундаментальное академическое руководство по предмету «{subject}»"),
             how_to_use_items=how_to_use,
         ),
         short_slug=slug,
@@ -584,9 +559,7 @@ async def analyze_intent_and_design(
         user_subject=user_subject or "не указан",
         grade=grade,
         language="русский" if language == "ru" else "қазақша",
-        context_snippet=context_snippet[:400]
-        if context_snippet
-        else "отсутствует",
+        context_snippet=context_snippet[:400] if context_snippet else "отсутствует",
     )
     sys_prompt = "You are a master academic architect. Design a precise, domain-tailored textbook blueprint in valid JSON."
 
@@ -609,8 +582,7 @@ async def analyze_intent_and_design(
             return resp
     except Exception as e:
         _logger.warning(
-            "[Intent Director] Structured analysis notice: %s. Using robust"
-            " fallback.",
+            "[Intent Director] Structured analysis notice: %s. Using robust fallback.",
             e,
         )
 

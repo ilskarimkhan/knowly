@@ -619,9 +619,17 @@ class GenerateStudyArtifactTool(AgentTool):
                 pass
 
         if fmt in ("bundle", "pack", "zip"):
+            from app.handbook_i18n import detect_document_language
             from app.study_pack import build_study_pack_bundle
 
-            res_pack = await build_study_pack_bundle(topic=topic, subject=subject, user_id=eff_user)
+            pack_lang = detect_document_language(raw_query or topic)
+            res_pack = await build_study_pack_bundle(
+                topic=topic,
+                subject=subject,
+                user_id=eff_user,
+                user_files=user_files,
+                language=pack_lang,
+            )
             record_document_artifact(
                 user_id=eff_user,
                 doc_id=res_pack.zip_filename,
@@ -852,6 +860,53 @@ class GenerateStudyArtifactTool(AgentTool):
             filename = f"{prefix}_{clean_hb_name}.pdf"
             label = f"📚 **{'Учебное пособие (СОЧ/ТЖБ)' if doc_lang == 'ru' else 'Оқулық (ТЖБ/СОЧ)'}: {clean_topic}**"
         elif fmt == "docx":
+            if user_files:
+                try:
+                    from app.visual_orchestrator import extract_user_assets
+
+                    meta["visuals"] = [
+                        {"png_bytes": ua["png_bytes"], "caption": ua.get("caption", "")}
+                        for ua in extract_user_assets(user_files)[:2]
+                        if ua.get("png_bytes")
+                    ]
+                except Exception:
+                    pass
+            if os.getenv("KNOWLY_OFFLINE") != "1":
+                try:
+                    from app.handbook_i18n import detect_document_language
+                    from app.media_orchestrator import resolve_media_bundle
+
+                    d_lang = detect_document_language(raw_query or topic)
+                    mb = await resolve_media_bundle(
+                        topic,
+                        subject=eff_subject,
+                        language=d_lang,
+                        image_count=1,
+                        video_count=2,
+                        web_count=3,
+                    )
+                    if mb.images and mb.images[0].png_bytes:
+                        meta["web_image_bytes"] = mb.images[0].png_bytes
+                        meta["web_image_caption"] = (
+                            f"{mb.images[0].title[:70]} · {mb.images[0].attribution}"
+                        )
+                    if mb.videos:
+                        meta["videos"] = [
+                            {
+                                "title": v.title,
+                                "url": v.url,
+                                "channel": v.channel,
+                                "duration": v.duration_text,
+                            }
+                            for v in mb.videos
+                        ]
+                    if mb.web_sources:
+                        meta["web_sources"] = [
+                            {"title": s.title, "url": s.url, "domain": s.domain}
+                            for s in mb.web_sources
+                        ]
+                except Exception:
+                    pass
             png_img = await _safe_png()
             file_bytes = await asyncio.to_thread(export_docx, meta, png_img)
             filename = f"Konspekt_{clean_name}.docx"
@@ -950,6 +1005,53 @@ class GenerateStudyArtifactTool(AgentTool):
                 filename = f"Tablitsa_{clean_name}.xlsx"
                 label = f"📈 **Расчётная таблица Excel (.xlsx): {notes['title']}**"
         elif fmt == "html":
+            if user_files:
+                try:
+                    from app.visual_orchestrator import extract_user_assets
+
+                    meta["visuals"] = [
+                        {"png_bytes": ua["png_bytes"], "caption": ua.get("caption", "")}
+                        for ua in extract_user_assets(user_files)[:2]
+                        if ua.get("png_bytes")
+                    ]
+                except Exception:
+                    pass
+            if os.getenv("KNOWLY_OFFLINE") != "1":
+                try:
+                    from app.handbook_i18n import detect_document_language
+                    from app.media_orchestrator import resolve_media_bundle
+
+                    d_lang = detect_document_language(raw_query or topic)
+                    mb = await resolve_media_bundle(
+                        topic,
+                        subject=eff_subject,
+                        language=d_lang,
+                        image_count=1,
+                        video_count=2,
+                        web_count=3,
+                    )
+                    if mb.images and mb.images[0].png_bytes:
+                        meta["web_image_bytes"] = mb.images[0].png_bytes
+                        meta["web_image_caption"] = (
+                            f"{mb.images[0].title[:70]} · {mb.images[0].attribution}"
+                        )
+                    if mb.videos:
+                        meta["videos"] = [
+                            {
+                                "title": v.title,
+                                "url": v.url,
+                                "channel": v.channel,
+                                "duration": v.duration_text,
+                            }
+                            for v in mb.videos
+                        ]
+                    if mb.web_sources:
+                        meta["web_sources"] = [
+                            {"title": s.title, "url": s.url, "domain": s.domain}
+                            for s in mb.web_sources
+                        ]
+                except Exception:
+                    pass
             svg_img = await _safe_svg()
             html_str = await asyncio.to_thread(export_html, meta, svg_img)
             file_bytes = html_str.encode("utf-8")

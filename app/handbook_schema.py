@@ -1191,9 +1191,7 @@ class CriticalDistinctionItem(BaseModel):
 
 
 class OnePageSynthesisSchema(BaseModel):
-    title: str = Field(
-        "Экспресс-синтез ключевых закономерностей", description="Заголовок сводки"
-    )
+    title: str = Field("Экспресс-синтез ключевых закономерностей", description="Заголовок сводки")
     key_metrics: list[MetricCardItem] = Field(
         default_factory=list, description="Ключевые численные показатели"
     )
@@ -1206,4 +1204,3 @@ class OnePageSynthesisSchema(BaseModel):
     rapid_checklist: list[str] = Field(
         default_factory=list, description="Чек-лист для самопроверки"
     )
-

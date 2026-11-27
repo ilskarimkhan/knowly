@@ -54,11 +54,27 @@ class PlannedVisualSpec(BaseModel):
                 data["visual_id"] = str(data["id"])
             if data.get("layout") not in ("wide", "split_right"):
                 data["layout"] = "wide"
-            if data.get("tool") not in ("web_image", "python_plot", "html_infographic", "user_asset"):
+            if data.get("tool") not in (
+                "web_image",
+                "python_plot",
+                "html_infographic",
+                "user_asset",
+            ):
                 data["tool"] = "html_infographic"
-            if data.get("visual_kind") not in ("map", "diagram", "photo", "artwork", "plot", "infographic"):
+            if data.get("visual_kind") not in (
+                "map",
+                "diagram",
+                "photo",
+                "artwork",
+                "plot",
+                "infographic",
+            ):
                 tool = data.get("tool")
-                data["visual_kind"] = "plot" if tool == "python_plot" else ("infographic" if tool == "html_infographic" else "diagram")
+                data["visual_kind"] = (
+                    "plot"
+                    if tool == "python_plot"
+                    else ("infographic" if tool == "html_infographic" else "diagram")
+                )
         return data
 
 
@@ -154,7 +170,9 @@ def _extract_json_dict(raw_text: str) -> dict[str, Any]:
     return safe_json_loads(cleaned)
 
 
-def _sanitize_architecture_tools(arch: BookArchitecture, strategy: StrategySpec) -> BookArchitecture:
+def _sanitize_architecture_tools(
+    arch: BookArchitecture, strategy: StrategySpec
+) -> BookArchitecture:
     """Enforces domain guardrails on visual tools (e.g. no math python_plot in pure History)."""
     subj_low = strategy.subject_name.lower()
     topic_low = strategy.topic_title.lower()
@@ -164,7 +182,16 @@ def _sanitize_architecture_tools(arch: BookArchitecture, strategy: StrategySpec)
     )
     is_pure_math = any(
         k in subj_low or k in topic_low
-        for k in ("математ", "алгебр", "тригонометр", "стереометр", "планиметр", "производн", "интеграл", "math")
+        for k in (
+            "математ",
+            "алгебр",
+            "тригонометр",
+            "стереометр",
+            "планиметр",
+            "производн",
+            "интеграл",
+            "math",
+        )
     )
     seen_plot_specs: set[str] = set()
 
@@ -218,9 +245,11 @@ async def run_master_architect(
         f"Архетип дизайна: {strategy.design_theme.archetype}\n"
     )
     if user_assets_summary:
-        user_prompt += f"Доступные иллюстрации из файлов пользователя (`user_asset`):\n{user_assets_summary}\n"
+        user_prompt += (
+            f"Доступные иллюстрации из файлов пользователя (`user_asset`):\n{user_assets_summary}\n"
+        )
     else:
-        user_prompt += "Файлы пользователя не прикреплены (НЕ используй `tool: \"user_asset\"`).\n"
+        user_prompt += 'Файлы пользователя не прикреплены (НЕ используй `tool: "user_asset"`).\n'
     if teacher_context:
         user_prompt += f"Дополнительный контекст программы:\n{teacher_context[:1500]}\n"
 
@@ -246,7 +275,8 @@ async def run_master_architect(
             _log.warning("[Architect] Structured attempt %d failed: %s", attempt, e_struct)
             try:
                 raw = await ai_router.chat_or_code(
-                    prompt=prompt + "\nВерни ТОЛЬКО JSON с полями: title, subtitle, chapters (список объектов с chapter_num, objective_code, title, learning_goal, key_points, recommended_blocks, planned_visuals), exam_target_points.",
+                    prompt=prompt
+                    + "\nВерни ТОЛЬКО JSON с полями: title, subtitle, chapters (список объектов с chapter_num, objective_code, title, learning_goal, key_points, recommended_blocks, planned_visuals), exam_target_points.",
                     system_prompt=ARCHITECT_SYSTEM_PROMPT,
                     temperature=0.2,
                     max_tokens=6144,
