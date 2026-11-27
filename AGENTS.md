@@ -38,6 +38,24 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Видео и версионирование, Фаза 2: Ядро Video Pipeline (`16:9` & `9:16`, 8 стилей, Motion SVG/KaTeX, BGM ducking, Dirty-Node пересборка)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Схемы, 8 форматов видео и intent-роутинг (`app/video_schema.py`)**:
+    - Описаны Pydantic-модели `VideoProjectSpec`, `VideoSceneSpec`, `VideoChartData`, 6 высококонтрастных палитр `VIDEO_PALETTES`, пресеты `STYLE_DEFAULTS` для 8 стилей (`educational`, `breakdown`, `informative`, `story`, `motion_graphics`, `ad`, `launch_video`, `entertainment`), `resolve_dimensions` (`1920x1080`, `1280x720`, `1080x1920`, `720x1280`) и `detect_video_intent_defaults` с гибридной стратегией по умолчанию.
+  - **2. Процедурная фоновая музыка и SFX (`app/video_audio_assets.py`)**:
+    - Реализованы `generate_procedural_bgm_wav` (5 бесшовных стерео-профилей на NumPy: `calm_academic`, `minimal_focus`, `upbeat_tech`, `cinematic_story`, `energetic_promo`) и `generate_transition_sfx_wav` (`soft_whoosh`, `chime`).
+  - **3. Гибридный рендерер сцен (`app/video_scene_renderer.py`)**:
+    - Реализован `PlaywrightSceneRenderer` + `build_scene_html` с safe-zones под субтитры (`16:9` и `9:16`), встраиванием KaTeX, прогрессивными 1–4-ступенчатыми SVG-диаграммами (`flow`, `cycle`, `compare`, `timeline`, `metric_cards`, `axes`), Pillow-фоллбеком `render_scene_pillow_png` (с кириллическим `DejaVu Sans`), Matplotlib-графиками (`bar`, `line`, `pie`), верифицированными медиа (`media_orchestrator.search_verified_images`), AI-иллюстрациями (Flux) и заделом `ai_video_renderer`.
+  - **4. Оркестратор и Dirty-Node кэширование (`app/video_orchestrator.py`)**:
+    - Реализованы `plan_video_storyboard` и `generate_video_artifact` (Audio-First синхронизация с пословными субтитрами `.srt`/`.ass`, компенсация длительности `xfade`, автоматический fallback голоса при сбое `edge-tts` — подтверждён в живом прогоне при отказе `DmitryNeural`/`SvetlanaNeural` на сцене 4, микширование BGM с ducking, QA через `validate_video_qa`, сохранение в `ArtifactStore` и переиспользование неизменённых сцен через контентный кэш в `artifacts/nodes/`).
+  - **5. Верификация (`tests/test_phase2_video_pipeline.py`)**:
+    - `ruff check app/ tests/ run_telegram_bot.py` — `All checks passed!`; `ruff format` — чисто.
+    - Пройдены `23/23` оффлайн-тестов (`tests.test_phase2_video_pipeline`, `tests.test_phase1_artifact_store_and_ffmpeg`, `tests.test_context_and_memory`), включая сквозную сборку `16:9`, `9:16` и dirty-node пересборку `v1 -> v2` с переиспользованием `audio:s1`, `visual:s1`, `audio:s3`, `visual:s3`.
+    - Живой E2E-прогон по фотосинтезу: `id=art_e43984cd96b5`, `passed=True`, `dur_ms=43760`, `1280x720`, `1858653` байт, `5` сцен.
+- **Что делать дальше / Важный контекст**:
+  - Следующий шаг — **Фаза 3**: установка `google-genai>=2.30.1`, провайдер AI-видео `gemini-omni-1.2-flash` (`app/video_ai_provider.py`), интеграция генерации видео в инструменты агента (`app/agentic_engine.py`, `app/reflex_gate.py`, `app/brain_orchestrator.py`) и отправка/прогресс-статусы видео в Telegram (`run_telegram_bot.py`).
+
 ### `[Gemini]` — Видео и версионирование, Фаза 1: Единый `ArtifactStore`, пословные тайминги TTS и движок `FFmpeg`
 
 - Ветка `feat/adaptive-canva-latex-presentations`:
