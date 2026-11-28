@@ -181,6 +181,55 @@ class VideoRoutingDisambiguationTests(unittest.TestCase):
             (reflex_gate.IntentType.STUDY_ARTIFACT, reflex_gate.IntentType.COMPLEX_AGENTIC),
         )
 
+    def test_video_prompt_with_descriptive_slides_notes_or_colors_still_routes_to_video(
+        self,
+    ) -> None:
+        r_launch_full = reflex_gate.extract_deterministic_intent(
+            "Сделай launch video про запуск Knowly AI 2.0: единый учебный агент, "
+            "который создаёт конспекты, слайды, графики и обучающие видео за пару минут. "
+            "Стиль — динамичный и современный, 16:9."
+        )
+        self.assertEqual(r_launch_full.intent, reflex_gate.IntentType.GENERATE_VIDEO)
+        self.assertEqual(r_launch_full.attributes["style"], "launch_video")
+        self.assertEqual(r_launch_full.attributes["aspect_ratio"], "16:9")
+
+        r_styled = reflex_gate.extract_deterministic_intent(
+            "Создай лаунч-видео для YouTube: сервис превращает PDF и презентации в понятные "
+            "материалы, в синих тонах на чёрном фоне, включи субтитры и фоновую музыку."
+        )
+        self.assertEqual(r_styled.intent, reflex_gate.IntentType.GENERATE_VIDEO)
+        self.assertEqual(r_styled.attributes["style"], "launch_video")
+        self.assertEqual(r_styled.attributes["aspect_ratio"], "16:9")
+
+        r_ru_launch = reflex_gate.extract_deterministic_intent(
+            "Сделай продукт лаунч видео для нового курса по ИИ"
+        )
+        self.assertEqual(r_ru_launch.intent, reflex_gate.IntentType.GENERATE_VIDEO)
+        self.assertEqual(r_ru_launch.attributes["style"], "launch_video")
+
+        r_pres_from_vid = reflex_gate.extract_deterministic_intent(
+            "Сделай презентацию по этому видео"
+        )
+        self.assertEqual(r_pres_from_vid.intent, reflex_gate.IntentType.STUDY_ARTIFACT)
+        self.assertEqual(r_pres_from_vid.attributes["format"], "pptx")
+
+        r_note_about_vid = reflex_gate.extract_deterministic_intent(
+            "Сделай конспект про создание launch video"
+        )
+        self.assertEqual(r_note_about_vid.intent, reflex_gate.IntentType.STUDY_ARTIFACT)
+        self.assertEqual(r_note_about_vid.attributes["format"], "pdf")
+
+        r_edit_scene = reflex_gate.extract_deterministic_intent("Переделай 2-ю сцену видео")
+        self.assertEqual(r_edit_scene.intent, reflex_gate.IntentType.EDIT_ARTIFACT)
+
+        r_edit_subs = reflex_gate.extract_deterministic_intent("Убери субтитры в видео")
+        self.assertEqual(r_edit_subs.intent, reflex_gate.IntentType.EDIT_ARTIFACT)
+
+        r_multi = reflex_gate.extract_deterministic_intent(
+            "Сделай видео про фотосинтез и добавь в календарь на завтра в 18:00"
+        )
+        self.assertEqual(r_multi.intent, reflex_gate.IntentType.COMPLEX_AGENTIC)
+
 
 class BrainOrchestratorAndToolE2ETests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:

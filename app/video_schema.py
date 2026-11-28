@@ -353,6 +353,9 @@ def detect_video_intent_defaults(
             for k in (
                 "launch video",
                 "product launch",
+                "лаунч видео",
+                "лаунч-видео",
+                "продукт лаунч",
                 "запуск продукт",
                 "презентационный ролик",
                 "анонс продукта",

@@ -38,6 +38,19 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Фикс роутинга `launch video` и видео-запросов (`reflex_gate`, `video_schema`)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Причина и исправление (`app/reflex_gate.py`, `app/video_schema.py`)**:
+    - В `_is_video_generation_request` убран жёсткий запрет на наличие слов `конспект` / `презентац` / `pptx` / `pdf` / `docx` / `xlsx` в любом месте промпта: теперь исключение срабатывает только если запрос ссылается на готовое видео как источник (`по этому видео`, `из этого видео`, `на основе ролика`, YouTube URL) либо императивно просит учебный артефакт (`_STUDY_ARTIFACT_LEAD_RX`) не позже видео-запроса.
+    - В `extract_deterministic_intent` добавлен `is_pure_video_gen`, защищающий явный одиночный запрос на генерацию видео от ложного перехвата в `COMPLEX_AGENTIC`, `MODIFY_VISUAL` (цвета стиля), `EDIT_ARTIFACT` («включи субтитры/музыку») и секцию 2.1 («для YouTube»).
+    - Добавлены русскоязычные алиасы (`лаунч видео`, `лаунч-видео`, `продукт лаунч`) в `_VIDEO_CREATE_PHRASES` и `detect_video_intent_defaults` (`app/video_schema.py`), расширено очищение модификаторов в `_extract_video_generation_topic`.
+  - **2. Верификация (`tests/test_phase3_video_integration.py`)**:
+    - Добавлен регрессионный тест `test_video_prompt_with_descriptive_slides_notes_or_colors_still_routes_to_video`.
+    - `ruff format` и `ruff check app/ tests/ run_telegram_bot.py` — `All checks passed!`; `34/34` тестов в `test_phase3_video_integration`, `test_phase4_artifact_editor`, `test_brain_orchestrator`, `test_context_and_memory`, `test_tiered_integration`, `test_study_pack_and_generic_api` — `OK`.
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен с исправленным роутингом и готов к повторной проверке `launch video` в Telegram.
+
 ### `[Gemini]` — Видео и версионирование, Фаза 5: Живая E2E-приёмка по жанрам и финальная верификация репозитория
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

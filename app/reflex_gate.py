@@ -166,6 +166,9 @@ _VIDEO_CREATE_PHRASES = (
     "сделай шортс",
     "создай шортс",
     "launch video",
+    "лаунч видео",
+    "лаунч-видео",
+    "продукт лаунч",
     "рекламный ролик",
     "промо-ролик",
     "промо ролик",
@@ -183,8 +186,23 @@ _VIDEO_CREATE_PHRASES = (
 )
 
 _VIDEO_CREATE_RX = re.compile(
-    r"\b(?:сделай|создай|сгенерируй|собери|запиши|подготовь|make|create|generate)\b"
+    r"\b(?:сделай|создай|сгенерируй|собери|запиши|подготовь|сними|make|create|generate)\b"
     r".{0,40}\b(?:видео(?:ролик)?|ролик|reels|рилс|shorts|шортс|video)\b"
+)
+
+_VIDEO_CREATE_LEAD_RX = re.compile(
+    r"^\s*(?:пожалуйста[,\s]+)?"
+    r"(?:сделай|создай|сгенерируй|собери|запиши|подготовь|сними|make|create|generate)\b"
+    r".{0,48}\b(?:launch\s+video|лаунч[- ]?видео|промо[- ]?ролик|рекламн\w*\s+ролик|видео(?:ролик)?|ролик|reels|рилс|shorts|шортс|video)\b"
+)
+
+_STUDY_ARTIFACT_LEAD_RX = re.compile(
+    r"\b(?:сделай|создай|составь|подготовь|напиши|сгенерируй|сформируй|make|create|generate)\b"
+    r".{0,32}\b(?:конспект[а-я]*|презентаци[а-я]*|слайд[а-я]*|pptx|pdf|пдф|docx|xlsx|документ[а-я]*|таблиц[а-я]*|шпаргалк[а-я]*|учебный\s+комплект|study\s+pack)\b"
+)
+
+_VIDEO_SOURCE_REF_RX = re.compile(
+    r"\b(?:по\s+(?:этому\s+)?(?:видео|ролику)|из\s+(?:этого\s+)?(?:видео|ролика)|на\s+основе\s+(?:видео|ролика)|from\s+this\s+video)\b"
 )
 
 _VIDEO_SEARCH_RX = re.compile(
@@ -196,13 +214,32 @@ _VIDEO_SEARCH_RX = re.compile(
 def _is_video_generation_request(low: str) -> bool:
     if "youtube.com/" in low or "youtu.be/" in low:
         return False
-    if any(w in low for w in ("конспект", "презентац", "pptx", "pdf", "docx", "xlsx")):
+    if _VIDEO_SOURCE_REF_RX.search(low):
+        return False
+    if re.match(r"^\s*(?:конспект|презентац|pptx|pdf|docx|xlsx)\b", low):
         return False
     if _VIDEO_SEARCH_RX.search(low) and not any(p in low for p in _VIDEO_CREATE_PHRASES):
         return False
-    if any(p in low for p in _VIDEO_CREATE_PHRASES):
-        return True
-    return bool(_VIDEO_CREATE_RX.search(low))
+
+    positions: list[int] = []
+    m_lead = _VIDEO_CREATE_LEAD_RX.search(low)
+    if m_lead:
+        positions.append(m_lead.start())
+    for phrase in _VIDEO_CREATE_PHRASES:
+        idx = low.find(phrase)
+        if idx != -1:
+            positions.append(idx)
+    m_rx = _VIDEO_CREATE_RX.search(low)
+    if m_rx:
+        positions.append(m_rx.start())
+    if not positions:
+        return False
+
+    vid_pos = min(positions)
+    m_study = _STUDY_ARTIFACT_LEAD_RX.search(low)
+    if m_study and m_study.start() <= vid_pos:
+        return False
+    return True
 
 
 def _extract_video_generation_topic(clean: str) -> str:
@@ -210,7 +247,7 @@ def _extract_video_generation_topic(clean: str) -> str:
         r"^(?:сделай|создай|сгенерируй|собери|запиши|подготовь|сними|make|create|generate)\s+"
         r"(?:мне\s+|пожалуйста\s+)?"
         r"(?:(?:a|an)\s+)?"
-        r"(?:(?:коротк[а-я]+|обучающ[а-я]+|рекламн[а-я]+|анимационн[а-я]+|моушн[- ]?графическ[а-я]+|информативн[а-я]+|развлекательн[а-я]+|вертикальн[а-я]+|горизонтальн[а-я]+|short|educational|promo|launch|animated)\s+)*"
+        r"(?:(?:коротк[а-я]+|обучающ[а-я]+|рекламн[а-я]+|анимационн[а-я]+|моушн[- ]?графическ[а-я]+|информативн[а-я]+|развлекательн[а-я]+|вертикальн[а-я]+|горизонтальн[а-я]+|продуктов[а-я]*|презентационн[а-я]*|динамичн[а-я]*|эффектн[а-я]*|крут[а-я]*|ярк[а-я]*|стильн[а-я]*|объясняющ[а-я]*|short|educational|promo|launch|product|лаунч|animated)\s+)*"
         r"(?:видео(?:ролик)?|ролик|reels|рилс|shorts|шортс|video)\s*"
         r"(?:(?:для\s+(?:reels|рилс|shorts|шортс|tiktok|youtube|ютуб)\s*)?"
         r"(?:в\s+формате\s+(?:16:9|9:16)\s*)?"
@@ -684,6 +721,24 @@ def extract_deterministic_intent(
     # 1. Complex multi-step agentic signals (both URL and non-URL compound requests!)
     m_url = re.search(r"https?://[^\s,;)»\"]+", clean)
     has_url = m_url is not None
+    is_video_gen = _is_video_generation_request(low)
+    has_explicit_multi_step_with_video = has_url or any(
+        c in low
+        for c in (
+            "и составь конспект",
+            "и сделай презентаци",
+            "и проведи исследование",
+            "и добавь в календарь",
+            "и запланируй",
+            "и спланируй",
+            "и что повторить",
+            "и начни разбор",
+            "а потом ",
+            "а затем ",
+            "сначала ",
+        )
+    )
+    is_pure_video_gen = is_video_gen and not has_explicit_multi_step_with_video
     has_compound_connector = any(
         conj in low
         for conj in (
@@ -707,7 +762,9 @@ def extract_deterministic_intent(
         )
     )
     distinct_buckets = _count_distinct_action_buckets(low, has_url)
-    if distinct_buckets >= 2 or (has_compound_connector and distinct_buckets >= 1):
+    if not is_pure_video_gen and (
+        distinct_buckets >= 2 or (has_compound_connector and distinct_buckets >= 1)
+    ):
         clean_top = clean_research_topic(clean)
         return StructuredIntent(
             intent=IntentType.COMPLEX_AGENTIC,
@@ -757,7 +814,7 @@ def extract_deterministic_intent(
         )
 
     # 2.1. External integrations & plugins intent (YouTube, Unity, Teams, Instagram, IoT devices)
-    if any(
+    if not is_pure_video_gen and any(
         kw in low
         for kw in (
             "youtube.com",
@@ -865,7 +922,7 @@ def extract_deterministic_intent(
         )
     )
 
-    if is_mod:
+    if not is_pure_video_gen and is_mod:
         attrs: dict[str, Any] = {"raw_query": clean}
         if color_val:
             attrs["color"] = color_val
@@ -1060,7 +1117,7 @@ def extract_deterministic_intent(
         )
 
     # 9a. Surgical Dirty-Node Artifact Edits & Version Rollback
-    if _is_artifact_edit_request(low):
+    if not is_pure_video_gen and _is_artifact_edit_request(low):
         return StructuredIntent(
             intent=IntentType.EDIT_ARTIFACT,
             confidence=0.95,
@@ -1070,7 +1127,7 @@ def extract_deterministic_intent(
         )
 
     # 9b. Video Generation Pipeline (16:9 & 9:16, 8 genres)
-    if _is_video_generation_request(low):
+    if is_video_gen:
         from app.video_schema import detect_video_intent_defaults
 
         defaults = detect_video_intent_defaults(clean)
