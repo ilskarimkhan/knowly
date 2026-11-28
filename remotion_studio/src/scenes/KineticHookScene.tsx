@@ -16,29 +16,28 @@ export const KineticHookScene: React.FC<SceneProps> = ({ scene, theme }) => {
   const { width, height } = useVideoConfig();
   const isVertical = height > width;
   const padX = isVertical ? 84 : 150;
-  const headlineSize = isVertical ? 88 : 108;
+  const headlineSize = isVertical ? 90 : 114;
 
-  const eyebrowOpacity = interpolate(frame, [0, 12], [0.72, 1], {
+  const eyebrowOpacity = interpolate(frame, [0, 10], [0.75, 1], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const subOpacity = interpolate(frame, [4, 20], [0.25, 1], {
+  const subOpacity = interpolate(frame, [3, 16], [0.35, 1], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const subY = interpolate(frame, [4, 20], [14, 0], {
+  const subY = interpolate(frame, [3, 16], [12, 0], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const ruleW = interpolate(frame, [0, 22], [36, 96], {
+  const ruleW = interpolate(frame, [0, 18], [44, 110], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
 
   return (
     <AbsoluteFill style={{ backgroundColor: theme.bg, overflow: 'hidden' }}>
-      <CameraRig startScale={1.0} endScale={1.045}>
-        {/* Subtle structural corner hairline frame — no neon glow */}
+      <CameraRig startScale={1.0} endScale={1.05}>
         <AbsoluteFill
           style={{
             padding: `${isVertical ? 140 : 88}px ${padX}px`,
@@ -54,9 +53,9 @@ export const KineticHookScene: React.FC<SceneProps> = ({ scene, theme }) => {
               style={{
                 opacity: eyebrowOpacity,
                 fontFamily: theme.monoFont,
-                fontSize: isVertical ? 20 : 18,
-                fontWeight: 500,
-                letterSpacing: '0.24em',
+                fontSize: 22,
+                fontWeight: 600,
+                letterSpacing: '0.2em',
                 textTransform: 'uppercase',
                 color: theme.accent,
                 marginBottom: 28,
@@ -71,20 +70,21 @@ export const KineticHookScene: React.FC<SceneProps> = ({ scene, theme }) => {
             accentWord={scene.accentWord}
             theme={theme}
             fontSize={headlineSize}
-            lineHeight={1.04}
+            lineHeight={1.03}
             align="center"
-            staggerFrames={3}
+            staggerFrames={2}
             instantFirstFrame={true}
+            blurDissolve={true}
             maxWidth={isVertical ? 900 : 1480}
           />
 
           <div
             style={{
               width: ruleW,
-              height: 2,
+              height: 2.5,
               backgroundColor: theme.accent,
-              marginTop: 40,
-              marginBottom: 32,
+              marginTop: 38,
+              marginBottom: 30,
               opacity: 0.9,
             }}
           />

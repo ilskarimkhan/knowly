@@ -66,17 +66,53 @@ def write_props_json(spec: VideoTimelineSpec, props_path: Path | None = None) ->
     return target
 
 
-def _scene_midpoint_frames(spec: VideoTimelineSpec) -> list[tuple[int, str, int]]:
-    """Returns [(scene_idx_1based, scene_id_and_type, mid_frame)] matching TransitionSeries."""
-    points: list[tuple[int, str, int]] = []
+def _scene_probe_frames(spec: VideoTimelineSpec) -> list[tuple[int, str, int]]:
+    """Selects up to 12 representative checkpoints across all scenes & multi-phase choreography."""
+    starts: list[int] = []
     cur = 0
     n = len(spec.scenes)
     for idx, sc in enumerate(spec.scenes):
-        mid = cur + max(6, int(sc.durationInFrames * 0.55))
-        points.append((idx + 1, f"Scene {idx + 1}: {sc.type}", mid))
-        trans = sc.transitionDurationInFrames if idx < n - 1 else 0
+        starts.append(cur)
+        is_cut = sc.transitionType in ("cut", "zoom_cut") or idx == n - 1
+        trans = 0 if is_cut else sc.transitionDurationInFrames
         cur += max(1, sc.durationInFrames - trans)
-    return points
+
+    raw_points: list[tuple[str, int]] = []
+    for idx, sc in enumerate(spec.scenes):
+        s_start = starts[idx]
+        short_type = sc.type.replace("Scene", "")
+        mode = sc.surfaceMode
+        if sc.type == "UiMorphStageScene":
+            # Checkpoint A: zoomed-in typing phase; Checkpoint B: pulled-back output & chart
+            raw_points.append(
+                (f"{short_type} zoom [{mode}]", s_start + int(sc.durationInFrames * 0.34))
+            )
+            raw_points.append(
+                (f"{short_type} out [{mode}]", s_start + int(sc.durationInFrames * 0.78))
+            )
+        elif sc.type == "RapidKineticBeatsScene" and len(sc.rapidBeats) >= 2:
+            b0 = sc.rapidBeats[0]
+            b1 = sc.rapidBeats[1]
+            raw_points.append(
+                (f"RapidBeat #1 [{b0.surfaceMode}]", s_start + int(b0.durationInFrames * 0.55))
+            )
+            raw_points.append(
+                (
+                    f"RapidBeat #2 [{b1.surfaceMode}]",
+                    s_start + b0.durationInFrames + int(b1.durationInFrames * 0.55),
+                )
+            )
+            if len(sc.rapidBeats) >= 3:
+                b2 = sc.rapidBeats[2]
+                off2 = b0.durationInFrames + b1.durationInFrames + int(b2.durationInFrames * 0.55)
+                raw_points.append((f"RapidBeat #3 [{b2.surfaceMode}]", s_start + off2))
+        else:
+            raw_points.append(
+                (f"{short_type} [{mode}]", s_start + max(6, int(sc.durationInFrames * 0.52)))
+            )
+
+    selected = raw_points[:12]
+    return [(i + 1, f"{i + 1:02d}: {lbl}", frm) for i, (lbl, frm) in enumerate(selected)]
 
 
 def _load_label_font(size: int = 20) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
@@ -99,12 +135,12 @@ def _stitch_contact_sheet(
     *,
     is_vertical: bool = False,
 ) -> Path:
-    cols = 3
+    cols = 4 if len(cell_items) > 9 else 3
     rows = max(1, (len(cell_items) + cols - 1) // cols)
-    cell_w = 380 if is_vertical else 580
-    cell_h = 660 if is_vertical else 330
-    header_h = 34
-    gap = 18
+    cell_w = 340 if is_vertical else 460
+    cell_h = 590 if is_vertical else 260
+    header_h = 32
+    gap = 16
 
     sheet_w = cols * cell_w + (cols + 1) * gap
     sheet_h = rows * (cell_h + header_h) + (rows + 1) * gap
@@ -154,14 +190,14 @@ def render_probe_contact_sheet(
     props_path: Path,
     work_dir: Path,
 ) -> Path:
-    """Captures midpoint stills of every scene via `remotion still` and stitches probe_sheet.png."""
+    """Captures 12 representative stills via `remotion still` and stitches 4x3 probe_sheet.png."""
     work_dir.mkdir(parents=True, exist_ok=True)
     comp_id = _composition_id(spec)
-    midpoints = _scene_midpoint_frames(spec)
+    midpoints = _scene_probe_frames(spec)
 
     cells: list[tuple[str, Path]] = []
     for idx, label, frame_num in midpoints:
-        still_path = (work_dir / f"probe_scene_{idx}.png").resolve()
+        still_path = (work_dir / f"probe_scene_{idx:02d}.png").resolve()
         _run_remotion_cmd(
             [
                 "still",
@@ -193,14 +229,14 @@ async def _evaluate_probe_with_vision(
         b64 = base64.b64encode(sheet_png.read_bytes()).decode("ascii")
         router = FreeAIRouter()
         prompt = (
-            "Inspect this 3x3 Product Launch probe_sheet.png contact sheet (each frame is the midpoint of a scene).\n"
+            "Inspect this Product Launch probe_sheet.png contact sheet (12 frames across a 25-30s video).\n"
             "Check strictly for:\n"
-            "1. Blank/broken frames or missing graphics;\n"
-            "2. Clipped/cut-off text or overlapping layers;\n"
-            "3. Poor contrast or unreadable text on mobile screens;\n"
-            "4. Whether it looks like modern kinetic/UI product launch (good) vs plain boring slideshow.\n"
+            "1. Blank/broken frames or overlapping ghost text from transitions;\n"
+            "2. Clipped/cut-off typography inside the video frames (ignore the small dark header bar above each cell);\n"
+            "3. Contrast variety (Light / Dark / Accent / real Media alternation vs boring single tone);\n"
+            f"4. Language consistency ({spec.language}): NO random English UI badges in Russian video;\n"
             f"Current scene headlines: {[s.headline for s in spec.scenes]}.\n"
-            'Return strict compact JSON (summary <= 15 words): {"passed": true|false, "summary": "...", '
+            'Return strict single-line JSON (summary <= 15 words): {"passed": true|false, "summary": "...", '
             '"issues": [{"scene_index": 1, "issue": "...", "fix_action": "shorten_text", "shorter_headline": "..."}]}'
         )
         raw = await router.chat_or_code(

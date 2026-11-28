@@ -1,14 +1,15 @@
 import React from 'react';
 import {
   AbsoluteFill,
+  Img,
   OffthreadVideo,
   interpolate,
   staticFile,
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import { AbstractNoiseCanvas } from '../components/AbstractNoiseCanvas';
 import { CameraRig } from '../components/CameraRig';
+import { FluidAuraCanvas } from '../components/FluidAuraCanvas';
 import { MaskedKineticText } from '../components/MaskedKineticText';
 import { VisualPresetTheme } from '../presets';
 import { TimelineScene } from '../schema';
@@ -23,36 +24,61 @@ export const BrollCutawayScene: React.FC<SceneProps> = ({ scene, theme, musicFil
   const frame = useCurrentFrame();
   const { width, height, durationInFrames } = useVideoConfig();
   const isVertical = height > width;
-  const padX = isVertical ? 84 : 150;
+  const padX = isVertical ? 84 : 140;
 
-  const videoScale = interpolate(frame, [0, Math.max(1, durationInFrames - 1)], [1.03, 1.1], {
+  const mediaScale = interpolate(frame, [0, Math.max(1, durationInFrames - 1)], [1.03, 1.12], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const subOpacity = interpolate(frame, [8, 22], [0, 1], {
+  const mediaShift = interpolate(frame, [0, Math.max(1, durationInFrames - 1)], [0, -18], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
 
-  const hasBroll = Boolean(scene.brollFile);
+  const mediaSrc = scene.mediaFile || scene.brollFile;
+  const isVideo = scene.mediaType === 'video' || Boolean(scene.brollFile && scene.mediaType !== 'image');
+  const hasMedia = Boolean(mediaSrc);
 
   return (
     <AbsoluteFill style={{ backgroundColor: theme.bg, overflow: 'hidden' }}>
-      {hasBroll && scene.brollFile ? (
-        <AbsoluteFill style={{ transform: `scale(${videoScale.toFixed(4)})` }}>
-          <OffthreadVideo
-            muted
-            src={staticFile(scene.brollFile)}
-            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-          />
+      {hasMedia && mediaSrc ? (
+        <AbsoluteFill
+          style={{
+            transform: `scale(${mediaScale.toFixed(4)}) translateY(${mediaShift.toFixed(1)}px)`,
+          }}
+        >
+          {isVideo ? (
+            <OffthreadVideo
+              muted
+              src={staticFile(mediaSrc)}
+              style={{
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                filter: 'contrast(1.08) saturate(0.88) brightness(0.76)',
+              }}
+            />
+          ) : (
+            <Img
+              src={staticFile(mediaSrc)}
+              style={{
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                filter: 'contrast(1.08) saturate(0.86) brightness(0.72)',
+              }}
+            />
+          )}
+          {/* Cinematic dark scrim + soft editorial vignette so foreground type pops cleanly */}
           <AbsoluteFill
             style={{
-              backgroundColor: theme.isDark ? 'rgba(5, 5, 7, 0.56)' : 'rgba(244, 239, 230, 0.72)',
+              background:
+                'linear-gradient(180deg, rgba(6,7,10,0.38) 0%, rgba(6,7,10,0.52) 55%, rgba(6,7,10,0.82) 100%)',
             }}
           />
         </AbsoluteFill>
       ) : (
-        <AbstractNoiseCanvas theme={theme} variant="ribbons" musicFile={musicFile} intensity={1.05} />
+        <FluidAuraCanvas theme={theme} variant="fluid_mesh" musicFile={musicFile} intensity={1.25} />
       )}
 
       <CameraRig startScale={1.0} endScale={1.035}>
@@ -61,7 +87,7 @@ export const BrollCutawayScene: React.FC<SceneProps> = ({ scene, theme, musicFil
             padding: `${isVertical ? 140 : 96}px ${padX}px`,
             display: 'flex',
             flexDirection: 'column',
-            justifyContent: 'center',
+            justifyContent: 'flex-end',
             alignItems: 'flex-start',
           }}
         >
@@ -69,11 +95,11 @@ export const BrollCutawayScene: React.FC<SceneProps> = ({ scene, theme, musicFil
             <div
               style={{
                 fontFamily: theme.monoFont,
-                fontSize: isVertical ? 20 : 17,
+                fontSize: 22,
                 fontWeight: 500,
-                letterSpacing: '0.22em',
+                letterSpacing: '0.16em',
                 color: theme.accent,
-                marginBottom: 22,
+                marginBottom: 18,
                 textTransform: 'uppercase',
               }}
             >
@@ -84,30 +110,15 @@ export const BrollCutawayScene: React.FC<SceneProps> = ({ scene, theme, musicFil
           <MaskedKineticText
             text={scene.headline}
             accentWord={scene.accentWord}
-            theme={theme}
-            fontSize={isVertical ? 82 : 96}
-            lineHeight={1.06}
+            theme={hasMedia ? { ...theme, text: '#FFFFFF' } : theme}
+            fontSize={isVertical ? 84 : 100}
+            lineHeight={1.04}
             align="left"
-            staggerFrames={3}
-            startFrame={2}
-            maxWidth={isVertical ? 880 : 1240}
+            staggerFrames={2}
+            startFrame={0}
+            instantFirstFrame={true}
+            maxWidth={isVertical ? 880 : 1280}
           />
-
-          {scene.subline ? (
-            <div
-              style={{
-                marginTop: 28,
-                opacity: subOpacity,
-                fontFamily: theme.sansFont,
-                fontSize: isVertical ? 30 : 28,
-                color: theme.mutedText,
-                maxWidth: isVertical ? 820 : 920,
-                lineHeight: 1.45,
-              }}
-            >
-              {scene.subline}
-            </div>
-          ) : null}
         </AbsoluteFill>
       </CameraRig>
     </AbsoluteFill>

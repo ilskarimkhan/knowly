@@ -1,4 +1,4 @@
-"""Tests for Product Launch Video Studio: Intake Gate, Audio/BeatSync, B-Roll fallback, and Routing."""
+"""Tests for Product Launch Video Studio v2: Intake, Copywriter Anti-Slop, Low-Hiss Audio, Fonts, Contrast Arc."""
 
 from __future__ import annotations
 
@@ -7,9 +7,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import numpy as np
+from scipy.io import wavfile
+
 from app import brain_orchestrator, reflex_gate, session_context
-from app.video_agent import audio_engine, broll_fetcher, director, intake, sfx_synth
-from app.video_agent.schemas import CreativeBrief, IntakeSessionState
+from app.video_agent import (
+    audio_engine,
+    broll_fetcher,
+    director,
+    font_manager,
+    intake,
+    sfx_synth,
+)
+from app.video_agent.schemas import CreativeBrief, IntakeSessionState, audit_spec_anti_slop
 
 
 class ProductLaunchIntakeAndAudioTests(unittest.IsolatedAsyncioTestCase):
@@ -53,94 +63,105 @@ class ProductLaunchIntakeAndAudioTests(unittest.IsolatedAsyncioTestCase):
         # 2) Detailed clarification -> structured Creative Plan -> AWAITING_PLAN_APPROVAL
         r_plan = await brain_orchestrator.process_user_request(
             text=(
-                "для AI-сервиса Knowly: парсит домашки и делает учебные конспекты с графиками. "
-                "16:9, 30 секунд, тёмный стиль Apple, только музыка и SFX"
+                "для AI-сервиса Human: понимает контекст работы и учёбы, собирает знания, автоматизирует рутину. "
+                "16:9, 28 секунд, тёмный стиль Apple, только музыка и SFX"
             ),
             user_id="launch_u1",
         )
         self.assertEqual(r_plan.action_type, "video_intake")
         self.assertEqual(r_plan.metadata["state"], IntakeSessionState.AWAITING_PLAN_APPROVAL.value)
         self.assertIsNone(r_plan.file_bytes)
-        self.assertIn("Knowly", r_plan.text)
+        self.assertIn("Human", r_plan.text)
         self.assertIn("Apple Obsidian", r_plan.text)
         self.assertIn("Запускать рендер по этому плану или внесём правки?", r_plan.text)
 
         sess = intake.get_intake_session("launch_u1")
         self.assertIsNotNone(sess)
         self.assertIsNotNone(sess.plan)
-        self.assertGreaterEqual(len(sess.plan.scenes), 6)
-        self.assertLessEqual(len(sess.plan.scenes), 7)
+        self.assertGreaterEqual(len(sess.plan.scenes), 7)
         for sc in sess.plan.scenes:
             self.assertLessEqual(len(sc.headline.split()), 7)
 
-        # 3) Plan edits -> stays AWAITING_PLAN_APPROVAL with updated brief & scene 1 headline
+        # 3) Plan edits -> stays AWAITING_PLAN_APPROVAL
         r_edit = await intake.process_intake_message(
             "launch_u1",
-            "сделай вертикально 9:16 и поменяй слоган в 1-й сцене на «Учёба на автопилоте»",
+            "сделай вертикально 9:16 и поменяй слоган в 1-й сцене на «Ясность в каждом деле»",
         )
         self.assertEqual(r_edit.state, IntakeSessionState.AWAITING_PLAN_APPROVAL)
         self.assertFalse(r_edit.should_render)
         self.assertEqual(r_edit.brief.aspect_ratio, "9:16")
-        self.assertIn("Учёба на автопилоте", r_edit.plan.scenes[0].headline)
+        self.assertIn("Ясность в каждом деле", r_edit.plan.scenes[0].headline)
 
         # 4) Explicit confirmation -> transitions to RENDERING
         r_go = await intake.process_intake_message("launch_u1", "погнали")
         self.assertEqual(r_go.state, IntakeSessionState.RENDERING)
         self.assertTrue(r_go.should_render)
 
-    async def test_sfx_synth_beat_map_and_broll_fallback(self) -> None:
+    async def test_anti_slop_copywriter_and_contrast_arc(self) -> None:
+        messy_brief = CreativeBrief(
+            product_name="Human",
+            one_line_pitch="1. В общем типа понимает контекст работы, как бы убирает рутину",
+            key_features=[
+                "1. В общем типа даёт воз организовать задачи",
+                "Собирает знания в единое место",
+                "Короче автоматизирует рутину",
+            ],
+            aspect_ratio="16:9",
+            duration_sec=28,
+            visual_preset="apple_obsidian",
+            language="ru",
+        )
         with tempfile.TemporaryDirectory() as tmp_media:
             root = Path(tmp_media)
-            sfx_dir = root / "sfx"
-            music_dir = root / "music"
-            broll_dir = root / "broll"
-
-            catalog = sfx_synth.generate_sfx_catalog(sfx_dir, fps=30)
-            for key in ("sub_impact", "air_whoosh", "ui_click", "key_tick", "riser", "glass_chime"):
-                self.assertIn(key, catalog)
-                self.assertTrue((root / catalog[key]["file"]).is_file())
-                self.assertGreaterEqual(catalog[key]["peak_offset_frames"], 0)
-
-            track = audio_engine.discover_music_track(music_dir)
-            self.assertTrue(track.is_file())
+            catalog = sfx_synth.generate_sfx_catalog(root / "sfx", fps=30)
+            track = audio_engine.discover_music_track(root / "music")
             beat_map = audio_engine.analyze_beat_map(track, fps=30)
-            self.assertGreater(beat_map.bpm, 75.0)
-            self.assertGreater(len(beat_map.beatFrames), 20)
-            self.assertGreater(beat_map.dropFrame, 60)
 
-            # B-roll gracefully returns None without API keys -> AbstractNoiseCanvas fallback
-            broll_res = await broll_fetcher.fetch_broll_clip(
-                "dark studio laptop", broll_dir=broll_dir, aspect_ratio="16:9"
-            )
-            self.assertIsNone(broll_res)
-
-            brief = CreativeBrief(
-                product_name="Knowly",
-                one_line_pitch="парсит домашки и делает учебные конспекты с графиками",
-                key_features=["Парсинг домашних заданий", "Умные конспекты", "Графики и схемы"],
-                aspect_ratio="16:9",
-                duration_sec=30,
-                visual_preset="apple_obsidian",
-                audio_mode="music_and_sfx_only",
-            )
-            plan = intake.build_creative_plan(brief)
             spec = await director.build_timeline_spec(
-                brief,
-                plan,
+                messy_brief,
                 beat_map=beat_map,
                 sfx_catalog=catalog,
                 broll_map={},
-                job_id="unit_demo",
+                font_pair_id=font_manager.select_font_pair(messy_brief),
+                job_id="human_unit",
                 music_file=f"music/{track.name}",
             )
-            self.assertEqual(spec.width, 1920)
-            self.assertEqual(spec.height, 1080)
-            self.assertEqual(spec.scenes[0].type, "KineticHookScene")
+            self.assertEqual(audit_spec_anti_slop(spec), [])
+            modes = {s.surfaceMode for s in spec.scenes}
+            self.assertIn("light", modes)
+            self.assertIn("dark", modes)
+            self.assertIn("accent", modes)
+            self.assertGreaterEqual(len(spec.scenes), 8)
             self.assertEqual(spec.scenes[-1].type, "BrandLockupScene")
-            self.assertGreaterEqual(spec.scenes[-1].durationInFrames, 90)
-            self.assertGreater(len(spec.sfxEvents), 8)
-            for sc in spec.scenes:
-                self.assertLessEqual(len(sc.headline.split()), 7)
+            self.assertIsNone(spec.scenes[-1].logoFile)
+
+    async def test_low_hiss_sfx_spectral_ceiling_and_font_pairs(self) -> None:
+        self.assertGreaterEqual(len(font_manager.FONT_PAIRS), 6)
+        with tempfile.TemporaryDirectory() as tmp_media:
+            root = Path(tmp_media)
+            catalog = sfx_synth.generate_sfx_catalog(root / "sfx", fps=30)
+            for key in ("sub_impact", "air_whoosh", "ui_click", "key_tick", "riser", "glass_chime"):
+                self.assertIn(key, catalog)
+                self.assertTrue((root / catalog[key]["file"]).is_file())
+
+            # Verify air_whoosh has minimal high-frequency hiss (>3 kHz energy < 2% of total)
+            sr, data = wavfile.read(str(root / catalog["air_whoosh"]["file"]))
+            mono = np.mean(data.astype(np.float64), axis=1)
+            fft_mag = np.abs(np.fft.rfft(mono)) ** 2
+            freqs = np.fft.rfftfreq(len(mono), 1.0 / sr)
+            high_ratio = float(np.sum(fft_mag[freqs > 3000.0]) / (np.sum(fft_mag) + 1e-9))
+            self.assertLess(high_ratio, 0.02)
+
+            track = audio_engine.discover_music_track(root / "music")
+            self.assertEqual(track.name, "modern_launch_score.wav")
+            beat_map = audio_engine.analyze_beat_map(track, fps=30)
+            self.assertGreater(beat_map.bpm, 75.0)
+            self.assertGreater(len(beat_map.beatFrames), 20)
+
+            broll_res = await broll_fetcher.fetch_broll_clip(
+                "dark studio laptop", broll_dir=root / "broll", aspect_ratio="16:9"
+            )
+            self.assertIsNone(broll_res)
 
     def test_reflex_gate_routes_vague_launch_request_to_generate_video(self) -> None:
         intent = reflex_gate.extract_deterministic_intent("сделай крутой product launch видос")

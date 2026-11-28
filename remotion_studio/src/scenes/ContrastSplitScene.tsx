@@ -16,23 +16,22 @@ export const ContrastSplitScene: React.FC<SceneProps> = ({ scene, theme }) => {
   const { fps, width, height } = useVideoConfig();
   const isVertical = height > width;
 
-  // Curtain wipe moves from 18% to 52% cleanly comparing Before -> After
   const wipeSpring = spring({
-    frame: Math.max(0, frame - 8),
+    frame: Math.max(0, frame - 6),
     fps,
-    config: { damping: 18, stiffness: 115, mass: 0.9 },
+    config: { damping: 18, stiffness: 135, mass: 0.85 },
   });
   const revealPct = interpolate(wipeSpring, [0, 1], [0, 100], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
 
-  const beforeLines = scene.beforeLines.length > 0 ? scene.beforeLines : ['Разрозненные заметки', 'Долгий поиск решений'];
-  const afterLines = scene.afterLines.length > 0 ? scene.afterLines : ['Чёткий план за секунды', 'Единый формат с графиками'];
+  const beforeLines = scene.beforeLines.length > 0 ? scene.beforeLines : ['Разрозненные заметки', 'Ручная рутина'];
+  const afterLines = scene.afterLines.length > 0 ? scene.afterLines : ['Чёткий контекст', 'Быстрый результат'];
 
   return (
     <AbsoluteFill style={{ backgroundColor: theme.bg, overflow: 'hidden' }}>
-      <CameraRig startScale={1.0} endScale={1.035}>
+      <CameraRig startScale={1.0} endScale={1.04}>
         <AbsoluteFill
           style={{
             padding: `${isVertical ? 120 : 80}px ${isVertical ? 76 : 130}px`,
@@ -41,28 +40,16 @@ export const ContrastSplitScene: React.FC<SceneProps> = ({ scene, theme }) => {
             justifyContent: 'center',
           }}
         >
-          <div style={{ marginBottom: 38 }}>
-            {scene.eyebrow ? (
-              <div
-                style={{
-                  fontFamily: theme.monoFont,
-                  fontSize: 16,
-                  letterSpacing: '0.2em',
-                  color: theme.accent,
-                  marginBottom: 12,
-                }}
-              >
-                {scene.eyebrow}
-              </div>
-            ) : null}
+          <div style={{ marginBottom: 42 }}>
             <MaskedKineticText
               text={scene.headline}
               accentWord={scene.accentWord}
               theme={theme}
-              fontSize={isVertical ? 64 : 72}
+              fontSize={isVertical ? 68 : 78}
               align="left"
-              staggerFrames={3}
+              staggerFrames={2}
               startFrame={0}
+              instantFirstFrame={true}
             />
           </div>
 
@@ -70,7 +57,7 @@ export const ContrastSplitScene: React.FC<SceneProps> = ({ scene, theme }) => {
             style={{
               display: 'grid',
               gridTemplateColumns: isVertical ? '1fr' : '1fr 1fr',
-              gap: 24,
+              gap: 28,
             }}
           >
             {/* BEFORE panel */}
@@ -79,31 +66,31 @@ export const ContrastSplitScene: React.FC<SceneProps> = ({ scene, theme }) => {
                 backgroundColor: theme.surface,
                 border: `1px solid ${theme.hairline}`,
                 borderRadius: 22,
-                padding: isVertical ? 30 : 38,
-                opacity: 0.84,
+                padding: isVertical ? 32 : 42,
               }}
             >
               <div
                 style={{
                   fontFamily: theme.monoFont,
-                  fontSize: 16,
+                  fontSize: 22,
+                  fontWeight: 600,
                   color: theme.mutedText,
-                  letterSpacing: '0.16em',
-                  marginBottom: 24,
+                  letterSpacing: '0.12em',
+                  marginBottom: 26,
                   textTransform: 'uppercase',
                 }}
               >
-                {scene.beforeLabel || 'До'}
+                {scene.beforeLabel || 'Раньше'}
               </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
                 {beforeLines.slice(0, 3).map((line, i) => (
                   <div
                     key={i}
                     style={{
                       fontFamily: theme.sansFont,
-                      fontSize: isVertical ? 26 : 25,
+                      fontSize: isVertical ? 26 : 26,
                       color: theme.mutedText,
-                      paddingBottom: 14,
+                      paddingBottom: 16,
                       borderBottom: `1px solid ${theme.hairline}`,
                     }}
                   >
@@ -113,38 +100,39 @@ export const ContrastSplitScene: React.FC<SceneProps> = ({ scene, theme }) => {
               </div>
             </div>
 
-            {/* AFTER panel unveiled via clip-path curtain */}
+            {/* AFTER panel unveiled cleanly via clip-path curtain */}
             <div
               style={{
                 backgroundColor: theme.surfaceElevated,
-                border: `1px solid ${theme.accent}`,
+                border: `1.5px solid ${theme.accent}`,
                 borderRadius: 22,
-                padding: isVertical ? 30 : 38,
+                padding: isVertical ? 32 : 42,
                 clipPath: `inset(0 ${(100 - revealPct).toFixed(1)}% 0 0 round 22px)`,
               }}
             >
               <div
                 style={{
                   fontFamily: theme.monoFont,
-                  fontSize: 16,
+                  fontSize: 22,
+                  fontWeight: 600,
                   color: theme.accent,
-                  letterSpacing: '0.16em',
-                  marginBottom: 24,
+                  letterSpacing: '0.12em',
+                  marginBottom: 26,
                   textTransform: 'uppercase',
                 }}
               >
-                {scene.afterLabel || 'После'}
+                {scene.afterLabel || 'Теперь'}
               </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
                 {afterLines.slice(0, 3).map((line, i) => (
                   <div
                     key={i}
                     style={{
                       fontFamily: theme.sansFont,
-                      fontSize: isVertical ? 27 : 26,
+                      fontSize: isVertical ? 28 : 28,
                       fontWeight: 600,
                       color: theme.text,
-                      paddingBottom: 14,
+                      paddingBottom: 16,
                       borderBottom: `1px solid ${theme.hairline}`,
                     }}
                   >

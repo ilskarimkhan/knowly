@@ -38,6 +38,23 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Video Studio v2 (`asset_hunter`, `font_manager`, `LaunchCopywriter`, Remotion Contrast & Choreography)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Автономный поиск ресурсов и шрифты (`app/video_agent/asset_hunter.py`, `font_manager.py`, `sfx_synth.py`, `audio_engine.py`)**:
+    - `font_manager.py`: 6 кириллических + латинских шрифтовых пар (`editorial_luxury`, `apple_precision`, `bold_launch`, `dev_minimal`, `magazine_contrast`, `nordic_clean`) с авто-скачиванием `.woff2` в `remotion_studio/public/fonts/` и локальным `<FontLoader>` через `delayRender()`/`continueRender()`.
+    - `asset_hunter.py`: поиск CC0 студийных SFX и треков через Freesound API + кэш и dBFS-нормализация (`-6 dB` SFX / `-14 dB` музыка); при отсутствии ключа — низкочастотный `<1.5 kHz` zero-hiss синтезатор и многосекционный трек `modern_launch_score.wav` (Rhodes-аккорды, 1с брейк, сайдчейн-бас и мелодия). Для визуалов: Pexels/Pixabay Video + zero-key Openverse API с фильтрацией через Gemini Flash Vision.
+  - **2. Удаление AI-слопа и живой ритм (`app/video_agent/copywriter.py`, `intake.py`, `director.py`, `schemas.py`)**:
+    - Добавлен `LaunchCopywriter` + `strip_raw_speech_fillers` + аудит `audit_spec_anti_slop(spec)`: убрана утечка сырой речи (`1.`, `в общем`, `типа`), убраны английские бейджи из русского UI и чужие фолбэки.
+    - 9-сценовый Visual Contrast Arc (`light → media → dark → dark → dark → accent/dark/light → media → light → dark`) без мёртвых пауз и с чистыми склейками `cut` / `zoom_cut` / `wipe`.
+  - **3. Прокачка сцен и текстуры (`remotion_studio/src/`)**:
+    - Новые сцены и слои: `MaskedTypeScene` (Video/Photo-in-Text), `FluidAuraScene` + `FluidAuraCanvas` (размытые объёмные градиенты `@remotion/noise` + 3D перспективная сетка), `RapidKineticBeatsScene` (контрастные быстрые биты вместо SaaS-карточек), `FilmOverlay` (grain + виньетка), многофазная камера в `UiMorphStageScene` (zoom на ввод → pull-back → подсветка карточек), чистый wordmark в `BrandLockupScene` без иконки `⊙`.
+    - В `renderer.py` обновлена сетка `probe_sheet.png` на 12 кадров (4×3) + Vision QA.
+  - **4. Верификация (`Human` живой прогон + автотесты)**:
+    - Демо `remotion_studio/out/human_launch_demo.mp4` + `probe_sheet.png`: `ANTI_SLOP_ISSUES=[]`, `44` `.woff2` (`editorial_luxury`), фото Openverse + Vision QA `passed=True` (`qa_iterations=1`), `ffprobe`: `1920x1080`, `30.0 fps`, `h264`, `yuv420p`, `aac`, `28.011s`, `8,715,439` байт.
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен с Video Studio v2 и готов к тестированию Product Launch роликов в Telegram.
+
 ### `[Gemini]` — Product Launch Video Studio (`app/video_agent/`, `remotion_studio/`, Intake Gate, Beat-Sync SFX, Vision QA)
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

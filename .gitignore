@@ -32,6 +32,8 @@ package-lock.json
 remotion_studio/out/
 remotion_studio/props/
 remotion_studio/public/broll/
+remotion_studio/public/cache/
+remotion_studio/public/fonts/
 remotion_studio/public/sfx/*.wav
 remotion_studio/public/music/*.wav
 remotion_studio/public/voiceover/

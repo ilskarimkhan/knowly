@@ -7,19 +7,41 @@ export const VisualPresetSchema = z.enum([
   'linear_monochrome',
 ]);
 
+export const FontPairIdSchema = z.enum([
+  'editorial_luxury',
+  'apple_precision',
+  'bold_launch',
+  'dev_minimal',
+  'magazine_contrast',
+  'nordic_clean',
+]);
+
+export const SurfaceModeSchema = z.enum(['light', 'dark', 'accent', 'media']);
+
 export const SceneTypeSchema = z.enum([
   'KineticHookScene',
   'BrollCutawayScene',
+  'MaskedTypeScene',
+  'FluidAuraScene',
   'AbstractRevealScene',
   'UiMorphStageScene',
+  'RapidKineticBeatsScene',
   'BentoFeatureGridScene',
   'MetricProofScene',
   'ContrastSplitScene',
   'BrandLockupScene',
 ]);
 
-export const TransitionTypeSchema = z.enum(['fade', 'slide', 'wipe']);
-export const NoiseVariantSchema = z.enum(['ribbons', 'orbits', 'dot_grid']);
+export const TransitionTypeSchema = z.enum(['cut', 'wipe', 'zoom_cut', 'fade', 'slide']);
+export const NoiseVariantSchema = z.enum(['ribbons', 'orbits', 'dot_grid', 'fluid_mesh', 'grid_3d']);
+
+export const FontFaceSchema = z.object({
+  family: z.string(),
+  weight: z.number().int().default(400),
+  style: z.enum(['normal', 'italic']).default('normal'),
+  file: z.string(),
+  unicodeRange: z.string().default(''),
+});
 
 export const BentoItemSchema = z.object({
   title: z.string(),
@@ -28,34 +50,49 @@ export const BentoItemSchema = z.object({
   metricTag: z.string().default(''),
 });
 
+export const RapidBeatItemSchema = z.object({
+  text: z.string(),
+  accentWord: z.string().default(''),
+  surfaceMode: SurfaceModeSchema.default('dark'),
+  durationInFrames: z.number().int().min(20).default(36),
+});
+
 export const TimelineSceneSchema = z.object({
   id: z.string(),
   type: SceneTypeSchema,
-  durationInFrames: z.number().int().min(30),
-  transitionType: TransitionTypeSchema.default('slide'),
-  transitionDurationInFrames: z.number().int().min(0).max(30).default(12),
+  durationInFrames: z.number().int().min(24),
+  surfaceMode: SurfaceModeSchema.default('dark'),
+  transitionType: TransitionTypeSchema.default('cut'),
+  transitionDurationInFrames: z.number().int().min(0).max(24).default(0),
   eyebrow: z.string().default(''),
   headline: z.string(),
   accentWord: z.string().default(''),
   subline: z.string().default(''),
+  mediaType: z.enum(['none', 'video', 'image']).default('none'),
+  mediaFile: z.string().nullable().default(null),
   brollFile: z.string().nullable().default(null),
   brollQuery: z.string().nullable().default(null),
-  noiseVariant: NoiseVariantSchema.default('ribbons'),
+  noiseVariant: NoiseVariantSchema.default('fluid_mesh'),
+  uiWorkspaceLabel: z.string().default(''),
+  uiActionLabel: z.string().default(''),
+  uiChartLabel: z.string().default(''),
   uiPrompt: z.string().default(''),
   uiOutputTitle: z.string().default(''),
   uiOutputBullets: z.array(z.string()).default([]),
   uiChartValues: z.array(z.number()).default([]),
   uiScreenshotFile: z.string().nullable().default(null),
+  rapidBeats: z.array(RapidBeatItemSchema).default([]),
   bentoItems: z.array(BentoItemSchema).default([]),
   metricValue: z.number().default(0),
   metricSuffix: z.string().default(''),
   metricLabel: z.string().default(''),
   metricSource: z.string().default(''),
   metricIsDemo: z.boolean().default(false),
-  beforeLabel: z.string().default('До'),
+  beforeLabel: z.string().default('Раньше'),
   beforeLines: z.array(z.string()).default([]),
-  afterLabel: z.string().default('После'),
+  afterLabel: z.string().default('Теперь'),
   afterLines: z.array(z.string()).default([]),
+  logoFile: z.string().nullable().default(null),
   ctaText: z.string().default(''),
   ctaSubtext: z.string().default(''),
 });
@@ -82,9 +119,17 @@ export const VideoTimelineSpecSchema = z.object({
   aspectRatio: z.enum(['16:9', '9:16']).default('16:9'),
   visualPreset: VisualPresetSchema.default('apple_obsidian'),
   productName: z.string(),
+  language: z.string().default('ru'),
+  fontPairId: FontPairIdSchema.default('editorial_luxury'),
+  displayFontFamily: z.string().default(''),
+  bodyFontFamily: z.string().default(''),
+  accentFontFamily: z.string().default(''),
+  monoFontFamily: z.string().default(''),
+  fontFaces: z.array(FontFaceSchema).default([]),
+  filmGrainOpacity: z.number().min(0).max(0.12).default(0.038),
   audioMode: z.enum(['music_and_sfx_only', 'with_voiceover']).default('music_and_sfx_only'),
-  musicFile: z.string().default('music/minimal_launch_pulse.wav'),
-  musicVolume: z.number().min(0).max(1).default(0.72),
+  musicFile: z.string().default('music/modern_launch_score.wav'),
+  musicVolume: z.number().min(0).max(1).default(0.76),
   voiceoverFile: z.string().nullable().default(null),
   beatMap: BeatMapSchema.default({ bpm: 120, beatFrames: [], dropFrame: 240 }),
   scenes: z.array(TimelineSceneSchema).min(1),
@@ -94,3 +139,5 @@ export const VideoTimelineSpecSchema = z.object({
 export type VideoTimelineSpec = z.infer<typeof VideoTimelineSpecSchema>;
 export type TimelineScene = z.infer<typeof TimelineSceneSchema>;
 export type VisualPresetId = z.infer<typeof VisualPresetSchema>;
+export type SurfaceMode = z.infer<typeof SurfaceModeSchema>;
+export type FontFaceItem = z.infer<typeof FontFaceSchema>;

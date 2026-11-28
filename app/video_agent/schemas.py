@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from enum import Enum
 from typing import Any, Literal
 
@@ -13,20 +14,32 @@ VisualPresetId = Literal[
     "google_clean",
     "linear_monochrome",
 ]
+FontPairId = Literal[
+    "editorial_luxury",
+    "apple_precision",
+    "bold_launch",
+    "dev_minimal",
+    "magazine_contrast",
+    "nordic_clean",
+]
+SurfaceMode = Literal["light", "dark", "accent", "media"]
 AudioMode = Literal["music_and_sfx_only", "with_voiceover"]
 AspectRatio = Literal["16:9", "9:16"]
 SceneType = Literal[
     "KineticHookScene",
     "BrollCutawayScene",
+    "MaskedTypeScene",
+    "FluidAuraScene",
     "AbstractRevealScene",
     "UiMorphStageScene",
+    "RapidKineticBeatsScene",
     "BentoFeatureGridScene",
     "MetricProofScene",
     "ContrastSplitScene",
     "BrandLockupScene",
 ]
-TransitionType = Literal["fade", "slide", "wipe"]
-NoiseVariant = Literal["ribbons", "orbits", "dot_grid"]
+TransitionType = Literal["cut", "wipe", "zoom_cut", "fade", "slide"]
+NoiseVariant = Literal["ribbons", "orbits", "dot_grid", "fluid_mesh", "grid_3d"]
 
 
 class IntakeSessionState(str, Enum):
@@ -39,24 +52,24 @@ class IntakeSessionState(str, Enum):
 
 PRESET_META: dict[str, dict[str, str]] = {
     "apple_obsidian": {
-        "label": "Apple Obsidian (тёмный, кинематографичный)",
-        "palette": "Фон #050507, текст #F5F5F7, акцент #2997FF",
-        "font_pair": "Inter (жирный гротеск) + Cormorant Garamond Italic (редакционный акцент)",
+        "label": "Apple Obsidian (глубокий тёмный + контрастные светлые вспышки)",
+        "palette": "Dark #050507 ↔ Light #F4F5F7, акцент #2997FF",
+        "font_pair": "Apple Precision (Onest + Inter)",
     },
     "anthropic_editorial": {
-        "label": "Anthropic Editorial (тёплый бумажный, премиум)",
-        "palette": "Фон #F4EFE6, текст #191815, акцент #C8643B",
-        "font_pair": "Inter + Cormorant Garamond Italic",
+        "label": "Anthropic Editorial (тёплый редакционный + глубокие тёмные сцены)",
+        "palette": "Light #F4EFE6 ↔ Dark #161513, акцент #C8643B",
+        "font_pair": "Editorial Luxury (Cormorant Garamond Italic + Golos Text)",
     },
     "google_clean": {
-        "label": "Google Clean (светлый технологичный)",
-        "palette": "Фон #FAFAFC, текст #111318, акцент #1A73E8",
-        "font_pair": "Inter + Cormorant Garamond Italic",
+        "label": "Google Clean (чистый светлый + динамичные акценты)",
+        "palette": "Light #FAFAFC ↔ Dark #111318, акцент #1A73E8",
+        "font_pair": "Bold Launch (Unbounded + Manrope)",
     },
     "linear_monochrome": {
-        "label": "Linear Monochrome (строгий тёмный UI-минимализм)",
-        "palette": "Фон #08090A, текст #F7F8F8, акцент #5E6AD2",
-        "font_pair": "Inter + JetBrains Mono / Cormorant Garamond Italic",
+        "label": "Linear Monochrome (строгий тех-минимализм)",
+        "palette": "Dark #08090A ↔ Light #F5F6F8, акцент #5E6AD2",
+        "font_pair": "Dev Minimal (IBM Plex Sans + JetBrains Mono)",
     },
 }
 
@@ -75,8 +88,9 @@ class CreativeBrief(BaseModel):
     verified_metrics: list[VerifiedMetric] = Field(default_factory=list)
     cta_text: str = ""
     aspect_ratio: AspectRatio = "16:9"
-    duration_sec: int = Field(default=30, ge=25, le=40)
+    duration_sec: int = Field(default=28, ge=25, le=40)
     visual_preset: VisualPresetId = "apple_obsidian"
+    font_pair: FontPairId | None = None
     audio_mode: AudioMode = "music_and_sfx_only"
     language: str = "ru"
     skip_confirmation: bool = False
@@ -91,6 +105,7 @@ class PlanScenePreview(BaseModel):
     duration_sec: float
     headline: str
     subtext: str = ""
+    surface_mode: SurfaceMode = "dark"
     broll_query: str | None = None
     sfx_cues: list[str] = Field(default_factory=list)
 
@@ -132,6 +147,14 @@ class BeatMapSpec(BaseModel):
     dropFrame: int = 240
 
 
+class FontFaceSpec(BaseModel):
+    family: str
+    weight: int = 400
+    style: Literal["normal", "italic"] = "normal"
+    file: str
+    unicodeRange: str = ""
+
+
 class BentoItemSpec(BaseModel):
     title: str
     detail: str
@@ -139,24 +162,38 @@ class BentoItemSpec(BaseModel):
     metricTag: str = ""
 
 
+class RapidBeatItem(BaseModel):
+    text: str
+    accentWord: str = ""
+    surfaceMode: SurfaceMode = "dark"
+    durationInFrames: int = Field(default=36, ge=24)
+
+
 class TimelineSceneSpec(BaseModel):
     id: str
     type: SceneType
-    durationInFrames: int = Field(ge=30)
-    transitionType: TransitionType = "slide"
-    transitionDurationInFrames: int = Field(default=12, ge=0, le=30)
+    durationInFrames: int = Field(ge=24)
+    surfaceMode: SurfaceMode = "dark"
+    transitionType: TransitionType = "cut"
+    transitionDurationInFrames: int = Field(default=0, ge=0, le=24)
     eyebrow: str = ""
     headline: str
     accentWord: str = ""
     subline: str = ""
+    mediaType: Literal["none", "video", "image"] = "none"
+    mediaFile: str | None = None
     brollFile: str | None = None
     brollQuery: str | None = None
-    noiseVariant: NoiseVariant = "ribbons"
+    noiseVariant: NoiseVariant = "fluid_mesh"
+    uiWorkspaceLabel: str = ""
+    uiActionLabel: str = ""
+    uiChartLabel: str = ""
     uiPrompt: str = ""
     uiOutputTitle: str = ""
     uiOutputBullets: list[str] = Field(default_factory=list)
     uiChartValues: list[int] = Field(default_factory=list)
     uiScreenshotFile: str | None = None
+    rapidBeats: list[RapidBeatItem] = Field(default_factory=list)
     bentoItems: list[BentoItemSpec] = Field(default_factory=list)
     metricValue: float = 0.0
     metricSuffix: str = ""
@@ -167,6 +204,7 @@ class TimelineSceneSpec(BaseModel):
     beforeLines: list[str] = Field(default_factory=list)
     afterLabel: str = "После"
     afterLines: list[str] = Field(default_factory=list)
+    logoFile: str | None = None
     ctaText: str = ""
     ctaSubtext: str = ""
 
@@ -187,8 +225,16 @@ class VideoTimelineSpec(BaseModel):
     aspectRatio: AspectRatio = "16:9"
     visualPreset: VisualPresetId = "apple_obsidian"
     productName: str
+    language: str = "ru"
+    fontPairId: FontPairId = "editorial_luxury"
+    displayFontFamily: str = ""
+    bodyFontFamily: str = ""
+    accentFontFamily: str = ""
+    monoFontFamily: str = ""
+    fontFaces: list[FontFaceSpec] = Field(default_factory=list)
+    filmGrainOpacity: float = Field(default=0.038, ge=0.0, le=0.12)
     audioMode: AudioMode = "music_and_sfx_only"
-    musicFile: str = "music/minimal_launch_pulse.wav"
+    musicFile: str = "music/modern_launch_score.wav"
     musicVolume: float = Field(default=0.72, ge=0.0, le=1.0)
     voiceoverFile: str | None = None
     beatMap: BeatMapSpec = Field(default_factory=BeatMapSpec)
@@ -225,6 +271,7 @@ class RenderOutputReport(BaseModel):
     file_size_bytes: int = 0
     qa_iterations: int = 0
     qa_report: dict[str, Any] = Field(default_factory=dict)
+    anti_slop_issues: list[str] = Field(default_factory=list)
 
 
 _DANGLING_PREPOSITIONS = {
@@ -244,10 +291,16 @@ _DANGLING_PREPOSITIONS = {
     "за",
     "из",
     "для",
+    "твоей",
+    "твоего",
+    "вашей",
+    "вашего",
+    "своей",
+    "нашей",
 }
 
 
-def tighten_headline(text: str, max_words: int = 7) -> str:
+def tighten_headline(text: str, max_words: int = 5) -> str:
     """Clamps a scene headline cleanly to <= max_words without trailing prepositions."""
     words = [w for w in str(text or "").strip().split() if w]
     if len(words) > max_words:
@@ -265,17 +318,96 @@ def compute_total_duration_frames(spec: VideoTimelineSpec) -> int:
     if not spec.scenes:
         return 0
     total = sum(s.durationInFrames for s in spec.scenes)
-    overlap = sum(s.transitionDurationInFrames for s in spec.scenes[:-1])
+    overlap = sum(
+        (0 if s.transitionType in ("cut", "zoom_cut") else s.transitionDurationInFrames)
+        for s in spec.scenes[:-1]
+    )
     return max(1, total - overlap)
 
 
 def validate_no_cliches_and_word_limits(spec: VideoTimelineSpec) -> VideoTimelineSpec:
-    """Enforces editorial word-count caps and minimum BrandLockup hold duration."""
+    """Enforces editorial word-count caps, zero dead transition overlap on cuts, and lockup hold."""
     min_lockup = 3 * spec.fps
-    for scene in spec.scenes:
-        scene.headline = tighten_headline(scene.headline, max_words=7)
+    for idx, scene in enumerate(spec.scenes):
+        cap = 5 if scene.type != "KineticHookScene" else 6
+        scene.headline = tighten_headline(scene.headline, max_words=cap)
         if scene.subline:
-            scene.subline = tighten_headline(scene.subline, max_words=11)
+            scene.subline = tighten_headline(scene.subline, max_words=9)
+        if scene.transitionType in ("cut", "zoom_cut") or idx == len(spec.scenes) - 1:
+            scene.transitionDurationInFrames = 0
         if scene.type == "BrandLockupScene" and scene.durationInFrames < min_lockup:
             scene.durationInFrames = min_lockup
     return spec
+
+
+_FILLER_PATTERNS = (
+    re.compile(r"^\s*\d+\.\s+"),
+    re.compile(r"\bв\s+общем\b", re.IGNORECASE),
+    re.compile(r"\bтипа\b", re.IGNORECASE),
+    re.compile(r"\bкак\s+бы\b", re.IGNORECASE),
+    re.compile(r"\bкороче\b", re.IGNORECASE),
+    re.compile(r"\bда[её]т\s+воз\b", re.IGNORECASE),
+)
+
+_RU_ENGLISH_LEAKS = (
+    "AUTO",
+    "DOCS",
+    "DATA",
+    "PRODUCT LAUNCH",
+    "VISUAL CHART OUTPUT",
+    "workspace / studio",
+    "WORKFLOW",
+)
+
+_STALE_KNOWLY_PHRASES = (
+    "парсит домашки",
+    "учебные конспекты с графиками",
+)
+
+
+def audit_spec_anti_slop(spec: VideoTimelineSpec) -> list[str]:
+    """Audits every text field in VideoTimelineSpec for raw speech, English badge leaks, and stale text."""
+    issues: list[str] = []
+    texts: list[tuple[str, str]] = []
+    for idx, sc in enumerate(spec.scenes, start=1):
+        for field_name in (
+            "eyebrow",
+            "headline",
+            "subline",
+            "uiWorkspaceLabel",
+            "uiActionLabel",
+            "uiChartLabel",
+            "uiPrompt",
+            "uiOutputTitle",
+            "beforeLabel",
+            "afterLabel",
+            "ctaText",
+            "ctaSubtext",
+        ):
+            val = str(getattr(sc, field_name, "") or "").strip()
+            if val:
+                texts.append((f"scene_{idx}.{field_name}", val))
+        for b_i, b_txt in enumerate(sc.uiOutputBullets):
+            texts.append((f"scene_{idx}.uiOutputBullets[{b_i}]", b_txt))
+        for rb_i, rb in enumerate(sc.rapidBeats):
+            texts.append((f"scene_{idx}.rapidBeats[{rb_i}].text", rb.text))
+        for ln_i, ln in enumerate(sc.beforeLines + sc.afterLines):
+            texts.append((f"scene_{idx}.splitLine[{ln_i}]", ln))
+
+    prod_low = (spec.productName or "").strip().lower()
+    is_ru = spec.language.lower().startswith("ru")
+
+    for loc, txt in texts:
+        low = txt.lower()
+        for pat in _FILLER_PATTERNS:
+            if pat.search(txt):
+                issues.append(f"Raw speech filler in {loc}: {txt!r}")
+        if is_ru:
+            for leak in _RU_ENGLISH_LEAKS:
+                if leak.lower() in low:
+                    issues.append(f"English badge leak ({leak}) in Russian {loc}: {txt!r}")
+        if prod_low != "knowly":
+            for stale in _STALE_KNOWLY_PHRASES:
+                if stale in low:
+                    issues.append(f"Stale Knowly copy ({stale}) in {loc}: {txt!r}")
+    return issues

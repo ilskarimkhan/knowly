@@ -221,10 +221,10 @@ def _extract_duration(low: str, existing: int = 30) -> int:
 
 
 def _extract_product_name(text: str) -> str:
-    # Look for explicit named product patterns: "сервиса Knowly", "для Knowly AI 2.0", "продукт X"
+    # Look for explicit named product patterns: "сервиса Knowly", "для AI-инструмента Human", "продукт X"
     patterns = [
-        r"(?:для|про|о|запуск)\s+(?:AI[- ]сервиса|сервиса|продукта|приложения|платформы)\s+([A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9 ._-]{1,36}?)(?=\s*[:.,!?—\-]|$|\s+(?:который|которая|парсит|делает|помогает))",
-        r"(?:продукт|сервис|платформа|бренд)\s*[:—-]\s*([A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9 ._-]{1,36}?)(?=\s*[:.,!?—\-]|$)",
+        r"(?:для|про|о|запуск)\s+(?:AI[- ]сервиса|AI[- ]инструмента|ИИ[- ]инструмента|сервиса|инструмента|продукта|приложения|платформы)\s+([A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9 ._-]{1,36}?)(?=\s*[:.,!?—\-]|$|\s+(?:который|которая|он|она|парсит|делает|помогает))",
+        r"(?:продукт|сервис|инструмент|платформа|бренд)\s*[:—-]\s*([A-Za-zА-Яа-яЁё0-9][A-Za-zА-Яа-яЁё0-9 ._-]{1,36}?)(?=\s*[:.,!?—\-]|$)",
         r"«([^»]{2,40})»",
     ]
     for pat in patterns:
@@ -254,25 +254,27 @@ def _extract_product_name(text: str) -> str:
 
 
 def _extract_features_and_pitch(text: str, product_name: str) -> tuple[str, list[str]]:
+    from app.video_agent.copywriter import strip_raw_speech_fillers
+
     clean = text.strip()
     pitch = ""
     features: list[str] = []
 
-    if ":" in clean:
-        after_colon = clean.split(":", 1)[1]
-        # Strip trailing spec clauses like "16:9, 30 секунд, тёмный стиль Apple..."
+    sep_match = re.search(r"(?:[:—]| - )", clean)
+    if sep_match:
+        after_sep = clean[sep_match.end() :]
         clause = re.split(
             r"\.\s*(?=\d{2}:\d|\d+\s*сек|т[её]мн|светл|стиль|только\s+музык|с\s+озвуч)",
-            after_colon,
+            after_sep,
             maxsplit=1,
             flags=re.IGNORECASE,
         )[0].strip(" .")
+        clause = strip_raw_speech_fillers(clause)
         if clause and len(clause.split()) >= 2:
             pitch = clause[:140]
-            # Split capabilities around "и", ",", ";"
             parts = re.split(r"\s*(?:,|;|\bи\b|\bа\s+также\b)\s*", clause)
             for p in parts:
-                p_clean = p.strip(" .,:;")
+                p_clean = strip_raw_speech_fillers(p)
                 if len(p_clean.split()) >= 2 and not re.match(
                     r"^(?:\d+:\d+|\d+\s*сек|стиль|только\s+музык)", p_clean, re.IGNORECASE
                 ):
@@ -280,20 +282,20 @@ def _extract_features_and_pitch(text: str, product_name: str) -> tuple[str, list
 
     if not pitch:
         m_desc = re.search(
-            r"(?:который|которая|чтобы|помогает|созда[её]т|делает|парсит|умеет)\s+([^.!?\n]{8,120})",
+            r"(?:который|которая|чтобы|помогает|созда[её]т|делает|парсит|понимает|собирает|автоматизирует|умеет)\s+([^.!?\n]{8,120})",
             clean,
             re.IGNORECASE,
         )
         if m_desc:
-            pitch = m_desc.group(0).strip(" .,:;")
+            pitch = strip_raw_speech_fillers(m_desc.group(0))
             for part in re.split(r"\s*(?:,|;|\bи\b)\s*", m_desc.group(1)):
-                pt = part.strip(" .")
+                pt = strip_raw_speech_fillers(part)
                 if len(pt.split()) >= 2:
                     features.append(pt[:64])
 
     if not features and product_name and len(clean.split()) >= 7:
         for chunk in re.split(r"[,;]+", clean):
-            ck = chunk.strip()
+            ck = strip_raw_speech_fillers(chunk)
             if (
                 len(ck.split()) >= 3
                 and "сделай" not in ck.lower()
@@ -410,83 +412,106 @@ def _default_hook_headline(brief: CreativeBrief) -> str:
         words = brief.one_line_pitch.split()
         if len(words) <= 6:
             return brief.one_line_pitch[:60]
-    return tighten_headline(f"Учёба с {brief.product_name} быстрее", max_words=6)
+    return tighten_headline(f"Новый ритм с {brief.product_name}", max_words=5)
 
 
 def build_creative_plan(brief: CreativeBrief) -> CreativePlan:
-    """Builds a 6–7 scene Creative Plan for approval before touching Remotion render."""
+    """Builds a dynamic multi-contrast Creative Plan before touching Remotion render."""
     preset = PRESET_META[brief.visual_preset]
     prod = brief.product_name or "Продукт"
     feat1 = (
         brief.key_features[0]
         if len(brief.key_features) >= 1
-        else (brief.one_line_pitch or "Авторазбор задач")
+        else (brief.one_line_pitch or "Понимает ваш контекст")
     )
-    feat2 = brief.key_features[1] if len(brief.key_features) >= 2 else "Умные конспекты с графиками"
+    feat2 = brief.key_features[1] if len(brief.key_features) >= 2 else "Убирает рутину"
 
     hook_h = _default_hook_headline(brief)
     dur = float(brief.duration_sec)
-    # Distribute 6–7 scenes cleanly within target duration
     s_durs = [
-        round(dur * 0.12, 1),
-        round(dur * 0.14, 1),
-        round(dur * 0.14, 1),
-        round(dur * 0.22, 1),
-        round(dur * 0.16, 1),
+        round(dur * 0.08, 1),
+        round(dur * 0.09, 1),
+        round(dur * 0.09, 1),
         round(dur * 0.10, 1),
-        round(dur * 0.12, 1),
+        round(dur * 0.18, 1),
+        round(dur * 0.15, 1),
+        round(dur * 0.10, 1),
+        round(dur * 0.10, 1),
+        round(dur * 0.11, 1),
     ]
-    # Keep last lockup >= 3.5s
-    if s_durs[-1] < 3.5:
-        s_durs[-1] = 3.5
+    if s_durs[-1] < 3.2:
+        s_durs[-1] = 3.2
 
     raw_scenes = [
         (
             "KineticHookScene",
             hook_h,
-            "Мгновенный вход с кадра 0: пословный вылет без пустого экрана",
+            "Светлая вспышка: мгновенный старт с кадра 0",
+            "light",
             None,
             ["sub_impact"],
         ),
         (
             "BrollCutawayScene",
-            tighten_headline("Рутина тормозит результат", 5),
-            "Атмосферный B-Roll с виньеткой (или абстрактный фон без стока)",
-            "dark minimal student desk laptop workspace cinema",
+            tighten_headline("Меньше шума. Больше смысла.", 4),
+            "Реальное фото/видео B-Roll с единой цветокоррекцией",
+            "media",
+            "minimalist architecture light shadow modern",
+            ["ui_click"],
+        ),
+        (
+            "MaskedTypeScene",
+            "ЯСНОСТЬ",
+            "Видео/текстура внутри гигантских букв + zoom-cut",
+            "dark",
+            None,
             ["air_whoosh"],
         ),
         (
-            "AbstractRevealScene",
-            tighten_headline(f"Представляем {prod}", 5),
-            "Процедурный фон с пульсацией в басовый дроп музыки",
+            "FluidAuraScene",
+            tighten_headline(f"Представляем {prod}", 4),
+            "Объёмная цветовая аура + 3D сетка в басовый дроп",
+            "dark",
             None,
             ["riser", "sub_impact"],
         ),
         (
             "UiMorphStageScene",
-            tighten_headline("От запроса до результата", 6),
-            f"3D-окно интерфейса: ввод сценария и морфинг в '{feat1}'",
+            tighten_headline("От идеи до результата", 4),
+            f"3D-сцена с камерой на промпте: «{feat1}»",
+            "dark",
             None,
             ["key_tick", "ui_click"],
         ),
         (
-            "BentoFeatureGridScene",
-            tighten_headline("Всё в единой системе", 5),
-            f"Bento-сетка возможностей: {feat1} • {feat2}",
+            "RapidKineticBeatsScene",
+            tighten_headline(feat1, 4),
+            f"3 быстрых удара в бит ({feat1} · {feat2})",
+            "accent",
             None,
-            ["air_whoosh", "ui_click"],
+            ["sub_impact", "ui_click"],
+        ),
+        (
+            "BrollCutawayScene",
+            tighten_headline("Время снова ваше", 4),
+            "Второй визуальный акцент (B-Roll + grain)",
+            "media",
+            "calm minimalist desk sunlight coffee studio",
+            ["air_whoosh"],
         ),
         (
             "ContrastSplitScene",
-            tighten_headline("Часы рутины → минуты", 5),
-            "Шторка «До → После» с плавным переходом",
+            tighten_headline("До и после", 4),
+            "Светлая шторка сравнения «Раньше → Сейчас»",
+            "light",
             None,
-            ["air_whoosh"],
+            ["ui_click"],
         ),
         (
             "BrandLockupScene",
             tighten_headline(prod, 4),
-            f"Финальный пэкшот ≥3с + CTA: «{brief.cta_text or 'Попробовать сейчас'}»",
+            f"Крупная типографика + CTA «{brief.cta_text or 'Попробовать сейчас'}»",
+            "dark",
             None,
             ["glass_chime"],
         ),
@@ -494,7 +519,7 @@ def build_creative_plan(brief: CreativeBrief) -> CreativePlan:
 
     previews: list[PlanScenePreview] = []
     t_cur = 0.0
-    for idx, (stype, head, sub, bq, cues) in enumerate(raw_scenes, start=1):
+    for idx, (stype, head, sub, smode, bq, cues) in enumerate(raw_scenes, start=1):
         d_s = s_durs[idx - 1]
         previews.append(
             PlanScenePreview(
@@ -504,6 +529,7 @@ def build_creative_plan(brief: CreativeBrief) -> CreativePlan:
                 duration_sec=d_s,
                 headline=head,
                 subtext=sub,
+                surface_mode=smode,  # type: ignore[arg-type]
                 broll_query=bq,
                 sfx_cues=cues,
             )
@@ -511,11 +537,13 @@ def build_creative_plan(brief: CreativeBrief) -> CreativePlan:
         t_cur += d_s
 
     audio_desc = (
-        "Минималистичный электронный бит + точные SFX в пик (sub impact, whoosh, UI clicks, glass chime)"
+        "Многосекционный Launch-трек (-14 dB) + мягко фильтрованные / студийные SFX (-6 dB) строго в биты"
         if brief.audio_mode == "music_and_sfx_only"
         else "Музыка с авто-приглушением (ducking) + диктор edge-tts + SFX"
     )
-    broll_note = "Pexels/Pixabay B-Roll с Vision-фильтром (при отсутствии ключей — чистый процедурный @remotion/noise)"
+    broll_note = (
+        "Автопоиск HD B-Roll (Pexels/Pixabay) + редакционные фото Openverse с Vision-фильтром"
+    )
 
     scene_lines = [
         f"  {s.index}. `[{s.start_sec:.1f}s – {s.start_sec + s.duration_sec:.1f}s]` **{s.scene_type}** — «{s.headline}» ({s.subtext})"

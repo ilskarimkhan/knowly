@@ -25,13 +25,15 @@ _AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".ogg")
 
 
 def discover_music_track(music_dir: Path) -> Path:
-    """Returns a user-supplied track from music_dir if present, else generates default launch pulse."""
+    """Returns a user-supplied track from music_dir if present, else generates multi-section launch score."""
     music_dir.mkdir(parents=True, exist_ok=True)
-    default_name = "minimal_launch_pulse.wav"
+    default_name = "modern_launch_score.wav"
     candidates = sorted(
         p
         for p in music_dir.iterdir()
-        if p.is_file() and p.suffix.lower() in _AUDIO_EXTS and p.name != default_name
+        if p.is_file()
+        and p.suffix.lower() in _AUDIO_EXTS
+        and p.name not in ("minimal_launch_pulse.wav", "modern_launch_score.wav")
     )
     if candidates:
         return candidates[0]
@@ -165,25 +167,29 @@ def snap_timeline_to_beats(
     if not spec.scenes:
         return spec
 
-    # 1. Snap cumulative timeline cuts onto musical beats while respecting minimum durations
+    # 1. Snap cumulative timeline cuts onto musical beats while respecting zero-dead-pause rhythms
     n_scenes = len(spec.scenes)
-    cum_target = 0
     prev_end_effective = 0
     for idx, scene in enumerate(spec.scenes):
-        trans = scene.transitionDurationInFrames if idx < n_scenes - 1 else 0
-        min_dur = int(round(2.4 * fps))
-        if scene.type == "BrandLockupScene":
+        is_cut = scene.transitionType in ("cut", "zoom_cut") or idx == n_scenes - 1
+        trans = 0 if is_cut else scene.transitionDurationInFrames
+
+        if scene.type == "RapidKineticBeatsScene" and scene.rapidBeats:
+            rapid_sum = sum(rb.durationInFrames for rb in scene.rapidBeats)
+            min_dur = max(60, rapid_sum - 12)
+        elif scene.type == "BrandLockupScene":
             min_dur = 3 * fps
-        elif scene.type in ("UiMorphStageScene", "BentoFeatureGridScene"):
-            min_dur = int(round(3.4 * fps))
+        elif scene.type == "UiMorphStageScene":
+            min_dur = int(round(3.8 * fps))
+        else:
+            min_dur = int(round(1.6 * fps))
 
         desired_dur = max(min_dur, scene.durationInFrames)
         if idx < n_scenes - 1:
             ideal_cut = prev_end_effective + desired_dur - trans
-            # Prefer landing AbstractRevealScene right near beat_map.dropFrame if close
             if (
                 idx + 1 < n_scenes
-                and spec.scenes[idx + 1].type == "AbstractRevealScene"
+                and spec.scenes[idx + 1].type in ("FluidAuraScene", "AbstractRevealScene")
                 and abs(ideal_cut - beat_map.dropFrame) <= int(2.5 * fps)
             ):
                 ideal_cut = beat_map.dropFrame
@@ -191,32 +197,29 @@ def snap_timeline_to_beats(
                 ideal_cut,
                 beat_frames,
                 min_val=prev_end_effective + min_dur - trans,
-                max_val=prev_end_effective + desired_dur + int(1.2 * fps) - trans,
+                max_val=prev_end_effective + desired_dur + int(0.8 * fps) - trans,
             )
             scene.durationInFrames = max(min_dur, snapped_cut - prev_end_effective + trans)
             prev_end_effective = snapped_cut
         else:
-            # Final scene holds cleanly to a rhythmic bar/beat
             snapped_end = _nearest_beat(
                 prev_end_effective + desired_dur,
                 beat_frames,
                 min_val=prev_end_effective + min_dur,
-                max_val=prev_end_effective + desired_dur + int(1.5 * fps),
+                max_val=prev_end_effective + desired_dur + int(1.0 * fps),
             )
             scene.durationInFrames = max(min_dur, snapped_end - prev_end_effective)
-            cum_target = snapped_end
-
-    _ = cum_target
 
     # 2. Compute exact scene start frames matching TransitionSeries overlap
     starts: list[int] = []
     cur = 0
     for idx, scene in enumerate(spec.scenes):
         starts.append(cur)
-        trans = scene.transitionDurationInFrames if idx < n_scenes - 1 else 0
+        is_cut = scene.transitionType in ("cut", "zoom_cut") or idx == n_scenes - 1
+        trans = 0 if is_cut else scene.transitionDurationInFrames
         cur += max(1, scene.durationInFrames - trans)
 
-    # 3. Build phase/peak-aligned SFX track
+    # 3. Build phase/peak-aligned SFX track (studio low-hiss cues)
     sfx_events: list[SfxEventSpec] = []
 
     def _add_sfx(name: str, target_hit_frame: int, volume: float) -> None:
@@ -235,28 +238,39 @@ def snap_timeline_to_beats(
             )
         )
 
-    # Frame 0 hook impact
-    _add_sfx("sub_impact", 2, 0.80)
+    _add_sfx("sub_impact", 2, 0.78)
 
     for idx, scene in enumerate(spec.scenes):
         sc_start = starts[idx]
-        if idx > 0:
-            _add_sfx("air_whoosh", sc_start, 0.55)
+        if idx > 0 and scene.transitionType in ("wipe", "slide", "zoom_cut"):
+            _add_sfx("air_whoosh", sc_start, 0.46)
+        elif idx > 0:
+            _add_sfx("ui_click", sc_start, 0.36)
 
-        if scene.type == "AbstractRevealScene":
+        if scene.type in ("FluidAuraScene", "AbstractRevealScene"):
             riser_meta = sfx_catalog.get("riser")
             if riser_meta and sc_start > int(riser_meta["duration_sec"] * fps * 0.7):
-                _add_sfx("riser", max(10, sc_start - 2), 0.58)
-            _add_sfx("sub_impact", sc_start, 0.84)
+                _add_sfx("riser", max(8, sc_start - 2), 0.50)
+            _add_sfx("sub_impact", sc_start, 0.80)
+
+        if scene.type == "MaskedTypeScene":
+            _add_sfx("air_whoosh", sc_start + int(scene.durationInFrames * 0.7), 0.48)
 
         if scene.type == "UiMorphStageScene":
-            # Crisp tactile key ticks while typing prompt, then UI click for card morph
-            type_start = sc_start + int(0.45 * fps)
+            type_start = sc_start + int(0.6 * fps)
             tick_step = max(2, int(round(0.11 * fps)))
             for t_idx in range(6):
-                _add_sfx("key_tick", type_start + t_idx * tick_step, 0.36)
-            _add_sfx("ui_click", type_start + 7 * tick_step, 0.58)
-            _add_sfx("ui_click", sc_start + int(scene.durationInFrames * 0.58), 0.50)
+                _add_sfx("key_tick", type_start + t_idx * tick_step, 0.32)
+            _add_sfx("ui_click", type_start + 7 * tick_step, 0.56)
+            _add_sfx("ui_click", sc_start + int(scene.durationInFrames * 0.65), 0.44)
+
+        if scene.type == "RapidKineticBeatsScene" and scene.rapidBeats:
+            rb_cursor = sc_start
+            for b_i, rb in enumerate(scene.rapidBeats):
+                _add_sfx(
+                    "sub_impact" if b_i == 0 else "ui_click", rb_cursor, 0.58 if b_i == 0 else 0.48
+                )
+                rb_cursor += rb.durationInFrames
 
         if scene.type == "BentoFeatureGridScene":
             n_cards = max(2, min(4, len(scene.bentoItems) or 3))
@@ -265,7 +279,7 @@ def snap_timeline_to_beats(
                 _add_sfx("ui_click", sc_start + int(0.25 * fps) + c_idx * step_f, 0.42)
 
         if scene.type == "BrandLockupScene":
-            _add_sfx("glass_chime", sc_start + int(0.2 * fps), 0.72)
+            _add_sfx("glass_chime", sc_start + int(0.15 * fps), 0.68)
 
     spec.sfxEvents = sorted(sfx_events, key=lambda e: e.startFrame)
     return spec

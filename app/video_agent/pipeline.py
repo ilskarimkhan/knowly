@@ -8,13 +8,11 @@ from pathlib import Path
 from typing import Any
 
 from app import artifact_store, session_context
-from app.video_agent.audio_engine import (
-    analyze_beat_map,
-    discover_music_track,
-    synthesize_voiceover_track,
-)
-from app.video_agent.broll_fetcher import fetch_broll_clip
+from app.video_agent.asset_hunter import hunt_broll_asset, prepare_studio_audio
+from app.video_agent.audio_engine import analyze_beat_map, synthesize_voiceover_track
+from app.video_agent.copywriter import generate_launch_copy_deck
 from app.video_agent.director import build_timeline_spec
+from app.video_agent.font_manager import ensure_font_pair_local, select_font_pair
 from app.video_agent.intake import build_creative_plan
 from app.video_agent.renderer import (
     REMOTION_STUDIO_DIR,
@@ -27,8 +25,8 @@ from app.video_agent.schemas import (
     CreativePlan,
     RenderOutputReport,
     VideoTimelineSpec,
+    audit_spec_anti_slop,
 )
-from app.video_agent.sfx_synth import generate_sfx_catalog
 
 _log = logging.getLogger("knowly.video_agent.pipeline")
 
@@ -53,41 +51,75 @@ async def render_product_launch_video(
     output_mp4: Path | None = None,
     on_status: Any = None,
 ) -> tuple[RenderOutputReport, VideoTimelineSpec, bytes]:
-    """Orchestrates Audio/SFX + BeatMap + B-Roll + Remotion Vision QA + Final MP4 render."""
+    """Orchestrates Fonts + Copywriter + Audio/SFX + B-Roll Hunter + Vision QA + Remotion render."""
     eff_job = job_id or f"launch_{uuid.uuid4().hex[:10]}"
     eff_plan = plan or build_creative_plan(brief)
 
     public_dir = REMOTION_STUDIO_DIR / "public"
-    sfx_dir = public_dir / "sfx"
-    music_dir = public_dir / "music"
-    broll_dir = public_dir / "broll"
+    fonts_dir = public_dir / "fonts"
     vo_dir = public_dir / "voiceover"
     work_dir = REMOTION_STUDIO_DIR / "out" / eff_job
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    await _notify(on_status, "🎵 Генерирую SFX и анализирую ритм музыкального трека...")
-    sfx_catalog = generate_sfx_catalog(sfx_dir, fps=30)
-    music_path = discover_music_track(music_dir)
-    music_rel = f"music/{music_path.name}"
+    await _notify(on_status, "✍️ Пишу чистый копирайт и подбираю кириллическую шрифтовую пару...")
+    copy_deck = await generate_launch_copy_deck(brief)
+    font_pair_id = select_font_pair(brief)
+    font_families, font_faces = await ensure_font_pair_local(font_pair_id, fonts_dir)
+
+    await _notify(on_status, "🎵 Подбираю студийные SFX / музыку и строю Beat Map...")
+    sfx_catalog, music_path = await prepare_studio_audio(public_dir, fps=30)
+    music_rel = music_path.relative_to(public_dir).as_posix()
     beat_map = analyze_beat_map(music_path, fps=30)
 
     voiceover_rel: str | None = None
     if brief.audio_mode == "with_voiceover":
         await _notify(on_status, "🎙 Синтезирую дикторскую озвучку и настраиваю ducking...")
-        lines = [sc.headline for sc in eff_plan.scenes if sc.headline]
+        lines = [
+            copy_deck.hook_headline,
+            copy_deck.broll_1_headline,
+            copy_deck.reveal_headline,
+            copy_deck.ui_headline,
+            copy_deck.contrast_headline,
+            copy_deck.product_name,
+        ]
         vo_info = await synthesize_voiceover_track(
             lines, voiceover_dir=vo_dir, language=brief.language, job_id=eff_job
         )
         if vo_info:
             voiceover_rel = vo_info["file"]
 
-    await _notify(on_status, "🎞 Подбираю B-Roll футажи и собираю таймлайн строго в бит...")
-    broll_map: dict[str, str | None] = {}
+    await _notify(on_status, "🎞 Охочусь за B-Roll футажами и фото через Vision-фильтр...")
+    broll_queries: list[str] = [copy_deck.broll_1_query, copy_deck.broll_2_query]
     for sc in eff_plan.scenes:
-        if sc.broll_query and sc.broll_query not in broll_map:
-            broll_map[sc.broll_query] = await fetch_broll_clip(
-                sc.broll_query, broll_dir=broll_dir, aspect_ratio=brief.aspect_ratio
-            )
+        if sc.broll_query and sc.broll_query not in broll_queries:
+            broll_queries.append(sc.broll_query)
+
+    broll_map: dict[str, dict[str, str] | None] = {}
+    used_broll_files: set[str] = set()
+    fallback_queries = [
+        "abstract glass light refraction studio",
+        "modern workspace minimalist desk warm light",
+    ]
+    for q in broll_queries[:3]:
+        res = await hunt_broll_asset(
+            q,
+            public_dir=public_dir,
+            aspect_ratio=brief.aspect_ratio,
+            exclude_files=used_broll_files,
+        )
+        if not res:
+            for fq in fallback_queries:
+                res = await hunt_broll_asset(
+                    fq,
+                    public_dir=public_dir,
+                    aspect_ratio=brief.aspect_ratio,
+                    exclude_files=used_broll_files,
+                )
+                if res:
+                    break
+        broll_map[q] = res
+        if res and res.get("mediaFile"):
+            used_broll_files.add(res["mediaFile"])
 
     spec = await build_timeline_spec(
         brief,
@@ -95,14 +127,21 @@ async def render_product_launch_video(
         beat_map=beat_map,
         sfx_catalog=sfx_catalog,
         broll_map=broll_map,
+        copy_deck=copy_deck,
+        font_pair_id=font_pair_id,
+        font_families=font_families,
+        font_faces=font_faces,
         job_id=eff_job,
         music_file=music_rel,
         voiceover_file=voiceover_rel,
         fps=30,
     )
+    anti_slop_issues = audit_spec_anti_slop(spec)
     props_path = write_props_json(spec)
 
-    await _notify(on_status, "👁 Снимаю Contact Sheet и проверяю кадры через Gemini Vision QA...")
+    await _notify(
+        on_status, "👁 Снимаю 12-кадровый Contact Sheet и проверяю через Gemini Vision QA..."
+    )
     spec, sheet_path, qa_report, qa_iters = await run_vision_qa_loop(
         spec, props_path, work_dir, max_iterations=2
     )
@@ -128,29 +167,30 @@ async def render_product_launch_video(
         file_size_bytes=len(mp4_bytes),
         qa_iterations=qa_iters,
         qa_report=qa_report.model_dump(),
+        anti_slop_issues=anti_slop_issues,
     )
 
-    # Save versioned artifact cleanly in ArtifactStore
     try:
         art = artifact_store.create_artifact(
             user_id=user_id,
             artifact_type="video",
-            title=f"{brief.product_name or 'Product'} Launch Video",
-            topic=brief.one_line_pitch or brief.product_name,
-            prompt=brief.one_line_pitch or brief.product_name,
+            title=f"{spec.productName or 'Product'} Launch Video",
+            topic=brief.one_line_pitch or spec.productName,
+            prompt=brief.one_line_pitch or spec.productName,
             format="mp4",
             file_bytes=mp4_bytes,
             file_ext=".mp4",
             spec=spec.model_dump(mode="json"),
             metadata={
-                "pipeline": "remotion_product_launch",
+                "pipeline": "remotion_product_launch_v2",
                 "preset": spec.visualPreset,
+                "font_pair": spec.fontPairId,
                 "aspect_ratio": spec.aspectRatio,
                 "duration_sec": report.duration_sec,
                 "width": report.width,
                 "height": report.height,
             },
-            summary=f"Product Launch видео ({spec.aspectRatio}, {report.duration_sec:.1f}с, стиль {spec.visualPreset})",
+            summary=f"Product Launch видео ({spec.aspectRatio}, {report.duration_sec:.1f}с, шрифт {spec.fontPairId})",
         )
         session_context.record_versioned_artifact(
             user_id=user_id,
