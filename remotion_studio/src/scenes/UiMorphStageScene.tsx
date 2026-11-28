@@ -30,20 +30,21 @@ export const UiMorphStageScene: React.FC<SceneProps> = ({ scene, theme }) => {
 
   // Multi-phase Camera Choreography so screen NEVER freezes:
   // Phase 1 (0..18): Entry push-in with 3D perspective tilt
-  // Phase 2 (18..64): Camera zooms IN onto prompt bar (scale -> 1.18, panY -> +55px) while typing + clicking
-  // Phase 3 (64..98): Smooth pull-back (1.18 -> 1.03, panY -> 0) unveiling structured output & animated chart
-  // Phase 4 (98..end): Gentle continuous push-in (1.03 -> 1.07) + active highlight shimmer
+  // Phase 2 (18..64): Camera zooms IN onto prompt bar (scale -> 1.28, panY -> +66px) while typing + clicking
+  // Phase 3 (64..98): Smooth pull-back (1.28 -> 1.04, panY -> 0) unveiling structured output & animated chart
+  // Phase 4 (98..end): Gentle continuous push-in (1.04 -> 1.09) + active highlight shimmer
+  const boost = Math.max(0.8, scene.cameraBoost ?? 1.0);
   const entry = spring({ frame, fps, config: { damping: 18, stiffness: 150, mass: 0.85 } });
   const zoomInProg = interpolate(frame, [16, 36], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
   const pullBackProg = interpolate(frame, [62, 92], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
-  const tailPush = interpolate(frame, [92, Math.max(93, durationInFrames - 1)], [0, 0.04], {
+  const tailPush = interpolate(frame, [92, Math.max(93, durationInFrames - 1)], [0, 0.055 * boost], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
 
   const stageScale =
-    interpolate(entry, [0, 1], [0.92, 1.0]) + zoomInProg * 0.16 - pullBackProg * 0.13 + tailPush;
-  const stagePanY = zoomInProg * (isVertical ? 65 : 54) - pullBackProg * (isVertical ? 65 : 54);
+    interpolate(entry, [0, 1], [0.92, 1.0]) + zoomInProg * 0.28 * boost - pullBackProg * 0.23 * boost + tailPush;
+  const stagePanY = zoomInProg * (isVertical ? 74 : 62) * boost - pullBackProg * (isVertical ? 74 : 62) * boost;
 
   const settle = interpolate(frame, [12, 68], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
   const rotX = interpolate(settle, [0, 1], [9, 1.8]);

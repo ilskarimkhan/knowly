@@ -7,15 +7,16 @@ interface FilmOverlayProps {
 }
 
 export const FilmOverlay: React.FC<FilmOverlayProps> = ({
-  grainOpacity = 0.038,
+  grainOpacity = 0.036,
   isDark = true,
 }) => {
   const frame = useCurrentFrame();
-  const seed = (frame % 24) + 1;
+  // Lightweight tiled CSS grain jitter (no expensive per-frame SVG feTurbulence)
+  const ox = ((frame * 19) % 41) - 20;
+  const oy = ((frame * 29) % 43) - 21;
 
   return (
-    <AbsoluteFill style={{ pointerEvents: 'none', zIndex: 50 }}>
-      {/* Soft vignette ONLY on dark scenes — keeps light scenes razor-clean Apple white */}
+    <AbsoluteFill style={{ pointerEvents: 'none', zIndex: 50, overflow: 'hidden' }}>
       {isDark ? (
         <AbsoluteFill
           style={{
@@ -23,18 +24,19 @@ export const FilmOverlay: React.FC<FilmOverlayProps> = ({
           }}
         />
       ) : null}
-      {/* Deterministic animated subtle film grain */}
       {grainOpacity > 0 ? (
-        <svg
-          width="100%"
-          height="100%"
-          style={{ position: 'absolute', inset: 0, opacity: grainOpacity, mixBlendMode: isDark ? 'screen' : 'multiply' }}
-        >
-          <filter id={`grain-${seed}`}>
-            <feTurbulence type="fractalNoise" baseFrequency="0.78" numOctaves="2" seed={seed} stitchTiles="stitch" />
-          </filter>
-          <rect width="100%" height="100%" filter={`url(#grain-${seed})`} />
-        </svg>
+        <div
+          style={{
+            position: 'absolute',
+            inset: '-32px',
+            opacity: grainOpacity,
+            mixBlendMode: isDark ? 'screen' : 'multiply',
+            transform: `translate(${ox}px, ${oy}px)`,
+            backgroundImage:
+              'repeating-radial-gradient(circle at 17% 32%, rgba(255,255,255,0.22) 0, rgba(0,0,0,0.22) 1px, transparent 2px)',
+            backgroundSize: '18px 18px',
+          }}
+        />
       ) : null}
     </AbsoluteFill>
   );

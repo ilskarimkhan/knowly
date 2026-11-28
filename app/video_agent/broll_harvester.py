@@ -1,0 +1,518 @@
+"""app/video_agent/broll_harvester.py - Pixabay Video/Photo + Wikimedia/NASA + Playwright B-Roll harvester."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import logging
+import os
+import shutil
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from app import ffmpeg_engine
+from app.video_agent.audio_vault import VAULT_DIR, load_vault_index, save_vault_index
+from app.video_agent.browser_harvester import harvest_mixkit_coverr_videos
+
+_log = logging.getLogger("knowly.video_agent.broll_harvester")
+
+VAULT_BROLL_DIR = VAULT_DIR / "broll"
+_PIXABAY_VIDEO_URL = "https://pixabay.com/api/videos/"
+_PIXABAY_PHOTO_URL = "https://pixabay.com/api/"
+_WIKIMEDIA_API_URL = "https://commons.wikimedia.org/w/api.php"
+_NASA_MEDIA_URL = "https://images-api.nasa.gov/search"
+_OPENVERSE_IMAGE_URL = "https://api.openverse.org/v1/images/"
+
+_HTTP_HEADERS = {
+    "User-Agent": "KnowlyVideoStudio/3.0 (educational product launch studio)",
+}
+
+
+def _pixabay_key() -> str:
+    return os.getenv("PIXABAY_API_KEY", "").strip()
+
+
+def _is_offline() -> bool:
+    return os.getenv("KNOWLY_OFFLINE", "").strip().lower() in ("1", "true", "yes")
+
+
+def _query_key(query: str, aspect_ratio: str) -> str:
+    norm = " ".join(str(query or "").lower().split())
+    raw = f"{norm}|{aspect_ratio}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _target_dims_for_aspect(aspect_ratio: str) -> tuple[int, int]:
+    if aspect_ratio == "9:16":
+        return 1080, 1920
+    if aspect_ratio == "1:1":
+        return 1080, 1080
+    return 1920, 1080
+
+
+def _trim_and_normalize_video(src_mp4: Path, dest_mp4: Path, aspect_ratio: str) -> bool:
+    """Trims a 3.4s dynamic highlight clip (skipping 1.0s fade-in) & normalizes to muted H.264."""
+    dest_mp4.parent.mkdir(parents=True, exist_ok=True)
+    w, h = _target_dims_for_aspect(aspect_ratio)
+    vf = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30"
+
+    # Try skipping first 1.0s so slow fade-ins are avoided; retry from 0s if clip is very short.
+    for ss in ("1.0", "0.0"):
+        try:
+            res = ffmpeg_engine.run_ffmpeg(
+                [
+                    "-ss",
+                    ss,
+                    "-i",
+                    str(src_mp4),
+                    "-t",
+                    "3.4",
+                    "-vf",
+                    vf,
+                    "-an",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-crf",
+                    "20",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-movflags",
+                    "+faststart",
+                    str(dest_mp4),
+                ]
+            )
+            if res.returncode == 0 and dest_mp4.exists() and dest_mp4.stat().st_size > 20_000:
+                return True
+        except Exception:
+            continue
+    return False
+
+
+async def _vision_accepts_media(image_bytes: bytes, query: str) -> bool:
+    """Uses Gemini Flash Vision via FreeAIRouter to reject watermarked or off-topic visuals."""
+    if _is_offline() or not os.getenv("GEMINI_API_KEY", "").strip():
+        return True
+    if not image_bytes:
+        return False
+    try:
+        from app.ai_router import FreeAIRouter
+
+        b64 = base64.b64encode(image_bytes).decode("ascii")
+        router = FreeAIRouter()
+        raw = await router.chat_or_code(
+            prompt=(
+                f"Evaluate this candidate background visual for a high-craft Product Launch video scene about '{query}'. "
+                "Reject if it has stock watermarks, ugly overlay text, distracting UI clutter, or is completely off-topic. "
+                'Return strict JSON: {"ok": true|false, "reason": "short"}'
+            ),
+            system_prompt="You are a strict Visual Curator. Reply with compact single-line JSON only.",
+            role="vision",
+            image_b64=b64,
+            json_mode=True,
+            max_tokens=256,
+        )
+        text = str(raw or "").lower()
+        return '"ok": false' not in text and '"ok":false' not in text
+    except Exception:
+        return True
+
+
+def _extract_first_frame_jpeg(mp4_path: Path) -> bytes:
+    with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
+        jpg = Path(tmp.name)
+    try:
+        res = ffmpeg_engine.run_ffmpeg(
+            ["-ss", "1.0", "-i", str(mp4_path), "-frames:v", "1", "-q:v", "4", str(jpg)]
+        )
+        if res.returncode == 0 and jpg.exists():
+            return jpg.read_bytes()
+    except Exception:
+        return b""
+    finally:
+        jpg.unlink(missing_ok=True)
+    return b""
+
+
+async def _search_pixabay_videos(
+    query: str,
+    *,
+    api_key: str,
+    aspect_ratio: str,
+    client: httpx.AsyncClient,
+) -> list[dict[str, Any]]:
+    resp = await client.get(
+        _PIXABAY_VIDEO_URL,
+        params={
+            "key": api_key,
+            "q": query,
+            "per_page": 8,
+            "safesearch": "true",
+        },
+    )
+    if resp.status_code != 200:
+        _log.warning("Pixabay video search HTTP %s for %r", resp.status_code, query)
+        return []
+
+    hits = (resp.json() or {}).get("hits") or []
+    candidates: list[dict[str, Any]] = []
+    for hit in hits:
+        if not isinstance(hit, dict):
+            continue
+        videos = hit.get("videos") or {}
+        chosen = None
+        for tier in ("large", "medium", "small"):
+            v = videos.get(tier)
+            if isinstance(v, dict) and str(v.get("url") or "").startswith("https://"):
+                if int(v.get("width") or 0) >= 720:
+                    chosen = v
+                    break
+        if not chosen:
+            continue
+        w = int(chosen.get("width") or 0)
+        h = int(chosen.get("height") or 0)
+        is_portrait = h > w
+        want_portrait = aspect_ratio == "9:16"
+        score = 10 if (is_portrait == want_portrait) else 3
+        candidates.append(
+            {
+                "url": str(chosen["url"]),
+                "source": "pixabay_video",
+                "mediaType": "video",
+                "title": str(hit.get("tags") or query),
+                "score": score,
+            }
+        )
+    candidates.sort(key=lambda x: x["score"], reverse=True)
+    return candidates
+
+
+async def _search_pixabay_photos(
+    query: str,
+    *,
+    api_key: str,
+    aspect_ratio: str,
+    client: httpx.AsyncClient,
+) -> list[dict[str, Any]]:
+    orientation = "vertical" if aspect_ratio == "9:16" else "horizontal"
+    resp = await client.get(
+        _PIXABAY_PHOTO_URL,
+        params={
+            "key": api_key,
+            "q": query,
+            "image_type": "photo",
+            "orientation": orientation,
+            "min_width": 1080 if aspect_ratio == "9:16" else 1280,
+            "per_page": 8,
+            "safesearch": "true",
+        },
+    )
+    if resp.status_code != 200:
+        return []
+    out: list[dict[str, Any]] = []
+    for hit in (resp.json() or {}).get("hits") or []:
+        if not isinstance(hit, dict):
+            continue
+        url = str(hit.get("largeImageURL") or hit.get("webformatURL") or "").strip()
+        if url.startswith("https://"):
+            out.append(
+                {
+                    "url": url,
+                    "source": "pixabay_photo",
+                    "mediaType": "image",
+                    "title": str(hit.get("tags") or query),
+                }
+            )
+    return out
+
+
+async def _search_open_media_fallback(
+    query: str,
+    *,
+    aspect_ratio: str,
+    client: httpx.AsyncClient,
+) -> list[dict[str, Any]]:
+    """Tries NASA Media Video/Image API, Wikimedia Commons, and Openverse CC photos."""
+    out: list[dict[str, Any]] = []
+
+    # 1. NASA Image & Video Library
+    try:
+        nasa_resp = await client.get(
+            _NASA_MEDIA_URL,
+            params={"q": query, "media_type": "image"},
+        )
+        if nasa_resp.status_code == 200:
+            items = (((nasa_resp.json() or {}).get("collection") or {}).get("items")) or []
+            for item in items[:4]:
+                links = item.get("links") or []
+                for lk in links:
+                    href = str(lk.get("href") or "")
+                    if href.startswith("https://") and href.lower().endswith(
+                        (".jpg", ".jpeg", ".png")
+                    ):
+                        out.append(
+                            {
+                                "url": href,
+                                "source": "nasa_media",
+                                "mediaType": "image",
+                                "title": query,
+                            }
+                        )
+                        break
+    except Exception:
+        pass
+
+    # 2. Wikimedia Commons high-res photos
+    if len(out) < 3:
+        try:
+            wiki_resp = await client.get(
+                _WIKIMEDIA_API_URL,
+                params={
+                    "action": "query",
+                    "format": "json",
+                    "generator": "search",
+                    "gsrsearch": f"{query} filetype:bitmap",
+                    "gsrnamespace": "6",
+                    "gsrlimit": "6",
+                    "prop": "imageinfo",
+                    "iiprop": "url|size",
+                    "iiurlwidth": "1440",
+                },
+            )
+            if wiki_resp.status_code == 200:
+                pages = (((wiki_resp.json() or {}).get("query") or {}).get("pages")) or {}
+                for page in pages.values():
+                    infos = page.get("imageinfo") or []
+                    if not infos:
+                        continue
+                    info = infos[0]
+                    url = str(info.get("thumburl") or info.get("url") or "")
+                    if url.startswith("https://") and not url.lower().endswith(".svg"):
+                        out.append(
+                            {
+                                "url": url,
+                                "source": "wikimedia_commons",
+                                "mediaType": "image",
+                                "title": str(page.get("title") or query),
+                            }
+                        )
+        except Exception:
+            pass
+
+    # 3. Openverse zero-key CC photos
+    if len(out) < 3:
+        try:
+            aspect_filter = "tall" if aspect_ratio == "9:16" else "wide"
+            ov_resp = await client.get(
+                _OPENVERSE_IMAGE_URL,
+                params={"q": query, "aspect_ratio": aspect_filter, "page_size": "6"},
+            )
+            if ov_resp.status_code == 200:
+                for it in (ov_resp.json() or {}).get("results") or []:
+                    u = str(it.get("url") or "")
+                    if u.startswith("https://") and not u.lower().endswith(".svg"):
+                        out.append(
+                            {
+                                "url": u,
+                                "source": "openverse",
+                                "mediaType": "image",
+                                "title": str(it.get("title") or query),
+                            }
+                        )
+        except Exception:
+            pass
+
+    return out
+
+
+async def hunt_broll_for_query(
+    query: str,
+    *,
+    public_dir: Path,
+    aspect_ratio: str = "16:9",
+    vault_dir: Path = VAULT_DIR,
+    exclude_files: set[str] | None = None,
+) -> dict[str, str] | None:
+    """Finds/downloads/trims B-Roll into assets_vault/broll and copies to remotion_studio/public/broll/."""
+    clean_q = " ".join(str(query or "").strip().split())
+    if not clean_q:
+        return None
+
+    excluded = exclude_files or set()
+    vault_broll = vault_dir / "broll"
+    vault_broll.mkdir(parents=True, exist_ok=True)
+    pub_broll = public_dir / "broll"
+    pub_broll.mkdir(parents=True, exist_ok=True)
+
+    q_hash = _query_key(clean_q, aspect_ratio)
+    index = load_vault_index(vault_dir)
+    broll_index: dict[str, Any] = dict(index.get("broll") or {})
+
+    cached = broll_index.get(q_hash)
+    if isinstance(cached, dict):
+        c_path = Path(str(cached.get("path") or ""))
+        rel_name = f"broll/{c_path.name}"
+        if c_path.exists() and c_path.stat().st_size > 10_000 and rel_name not in excluded:
+            dst = pub_broll / c_path.name
+            shutil.copy2(c_path, dst)
+            excluded.add(rel_name)
+            return {
+                "mediaType": str(cached.get("mediaType") or "video"),
+                "mediaFile": rel_name,
+                "source": str(cached.get("source") or "vault"),
+            }
+
+    if _is_offline():
+        return None
+
+    api_key = _pixabay_key()
+    async with httpx.AsyncClient(
+        timeout=25.0, follow_redirects=True, headers=_HTTP_HEADERS
+    ) as client:
+        video_candidates: list[dict[str, Any]] = []
+        image_candidates: list[dict[str, Any]] = []
+
+        if api_key:
+            try:
+                video_candidates.extend(
+                    await _search_pixabay_videos(
+                        clean_q,
+                        api_key=api_key,
+                        aspect_ratio=aspect_ratio,
+                        client=client,
+                    )
+                )
+            except Exception as exc:
+                _log.warning("Pixabay video failed: %s", exc)
+
+        # Download and Vision-verify video candidate first (prefer real motion video!)
+        for idx, cand in enumerate(video_candidates[:4]):
+            try:
+                resp = await client.get(cand["url"])
+                if (
+                    resp.status_code != 200
+                    or len(resp.content) < 40_000
+                    or len(resp.content) > 35 * 1024 * 1024
+                ):
+                    continue
+                with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
+                    tmp.write(resp.content)
+                    raw_mp4 = Path(tmp.name)
+                try:
+                    trimmed_vault_mp4 = vault_broll / f"{q_hash}_{idx}.mp4"
+                    if not _trim_and_normalize_video(raw_mp4, trimmed_vault_mp4, aspect_ratio):
+                        continue
+                    frame_jpg = _extract_first_frame_jpeg(trimmed_vault_mp4)
+                    if frame_jpg and not await _vision_accepts_media(frame_jpg, clean_q):
+                        trimmed_vault_mp4.unlink(missing_ok=True)
+                        continue
+                    dst = pub_broll / trimmed_vault_mp4.name
+                    shutil.copy2(trimmed_vault_mp4, dst)
+                    broll_index[q_hash] = {
+                        "query": clean_q,
+                        "aspect_ratio": aspect_ratio,
+                        "mediaType": "video",
+                        "path": str(trimmed_vault_mp4),
+                        "source": cand["source"],
+                        "updated_at": time.time(),
+                    }
+                    index["broll"] = broll_index
+                    save_vault_index(index, vault_dir)
+                    return {
+                        "mediaType": "video",
+                        "mediaFile": f"broll/{dst.name}",
+                        "source": cand["source"],
+                    }
+                finally:
+                    raw_mp4.unlink(missing_ok=True)
+            except Exception:
+                continue
+
+        # Playwright fallback on Mixkit / Coverr if Pixabay Video found nothing usable
+        try:
+            pw_clips = await harvest_mixkit_coverr_videos(clean_q, vault_broll, max_results=2)
+            for idx, pw_item in enumerate(pw_clips):
+                raw_pw = Path(pw_item["path"])
+                trimmed_pw = vault_broll / f"{q_hash}_pw_{idx}.mp4"
+                ok = _trim_and_normalize_video(raw_pw, trimmed_pw, aspect_ratio)
+                raw_pw.unlink(missing_ok=True)
+                if not ok:
+                    continue
+                dst = pub_broll / trimmed_pw.name
+                shutil.copy2(trimmed_pw, dst)
+                broll_index[q_hash] = {
+                    "query": clean_q,
+                    "aspect_ratio": aspect_ratio,
+                    "mediaType": "video",
+                    "path": str(trimmed_pw),
+                    "source": pw_item["source"],
+                    "updated_at": time.time(),
+                }
+                index["broll"] = broll_index
+                save_vault_index(index, vault_dir)
+                return {
+                    "mediaType": "video",
+                    "mediaFile": f"broll/{dst.name}",
+                    "source": pw_item["source"],
+                }
+        except Exception:
+            pass
+
+        # Fallback to Pixabay Photo + NASA + Wikimedia Commons + Openverse
+        if api_key:
+            try:
+                image_candidates.extend(
+                    await _search_pixabay_photos(
+                        clean_q,
+                        api_key=api_key,
+                        aspect_ratio=aspect_ratio,
+                        client=client,
+                    )
+                )
+            except Exception:
+                pass
+        if not image_candidates:
+            image_candidates.extend(
+                await _search_open_media_fallback(
+                    clean_q,
+                    aspect_ratio=aspect_ratio,
+                    client=client,
+                )
+            )
+
+        for idx, cand in enumerate(image_candidates[:5]):
+            try:
+                resp = await client.get(cand["url"])
+                if resp.status_code != 200 or len(resp.content) < 15_000:
+                    continue
+                if not await _vision_accepts_media(resp.content, clean_q):
+                    continue
+                ext = ".png" if cand["url"].lower().endswith(".png") else ".jpg"
+                vault_img = vault_broll / f"{q_hash}_{idx}{ext}"
+                vault_img.write_bytes(resp.content)
+                dst = pub_broll / vault_img.name
+                shutil.copy2(vault_img, dst)
+                broll_index[q_hash] = {
+                    "query": clean_q,
+                    "aspect_ratio": aspect_ratio,
+                    "mediaType": "image",
+                    "path": str(vault_img),
+                    "source": cand["source"],
+                    "updated_at": time.time(),
+                }
+                index["broll"] = broll_index
+                save_vault_index(index, vault_dir)
+                return {
+                    "mediaType": "image",
+                    "mediaFile": f"broll/{dst.name}",
+                    "source": cand["source"],
+                }
+            except Exception:
+                continue
+
+    return None

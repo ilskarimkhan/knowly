@@ -37,6 +37,8 @@ remotion_studio/public/fonts/
 remotion_studio/public/sfx/*.wav
 remotion_studio/public/music/*.wav
 remotion_studio/public/voiceover/
+assets_vault/
+remotion_studio/build_bundle/
 scratch/
 .superpowers/
 output_test/

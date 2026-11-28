@@ -171,7 +171,7 @@ def snap_timeline_to_beats(
     n_scenes = len(spec.scenes)
     prev_end_effective = 0
     for idx, scene in enumerate(spec.scenes):
-        is_cut = scene.transitionType in ("cut", "zoom_cut") or idx == n_scenes - 1
+        is_cut = scene.transitionType in ("cut", "hard_cut", "zoom_cut") or idx == n_scenes - 1
         trans = 0 if is_cut else scene.transitionDurationInFrames
 
         if scene.type == "RapidKineticBeatsScene" and scene.rapidBeats:
@@ -215,15 +215,29 @@ def snap_timeline_to_beats(
     cur = 0
     for idx, scene in enumerate(spec.scenes):
         starts.append(cur)
-        is_cut = scene.transitionType in ("cut", "zoom_cut") or idx == n_scenes - 1
+        is_cut = scene.transitionType in ("cut", "hard_cut", "zoom_cut") or idx == n_scenes - 1
         trans = 0 if is_cut else scene.transitionDurationInFrames
         cur += max(1, scene.durationInFrames - trans)
 
-    # 3. Build phase/peak-aligned SFX track (studio low-hiss cues)
+    # 3. Build phase/peak-aligned SFX track (Freesound studio cues with synth fallback aliases)
     sfx_events: list[SfxEventSpec] = []
+    cue_aliases = {
+        "sub_impact": ("impact", "sub_impact"),
+        "air_whoosh": ("whoosh", "air_whoosh"),
+        "ui_click": ("click", "ui_click"),
+        "key_tick": ("shutter", "key_tick"),
+        "glass_chime": ("chime", "glass_chime"),
+        "riser": ("riser",),
+    }
+
+    def _lookup_sfx(name: str) -> dict[str, Any] | None:
+        for alias in cue_aliases.get(name, (name,)):
+            if alias in sfx_catalog and sfx_catalog[alias]:
+                return sfx_catalog[alias]
+        return None
 
     def _add_sfx(name: str, target_hit_frame: int, volume: float) -> None:
-        meta = sfx_catalog.get(name)
+        meta = _lookup_sfx(name)
         if not meta:
             return
         peak_off = int(meta.get("peak_offset_frames", 0))
@@ -242,14 +256,18 @@ def snap_timeline_to_beats(
 
     for idx, scene in enumerate(spec.scenes):
         sc_start = starts[idx]
-        if idx > 0 and scene.transitionType in ("wipe", "slide", "zoom_cut"):
-            _add_sfx("air_whoosh", sc_start, 0.46)
+        prev_trans = spec.scenes[idx - 1].transitionType if idx > 0 else "cut"
+        if idx > 0 and prev_trans in ("wipe", "slide", "zoom_cut", "whip_pan", "zoom_blur"):
+            _add_sfx("air_whoosh", sc_start, 0.52)
         elif idx > 0:
-            _add_sfx("ui_click", sc_start, 0.36)
+            _add_sfx(
+                "key_tick" if scene.type == "BrollCutawayScene" else "ui_click", sc_start, 0.40
+            )
 
         if scene.type in ("FluidAuraScene", "AbstractRevealScene"):
-            riser_meta = sfx_catalog.get("riser")
-            if riser_meta and sc_start > int(riser_meta["duration_sec"] * fps * 0.7):
+            riser_meta = _lookup_sfx("riser")
+            riser_dur = float((riser_meta or {}).get("duration_sec") or 2.0)
+            if riser_meta and sc_start > int(riser_dur * fps * 0.7):
                 _add_sfx("riser", max(8, sc_start - 2), 0.50)
             _add_sfx("sub_impact", sc_start, 0.80)
 

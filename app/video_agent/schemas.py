@@ -16,15 +16,19 @@ VisualPresetId = Literal[
 ]
 FontPairId = Literal[
     "editorial_luxury",
+    "anthropic_editorial",
     "apple_precision",
     "bold_launch",
+    "bold_tech",
     "dev_minimal",
+    "linear_dev",
     "magazine_contrast",
+    "luxury_contrast",
     "nordic_clean",
 ]
 SurfaceMode = Literal["light", "dark", "accent", "media"]
 AudioMode = Literal["music_and_sfx_only", "with_voiceover"]
-AspectRatio = Literal["16:9", "9:16"]
+AspectRatio = Literal["16:9", "9:16", "1:1"]
 SceneType = Literal[
     "KineticHookScene",
     "BrollCutawayScene",
@@ -38,7 +42,16 @@ SceneType = Literal[
     "ContrastSplitScene",
     "BrandLockupScene",
 ]
-TransitionType = Literal["cut", "wipe", "zoom_cut", "fade", "slide"]
+TransitionType = Literal[
+    "cut",
+    "hard_cut",
+    "wipe",
+    "zoom_cut",
+    "whip_pan",
+    "zoom_blur",
+    "fade",
+    "slide",
+]
 NoiseVariant = Literal["ribbons", "orbits", "dot_grid", "fluid_mesh", "grid_3d"]
 
 
@@ -176,6 +189,7 @@ class TimelineSceneSpec(BaseModel):
     surfaceMode: SurfaceMode = "dark"
     transitionType: TransitionType = "cut"
     transitionDurationInFrames: int = Field(default=0, ge=0, le=24)
+    cameraBoost: float = Field(default=1.0, ge=0.8, le=2.0)
     eyebrow: str = ""
     headline: str
     accentWord: str = ""
@@ -223,6 +237,7 @@ class VideoTimelineSpec(BaseModel):
     width: int = 1920
     height: int = 1080
     aspectRatio: AspectRatio = "16:9"
+    playbookId: str = "apple_dont_blink"
     visualPreset: VisualPresetId = "apple_obsidian"
     productName: str
     language: str = "ru"
@@ -271,6 +286,7 @@ class RenderOutputReport(BaseModel):
     file_size_bytes: int = 0
     qa_iterations: int = 0
     qa_report: dict[str, Any] = Field(default_factory=dict)
+    motion_qa_report: dict[str, Any] = Field(default_factory=dict)
     anti_slop_issues: list[str] = Field(default_factory=list)
 
 
@@ -319,7 +335,7 @@ def compute_total_duration_frames(spec: VideoTimelineSpec) -> int:
         return 0
     total = sum(s.durationInFrames for s in spec.scenes)
     overlap = sum(
-        (0 if s.transitionType in ("cut", "zoom_cut") else s.transitionDurationInFrames)
+        (0 if s.transitionType in ("cut", "hard_cut", "zoom_cut") else s.transitionDurationInFrames)
         for s in spec.scenes[:-1]
     )
     return max(1, total - overlap)
@@ -333,7 +349,7 @@ def validate_no_cliches_and_word_limits(spec: VideoTimelineSpec) -> VideoTimelin
         scene.headline = tighten_headline(scene.headline, max_words=cap)
         if scene.subline:
             scene.subline = tighten_headline(scene.subline, max_words=9)
-        if scene.transitionType in ("cut", "zoom_cut") or idx == len(spec.scenes) - 1:
+        if scene.transitionType in ("cut", "hard_cut", "zoom_cut") or idx == len(spec.scenes) - 1:
             scene.transitionDurationInFrames = 0
         if scene.type == "BrandLockupScene" and scene.durationInFrames < min_lockup:
             scene.durationInFrames = min_lockup

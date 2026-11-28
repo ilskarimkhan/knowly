@@ -23,6 +23,7 @@ from app.video_agent.schemas import (
     VisualPresetId,
     tighten_headline,
 )
+from app.video_agent.spec_lock import parse_locked_video_spec
 
 load_dotenv()
 
@@ -186,11 +187,7 @@ def _detect_preset(low: str, existing: VisualPresetId = "apple_obsidian") -> Vis
 
 
 def _detect_aspect(low: str, existing: AspectRatio = "16:9") -> AspectRatio:
-    if any(k in low for k in ("9:16", "вертикал", "reels", "рилс", "shorts", "шортс", "tiktok")):
-        return "9:16"
-    if any(k in low for k in ("16:9", "горизонтал", "youtube", "ютуб", "1920")):
-        return "16:9"
-    return existing
+    return parse_locked_video_spec(low, fallback_aspect=existing).aspect_ratio
 
 
 def _detect_audio_mode(low: str, existing: AudioMode = "music_and_sfx_only") -> AudioMode:
@@ -542,14 +539,18 @@ def build_creative_plan(brief: CreativeBrief) -> CreativePlan:
         else "Музыка с авто-приглушением (ducking) + диктор edge-tts + SFX"
     )
     broll_note = (
-        "Автопоиск HD B-Roll (Pexels/Pixabay) + редакционные фото Openverse с Vision-фильтром"
+        "Автопоиск HD B-Roll (Pixabay / Wikimedia / NASA) + редакционные фото с Vision-фильтром"
     )
 
     scene_lines = [
         f"  {s.index}. `[{s.start_sec:.1f}s – {s.start_sec + s.duration_sec:.1f}s]` **{s.scene_type}** — «{s.headline}» ({s.subtext})"
         for s in previews
     ]
-    res_label = "1920×1080 (16:9)" if brief.aspect_ratio == "16:9" else "1080×1920 (9:16)"
+    res_label = (
+        "1080×1920 (9:16)"
+        if brief.aspect_ratio == "9:16"
+        else ("1080×1080 (1:1)" if brief.aspect_ratio == "1:1" else "1920×1080 (16:9)")
+    )
     formatted = (
         f"🎥 **Creative Plan — Product Launch для {prod}**\n\n"
         f"• **Стиль:** {preset['label']}\n"
@@ -623,7 +624,18 @@ def _is_confirmation(low: str) -> bool:
         and any(t in _CONFIRM_WORDS for t in tokens)
         and not any(
             w in clean
-            for w in ("но ", "поменяй", "измени", "сделай", "стиль", "формат", "9:16", "16:9")
+            for w in (
+                "но ",
+                "поменяй",
+                "измени",
+                "сделай",
+                "стиль",
+                "формат",
+                "9:16",
+                "16:9",
+                "1:1",
+                "квадрат",
+            )
         )
     )
 

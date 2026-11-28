@@ -9,7 +9,7 @@ import {
   useVideoConfig,
 } from 'remotion';
 import { CameraRig } from '../components/CameraRig';
-import { FluidAuraCanvas } from '../components/FluidAuraCanvas';
+import { LiquidMeshShader } from '../components/LiquidMeshShader';
 import { MaskedKineticText } from '../components/MaskedKineticText';
 import { VisualPresetTheme } from '../presets';
 import { TimelineScene } from '../schema';
@@ -78,10 +78,10 @@ export const BrollCutawayScene: React.FC<SceneProps> = ({ scene, theme, musicFil
           />
         </AbsoluteFill>
       ) : (
-        <FluidAuraCanvas theme={theme} variant="fluid_mesh" musicFile={musicFile} intensity={1.25} />
+        <LiquidMeshShader theme={theme} variant="fluid_mesh" musicFile={musicFile} intensity={1.3} />
       )}
 
-      <CameraRig startScale={1.0} endScale={1.035}>
+      <CameraRig startScale={1.0} endScale={1.045} cameraBoost={scene.cameraBoost ?? 1.0}>
         <AbsoluteFill
           style={{
             padding: `${isVertical ? 140 : 96}px ${padX}px`,

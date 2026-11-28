@@ -28,12 +28,12 @@ class ProductLaunchIntakeAndAudioTests(unittest.IsolatedAsyncioTestCase):
         self._orig_env = {
             "KNOWLY_DB": os.environ.get("KNOWLY_DB"),
             "KNOWLY_OFFLINE": os.environ.get("KNOWLY_OFFLINE"),
-            "PEXELS_API_KEY": os.environ.get("PEXELS_API_KEY"),
+            "FREESOUND_API_KEY": os.environ.get("FREESOUND_API_KEY"),
             "PIXABAY_API_KEY": os.environ.get("PIXABAY_API_KEY"),
         }
         os.environ["KNOWLY_DB"] = str(Path(self._tmp.name) / "launch_test.db")
         os.environ["KNOWLY_OFFLINE"] = "1"
-        os.environ.pop("PEXELS_API_KEY", None)
+        os.environ.pop("FREESOUND_API_KEY", None)
         os.environ.pop("PIXABAY_API_KEY", None)
         intake.reset_all_intake_sessions_for_tests()
         session_context.clear_session_cache()
@@ -167,6 +167,35 @@ class ProductLaunchIntakeAndAudioTests(unittest.IsolatedAsyncioTestCase):
         intent = reflex_gate.extract_deterministic_intent("сделай крутой product launch видос")
         self.assertEqual(intent.intent, reflex_gate.IntentType.GENERATE_VIDEO)
         self.assertEqual(intent.attributes["style"], "launch_video")
+
+    def test_spec_lock_and_pacing_enforcer_hard_guard(self) -> None:
+        from app.video_agent.spec_lock import (
+            assert_props_match_locked_spec,
+            locked_spec_for_aspect,
+            parse_locked_video_spec,
+        )
+
+        lock_vert = parse_locked_video_spec("сделай launch-ролик 9:16 для Reels")
+        self.assertEqual(lock_vert.aspect_ratio, "9:16")
+        self.assertEqual((lock_vert.width, lock_vert.height), (1080, 1920))
+        self.assertEqual(lock_vert.composition_id, "ProductLaunchVertical")
+
+        lock_sq = parse_locked_video_spec("сделай квадратный ролик 1:1 для инсты")
+        self.assertEqual(lock_sq.aspect_ratio, "1:1")
+        self.assertEqual((lock_sq.width, lock_sq.height), (1080, 1080))
+        self.assertEqual(lock_sq.composition_id, "ProductLaunchSquare")
+
+        good_props = {
+            "width": 1080,
+            "height": 1920,
+            "aspectRatio": "9:16",
+        }
+        assert_props_match_locked_spec(good_props, lock_vert)
+        with self.assertRaises(AssertionError):
+            assert_props_match_locked_spec(
+                {"width": 1920, "height": 1080, "aspectRatio": "16:9"},
+                locked_spec_for_aspect("9:16"),
+            )
 
 
 if __name__ == "__main__":

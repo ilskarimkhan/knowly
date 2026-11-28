@@ -1001,7 +1001,7 @@ async def _fetch_optional_keyed_images(
     sem: asyncio.Semaphore,
     queries: list[str],
 ) -> list[dict[str, str]]:
-    """Source 4: Optional keyed providers (Brave Images, Unsplash, Pexels, Tavily) if env keys exist."""
+    """Source 4: Optional keyed providers (Brave Images, Unsplash, Tavily) if env keys exist."""
     if not queries:
         return []
     q = queries[0].strip()
@@ -1054,31 +1054,6 @@ async def _fetch_optional_keyed_images(
                                 "title": str(it.get("alt_description") or q),
                                 "description": str(it.get("description") or ""),
                                 "source": "Unsplash",
-                            }
-                        )
-        except Exception:
-            pass
-
-    pexels_key = os.getenv("PEXELS_API_KEY")
-    if pexels_key and len(out) < 4:
-        try:
-            async with sem:
-                resp = await client.get(
-                    "https://api.pexels.com/v1/search",
-                    params={"query": q, "per_page": "4"},
-                    headers={"Authorization": pexels_key},
-                )
-            if resp.status_code == 200:
-                for it in resp.json().get("photos", []):
-                    u = str((it.get("src") or {}).get("large") or "")
-                    if u.startswith("https://"):
-                        out.append(
-                            {
-                                "url": u,
-                                "source_url": str(it.get("url") or u),
-                                "title": str(it.get("alt") or q),
-                                "description": "",
-                                "source": "Pexels",
                             }
                         )
         except Exception:

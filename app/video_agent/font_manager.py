@@ -94,6 +94,11 @@ FONT_PAIRS: dict[FontPairId, dict[str, str]] = {
     },
 }
 
+FONT_PAIRS["anthropic_editorial"] = dict(FONT_PAIRS["editorial_luxury"])
+FONT_PAIRS["bold_tech"] = dict(FONT_PAIRS["bold_launch"])
+FONT_PAIRS["linear_dev"] = dict(FONT_PAIRS["dev_minimal"])
+FONT_PAIRS["luxury_contrast"] = dict(FONT_PAIRS["magazine_contrast"])
+
 
 def select_font_pair(brief: CreativeBrief) -> FontPairId:
     """Dynamically chooses one of 6 verified Cyrillic+Latin font pairs based on preset & product."""

@@ -8,25 +8,29 @@ from pathlib import Path
 from typing import Any
 
 from app import artifact_store, session_context
-from app.video_agent.asset_hunter import hunt_broll_asset, prepare_studio_audio
 from app.video_agent.audio_engine import analyze_beat_map, synthesize_voiceover_track
 from app.video_agent.copywriter import generate_launch_copy_deck
 from app.video_agent.director import build_timeline_spec
 from app.video_agent.font_manager import ensure_font_pair_local, select_font_pair
 from app.video_agent.intake import build_creative_plan
+from app.video_agent.media_harvester import harvest_media_bundle
 from app.video_agent.renderer import (
     REMOTION_STUDIO_DIR,
+    bundle_remotion_project,
     render_final_mp4,
+    run_motion_qa,
     run_vision_qa_loop,
     write_props_json,
 )
 from app.video_agent.schemas import (
+    BeatMapSpec,
     CreativeBrief,
     CreativePlan,
     RenderOutputReport,
     VideoTimelineSpec,
     audit_spec_anti_slop,
 )
+from app.video_agent.spec_lock import locked_spec_for_aspect
 
 _log = logging.getLogger("knowly.video_agent.pipeline")
 
@@ -51,9 +55,10 @@ async def render_product_launch_video(
     output_mp4: Path | None = None,
     on_status: Any = None,
 ) -> tuple[RenderOutputReport, VideoTimelineSpec, bytes]:
-    """Orchestrates Fonts + Copywriter + Audio/SFX + B-Roll Hunter + Vision QA + Remotion render."""
+    """Orchestrates LockedSpec + Copywriter + Freesound Audio + Pixabay B-Roll + Motion/Vision QA + Remotion."""
     eff_job = job_id or f"launch_{uuid.uuid4().hex[:10]}"
     eff_plan = plan or build_creative_plan(brief)
+    locked_spec = locked_spec_for_aspect(brief.aspect_ratio, fps=30, reason="pipeline_lock")
 
     public_dir = REMOTION_STUDIO_DIR / "public"
     fonts_dir = public_dir / "fonts"
@@ -66,10 +71,34 @@ async def render_product_launch_video(
     font_pair_id = select_font_pair(brief)
     font_families, font_faces = await ensure_font_pair_local(font_pair_id, fonts_dir)
 
-    await _notify(on_status, "🎵 Подбираю студийные SFX / музыку и строю Beat Map...")
-    sfx_catalog, music_path = await prepare_studio_audio(public_dir, fps=30)
-    music_rel = music_path.relative_to(public_dir).as_posix()
-    beat_map = analyze_beat_map(music_path, fps=30)
+    broll_queries: list[str] = [copy_deck.broll_1_query, copy_deck.broll_2_query]
+    for sc in eff_plan.scenes:
+        if sc.broll_query and sc.broll_query not in broll_queries:
+            broll_queries.append(sc.broll_query)
+    if len(broll_queries) < 3:
+        broll_queries.append("abstract glass light refraction studio")
+
+    await _notify(
+        on_status,
+        "🎵 Загружаю студийные SFX / музыку (Freesound) и HD B-Roll (Pixabay / Wikimedia)...",
+    )
+    media_bundle = await harvest_media_bundle(
+        broll_queries[:3],
+        public_dir=public_dir,
+        aspect_ratio=locked_spec.aspect_ratio,
+        visual_preset=brief.visual_preset,
+        fps=locked_spec.fps,
+    )
+    audio_info = dict(media_bundle.get("audio") or {})
+    sfx_catalog = dict(audio_info.get("sfx") or {})
+    music_rel = str(audio_info.get("music_file") or "music/apple_minimal_electronic.wav")
+    raw_bm = audio_info.get("beat_map")
+    beat_map = (
+        BeatMapSpec.model_validate(raw_bm)
+        if isinstance(raw_bm, dict)
+        else analyze_beat_map(public_dir / music_rel, fps=locked_spec.fps)
+    )
+    broll_map = dict(media_bundle.get("broll") or {})
 
     voiceover_rel: str | None = None
     if brief.audio_mode == "with_voiceover":
@@ -88,39 +117,6 @@ async def render_product_launch_video(
         if vo_info:
             voiceover_rel = vo_info["file"]
 
-    await _notify(on_status, "🎞 Охочусь за B-Roll футажами и фото через Vision-фильтр...")
-    broll_queries: list[str] = [copy_deck.broll_1_query, copy_deck.broll_2_query]
-    for sc in eff_plan.scenes:
-        if sc.broll_query and sc.broll_query not in broll_queries:
-            broll_queries.append(sc.broll_query)
-
-    broll_map: dict[str, dict[str, str] | None] = {}
-    used_broll_files: set[str] = set()
-    fallback_queries = [
-        "abstract glass light refraction studio",
-        "modern workspace minimalist desk warm light",
-    ]
-    for q in broll_queries[:3]:
-        res = await hunt_broll_asset(
-            q,
-            public_dir=public_dir,
-            aspect_ratio=brief.aspect_ratio,
-            exclude_files=used_broll_files,
-        )
-        if not res:
-            for fq in fallback_queries:
-                res = await hunt_broll_asset(
-                    fq,
-                    public_dir=public_dir,
-                    aspect_ratio=brief.aspect_ratio,
-                    exclude_files=used_broll_files,
-                )
-                if res:
-                    break
-        broll_map[q] = res
-        if res and res.get("mediaFile"):
-            used_broll_files.add(res["mediaFile"])
-
     spec = await build_timeline_spec(
         brief,
         eff_plan,
@@ -134,21 +130,27 @@ async def render_product_launch_video(
         job_id=eff_job,
         music_file=music_rel,
         voiceover_file=voiceover_rel,
-        fps=30,
+        fps=locked_spec.fps,
     )
     anti_slop_issues = audit_spec_anti_slop(spec)
     props_path = write_props_json(spec)
 
-    await _notify(
-        on_status, "👁 Снимаю 12-кадровый Contact Sheet и проверяю через Gemini Vision QA..."
-    )
+    await _notify(on_status, "📦 Собираю Remotion-бандл и прогоняю Motion + Vision QA...")
+    entry_point = bundle_remotion_project()
+    spec, motion_qa_report = run_motion_qa(spec, props_path, work_dir, entry_point=entry_point)
     spec, sheet_path, qa_report, qa_iters = await run_vision_qa_loop(
-        spec, props_path, work_dir, max_iterations=2
+        spec, props_path, work_dir, max_iterations=2, entry_point=entry_point
     )
 
     await _notify(on_status, "🎬 Рендерю финальный MP4 через Remotion (H.264, CRF 18)...")
     final_mp4 = output_mp4 or (REMOTION_STUDIO_DIR / "out" / f"{eff_job}.mp4")
-    probe_stats = render_final_mp4(spec, props_path, final_mp4)
+    probe_stats = render_final_mp4(
+        spec,
+        props_path,
+        final_mp4,
+        locked_spec=locked_spec,
+        entry_point=entry_point,
+    )
     mp4_bytes = final_mp4.read_bytes()
 
     report = RenderOutputReport(
@@ -167,6 +169,7 @@ async def render_product_launch_video(
         file_size_bytes=len(mp4_bytes),
         qa_iterations=qa_iters,
         qa_report=qa_report.model_dump(),
+        motion_qa_report=motion_qa_report,
         anti_slop_issues=anti_slop_issues,
     )
 
@@ -182,7 +185,8 @@ async def render_product_launch_video(
             file_ext=".mp4",
             spec=spec.model_dump(mode="json"),
             metadata={
-                "pipeline": "remotion_product_launch_v2",
+                "pipeline": "remotion_product_launch_v3",
+                "playbook": spec.playbookId,
                 "preset": spec.visualPreset,
                 "font_pair": spec.fontPairId,
                 "aspect_ratio": spec.aspectRatio,

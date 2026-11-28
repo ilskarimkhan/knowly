@@ -37,7 +37,7 @@ export const KineticHookScene: React.FC<SceneProps> = ({ scene, theme }) => {
 
   return (
     <AbsoluteFill style={{ backgroundColor: theme.bg, overflow: 'hidden' }}>
-      <CameraRig startScale={1.0} endScale={1.05}>
+      <CameraRig startScale={1.0} endScale={1.06} cameraBoost={scene.cameraBoost ?? 1.0}>
         <AbsoluteFill
           style={{
             padding: `${isVertical ? 140 : 88}px ${padX}px`,

@@ -6,22 +6,30 @@ interface CameraRigProps {
   startScale?: number;
   endScale?: number;
   panY?: number;
+  cameraBoost?: number;
 }
 
 export const CameraRig: React.FC<CameraRigProps> = ({
   children,
-  startScale = 1.0,
-  endScale = 1.045,
-  panY = 0,
+  startScale = 0.99,
+  endScale = 1.07,
+  panY = 8,
+  cameraBoost = 1.0,
 }) => {
   const frame = useCurrentFrame();
   const { durationInFrames } = useVideoConfig();
+  const dur = Math.max(3, durationInFrames - 1);
+  const boost = Math.max(0.8, cameraBoost);
 
-  const scale = interpolate(frame, [0, Math.max(1, durationInFrames - 1)], [startScale, endScale], {
+  const s0 = startScale;
+  const sMid = s0 + (endScale - s0) * 0.52 * boost;
+  const sEnd = s0 + (endScale - s0) * boost;
+
+  const scale = interpolate(frame, [0, Math.floor(dur * 0.45), dur], [s0, sMid, sEnd], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const translateY = interpolate(frame, [0, Math.max(1, durationInFrames - 1)], [panY, -panY], {
+  const translateY = interpolate(frame, [0, dur], [panY * boost, -panY * boost], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });

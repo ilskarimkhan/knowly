@@ -9,10 +9,14 @@ export const VisualPresetSchema = z.enum([
 
 export const FontPairIdSchema = z.enum([
   'editorial_luxury',
+  'anthropic_editorial',
   'apple_precision',
   'bold_launch',
+  'bold_tech',
   'dev_minimal',
+  'linear_dev',
   'magazine_contrast',
+  'luxury_contrast',
   'nordic_clean',
 ]);
 
@@ -32,7 +36,17 @@ export const SceneTypeSchema = z.enum([
   'BrandLockupScene',
 ]);
 
-export const TransitionTypeSchema = z.enum(['cut', 'wipe', 'zoom_cut', 'fade', 'slide']);
+export const TransitionTypeSchema = z.enum([
+  'cut',
+  'hard_cut',
+  'wipe',
+  'zoom_cut',
+  'whip_pan',
+  'zoom_blur',
+  'fade',
+  'slide',
+]);
+
 export const NoiseVariantSchema = z.enum(['ribbons', 'orbits', 'dot_grid', 'fluid_mesh', 'grid_3d']);
 
 export const FontFaceSchema = z.object({
@@ -64,6 +78,7 @@ export const TimelineSceneSchema = z.object({
   surfaceMode: SurfaceModeSchema.default('dark'),
   transitionType: TransitionTypeSchema.default('cut'),
   transitionDurationInFrames: z.number().int().min(0).max(24).default(0),
+  cameraBoost: z.number().min(0.8).max(2.0).default(1.0),
   eyebrow: z.string().default(''),
   headline: z.string(),
   accentWord: z.string().default(''),
@@ -116,7 +131,8 @@ export const VideoTimelineSpecSchema = z.object({
   fps: z.number().int().min(24).max(60).default(30),
   width: z.number().int().default(1920),
   height: z.number().int().default(1080),
-  aspectRatio: z.enum(['16:9', '9:16']).default('16:9'),
+  aspectRatio: z.enum(['16:9', '9:16', '1:1']).default('16:9'),
+  playbookId: z.string().default('apple_dont_blink'),
   visualPreset: VisualPresetSchema.default('apple_obsidian'),
   productName: z.string(),
   language: z.string().default('ru'),
@@ -126,9 +142,9 @@ export const VideoTimelineSpecSchema = z.object({
   accentFontFamily: z.string().default(''),
   monoFontFamily: z.string().default(''),
   fontFaces: z.array(FontFaceSchema).default([]),
-  filmGrainOpacity: z.number().min(0).max(0.12).default(0.038),
+  filmGrainOpacity: z.number().min(0).max(0.12).default(0.036),
   audioMode: z.enum(['music_and_sfx_only', 'with_voiceover']).default('music_and_sfx_only'),
-  musicFile: z.string().default('music/modern_launch_score.wav'),
+  musicFile: z.string().default('music/apple_minimal_electronic.wav'),
   musicVolume: z.number().min(0).max(1).default(0.76),
   voiceoverFile: z.string().nullable().default(null),
   beatMap: BeatMapSchema.default({ bpm: 120, beatFrames: [], dropFrame: 240 }),

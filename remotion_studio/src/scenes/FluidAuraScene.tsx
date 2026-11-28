@@ -1,7 +1,7 @@
 import React from 'react';
 import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
 import { CameraRig } from '../components/CameraRig';
-import { FluidAuraCanvas } from '../components/FluidAuraCanvas';
+import { LiquidMeshShader } from '../components/LiquidMeshShader';
 import { MaskedKineticText } from '../components/MaskedKineticText';
 import { VisualPresetTheme } from '../presets';
 import { TimelineScene } from '../schema';
@@ -16,6 +16,7 @@ export const FluidAuraScene: React.FC<SceneProps> = ({ scene, theme, musicFile }
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const isVertical = height > width;
+  const isSquare = Math.abs(width - height) < 40;
 
   const badgeProg = spring({ frame, fps, config: { damping: 16, stiffness: 170 } });
   const subOp = interpolate(frame, [6, 20], [0, 1], {
@@ -25,17 +26,17 @@ export const FluidAuraScene: React.FC<SceneProps> = ({ scene, theme, musicFile }
 
   return (
     <AbsoluteFill style={{ backgroundColor: theme.bg, overflow: 'hidden' }}>
-      <FluidAuraCanvas
+      <LiquidMeshShader
         theme={theme}
         variant={scene.noiseVariant === 'grid_3d' ? 'grid_3d' : 'fluid_mesh'}
         musicFile={musicFile}
-        intensity={1.4}
+        intensity={1.55}
       />
 
-      <CameraRig startScale={0.99} endScale={1.045}>
+      <CameraRig startScale={0.985} endScale={1.065} cameraBoost={scene.cameraBoost ?? 1.0}>
         <AbsoluteFill
           style={{
-            padding: `${isVertical ? 140 : 90}px ${isVertical ? 76 : 150}px`,
+            padding: `${isVertical ? 140 : 84}px ${isVertical || isSquare ? 72 : 150}px`,
             display: 'flex',
             flexDirection: 'column',
             justifyContent: 'center',
@@ -67,13 +68,13 @@ export const FluidAuraScene: React.FC<SceneProps> = ({ scene, theme, musicFile }
             text={scene.headline}
             accentWord={scene.accentWord}
             theme={theme}
-            fontSize={isVertical ? 88 : 108}
+            fontSize={isVertical || isSquare ? 82 : 108}
             lineHeight={1.04}
             align="center"
             staggerFrames={2}
             startFrame={1}
             blurDissolve={true}
-            maxWidth={isVertical ? 880 : 1420}
+            maxWidth={isVertical || isSquare ? 900 : 1420}
           />
 
           {scene.subline ? (
@@ -84,7 +85,7 @@ export const FluidAuraScene: React.FC<SceneProps> = ({ scene, theme, musicFile }
                 fontFamily: theme.sansFont,
                 fontSize: isVertical ? 32 : 30,
                 color: theme.mutedText,
-                maxWidth: isVertical ? 820 : 960,
+                maxWidth: isVertical || isSquare ? 840 : 960,
                 lineHeight: 1.4,
               }}
             >

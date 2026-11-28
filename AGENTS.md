@@ -38,6 +38,28 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Video Studio v3 (Freesound Studio Vault, Pixabay/Wikimedia/NASA/Playwright B-Roll, `LockedVideoSpec`, Playbooks & Motion QA)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Полное удаление Pexels и секреты (`.env`, `.gitignore`, `app/media_orchestrator.py`)**:
+    - Pexels полностью удалён из `app/`, `tests/` и `remotion_studio/src/` (`Select-String` = `0` совпадений).
+    - В `.env` добавлены `FREESOUND_API_KEY` и `PIXABAY_API_KEY` (строго через `os.getenv`, без хардкода в коде), а `assets_vault/` и `remotion_studio/build_bundle/` добавлены в `.gitignore`.
+  - **2. Железный замок формата (`app/video_agent/spec_lock.py`, `intake.py`, `schemas.py`, `renderer.py`)**:
+    - Детерминированный `parse_locked_video_spec` фиксирует `16:9` (`1920×1080`, `ProductLaunchLandscape`), `9:16` (`1080×1920`, `ProductLaunchVertical`) или `1:1` (`1080×1080`, `ProductLaunchSquare`) ДО вызова LLM.
+    - Перед `remotion render` выполняется жёсткий `assert_props_match_locked_spec`.
+  - **3. Медиа-сейф и загрузчики (`app/video_agent/audio_vault.py`, `broll_harvester.py`, `browser_harvester.py`, `media_harvester.py`, `audio_engine.py`)**:
+    - `audio_vault.py`: качает студийные CC0 SFX (`whoosh`, `impact`, `click`, `shutter`, `chime`, `riser`) и 3 launch-трека (`apple_minimal_electronic.wav`, `anthropic_warm_ambient.wav`, `linear_synth_drive.wav`) через Freesound API v2 (`previews["preview-hq-mp3"]` + `ffmpeg loudnorm`) в `assets_vault/` с каталогом `assets_vault/index.json` (6/6 SFX + 3/3 трека из `freesound`).
+    - `broll_harvester.py` + `browser_harvester.py`: каскад Pixabay Video/Photo API → NASA Media API → Wikimedia Commons → Openverse → Playwright Mixkit/Coverr с умной обрезкой FFmpeg и Gemini Flash Vision-фильтром.
+  - **4. Режиссура, WOW-сцены Remotion и Motion QA (`director_playbook.json`, `director.py`, `remotion_studio/src/`, `renderer.py`)**:
+    - Рецепты `director_playbook.json` (`apple_dont_blink`, `anthropic_editorial_launch`, `linear_release`) + `enforce_pacing_and_polarity` (`PacingEnforcer`).
+    - Новые компоненты и переходы: `LiquidMeshShader` (Canvas 2D + `visualizeAudio` бас-пульс), `MatchCutWordZoom` (`MaskedTypeScene`), `UiMorphStageScene` (`scale: 1.28`), `WhipPan`, `ZoomBlur`, `hard_cut`, быстрый `FilmOverlay`, pre-bundle `bundle_remotion_project` и `run_motion_qa` (детектор статичных кадров на `20%/55%/85%` с авто-бустом `cameraBoost`).
+  - **5. Верификация**:
+    - `tsc --noEmit`: `0` ошибок; `ruff format --check` (`19` files): OK; `ruff check app/ tests/ run_telegram_bot.py`: `All checks passed!`; `21/21` unittest (`test_product_launch_video_agent`, `test_phase3_video_integration`, `test_phase4_artifact_editor`, `test_brain_orchestrator`): `OK`.
+    - Живой Тест 1 (`9:16` Reels): `reels_9x16_lock_test.mp4` (`1080×1920`, `30.0 fps`, `h264`, `yuv420p`, `aac`, `25.749s`, `8,831,146` байт).
+    - Живой Тест 2 (`16:9`): `studio_v3_launch_demo.mp4` (`1920×1080`, `30.0 fps`, `h264`, `yuv420p`, `aac`, `25.749s`, `8,896,582` байт), `ANTI_SLOP_ISSUES=[]`, Motion QA авто-ускорил `s1_hook`, `probe_sheet.png` визуально проверен.
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен с Video Studio v3 (`Freesound` + `Pixabay` + `LockedVideoSpec` + `Motion QA`).
+
 ### `[Gemini]` — Video Studio v2 (`asset_hunter`, `font_manager`, `LaunchCopywriter`, Remotion Contrast & Choreography)
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

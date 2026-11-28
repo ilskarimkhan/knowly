@@ -1,8 +1,10 @@
-"""app/video_agent/director.py - 9-scene dynamic contrast arc & beat-synced VideoTimelineSpec."""
+"""app/video_agent/director.py - Playbook-driven 9-scene contrast arc, PacingEnforcer & beat sync."""
 
 from __future__ import annotations
 
+import json
 import logging
+from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
@@ -16,16 +18,123 @@ from app.video_agent.schemas import (
     FontFaceSpec,
     FontPairId,
     RapidBeatItem,
+    SurfaceMode,
     TimelineSceneSpec,
     VideoTimelineSpec,
     audit_spec_anti_slop,
     tighten_headline,
     validate_no_cliches_and_word_limits,
 )
+from app.video_agent.spec_lock import locked_spec_for_aspect
 
 load_dotenv()
 
 _log = logging.getLogger("knowly.video_agent.director")
+_PLAYBOOK_PATH = Path(__file__).resolve().with_name("director_playbook.json")
+
+
+def load_director_playbooks() -> dict[str, dict[str, Any]]:
+    try:
+        data = json.loads(_PLAYBOOK_PATH.read_text(encoding="utf-8"))
+        return dict(data.get("playbooks") or {})
+    except Exception:
+        return {}
+
+
+def select_playbook_for_brief(brief: CreativeBrief) -> dict[str, Any]:
+    playbooks = load_director_playbooks()
+    preset = brief.visual_preset
+    if preset == "anthropic_editorial":
+        return playbooks.get("anthropic_editorial_launch") or {
+            "id": "anthropic_editorial_launch",
+            "polarity_arc": [
+                "light",
+                "media",
+                "dark",
+                "light",
+                "dark",
+                "accent",
+                "media",
+                "light",
+                "dark",
+            ],
+        }
+    if preset == "linear_monochrome":
+        return playbooks.get("linear_release") or {
+            "id": "linear_release",
+            "polarity_arc": [
+                "dark",
+                "media",
+                "light",
+                "dark",
+                "dark",
+                "accent",
+                "media",
+                "light",
+                "dark",
+            ],
+        }
+    return playbooks.get("apple_dont_blink") or {
+        "id": "apple_dont_blink",
+        "polarity_arc": [
+            "light",
+            "media",
+            "dark",
+            "dark",
+            "dark",
+            "accent",
+            "media",
+            "light",
+            "dark",
+        ],
+    }
+
+
+def enforce_pacing_and_polarity(
+    spec: VideoTimelineSpec,
+    playbook: dict[str, Any] | None = None,
+) -> VideoTimelineSpec:
+    """PacingEnforcer: guarantees polarity alternation, snappy hook timing, and lively cameraBoost."""
+    pb = playbook or {}
+    arc: list[str] = list(pb.get("polarity_arc") or [])
+    hook_max_frames = int(round(float(pb.get("hook_max_sec") or 2.3) * spec.fps))
+
+    prev_mode: SurfaceMode | None = None
+    for idx, sc in enumerate(spec.scenes):
+        if (
+            idx == 0
+            and sc.type == "KineticHookScene"
+            and sc.durationInFrames > max(54, hook_max_frames)
+        ):
+            sc.durationInFrames = max(56, hook_max_frames)
+
+        desired = arc[idx] if idx < len(arc) else sc.surfaceMode
+        if sc.type == "BrollCutawayScene" and sc.mediaType != "none" and sc.mediaFile:
+            sc.surfaceMode = "media"
+        elif desired in ("light", "dark", "accent", "media"):
+            sc.surfaceMode = desired  # type: ignore[assignment]
+
+        # Break unintentional same-polarity stretches on adjacent non-media scenes
+        if (
+            prev_mode is not None
+            and sc.surfaceMode == prev_mode
+            and sc.surfaceMode != "media"
+            and sc.type not in ("UiMorphStageScene", "BrandLockupScene")
+        ):
+            sc.surfaceMode = "light" if prev_mode == "dark" else "dark"
+
+        if sc.transitionType in ("cut", "hard_cut", "zoom_cut") or idx == len(spec.scenes) - 1:
+            sc.transitionDurationInFrames = 0
+        elif (
+            sc.transitionType in ("whip_pan", "zoom_blur", "wipe")
+            and sc.transitionDurationInFrames <= 0
+        ):
+            sc.transitionDurationInFrames = 10
+
+        if sc.cameraBoost < 1.0:
+            sc.cameraBoost = 1.0
+        prev_mode = sc.surfaceMode
+    return spec
 
 
 def _pick_accent_word(headline: str, fallback: str = "") -> str:
@@ -73,10 +182,12 @@ async def build_timeline_spec(
     fps: int = 30,
 ) -> VideoTimelineSpec:
     """Builds a 9-scene contrasting Launch VideoTimelineSpec snapped to musical beats."""
-    _ = plan  # copy_deck drives the polished 9-scene arc cleanly
+    _ = plan
     deck = copy_deck or await generate_launch_copy_deck(brief)
     eff_broll = broll_map or {}
-    width, height = (1920, 1080) if brief.aspect_ratio == "16:9" else (1080, 1920)
+
+    locked = locked_spec_for_aspect(brief.aspect_ratio, fps=fps, reason="director_lock")
+    playbook = select_playbook_for_brief(brief)
     prod = deck.product_name or brief.product_name or "Продукт"
 
     used_media: set[str] = set()
@@ -110,27 +221,27 @@ async def build_timeline_spec(
     rapid_total = max(90, sum(rb.durationInFrames for rb in rapid_items))
 
     scenes: list[TimelineSceneSpec] = [
-        # 1. Light Editorial Hook — immediate punch frame 0
+        # 1. Light Editorial Hook - immediate punch frame 0
         TimelineSceneSpec(
             id="s1_hook",
             type="KineticHookScene",
             durationInFrames=max(56, int(round(2.1 * fps * dur_scale))),
             surfaceMode="light",
-            transitionType="cut",
-            transitionDurationInFrames=0,
+            transitionType="whip_pan",
+            transitionDurationInFrames=10,
             eyebrow=deck.hook_eyebrow,
             headline=deck.hook_headline,
             accentWord=deck.hook_accent_word or _pick_accent_word(deck.hook_headline),
             subline=deck.hook_subline,
         ),
-        # 2. Dark Full-Bleed Real B-Roll (video or Vision-filtered editorial photography)
+        # 2. Full-Bleed Real B-Roll (Pixabay / Wikimedia / Playwright)
         TimelineSceneSpec(
             id="s2_broll_1",
             type="BrollCutawayScene",
             durationInFrames=max(64, int(round(2.4 * fps * dur_scale))),
             surfaceMode="media",
-            transitionType="cut",
-            transitionDurationInFrames=0,
+            transitionType="zoom_blur",
+            transitionDurationInFrames=10,
             eyebrow="",
             headline=broll_1_head,
             accentWord=deck.broll_1_accent
@@ -143,7 +254,7 @@ async def build_timeline_spec(
             brollQuery=deck.broll_1_query,
             noiseVariant="fluid_mesh",
         ),
-        # 3. Video/Photo-in-Text Zoom-Cut through giant display type
+        # 3. Match-Cut Video/Photo-in-Text Zoom-Cut through giant display type
         TimelineSceneSpec(
             id="s3_masked_type",
             type="MaskedTypeScene",
@@ -159,19 +270,19 @@ async def build_timeline_spec(
             mediaFile=m2_file or m1_file,
             noiseVariant="fluid_mesh",
         ),
-        # 4. Volumetric Fluid Aura & 3D Perspective Grid Drop Reveal
+        # 4. Liquid Mesh Shader & 3D Grid Reveal
         TimelineSceneSpec(
             id="s4_fluid_reveal",
             type="FluidAuraScene",
             durationInFrames=max(68, int(round(2.5 * fps * dur_scale))),
             surfaceMode="dark",
-            transitionType="cut",
+            transitionType="hard_cut",
             transitionDurationInFrames=0,
             eyebrow=deck.reveal_eyebrow,
             headline=deck.reveal_headline,
             accentWord=deck.reveal_accent or prod.split()[0],
             subline=deck.reveal_subline,
-            noiseVariant="grid_3d",
+            noiseVariant="fluid_mesh",
         ),
         # 5. Deep Obsidian 3D UI Showcase with Multi-Phase Camera Choreography
         TimelineSceneSpec(
@@ -199,7 +310,7 @@ async def build_timeline_spec(
             type="RapidKineticBeatsScene",
             durationInFrames=rapid_total,
             surfaceMode="accent",
-            transitionType="cut",
+            transitionType="hard_cut",
             transitionDurationInFrames=0,
             headline=rapid_items[0].text if rapid_items else prod,
             rapidBeats=rapid_items,
@@ -210,7 +321,7 @@ async def build_timeline_spec(
             type="BrollCutawayScene",
             durationInFrames=max(62, int(round(2.3 * fps * dur_scale))),
             surfaceMode="media",
-            transitionType="wipe",
+            transitionType="whip_pan",
             transitionDurationInFrames=10,
             headline=broll_2_head,
             accentWord=broll_2_acc,
@@ -226,7 +337,7 @@ async def build_timeline_spec(
             type="ContrastSplitScene",
             durationInFrames=max(78, int(round(2.8 * fps * dur_scale))),
             surfaceMode="light",
-            transitionType="cut",
+            transitionType="hard_cut",
             transitionDurationInFrames=0,
             headline=deck.contrast_headline,
             accentWord=deck.contrast_accent or _pick_accent_word(deck.contrast_headline),
@@ -241,7 +352,7 @@ async def build_timeline_spec(
             type="BrandLockupScene",
             durationInFrames=max(96, int(round(3.3 * fps * dur_scale))),
             surfaceMode="dark",
-            transitionType="cut",
+            transitionType="hard_cut",
             transitionDurationInFrames=0,
             headline=tighten_headline(prod, 4),
             accentWord="",
@@ -256,10 +367,11 @@ async def build_timeline_spec(
     fam = font_families or {}
     spec = VideoTimelineSpec(
         jobId=job_id,
-        fps=fps,
-        width=width,
-        height=height,
-        aspectRatio=brief.aspect_ratio,
+        fps=locked.fps,
+        width=locked.width,
+        height=locked.height,
+        aspectRatio=locked.aspect_ratio,
+        playbookId=str(playbook.get("id") or "apple_dont_blink"),
         visualPreset=brief.visual_preset,
         productName=prod,
         language=brief.language,
@@ -269,7 +381,7 @@ async def build_timeline_spec(
         accentFontFamily=fam.get("accent_family", ""),
         monoFontFamily=fam.get("mono_family", ""),
         fontFaces=font_faces or [],
-        filmGrainOpacity=0.038,
+        filmGrainOpacity=0.036,
         audioMode=brief.audio_mode,
         musicFile=music_file,
         musicVolume=0.24 if voiceover_file else 0.76,
@@ -278,6 +390,7 @@ async def build_timeline_spec(
     )
 
     validate_no_cliches_and_word_limits(spec)
+    enforce_pacing_and_polarity(spec, playbook)
     snapped = snap_timeline_to_beats(spec, beat_map, sfx_catalog)
     slop = audit_spec_anti_slop(snapped)
     if slop:

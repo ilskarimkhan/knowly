@@ -58,7 +58,7 @@ export const RapidKineticBeatsScene: React.FC<SceneProps> = ({ scene, theme, spe
 
   return (
     <AbsoluteFill style={{ backgroundColor: beatTheme.bg, overflow: 'hidden' }}>
-      <CameraRig startScale={1.0} endScale={1.055}>
+      <CameraRig startScale={1.0} endScale={1.075} cameraBoost={scene.cameraBoost ?? 1.0}>
         <AbsoluteFill
           style={{
             padding: `${isVertical ? 140 : 90}px ${isVertical ? 80 : 160}px`,

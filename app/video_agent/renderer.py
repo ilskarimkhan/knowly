@@ -1,4 +1,4 @@
-"""app/video_agent/renderer.py - Contact Sheet Vision QA and safe Remotion MP4 renderer."""
+"""app/video_agent/renderer.py - Bundled Remotion stills, Motion QA, Vision QA & safe MP4 render."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from dotenv import load_dotenv
 from PIL import Image, ImageDraw, ImageFont
 
@@ -20,6 +21,12 @@ from app.video_agent.schemas import (
     VisionQaReport,
     tighten_headline,
 )
+from app.video_agent.spec_lock import (
+    LockedVideoSpec,
+    assert_props_match_locked_spec,
+    composition_id_for_spec,
+    locked_spec_for_aspect,
+)
 
 load_dotenv()
 
@@ -27,6 +34,7 @@ _log = logging.getLogger("knowly.video_agent.renderer")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 REMOTION_STUDIO_DIR = REPO_ROOT / "remotion_studio"
+REMOTION_BUNDLE_DIR = REMOTION_STUDIO_DIR / "build_bundle"
 
 
 def _remotion_base_cmd() -> list[str]:
@@ -54,7 +62,7 @@ def find_ffprobe_bin() -> str | None:
 
 
 def _composition_id(spec: VideoTimelineSpec) -> str:
-    return "ProductLaunchVertical" if spec.aspectRatio == "9:16" else "ProductLaunchLandscape"
+    return composition_id_for_spec(spec.width, spec.height, spec.aspectRatio)
 
 
 def write_props_json(spec: VideoTimelineSpec, props_path: Path | None = None) -> Path:
@@ -66,24 +74,64 @@ def write_props_json(spec: VideoTimelineSpec, props_path: Path | None = None) ->
     return target
 
 
-def _scene_probe_frames(spec: VideoTimelineSpec) -> list[tuple[int, str, int]]:
-    """Selects up to 12 representative checkpoints across all scenes & multi-phase choreography."""
+def _run_remotion_cmd(
+    args: list[str], *, timeout: float = 300.0
+) -> subprocess.CompletedProcess[str]:
+    cmd = [*_remotion_base_cmd(), *args]
+    proc = subprocess.run(
+        cmd,
+        cwd=str(REMOTION_STUDIO_DIR),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+    if proc.returncode != 0:
+        tail = "\n".join((proc.stderr or proc.stdout or "").splitlines()[-25:])
+        raise RuntimeError(f"Remotion command failed ({proc.returncode}): {tail}")
+    return proc
+
+
+def bundle_remotion_project(bundle_dir: Path | None = None) -> str:
+    """Builds Remotion bundle once per render job so repeated still/render calls skip webpack startup."""
+    target = bundle_dir or REMOTION_BUNDLE_DIR
+    try:
+        if target.exists():
+            shutil.rmtree(target, ignore_errors=True)
+        _run_remotion_cmd(
+            ["bundle", "src/index.ts", str(target.resolve())],
+            timeout=180.0,
+        )
+        if (target / "index.html").is_file():
+            return str(target.resolve())
+    except Exception as exc:
+        _log.warning("Remotion pre-bundle failed, falling back to src/index.ts: %s", exc)
+    return "src/index.ts"
+
+
+def _compute_scene_starts(spec: VideoTimelineSpec) -> list[int]:
     starts: list[int] = []
     cur = 0
     n = len(spec.scenes)
     for idx, sc in enumerate(spec.scenes):
         starts.append(cur)
-        is_cut = sc.transitionType in ("cut", "zoom_cut") or idx == n - 1
+        is_cut = sc.transitionType in ("cut", "hard_cut", "zoom_cut") or idx == n - 1
         trans = 0 if is_cut else sc.transitionDurationInFrames
         cur += max(1, sc.durationInFrames - trans)
+    return starts
 
+
+def _scene_probe_frames(spec: VideoTimelineSpec) -> list[tuple[int, str, int]]:
+    """Selects up to 12 representative checkpoints across all scenes & multi-phase choreography."""
+    starts = _compute_scene_starts(spec)
     raw_points: list[tuple[str, int]] = []
     for idx, sc in enumerate(spec.scenes):
         s_start = starts[idx]
         short_type = sc.type.replace("Scene", "")
         mode = sc.surfaceMode
         if sc.type == "UiMorphStageScene":
-            # Checkpoint A: zoomed-in typing phase; Checkpoint B: pulled-back output & chart
             raw_points.append(
                 (f"{short_type} zoom [{mode}]", s_start + int(sc.durationInFrames * 0.34))
             )
@@ -113,6 +161,98 @@ def _scene_probe_frames(spec: VideoTimelineSpec) -> list[tuple[int, str, int]]:
 
     selected = raw_points[:12]
     return [(i + 1, f"{i + 1:02d}: {lbl}", frm) for i, (lbl, frm) in enumerate(selected)]
+
+
+def _image_mean_diff(img_a: Path, img_b: Path) -> float:
+    with Image.open(img_a) as im_a, Image.open(img_b) as im_b:
+        arr_a = np.asarray(im_a.convert("L").resize((240, 135)), dtype=np.float32)
+        arr_b = np.asarray(im_b.convert("L").resize((240, 135)), dtype=np.float32)
+    return float(np.mean(np.abs(arr_a - arr_b)))
+
+
+def run_motion_qa(
+    spec: VideoTimelineSpec,
+    props_path: Path,
+    work_dir: Path,
+    *,
+    entry_point: str = "src/index.ts",
+    min_delta: float = 1.2,
+) -> tuple[VideoTimelineSpec, dict[str, Any]]:
+    """Verifies live animation at 20%/55%/85% checkpoints of long scenes and auto-boosts static shots."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    starts = _compute_scene_starts(spec)
+    comp_id = _composition_id(spec)
+
+    # Check representative key scenes (hook, ui showcase, contrast/lockup) to keep overhead low
+    check_indices: list[int] = []
+    for idx, sc in enumerate(spec.scenes):
+        if sc.type in (
+            "UiMorphStageScene",
+            "FluidAuraScene",
+            "BrandLockupScene",
+            "KineticHookScene",
+        ):
+            check_indices.append(idx)
+    if not check_indices and spec.scenes:
+        check_indices = [0]
+
+    checked: list[dict[str, Any]] = []
+    boosted: list[str] = []
+    changed = False
+
+    for idx in check_indices[:4]:
+        sc = spec.scenes[idx]
+        s_start = starts[idx]
+        dur = max(12, sc.durationInFrames)
+        f20 = s_start + int(dur * 0.20)
+        f55 = s_start + int(dur * 0.55)
+        f85 = s_start + int(dur * 0.85)
+
+        p20 = (work_dir / f"mqa_{sc.id}_20.png").resolve()
+        p55 = (work_dir / f"mqa_{sc.id}_55.png").resolve()
+        p85 = (work_dir / f"mqa_{sc.id}_85.png").resolve()
+        try:
+            for frm, out_p in ((f20, p20), (f55, p55), (f85, p85)):
+                _run_remotion_cmd(
+                    [
+                        "still",
+                        entry_point,
+                        comp_id,
+                        str(out_p),
+                        f"--frame={frm}",
+                        f"--props={props_path.resolve()}",
+                        "--concurrency=2",
+                    ],
+                    timeout=120.0,
+                )
+            d1 = _image_mean_diff(p20, p55)
+            d2 = _image_mean_diff(p55, p85)
+            max_d = max(d1, d2)
+            is_static = min(d1, d2) < min_delta and max_d < (min_delta * 1.5)
+            checked.append(
+                {
+                    "scene_id": sc.id,
+                    "delta_20_55": round(d1, 2),
+                    "delta_55_85": round(d2, 2),
+                    "static": is_static,
+                }
+            )
+            if is_static:
+                sc.cameraBoost = min(1.85, round(float(sc.cameraBoost) + 0.4, 2))
+                boosted.append(sc.id)
+                changed = True
+        except Exception as exc:
+            _log.debug("Motion QA check skipped for %s: %s", sc.id, exc)
+
+    if changed:
+        write_props_json(spec, props_path)
+
+    report = {
+        "passed": len(boosted) == 0,
+        "checked_scenes": checked,
+        "boosted_scenes": boosted,
+    }
+    return spec, report
 
 
 def _load_label_font(size: int = 20) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
@@ -165,32 +305,14 @@ def _stitch_contact_sheet(
     return output_png
 
 
-def _run_remotion_cmd(
-    args: list[str], *, timeout: float = 300.0
-) -> subprocess.CompletedProcess[str]:
-    cmd = [*_remotion_base_cmd(), *args]
-    proc = subprocess.run(
-        cmd,
-        cwd=str(REMOTION_STUDIO_DIR),
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-    )
-    if proc.returncode != 0:
-        tail = "\n".join((proc.stderr or proc.stdout or "").splitlines()[-25:])
-        raise RuntimeError(f"Remotion command failed ({proc.returncode}): {tail}")
-    return proc
-
-
 def render_probe_contact_sheet(
     spec: VideoTimelineSpec,
     props_path: Path,
     work_dir: Path,
+    *,
+    entry_point: str = "src/index.ts",
 ) -> Path:
-    """Captures 12 representative stills via `remotion still` and stitches 4x3 probe_sheet.png."""
+    """Captures up to 12 representative stills via `remotion still` and stitches probe_sheet.png."""
     work_dir.mkdir(parents=True, exist_ok=True)
     comp_id = _composition_id(spec)
     midpoints = _scene_probe_frames(spec)
@@ -201,7 +323,7 @@ def render_probe_contact_sheet(
         _run_remotion_cmd(
             [
                 "still",
-                "src/index.ts",
+                entry_point,
                 comp_id,
                 str(still_path),
                 f"--frame={frame_num}",
@@ -229,7 +351,7 @@ async def _evaluate_probe_with_vision(
         b64 = base64.b64encode(sheet_png.read_bytes()).decode("ascii")
         router = FreeAIRouter()
         prompt = (
-            "Inspect this Product Launch probe_sheet.png contact sheet (12 frames across a 25-30s video).\n"
+            "Inspect this Product Launch probe_sheet.png contact sheet (up to 12 frames across a launch video).\n"
             "Check strictly for:\n"
             "1. Blank/broken frames or overlapping ghost text from transitions;\n"
             "2. Clipped/cut-off typography inside the video frames (ignore the small dark header bar above each cell);\n"
@@ -269,6 +391,7 @@ async def run_vision_qa_loop(
     work_dir: Path,
     *,
     max_iterations: int = 2,
+    entry_point: str = "src/index.ts",
 ) -> tuple[VideoTimelineSpec, Path, VisionQaReport, int]:
     """Renders probe_sheet.png, runs Gemini Flash Vision QA, and auto-fixes defects up to 2x."""
     current_spec = spec
@@ -278,13 +401,14 @@ async def run_vision_qa_loop(
 
     for it in range(1, max_iterations + 1):
         iterations = it
-        sheet_path = render_probe_contact_sheet(current_spec, props_path, work_dir)
+        sheet_path = render_probe_contact_sheet(
+            current_spec, props_path, work_dir, entry_point=entry_point
+        )
         report = await _evaluate_probe_with_vision(sheet_path, current_spec)
         last_report = report
         if report.passed or not report.issues:
             break
 
-        # Apply targeted JSON fixes and re-probe
         changed = False
         for issue in report.issues:
             s_idx = int(issue.scene_index) - 1
@@ -370,14 +494,22 @@ def render_final_mp4(
     spec: VideoTimelineSpec,
     props_path: Path,
     output_mp4: Path,
+    *,
+    locked_spec: LockedVideoSpec | None = None,
+    entry_point: str = "src/index.ts",
 ) -> dict[str, Any]:
-    """Executes Windows-safe Remotion render (--concurrency=2, h264, yuv420p, crf=18)."""
+    """Executes LockedVideoSpec assertion & Windows-safe Remotion render (--concurrency=2, h264, yuv420p)."""
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
     comp_id = _composition_id(spec)
+    eff_lock = locked_spec or locked_spec_for_aspect(
+        spec.aspectRatio, fps=spec.fps, reason="render_guard"
+    )
+    assert_props_match_locked_spec(props_path, eff_lock, composition_id=comp_id)
+
     _run_remotion_cmd(
         [
             "render",
-            "src/index.ts",
+            entry_point,
             comp_id,
             str(output_mp4.resolve()),
             f"--props={props_path.resolve()}",

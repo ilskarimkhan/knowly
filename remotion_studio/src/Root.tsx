@@ -9,6 +9,7 @@ const DEFAULT_LANDSCAPE_PROPS: VideoTimelineSpec = {
   width: 1920,
   height: 1080,
   aspectRatio: '16:9',
+  playbookId: 'apple_dont_blink',
   visualPreset: 'apple_obsidian',
   productName: 'Human',
   language: 'ru',
@@ -18,9 +19,9 @@ const DEFAULT_LANDSCAPE_PROPS: VideoTimelineSpec = {
   accentFontFamily: '',
   monoFontFamily: '',
   fontFaces: [],
-  filmGrainOpacity: 0.038,
+  filmGrainOpacity: 0.036,
   audioMode: 'music_and_sfx_only',
-  musicFile: 'music/modern_launch_score.wav',
+  musicFile: 'music/apple_minimal_electronic.wav',
   musicVolume: 0.76,
   voiceoverFile: null,
   beatMap: { bpm: 120, beatFrames: [], dropFrame: 240 },
@@ -30,8 +31,9 @@ const DEFAULT_LANDSCAPE_PROPS: VideoTimelineSpec = {
       type: 'KineticHookScene',
       durationInFrames: 60,
       surfaceMode: 'light',
-      transitionType: 'cut',
+      transitionType: 'hard_cut',
       transitionDurationInFrames: 0,
+      cameraBoost: 1.0,
       eyebrow: 'ПРЕМЬЕРА',
       headline: 'Human меняет ритм работы',
       accentWord: 'ритм',
@@ -69,8 +71,9 @@ const DEFAULT_LANDSCAPE_PROPS: VideoTimelineSpec = {
       type: 'BrandLockupScene',
       durationInFrames: 96,
       surfaceMode: 'dark',
-      transitionType: 'cut',
+      transitionType: 'hard_cut',
       transitionDurationInFrames: 0,
+      cameraBoost: 1.0,
       eyebrow: '',
       headline: 'Human',
       accentWord: '',
@@ -114,17 +117,26 @@ const DEFAULT_VERTICAL_PROPS: VideoTimelineSpec = {
   aspectRatio: '9:16',
 };
 
+const DEFAULT_SQUARE_PROPS: VideoTimelineSpec = {
+  ...DEFAULT_LANDSCAPE_PROPS,
+  width: 1080,
+  height: 1080,
+  aspectRatio: '1:1',
+};
+
 const computeMetadata = ({ props }: { props: VideoTimelineSpec }) => {
   const totalScenes = props.scenes.reduce((acc, s) => acc + s.durationInFrames, 0);
   const totalOverlap = props.scenes.slice(0, -1).reduce((acc, s) => {
-    const isCut = s.transitionType === 'cut' || s.transitionType === 'zoom_cut';
+    const isCut = s.transitionType === 'cut' || s.transitionType === 'hard_cut' || s.transitionType === 'zoom_cut';
     return acc + (isCut ? 0 : s.transitionDurationInFrames || 0);
   }, 0);
+  const fallbackW = props.aspectRatio === '9:16' || props.aspectRatio === '1:1' ? 1080 : 1920;
+  const fallbackH = props.aspectRatio === '9:16' ? 1920 : props.aspectRatio === '1:1' ? 1080 : 1080;
   return {
     durationInFrames: Math.max(30, totalScenes - totalOverlap),
     fps: props.fps || 30,
-    width: props.width || (props.aspectRatio === '9:16' ? 1080 : 1920),
-    height: props.height || (props.aspectRatio === '9:16' ? 1920 : 1080),
+    width: props.width || fallbackW,
+    height: props.height || fallbackH,
   };
 };
 
@@ -151,6 +163,17 @@ export const RemotionRoot: React.FC = () => {
         height={1920}
         schema={VideoTimelineSpecSchema}
         defaultProps={DEFAULT_VERTICAL_PROPS}
+        calculateMetadata={computeMetadata}
+      />
+      <Composition
+        id="ProductLaunchSquare"
+        component={ProductLaunchVideo}
+        durationInFrames={156}
+        fps={30}
+        width={1080}
+        height={1080}
+        schema={VideoTimelineSpecSchema}
+        defaultProps={DEFAULT_SQUARE_PROPS}
         calculateMetadata={computeMetadata}
       />
     </>
