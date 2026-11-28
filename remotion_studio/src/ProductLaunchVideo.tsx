@@ -36,12 +36,13 @@ const WhipPanComponent: React.FC<TransitionPresentationComponentProps<Record<str
   const offsetPct = isEntering
     ? interpolate(presentationProgress, [0, 1], [100, 0])
     : interpolate(presentationProgress, [0, 1], [0, -100]);
-  const motionBlur = Math.sin(presentationProgress * Math.PI) * 7.5;
-  const skewX = (isEntering ? 1 : -1) * Math.sin(presentationProgress * Math.PI) * 5.0;
+  const motionBlur = Math.sin(presentationProgress * Math.PI) * 6.0;
+  const skewX = (isEntering ? 1 : -1) * Math.sin(presentationProgress * Math.PI) * 3.0;
   return (
     <AbsoluteFill
       style={{
-        transform: `translateX(${offsetPct}%) skewX(${skewX.toFixed(2)}deg) scaleX(1.04)`,
+        overflow: 'hidden',
+        transform: `translateX(${offsetPct}%) skewX(${skewX.toFixed(2)}deg) scaleX(1.16)`,
         filter: motionBlur > 0.25 ? `blur(${motionBlur.toFixed(1)}px)` : undefined,
       }}
     >
@@ -62,15 +63,22 @@ const ZoomBlurComponent: React.FC<TransitionPresentationComponentProps<Record<st
 }) => {
   const isEntering = presentationDirection === 'entering';
   const scale = isEntering
-    ? interpolate(presentationProgress, [0, 1], [1.24, 1.0])
-    : interpolate(presentationProgress, [0, 1], [1.0, 0.86]);
+    ? interpolate(presentationProgress, [0, 1], [1.18, 1.0])
+    : interpolate(presentationProgress, [0, 1], [1.0, 0.9]);
   const opacity = isEntering
-    ? interpolate(presentationProgress, [0, 0.35, 1], [0, 1, 1])
-    : interpolate(presentationProgress, [0, 0.65, 1], [1, 1, 0]);
-  const blurPx = Math.sin(presentationProgress * Math.PI) * 9.0;
+    ? interpolate(presentationProgress, [0, 0.48, 0.85, 1], [0, 0, 1, 1], {
+        extrapolateLeft: 'clamp',
+        extrapolateRight: 'clamp',
+      })
+    : interpolate(presentationProgress, [0, 0.42, 1], [1, 0, 0], {
+        extrapolateLeft: 'clamp',
+        extrapolateRight: 'clamp',
+      });
+  const blurPx = Math.sin(presentationProgress * Math.PI) * 8.0;
   return (
     <AbsoluteFill
       style={{
+        overflow: 'hidden',
         opacity,
         transform: `scale(${scale.toFixed(4)})`,
         filter: blurPx > 0.25 ? `blur(${blurPx.toFixed(1)}px)` : undefined,

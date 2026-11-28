@@ -9,7 +9,7 @@ from typing import Any
 
 from app import artifact_store, session_context
 from app.video_agent.audio_engine import analyze_beat_map, synthesize_voiceover_track
-from app.video_agent.copywriter import generate_launch_copy_deck
+from app.video_agent.copywriter import generate_launch_copy_deck, infer_product_domain
 from app.video_agent.director import build_timeline_spec
 from app.video_agent.font_manager import ensure_font_pair_local, select_font_pair
 from app.video_agent.intake import build_creative_plan
@@ -71,16 +71,21 @@ async def render_product_launch_video(
     font_pair_id = select_font_pair(brief)
     font_families, font_faces = await ensure_font_pair_local(font_pair_id, fonts_dir)
 
-    broll_queries: list[str] = [copy_deck.broll_1_query, copy_deck.broll_2_query]
-    for sc in eff_plan.scenes:
-        if sc.broll_query and sc.broll_query not in broll_queries:
-            broll_queries.append(sc.broll_query)
-    if len(broll_queries) < 3:
-        broll_queries.append("abstract glass light refraction studio")
+    product_domain = infer_product_domain(brief)
+    broll_queries: list[str] = [
+        copy_deck.broll_1_query,
+        copy_deck.broll_2_query,
+        "abstract glowing data waves dark",
+    ]
+    scene_headlines = {
+        copy_deck.broll_1_query: copy_deck.broll_1_headline,
+        copy_deck.broll_2_query: copy_deck.broll_2_headline,
+        "abstract glowing data waves dark": copy_deck.masked_type_word,
+    }
 
     await _notify(
         on_status,
-        "🎵 Загружаю студийные SFX / музыку (Freesound) и HD B-Roll (Pixabay / Wikimedia)...",
+        "🎵 Загружаю ритмичную музыку / чистые SFX (Freesound) и HD B-Roll (Pixabay / Vision)...",
     )
     media_bundle = await harvest_media_bundle(
         broll_queries[:3],
@@ -88,6 +93,8 @@ async def render_product_launch_video(
         aspect_ratio=locked_spec.aspect_ratio,
         visual_preset=brief.visual_preset,
         fps=locked_spec.fps,
+        product_domain=product_domain,
+        scene_headlines=scene_headlines,
     )
     audio_info = dict(media_bundle.get("audio") or {})
     sfx_catalog = dict(audio_info.get("sfx") or {})

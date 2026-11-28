@@ -21,7 +21,7 @@ export const MaskedKineticText: React.FC<MaskedKineticTextProps> = ({
   accentWord = '',
   theme,
   fontSize,
-  lineHeight = 1.05,
+  lineHeight = 1.18,
   align = 'center',
   staggerFrames = 2,
   startFrame = 0,
@@ -79,8 +79,9 @@ export const MaskedKineticText: React.FC<MaskedKineticTextProps> = ({
               display: 'inline-block',
               overflow: 'hidden',
               verticalAlign: 'bottom',
-              paddingBottom: Math.round(fontSize * 0.1),
-              paddingRight: isAccent ? 6 : 0,
+              paddingTop: 6,
+              paddingBottom: Math.max(10, Math.round(fontSize * 0.14)),
+              paddingRight: isAccent ? 12 : 4,
             }}
           >
             <span
@@ -93,7 +94,7 @@ export const MaskedKineticText: React.FC<MaskedKineticTextProps> = ({
                 fontStyle: isAccent ? 'italic' : 'normal',
                 fontWeight: isAccent ? 600 : 700,
                 fontSize: isAccent ? Math.round(fontSize * 1.07) : fontSize,
-                lineHeight,
+                lineHeight: Math.max(1.15, lineHeight),
                 letterSpacing: isAccent ? '-0.015em' : '-0.035em',
                 color: isAccent ? theme.accent : theme.text,
               }}

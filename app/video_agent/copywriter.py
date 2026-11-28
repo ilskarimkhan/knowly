@@ -1,10 +1,11 @@
-"""app/video_agent/copywriter.py - Zero-slop LaunchCopywriter transforming raw user notes into punchy Apple/Anthropic copy."""
+"""app/video_agent/copywriter.py - Zero-slop LaunchCopywriter transforming raw user notes into punchy Apple/Linear copy."""
 
 from __future__ import annotations
 
 import logging
 import os
 import re
+from typing import Literal
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
@@ -15,18 +16,72 @@ load_dotenv()
 
 _log = logging.getLogger("knowly.video_agent.copywriter")
 
-COPYWRITER_SYSTEM_PROMPT = """Ты ведущий бренд-копирайтер уровня Apple, Anthropic и Linear.
+COPYWRITER_SYSTEM_PROMPT = """Ты ведущий бренд-копирайтер уровня Apple и Linear.
 Преврати сырые слова пользователя о продукте в острый, кинематографичный, грамматически безупречный сценарий Product Launch.
 
 ЖЕЛЕЗНЫЕ ЗАПРЕТЫ (НАРУШЕНИЕ = БРАК):
-1. НИКАКОГО сырого разговорного мусора и обрывков речи: запрещены «в общем», «типа», «как бы», «короче», нумерация «1.», обрезанные фразы.
-2. НИКАКИХ чужих примеров (например, не пиши про «домашки» или «конспекты», если продукт не про учёбу).
-3. 100% ЕДИНЫЙ ЯЗЫК: если `language == 'ru'`, ВСЕ бейджи, подписи кнопок, заголовки интерфейса, графиков и категорий ТОЛЬКО на чистом русском языке. Никаких случайных английских слов вроде AUTO, DOCS, DATA, WORKFLOW, PRODUCT LAUNCH, VISUAL CHART OUTPUT, workspace / studio!
-4. МАКСИМАЛЬНАЯ ЛАКОНИЧНОСТЬ:
-   - Любой `headline`: строго 2–5 ёмких слов (6 слов максимум только в самом хуке).
-   - `masked_type_word`: строго 1–2 мощных слова капсом (например: «ФОКУС», «ЯСНОСТЬ», «СКОРОСТЬ»).
-   - НИКАКИХ выдуманных цифр и процентов, если пользователь их не назвал.
+1. НИКАКОГО сырого разговорного мусора и обрывков речи: строго запрещены «То как», «В общем», «Типа», «Как бы», «Короче», нумерация «1.», «2.», оборванные фразы и плейсхолдер «Опишите задачу». Каждый заголовок и буллит — законченная сильная маркетинговая фраза (2–5 слов).
+2. НИКАКИХ упоминаний чужих брендов-конкурентов (Claude, Anthropic, OpenAI, ChatGPT, Apple, Google) в экранном тексте, если пользователь не просил сравнительный бенчмарк с ними. Также никаких чужих примеров про «домашки», если продукт о другом.
+3. 100% ЕДИНЫЙ ЯЗЫК: если `language == 'ru'`, ВСЕ бейджи, подписи кнопок, заголовки интерфейса и категорий ТОЛЬКО на чистом русском языке (без AUTO, DOCS, DATA, WORKFLOW, PRODUCT LAUNCH).
+4. ДОМЕННЫЙ UI-МАКЕТ (`ui_output_mode`):
+   - `ui_prompt` — конкретный реалистичный запрос пользователя под продукт (например: «Собери FastAPI роут авторизации с JWT»), НИКОГДА не пиши «Опишите задачу».
+   - Для AI-кодинга/разработки: `ui_output_mode = "code_preview"`, 4–6 строк чистого кода в `ui_code_lines` и `ui_status_badge = "✓ Тесты пройдены"`.
+   - Для аналитики/финансов/учёбы: `ui_output_mode = "chart_metrics"`.
+5. ЗАПРОСЫ B-ROLL: строго привязаны к домену продукта (например, `"developer coding laptop dark"`, `"abstract glowing data waves dark"`, `"hands typing keyboard studio"`). НИКОГДА не проси комнаты, спальни, кровати или общие интерьеры!
 """
+
+_DOMAIN_BROLL_DEFAULTS: dict[str, tuple[str, str]] = {
+    "ai_coding": ("developer coding laptop dark", "hands typing keyboard studio"),
+    "analytics": ("abstract glowing data waves dark", "modern glass office night"),
+    "productivity": ("hands typing keyboard studio", "futuristic light trails dark"),
+}
+
+
+def infer_product_domain(brief: CreativeBrief) -> Literal["ai_coding", "analytics", "productivity"]:
+    text = f"{brief.product_name} {brief.one_line_pitch} {' '.join(brief.key_features)} {' '.join(brief.user_notes)}".lower()
+    if any(
+        k in text
+        for k in (
+            "код",
+            "code",
+            "ide",
+            "cli",
+            "разработ",
+            "программ",
+            "python",
+            "fastapi",
+            "api",
+            "репозитор",
+            "git",
+            "агент",
+            "agent",
+            "dev",
+            "sdk",
+            "скрипт",
+            "архитектур",
+            "автокомплит",
+        )
+    ):
+        return "ai_coding"
+    if any(
+        k in text
+        for k in (
+            "аналит",
+            "финанс",
+            "метрик",
+            "график",
+            "отчёт",
+            "отчет",
+            "учёб",
+            "учеб",
+            "лекц",
+            "конспект",
+            "pdf",
+            "экзамен",
+        )
+    ):
+        return "analytics"
+    return "productivity"
 
 
 class RapidBeatCopy(BaseModel):
@@ -42,7 +97,7 @@ class LaunchCopyDeck(BaseModel):
     hook_subline: str
     broll_1_headline: str
     broll_1_accent: str = ""
-    broll_1_query: str = "minimalist architecture light shadow cinema"
+    broll_1_query: str = "developer coding laptop dark"
     masked_type_word: str
     masked_type_subline: str
     reveal_eyebrow: str
@@ -56,11 +111,14 @@ class LaunchCopyDeck(BaseModel):
     ui_chart_label: str
     ui_prompt: str
     ui_output_title: str
+    ui_output_mode: Literal["code_preview", "chart_metrics"] = "chart_metrics"
     ui_output_bullets: list[str] = Field(default_factory=list)
+    ui_code_lines: list[str] = Field(default_factory=list)
+    ui_status_badge: str = ""
     rapid_beats: list[RapidBeatCopy] = Field(default_factory=list)
     broll_2_headline: str
     broll_2_accent: str = ""
-    broll_2_query: str = "person typing laptop warm moody studio"
+    broll_2_query: str = "hands typing keyboard studio"
     contrast_headline: str
     contrast_accent: str = ""
     before_label: str
@@ -72,9 +130,19 @@ class LaunchCopyDeck(BaseModel):
 
 
 _RAW_FILLER_RX = re.compile(
-    r"(?:^\s*\d+[.)]\s*|\bв\s+общем\b|\bтипа\b|\bкак\s+бы\b|\bкороче\b|\bну\s+то\s+есть\b|\bда[её]т\s+воз\b|"
-    r"\bв\s+принципе\b|\bзнаешь\b|\bслушай\b|\bсделай\s+(?:launch|лаунч)?\s*видео\b|\bдля\s+(?:ai|ии)[- ]?(?:инструмента|сервиса)\b)",
+    r"(?:^\s*\d+[.)]\s*|^\s*то\s+как\b|\bто\s+как\b|\bв\s+общем\b|\bтипа\b|\bкак\s+бы\b|\bкороче\b|"
+    r"\bну\s+то\s+есть\b|\bда[её]т\s+воз\b|\bв\s+принципе\b|\bзнаешь\b|\bслушай\b|"
+    r"\bсразу\s+рендери\b|\bбез\s+вопросов\b|\bопишите\s+задачу\b|"
+    r"\b(?:16\s*[:/]\s*9|9\s*[:/]\s*16|1\s*[:/]\s*1)\b|"
+    r"\bдля\s+(?:reels|рилс|shorts|шортс)\b|"
+    r"\bсделай\s+(?:launch|лаунч)?[- ]?(?:видео|ролик|видос)\b|"
+    r"\bдля\s+(?:ai|ии)[- ]?(?:инструмента|сервиса|ассистента|помощника)\b)",
     re.IGNORECASE,
+)
+
+_COMPETITOR_NAMES = ("Claude", "Anthropic", "OpenAI", "ChatGPT", "Apple", "Google")
+_GENERIC_BROLL_RX = re.compile(
+    r"(?i)\b(room|bedroom|bed|apartment|interior|hotel|sofa|couch|kitchen|living|furniture)\b"
 )
 
 
@@ -82,9 +150,36 @@ def strip_raw_speech_fillers(text: str) -> str:
     """Removes conversational filler words, numbering, and truncated garbage cleanly."""
     cleaned = _RAW_FILLER_RX.sub(" ", str(text or ""))
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,.;:!?—-")
+    # Drop trailing orphan conjunctions/prepositions or fragment leftovers
+    cleaned = re.sub(r"\b(?:про|для|и|или|в|на|с|к)$", "", cleaned, flags=re.IGNORECASE).strip(
+        " ,.;:!?—-"
+    )
     if cleaned and cleaned[0].islower():
         cleaned = cleaned[0].upper() + cleaned[1:]
     return cleaned
+
+
+def _strip_competitor_brands(text: str, brief: CreativeBrief) -> str:
+    notes_low = f"{brief.one_line_pitch} {' '.join(brief.user_notes)}".lower()
+    if any(k in notes_low for k in ("сравни", "vs", "против", "бенчмарк", "benchmark")):
+        return text
+    prod_low = (brief.product_name or "").strip().lower()
+    res = text
+    for brand in _COMPETITOR_NAMES:
+        if brand.lower() in prod_low:
+            continue
+        res = re.sub(rf"\b{re.escape(brand)}(?:[- ]подобн\w*)?\b", "", res, flags=re.IGNORECASE)
+    res = re.sub(r"\s+", " ", res).strip(" ,.;:!?—-")
+    if res and res[0].islower():
+        res = res[0].upper() + res[1:]
+    return res
+
+
+def _clean_phrase(text: str, brief: CreativeBrief, max_words: int, fallback: str) -> str:
+    c = _strip_competitor_brands(strip_raw_speech_fillers(text), brief)
+    if not c or len(c.split()) < 2:
+        return tighten_headline(fallback, max_words=max_words)
+    return tighten_headline(c, max_words=max_words)
 
 
 def _pick_accent(headline: str, fallback: str = "") -> str:
@@ -98,60 +193,114 @@ def _pick_accent(headline: str, fallback: str = "") -> str:
 def _clean_feature_phrases(brief: CreativeBrief) -> list[str]:
     out: list[str] = []
     for raw in brief.key_features:
-        c = strip_raw_speech_fillers(raw)
+        c = _strip_competitor_brands(strip_raw_speech_fillers(raw), brief)
         if not c or len(c.split()) < 2:
             continue
         out.append(tighten_headline(c, max_words=4))
     return out[:3]
 
 
-def _build_clean_fallback_copy(brief: CreativeBrief) -> LaunchCopyDeck:
-    """High-craft deterministic fallback copy tailored strictly to brief.product_name (zero Knowly leakage)."""
-    prod = strip_raw_speech_fillers(brief.product_name) or "Продукт"
-    is_en = brief.language.lower().startswith("en")
-    feats = _clean_feature_phrases(brief)
+def _default_code_lines(prod: str) -> list[str]:
+    slug = re.sub(r"[^a-zA-Z0-9_]", "", prod.lower()) or "studio"
+    return [
+        f"from {slug}_ai import create_router, verify_jwt",
+        "",
+        "@router.post('/auth/login')",
+        "async def login(payload: Credentials):",
+        "    token = await verify_jwt(payload)",
+        "    return {'access_token': token, 'ok': True}",
+    ]
 
-    raw_pitch = strip_raw_speech_fillers(brief.one_line_pitch)
-    f1 = (
-        feats[0]
-        if len(feats) >= 1
-        else ("Понимает ваш контекст" if not is_en else "Understands your context")
+
+def _build_clean_fallback_copy(brief: CreativeBrief) -> LaunchCopyDeck:
+    """High-craft deterministic fallback copy tailored strictly to product domain."""
+    prod = (
+        _strip_competitor_brands(strip_raw_speech_fillers(brief.product_name), brief) or "Продукт"
     )
-    f2 = (
-        feats[1]
-        if len(feats) >= 2
-        else ("Собирает знания воедино" if not is_en else "Organizes knowledge cleanly")
-    )
-    f3 = (
-        feats[2]
-        if len(feats) >= 3
-        else ("Снимает рутину задач" if not is_en else "Automates daily routine")
-    )
+    is_en = brief.language.lower().startswith("en")
+    domain = infer_product_domain(brief)
+    feats = _clean_feature_phrases(brief)
+    q1, q2 = _DOMAIN_BROLL_DEFAULTS[domain]
+
+    raw_pitch = _strip_competitor_brands(strip_raw_speech_fillers(brief.one_line_pitch), brief)
+    if domain == "ai_coding":
+        default_feats = (
+            ["Deep architecture context", "Instant multi-file edits", "Automated test checks"]
+            if is_en
+            else ["Понимает весь репозиторий", "Чистый код без правок", "Автопроверка тестами"]
+        )
+        ui_mode: Literal["code_preview", "chart_metrics"] = "code_preview"
+        ui_prompt_def = (
+            "Build a FastAPI JWT auth route with tests"
+            if is_en
+            else "Собери FastAPI роут авторизации с JWT"
+        )
+        code_lines = _default_code_lines(prod)
+        status_badge = "✓ Tests passed" if is_en else "✓ Тесты пройдены"
+    elif domain == "analytics":
+        default_feats = (
+            ["Structured metrics instantly", "Clear visual trends", "Zero manual reporting"]
+            if is_en
+            else [
+                "Структура метрик за секунды",
+                "Наглядная динамика роста",
+                "Отчёты без ручной сборки",
+            ]
+        )
+        ui_mode = "chart_metrics"
+        ui_prompt_def = (
+            "Build Q4 growth metrics summary"
+            if is_en
+            else "Построй отчёт по ключевым метрикам за квартал"
+        )
+        code_lines = []
+        status_badge = ""
+    else:
+        default_feats = (
+            ["Understands full context", "Organizes knowledge cleanly", "Eliminates daily routine"]
+            if is_en
+            else ["Понимает полный контекст", "Наводит порядок в знаниях", "Снимает рутину задач"]
+        )
+        ui_mode = "chart_metrics"
+        ui_prompt_def = (
+            f"Structure project milestones for {prod}"
+            if is_en
+            else f"Разбей релиз {prod} на чёткие этапы"
+        )
+        code_lines = []
+        status_badge = ""
+
+    f1 = feats[0] if len(feats) >= 1 else default_feats[0]
+    f2 = feats[1] if len(feats) >= 2 else default_feats[1]
+    f3 = feats[2] if len(feats) >= 3 else default_feats[2]
 
     if is_en:
         return LaunchCopyDeck(
             product_name=prod,
             hook_eyebrow="NEW RELEASE",
-            hook_headline=tighten_headline(f"Meet {prod}. Focus deeper.", 5),
-            hook_accent_word="deeper",
-            hook_subline=tighten_headline(raw_pitch or f"{prod} turns context into clarity", 8),
-            broll_1_headline="Less noise. More signal.",
-            broll_1_accent="signal",
-            broll_1_query="minimalist dark desk architecture light shadow",
-            masked_type_word="CLARITY",
-            masked_type_subline="Built around how you actually work",
+            hook_headline=tighten_headline(f"Meet {prod}. Ship faster.", 5),
+            hook_accent_word="faster",
+            hook_subline=tighten_headline(raw_pitch or f"{prod} turns context into execution", 8),
+            broll_1_headline="Precision in motion.",
+            broll_1_accent="motion",
+            broll_1_query=q1,
+            masked_type_word="VELOCITY" if domain == "ai_coding" else "CLARITY",
+            masked_type_subline="Built around your real engineering flow",
             reveal_eyebrow="INTELLIGENCE",
             reveal_headline=tighten_headline(f"{prod} connects every detail", 4),
             reveal_accent=prod,
             reveal_subline=tighten_headline(f"{f1} · {f2}", 8),
-            ui_headline="From intent to result",
-            ui_accent="result",
+            ui_headline="From intent to production",
+            ui_accent="production",
             ui_workspace_label=f"{prod.lower()} / workspace",
             ui_action_label="Run",
-            ui_chart_label="Workflow efficiency",
-            ui_prompt=tighten_headline(f"Synthesize notes and automate {f3.lower()}", 7),
-            ui_output_title=f"{prod} — Ready Workspace",
+            ui_chart_label="Metrics trend",
+            ui_prompt=ui_prompt_def,
+            ui_output_title=f"{prod} — Output",
+            ui_output_mode=ui_mode,
             ui_output_bullets=[f1, f2, f3],
+            ui_code_lines=code_lines,
+            ui_status_badge=status_badge,
             rapid_beats=[
                 RapidBeatCopy(text=f1, accent_word=_pick_accent(f1)),
                 RapidBeatCopy(text=f2, accent_word=_pick_accent(f2)),
@@ -159,117 +308,188 @@ def _build_clean_fallback_copy(brief: CreativeBrief) -> LaunchCopyDeck:
             ],
             broll_2_headline="Built for quiet speed",
             broll_2_accent="speed",
-            broll_2_query="modern studio glass light refraction",
+            broll_2_query=q2,
             contrast_headline="From clutter to flow",
             contrast_accent="flow",
             before_label="Before",
-            before_lines=["Scattered tabs and notes", "Manual sorting every day", "Broken context"],
+            before_lines=[
+                "Manual boilerplate work",
+                "Broken context across files",
+                "Slow review cycles",
+            ],
             after_label=f"With {prod}",
             after_lines=[f1, f2, f3],
             cta_text=brief.cta_text or "Start Today",
             cta_subtext=f"Discover {prod}",
         )
 
-    hook_h = tighten_headline(f"{prod} меняет ритм работы", 5)
     return LaunchCopyDeck(
         product_name=prod,
         hook_eyebrow="ПРЕМЬЕРА",
-        hook_headline=hook_h,
-        hook_accent_word="ритм",
-        hook_subline=tighten_headline(
-            raw_pitch or f"Понимание контекста и автоматизация для {prod}", 8
-        ),
-        broll_1_headline="Меньше шума. Больше смысла.",
-        broll_1_accent="смысла",
-        broll_1_query="minimalist architecture light shadow modern",
-        masked_type_word="ЯСНОСТЬ",
-        masked_type_subline="Когда инструмент работает с вашим контекстом",
+        hook_headline=tighten_headline(f"{prod} ускоряет разработку", 5)
+        if domain == "ai_coding"
+        else tighten_headline(f"{prod} меняет ритм работы", 5),
+        hook_accent_word="разработку" if domain == "ai_coding" else "ритм",
+        hook_subline=tighten_headline(raw_pitch or f"Глубокий контекст и точность для {prod}", 8),
+        broll_1_headline="Код в действии",
+        broll_1_accent="действии",
+        broll_1_query=q1,
+        masked_type_word="ИНТЕЛЛЕКТ",
+        masked_type_subline="Когда система видит всю архитектуру целиком",
         reveal_eyebrow="НОВЫЙ ПОДХОД",
         reveal_headline=tighten_headline(f"Представляем {prod}", 4),
         reveal_accent=prod,
-        reveal_subline=tighten_headline(f"{f1} и порядок в делах", 8),
-        ui_headline="От идеи до результата",
-        ui_accent="результата",
-        ui_workspace_label=f"{prod} · рабочее пространство",
-        ui_action_label="Запустить",
-        ui_chart_label="Ритм и продуктивность",
-        ui_prompt=tighten_headline(f"{prod}: систематизируй задачи и убери рутину", 7),
-        ui_output_title=f"{prod} — Единый поток",
+        reveal_subline=tighten_headline(f"{f1} без лишней рутины", 8),
+        ui_headline="От идеи до рабочего кода"
+        if domain == "ai_coding"
+        else "От идеи до результата",
+        ui_accent="кода" if domain == "ai_coding" else "результата",
+        ui_workspace_label=f"{prod} · среда работы",
+        ui_action_label="Собрать" if domain == "ai_coding" else "Запустить",
+        ui_chart_label="Динамика результата",
+        ui_prompt=ui_prompt_def,
+        ui_output_title=f"{prod} · Готовый модуль" if domain == "ai_coding" else f"{prod} · Итог",
+        ui_output_mode=ui_mode,
         ui_output_bullets=[f1, f2, f3],
+        ui_code_lines=code_lines,
+        ui_status_badge=status_badge,
         rapid_beats=[
             RapidBeatCopy(text=f1, accent_word=_pick_accent(f1)),
             RapidBeatCopy(text=f2, accent_word=_pick_accent(f2)),
             RapidBeatCopy(text=f3, accent_word=_pick_accent(f3)),
         ],
-        broll_2_headline="Время снова ваше",
-        broll_2_accent="ваше",
-        broll_2_query="calm minimalist desk sunlight coffee studio",
+        broll_2_headline="Точность в каждой строке"
+        if domain == "ai_coding"
+        else "Время снова ваше",
+        broll_2_accent="строке" if domain == "ai_coding" else "ваше",
+        broll_2_query=q2,
         contrast_headline="До и после",
         contrast_accent="после",
         before_label="Раньше",
         before_lines=[
-            "Десятки разрозненных заметок",
-            "Ручная рутина каждый день",
-            "Потерянный контекст",
+            "Долгий разбор чужого кода"
+            if domain == "ai_coding"
+            else "Десятки разрозненных заметок",
+            "Ручная сборка шаблонного кода"
+            if domain == "ai_coding"
+            else "Ручная рутина каждый день",
+            "Потерянный контекст проекта",
         ],
         after_label=f"С {prod}",
         after_lines=[f1, f2, f3],
         cta_text=strip_raw_speech_fillers(brief.cta_text) or "Попробовать сейчас",
-        cta_subtext=f"Открыть {prod}",
+        cta_subtext="НАЧНИТЕ БЕСПЛАТНО",
     )
 
 
 def _sanitize_deck(deck: LaunchCopyDeck, brief: CreativeBrief) -> LaunchCopyDeck:
-    deck.product_name = (
-        strip_raw_speech_fillers(deck.product_name) or brief.product_name or "Продукт"
-    )
-    deck.hook_eyebrow = strip_raw_speech_fillers(deck.hook_eyebrow)[:28]
-    deck.hook_headline = tighten_headline(strip_raw_speech_fillers(deck.hook_headline), 5)
-    deck.hook_subline = tighten_headline(strip_raw_speech_fillers(deck.hook_subline), 8)
-    deck.broll_1_headline = tighten_headline(strip_raw_speech_fillers(deck.broll_1_headline), 4)
-    deck.masked_type_word = tighten_headline(
-        strip_raw_speech_fillers(deck.masked_type_word), 2
-    ).upper()
-    deck.masked_type_subline = tighten_headline(
-        strip_raw_speech_fillers(deck.masked_type_subline), 8
-    )
-    deck.reveal_eyebrow = strip_raw_speech_fillers(deck.reveal_eyebrow)[:28]
-    deck.reveal_headline = tighten_headline(strip_raw_speech_fillers(deck.reveal_headline), 4)
-    deck.reveal_subline = tighten_headline(strip_raw_speech_fillers(deck.reveal_subline), 8)
-    deck.ui_headline = tighten_headline(strip_raw_speech_fillers(deck.ui_headline), 4)
-    deck.ui_prompt = tighten_headline(strip_raw_speech_fillers(deck.ui_prompt), 7)
-    deck.ui_output_title = strip_raw_speech_fillers(deck.ui_output_title)[:44]
-    deck.ui_output_bullets = [
-        tighten_headline(strip_raw_speech_fillers(b), 5)
-        for b in deck.ui_output_bullets[:3]
-        if strip_raw_speech_fillers(b)
-    ]
-    cleaned_beats: list[RapidBeatCopy] = []
-    for rb in deck.rapid_beats[:4]:
-        txt = tighten_headline(strip_raw_speech_fillers(rb.text), 4)
-        if txt:
-            cleaned_beats.append(
-                RapidBeatCopy(text=txt, accent_word=rb.accent_word or _pick_accent(txt))
-            )
-    deck.rapid_beats = cleaned_beats
-    deck.broll_2_headline = tighten_headline(strip_raw_speech_fillers(deck.broll_2_headline), 4)
-    deck.contrast_headline = tighten_headline(strip_raw_speech_fillers(deck.contrast_headline), 4)
-    deck.before_lines = [
-        tighten_headline(strip_raw_speech_fillers(x), 5) for x in deck.before_lines[:3] if x.strip()
-    ]
-    deck.after_lines = [
-        tighten_headline(strip_raw_speech_fillers(x), 5) for x in deck.after_lines[:3] if x.strip()
-    ]
-    deck.cta_text = tighten_headline(strip_raw_speech_fillers(deck.cta_text), 4)
-    deck.cta_subtext = tighten_headline(strip_raw_speech_fillers(deck.cta_subtext), 4)
+    fallback = _build_clean_fallback_copy(brief)
+    domain = infer_product_domain(brief)
+    q1_def, q2_def = _DOMAIN_BROLL_DEFAULTS[domain]
 
-    # Guarantee localized Russian UI chrome when language == 'ru'
+    deck.product_name = (
+        _strip_competitor_brands(strip_raw_speech_fillers(deck.product_name), brief)
+        or fallback.product_name
+    )
+    deck.hook_eyebrow = _clean_phrase(deck.hook_eyebrow, brief, 4, fallback.hook_eyebrow)[:28]
+    deck.hook_headline = _clean_phrase(deck.hook_headline, brief, 5, fallback.hook_headline)
+    deck.hook_subline = _clean_phrase(deck.hook_subline, brief, 8, fallback.hook_subline)
+    deck.broll_1_headline = _clean_phrase(
+        deck.broll_1_headline, brief, 4, fallback.broll_1_headline
+    )
+    if not deck.broll_1_query or _GENERIC_BROLL_RX.search(deck.broll_1_query):
+        deck.broll_1_query = q1_def
+    if not deck.broll_2_query or _GENERIC_BROLL_RX.search(deck.broll_2_query):
+        deck.broll_2_query = q2_def
+
+    mtw = _strip_competitor_brands(strip_raw_speech_fillers(deck.masked_type_word), brief)
+    deck.masked_type_word = tighten_headline(mtw or fallback.masked_type_word, 2).upper()
+    deck.masked_type_subline = _clean_phrase(
+        deck.masked_type_subline, brief, 8, fallback.masked_type_subline
+    )
+    deck.reveal_eyebrow = _clean_phrase(deck.reveal_eyebrow, brief, 4, fallback.reveal_eyebrow)[:28]
+    deck.reveal_headline = _clean_phrase(deck.reveal_headline, brief, 4, fallback.reveal_headline)
+    deck.reveal_subline = _clean_phrase(deck.reveal_subline, brief, 8, fallback.reveal_subline)
+    deck.ui_headline = _clean_phrase(deck.ui_headline, brief, 4, fallback.ui_headline)
+
+    clean_prompt = _strip_competitor_brands(strip_raw_speech_fillers(deck.ui_prompt), brief)
+    if (
+        not clean_prompt
+        or "опишите задачу" in clean_prompt.lower()
+        or len(clean_prompt.split()) < 3
+    ):
+        deck.ui_prompt = fallback.ui_prompt
+    else:
+        deck.ui_prompt = tighten_headline(clean_prompt, 8)
+
+    deck.ui_output_title = (
+        _strip_competitor_brands(strip_raw_speech_fillers(deck.ui_output_title), brief)[:44]
+        or fallback.ui_output_title
+    )
+    if domain == "ai_coding":
+        deck.ui_output_mode = "code_preview"
+        if len(deck.ui_code_lines) < 3:
+            deck.ui_code_lines = fallback.ui_code_lines
+        deck.ui_status_badge = deck.ui_status_badge or fallback.ui_status_badge
+    elif domain == "analytics":
+        deck.ui_output_mode = "chart_metrics"
+
+    clean_bullets: list[str] = []
+    for idx, b in enumerate(deck.ui_output_bullets[:3]):
+        fb_b = (
+            fallback.ui_output_bullets[idx]
+            if idx < len(fallback.ui_output_bullets)
+            else "Точный результат"
+        )
+        clean_bullets.append(_clean_phrase(b, brief, 5, fb_b))
+    deck.ui_output_bullets = clean_bullets or fallback.ui_output_bullets
+
+    cleaned_beats: list[RapidBeatCopy] = []
+    for idx, rb in enumerate(deck.rapid_beats[:4]):
+        fb_txt = (
+            fallback.rapid_beats[idx].text
+            if idx < len(fallback.rapid_beats)
+            else fallback.rapid_beats[-1].text
+        )
+        txt = _clean_phrase(rb.text, brief, 4, fb_txt)
+        acc = rb.accent_word if (rb.accent_word and rb.accent_word in txt) else _pick_accent(txt)
+        cleaned_beats.append(RapidBeatCopy(text=txt, accent_word=acc))
+    deck.rapid_beats = cleaned_beats or fallback.rapid_beats
+
+    deck.broll_2_headline = _clean_phrase(
+        deck.broll_2_headline, brief, 4, fallback.broll_2_headline
+    )
+    deck.contrast_headline = _clean_phrase(
+        deck.contrast_headline, brief, 4, fallback.contrast_headline
+    )
+    deck.before_lines = [
+        _clean_phrase(
+            x,
+            brief,
+            5,
+            fallback.before_lines[i] if i < len(fallback.before_lines) else "Ручная рутина",
+        )
+        for i, x in enumerate(deck.before_lines[:3])
+    ] or fallback.before_lines
+    deck.after_lines = [
+        _clean_phrase(
+            x,
+            brief,
+            5,
+            fallback.after_lines[i] if i < len(fallback.after_lines) else "Быстрый результат",
+        )
+        for i, x in enumerate(deck.after_lines[:3])
+    ] or fallback.after_lines
+
+    deck.cta_text = _clean_phrase(deck.cta_text, brief, 4, fallback.cta_text)
+    deck.cta_subtext = _clean_phrase(deck.cta_subtext, brief, 4, fallback.cta_subtext)
+
     if brief.language.lower().startswith("ru"):
         for attr, default_ru in (
             ("hook_eyebrow", "ПРЕМЬЕРА"),
             ("reveal_eyebrow", "НОВЫЙ ПОДХОД"),
-            ("ui_workspace_label", f"{deck.product_name} · рабочее пространство"),
-            ("ui_action_label", "Запустить"),
+            ("ui_workspace_label", f"{deck.product_name} · среда работы"),
+            ("ui_action_label", "Собрать" if domain == "ai_coding" else "Запустить"),
             ("ui_chart_label", "Динамика результата"),
             ("before_label", "Раньше"),
             ("after_label", f"С {deck.product_name}"),
@@ -289,7 +509,6 @@ def _sanitize_deck(deck: LaunchCopyDeck, brief: CreativeBrief) -> LaunchCopyDeck
             ):
                 setattr(deck, attr, default_ru)
 
-    # Apply explicit scene_1 headline override if user requested a specific slogan
     for note in brief.user_notes:
         if note.startswith("scene_1_headline="):
             deck.hook_headline = tighten_headline(note.split("=", 1)[1], 5)
@@ -299,8 +518,9 @@ def _sanitize_deck(deck: LaunchCopyDeck, brief: CreativeBrief) -> LaunchCopyDeck
 
 
 async def generate_launch_copy_deck(brief: CreativeBrief) -> LaunchCopyDeck:
-    """Rewrites raw user thoughts into sleek Apple/Anthropic launch copy via LLM + deterministic guard."""
+    """Rewrites raw user thoughts into sleek Apple/Linear launch copy via LLM + deterministic guard."""
     fallback = _build_clean_fallback_copy(brief)
+    domain = infer_product_domain(brief)
     if os.getenv("KNOWLY_OFFLINE") == "1" or (
         not os.getenv("GEMINI_API_KEY") and not os.getenv("GROQ_API_KEY")
     ):
@@ -312,13 +532,15 @@ async def generate_launch_copy_deck(brief: CreativeBrief) -> LaunchCopyDeck:
         router = FreeAIRouter()
         prompt = (
             f"Product Name: {brief.product_name}\n"
-            f"Pitch from user (may contain raw speech filler — CLEAN IT UP COMPLETELY): {brief.one_line_pitch}\n"
+            f"Inferred Domain: {domain}\n"
+            f"Pitch from user (clean all filler/incomplete fragments): {brief.one_line_pitch}\n"
             f"Features from user: {brief.key_features}\n"
             f"CTA: {brief.cta_text or 'Попробовать сейчас'}\n"
             f"Language: {brief.language}\n"
             f"Style preset: {brief.visual_preset}\n\n"
-            "Return LaunchCopyDeck JSON strictly in the target language with 2-5 word punchy headlines, "
-            "cinematic English B-roll image search queries (broll_1_query, broll_2_query), and ZERO filler speech."
+            "Return LaunchCopyDeck JSON strictly in target language with complete 2-5 word headlines, "
+            "ZERO competitor brand names (Claude/Anthropic/OpenAI/Apple/Google), ZERO 'То как'/'Опишите задачу', "
+            "domain-specific B-roll queries (no rooms/bedrooms), concrete ui_prompt, and ui_output_mode='code_preview' if ai_coding."
         )
         llm_deck = await router.chat_structured(
             LaunchCopyDeck,
@@ -327,7 +549,6 @@ async def generate_launch_copy_deck(brief: CreativeBrief) -> LaunchCopyDeck:
             role="reasoning_code",
             max_tokens=2200,
         )
-        # Ensure we didn't drop bullets or rapid beats
         if len(llm_deck.rapid_beats) < 3:
             llm_deck.rapid_beats = fallback.rapid_beats
         if len(llm_deck.ui_output_bullets) < 3:

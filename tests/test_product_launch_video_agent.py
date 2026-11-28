@@ -197,6 +197,49 @@ class ProductLaunchIntakeAndAudioTests(unittest.IsolatedAsyncioTestCase):
                 locked_spec_for_aspect("9:16"),
             )
 
+    async def test_rhythmic_track_filter_and_coding_anti_slop_domain(self) -> None:
+        from app.video_agent import audio_vault, copywriter
+
+        # 1. Drone (flat sine) fails is_rhythmic_launch_track; rhythmic launch score passes
+        with tempfile.TemporaryDirectory() as tmp_d:
+            d = Path(tmp_d)
+            sr = 44100
+            t = np.linspace(0.0, 12.0, sr * 12, endpoint=False)
+            drone = (0.3 * np.sin(2 * np.pi * 110.0 * t) * 32767.0).astype(np.int16)
+            drone_wav = d / "drone.wav"
+            wavfile.write(str(drone_wav), sr, np.stack([drone, drone], axis=1))
+            ok_drone, _, _ = audio_vault.is_rhythmic_launch_track(drone_wav)
+            self.assertFalse(ok_drone)
+
+            good_wav = sfx_synth.ensure_default_music_track(d, filename="good.wav")
+            ok_good, bpm_good, bps_good = audio_vault.is_rhythmic_launch_track(good_wav)
+            self.assertTrue(ok_good)
+            self.assertGreaterEqual(bpm_good, 95.0)
+            self.assertLessEqual(bpm_good, 138.0)
+            self.assertGreaterEqual(bps_good, 1.2)
+
+        # 2. Coding assistant brief strips 'То как', Claude, Anthropic, Опишите задачу -> code_preview
+        coding_brief = CreativeBrief(
+            product_name="DevFlow",
+            one_line_pitch="То как AI claude генерит Claude-подобный код с простотой Anthropic",
+            key_features=[
+                "То как ИИ пишет FastAPI роуты",
+                "Опишите задачу для агента",
+                "Автоматические тесты кода",
+            ],
+            aspect_ratio="16:9",
+            duration_sec=26,
+            visual_preset="apple_obsidian",
+            language="ru",
+        )
+        deck = await copywriter.generate_launch_copy_deck(coding_brief)
+        self.assertEqual(deck.ui_output_mode, "code_preview")
+        self.assertGreaterEqual(len(deck.ui_code_lines), 4)
+        self.assertIn("Тесты", deck.ui_status_badge)
+        blob = deck.model_dump_json().lower()
+        for banned in ("то как", "claude", "anthropic", "опишите задачу", "room", "bedroom"):
+            self.assertNotIn(banned, blob)
+
 
 if __name__ == "__main__":
     unittest.main()

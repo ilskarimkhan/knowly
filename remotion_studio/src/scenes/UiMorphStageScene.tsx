@@ -28,30 +28,28 @@ export const UiMorphStageScene: React.FC<SceneProps> = ({ scene, theme }) => {
   const { fps, width, height, durationInFrames } = useVideoConfig();
   const isVertical = height > width;
 
-  // Multi-phase Camera Choreography so screen NEVER freezes:
-  // Phase 1 (0..18): Entry push-in with 3D perspective tilt
-  // Phase 2 (18..64): Camera zooms IN onto prompt bar (scale -> 1.28, panY -> +66px) while typing + clicking
-  // Phase 3 (64..98): Smooth pull-back (1.28 -> 1.04, panY -> 0) unveiling structured output & animated chart
-  // Phase 4 (98..end): Gentle continuous push-in (1.04 -> 1.09) + active highlight shimmer
+  // 3-phase camera choreography:
+  // Phase 1 (0..18): wide 3D perspective establish (scale 0.96 -> 1.0)
+  // Phase 2 (18..62): zoom in to scale 1.24 focused on prompt bar + action button during typing & click
+  // Phase 3 (62..end): smooth pull-back to scale 1.04 (gently drifting to 1.07) when result appears
   const boost = Math.max(0.8, scene.cameraBoost ?? 1.0);
-  const entry = spring({ frame, fps, config: { damping: 18, stiffness: 150, mass: 0.85 } });
+  const entry = spring({ frame, fps, config: { damping: 18, stiffness: 160, mass: 0.8 } });
   const zoomInProg = interpolate(frame, [16, 36], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
-  const pullBackProg = interpolate(frame, [62, 92], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
-  const tailPush = interpolate(frame, [92, Math.max(93, durationInFrames - 1)], [0, 0.055 * boost], {
+  const pullBackProg = interpolate(frame, [60, 90], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+  const tailPush = interpolate(frame, [90, Math.max(91, durationInFrames - 1)], [0, 0.03 * boost], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
 
   const stageScale =
-    interpolate(entry, [0, 1], [0.92, 1.0]) + zoomInProg * 0.28 * boost - pullBackProg * 0.23 * boost + tailPush;
-  const stagePanY = zoomInProg * (isVertical ? 74 : 62) * boost - pullBackProg * (isVertical ? 74 : 62) * boost;
+    interpolate(entry, [0, 1], [0.96, 1.0]) + zoomInProg * 0.24 * boost - pullBackProg * 0.2 * boost + tailPush;
+  const stagePanY = zoomInProg * (isVertical ? 74 : 58) * boost - pullBackProg * (isVertical ? 74 : 58) * boost;
 
-  const settle = interpolate(frame, [12, 68], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
-  const rotX = interpolate(settle, [0, 1], [9, 1.8]);
-  const rotY = interpolate(settle, [0, 1], [-8, -1.2]);
+  const settle = interpolate(frame, [10, 66], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+  const rotX = interpolate(settle, [0, 1], [8.5, 1.4]);
+  const rotY = interpolate(settle, [0, 1], [-7.5, -1.0]);
 
-  // Typing exclusively inside prompt box
-  const promptText = scene.uiPrompt || 'Систематизируй контекст и убери рутину';
+  const promptText = scene.uiPrompt || 'Собери FastAPI роут авторизации с JWT';
   const typeProg = interpolate(frame, [14, 52], [0, promptText.length], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
@@ -59,7 +57,7 @@ export const UiMorphStageScene: React.FC<SceneProps> = ({ scene, theme }) => {
   const typedPrompt = promptText.slice(0, Math.floor(typeProg));
   const caretBlink = Math.floor(frame / 9) % 2 === 0;
 
-  const winW = isVertical ? 910 : 1260;
+  const winW = isVertical ? 910 : 1280;
   const cursorT = interpolate(frame, [24, 54], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
   const startX = winW * 0.72;
   const startY = 420;
@@ -81,24 +79,33 @@ export const UiMorphStageScene: React.FC<SceneProps> = ({ scene, theme }) => {
   const outOpacity = interpolate(outputReveal, [0, 1], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
   const outY = interpolate(outputReveal, [0, 1], [22, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
 
-  // Active highlight moves across cards after frame 90
-  const activeBulletIdx = frame < 90 ? -1 : Math.floor((frame - 90) / 18) % 3;
+  const activeBulletIdx = frame < 86 ? -1 : Math.floor((frame - 86) / 16) % 3;
 
   const bullets =
     scene.uiOutputBullets.length > 0
       ? scene.uiOutputBullets.slice(0, 3)
-      : ['Единый контекст задач', 'Быстрый поиск знаний', 'Автоматизация рутины'];
+      : ['Понимает архитектуру кода', 'Генерирует модули и тесты', 'Проверяет результат сразу'];
   const chartVals = scene.uiChartValues.length > 0 ? scene.uiChartValues.slice(0, 5) : [34, 52, 68, 84, 96];
+  const codeLines =
+    scene.uiCodeLines && scene.uiCodeLines.length > 0
+      ? scene.uiCodeLines.slice(0, 6)
+      : [
+          '@router.post("/auth/login")',
+          'async def login(payload: Credentials):',
+          '    token = await verify_jwt(payload)',
+          '    return {"access": token, "ok": True}',
+        ];
+  const isCodeMode = scene.uiOutputMode === 'code_preview';
 
-  const workspaceLabel = scene.uiWorkspaceLabel || `${scene.headline.split(' ')[0]} · рабочее пространство`;
-  const actionLabel = scene.uiActionLabel || 'Запустить';
+  const workspaceLabel = scene.uiWorkspaceLabel || `${scene.headline.split(' ')[0]} · среда работы`;
+  const actionLabel = scene.uiActionLabel || 'Собрать';
   const chartLabel = scene.uiChartLabel || 'Динамика результата';
 
   return (
     <AbsoluteFill style={{ backgroundColor: theme.bg, overflow: 'hidden' }}>
       <AbsoluteFill
         style={{
-          padding: `${isVertical ? 110 : 60}px ${isVertical ? 70 : 120}px`,
+          padding: `${isVertical ? 110 : 56}px ${isVertical ? 70 : 110}px`,
           display: 'flex',
           flexDirection: 'column',
           justifyContent: 'center',
@@ -107,12 +114,13 @@ export const UiMorphStageScene: React.FC<SceneProps> = ({ scene, theme }) => {
           transformOrigin: 'center center',
         }}
       >
-        <div style={{ marginBottom: isVertical ? 32 : 26, textAlign: 'center' }}>
+        <div style={{ marginBottom: isVertical ? 32 : 24, textAlign: 'center' }}>
           <MaskedKineticText
             text={scene.headline}
             accentWord={scene.accentWord}
             theme={theme}
             fontSize={isVertical ? 58 : 66}
+            lineHeight={1.16}
             align="center"
             staggerFrames={2}
             startFrame={0}
@@ -131,7 +139,6 @@ export const UiMorphStageScene: React.FC<SceneProps> = ({ scene, theme }) => {
               boxShadow: theme.isDark ? '0 36px 96px rgba(0,0,0,0.68)' : '0 26px 70px rgba(17,18,22,0.14)',
             }}
           >
-            {/* Localized Chrome Bar */}
             <div
               style={{
                 display: 'flex',
@@ -152,7 +159,6 @@ export const UiMorphStageScene: React.FC<SceneProps> = ({ scene, theme }) => {
               </div>
             </div>
 
-            {/* Prompt Input Field */}
             <div
               style={{
                 display: 'flex',
@@ -169,7 +175,7 @@ export const UiMorphStageScene: React.FC<SceneProps> = ({ scene, theme }) => {
               <div
                 style={{
                   fontFamily: theme.monoFont,
-                  fontSize: isVertical ? 22 : 22,
+                  fontSize: 22,
                   color: theme.text,
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
@@ -215,7 +221,7 @@ export const UiMorphStageScene: React.FC<SceneProps> = ({ scene, theme }) => {
                   opacity: outOpacity,
                   transform: `translateY(${outY.toFixed(1)}px)`,
                   display: 'grid',
-                  gridTemplateColumns: isVertical ? '1fr' : '1.25fr 1fr',
+                  gridTemplateColumns: isVertical ? '1fr' : '1.08fr 1.12fr',
                   gap: 20,
                 }}
               >
@@ -236,7 +242,7 @@ export const UiMorphStageScene: React.FC<SceneProps> = ({ scene, theme }) => {
                       marginBottom: 16,
                     }}
                   >
-                    {scene.uiOutputTitle || 'Результат работы'}
+                    {scene.uiOutputTitle || 'Готовый результат'}
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                     {bullets.map((b, i) => {
@@ -279,50 +285,120 @@ export const UiMorphStageScene: React.FC<SceneProps> = ({ scene, theme }) => {
                   </div>
                 </div>
 
-                <div
-                  style={{
-                    backgroundColor: theme.surface,
-                    border: `1px solid ${theme.hairline}`,
-                    borderRadius: 16,
-                    padding: 24,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'space-between',
-                  }}
-                >
+                {isCodeMode ? (
                   <div
                     style={{
-                      fontFamily: theme.monoFont,
-                      fontSize: 22,
-                      color: theme.mutedText,
-                      marginBottom: 12,
+                      backgroundColor: '#0C0E14',
+                      border: `1px solid ${theme.hairline}`,
+                      borderRadius: 16,
+                      padding: 22,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                      gap: 14,
                     }}
                   >
-                    {chartLabel}
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <span style={{ fontFamily: theme.monoFont, fontSize: 18, color: '#A1A1AA' }}>
+                        auth_router.py
+                      </span>
+                      <span
+                        style={{
+                          padding: '6px 14px',
+                          borderRadius: 999,
+                          backgroundColor: 'rgba(16, 185, 129, 0.16)',
+                          border: '1px solid rgba(52, 211, 153, 0.45)',
+                          color: '#34D399',
+                          fontFamily: theme.monoFont,
+                          fontSize: 17,
+                          fontWeight: 600,
+                        }}
+                      >
+                        {scene.uiStatusBadge || '✓ Тесты пройдены'}
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 7,
+                        fontFamily: theme.monoFont,
+                        fontSize: 18,
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      {codeLines.map((ln, idx) => {
+                        const lnProg = spring({
+                          frame: Math.max(0, frame - (64 + idx * 4)),
+                          fps,
+                          config: { damping: 18, stiffness: 170 },
+                        });
+                        const isDeco = ln.trim().startsWith('@');
+                        const isKw = ln.trim().startsWith('from ') || ln.trim().startsWith('async ') || ln.trim().startsWith('return ');
+                        const col = isDeco ? '#60A5FA' : isKw ? '#C084FC' : '#E5E7EB';
+                        return (
+                          <div
+                            key={idx}
+                            style={{
+                              opacity: lnProg,
+                              color: col,
+                              whiteSpace: 'pre',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            {ln || ' '}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'flex-end', gap: 14, height: 180, paddingTop: 12 }}>
-                    {chartVals.map((val, idx) => {
-                      const barProg = spring({
-                        frame: Math.max(0, frame - (64 + idx * 4)),
-                        fps,
-                        config: { damping: 15, stiffness: 150 },
-                      });
-                      const hPct = Math.max(12, Math.min(100, val)) * barProg;
-                      return (
-                        <div
-                          key={idx}
-                          style={{
-                            flex: 1,
-                            height: `${hPct.toFixed(1)}%`,
-                            borderRadius: 8,
-                            backgroundColor: idx === chartVals.length - 1 ? theme.accent : theme.accentSoft,
-                            border: `1px solid ${theme.hairline}`,
-                          }}
-                        />
-                      );
-                    })}
+                ) : (
+                  <div
+                    style={{
+                      backgroundColor: theme.surface,
+                      border: `1px solid ${theme.hairline}`,
+                      borderRadius: 16,
+                      padding: 24,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                    }}
+                  >
+                    <div
+                      style={{
+                        fontFamily: theme.monoFont,
+                        fontSize: 22,
+                        color: theme.mutedText,
+                        marginBottom: 12,
+                      }}
+                    >
+                      {chartLabel}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'flex-end', gap: 14, height: 180, paddingTop: 12 }}>
+                      {chartVals.map((val, idx) => {
+                        const barProg = spring({
+                          frame: Math.max(0, frame - (64 + idx * 4)),
+                          fps,
+                          config: { damping: 15, stiffness: 150 },
+                        });
+                        const hPct = Math.max(12, Math.min(100, val)) * barProg;
+                        return (
+                          <div
+                            key={idx}
+                            style={{
+                              flex: 1,
+                              height: `${hPct.toFixed(1)}%`,
+                              borderRadius: 8,
+                              backgroundColor: idx === chartVals.length - 1 ? theme.accent : theme.accentSoft,
+                              border: `1px solid ${theme.hairline}`,
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             )}
 

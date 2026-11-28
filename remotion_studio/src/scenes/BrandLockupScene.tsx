@@ -70,7 +70,7 @@ export const BrandLockupScene: React.FC<SceneProps> = ({ scene, theme, musicFile
             accentWord={scene.accentWord}
             theme={theme}
             fontSize={isVertical ? 124 : 156}
-            lineHeight={0.98}
+            lineHeight={1.12}
             align="center"
             staggerFrames={2}
             startFrame={0}
@@ -106,7 +106,7 @@ export const BrandLockupScene: React.FC<SceneProps> = ({ scene, theme, musicFile
                 fontFamily: theme.monoFont,
                 fontSize: 22,
                 letterSpacing: '0.12em',
-                color: theme.mutedText,
+                color: '#A1A1AA',
                 textTransform: 'uppercase',
               }}
             >

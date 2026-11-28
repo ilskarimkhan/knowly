@@ -57,6 +57,8 @@ async def hunt_broll_asset(
     public_dir: Path,
     aspect_ratio: str = "16:9",
     exclude_files: set[str] | None = None,
+    product_domain: str = "",
+    scene_headline: str = "",
     timeout_sec: float = 12.0,
 ) -> dict[str, str] | None:
     del timeout_sec
@@ -66,4 +68,6 @@ async def hunt_broll_asset(
         aspect_ratio=aspect_ratio,
         vault_dir=VAULT_DIR,
         exclude_files=exclude_files,
+        product_domain=product_domain,
+        scene_headline=scene_headline,
     )

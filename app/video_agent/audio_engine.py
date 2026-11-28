@@ -276,17 +276,17 @@ def snap_timeline_to_beats(
 
         if scene.type == "UiMorphStageScene":
             type_start = sc_start + int(0.6 * fps)
-            tick_step = max(2, int(round(0.11 * fps)))
-            for t_idx in range(6):
-                _add_sfx("key_tick", type_start + t_idx * tick_step, 0.32)
-            _add_sfx("ui_click", type_start + 7 * tick_step, 0.56)
-            _add_sfx("ui_click", sc_start + int(scene.durationInFrames * 0.65), 0.44)
+            tick_step = max(4, int(round(0.28 * fps)))
+            for t_idx in range(3):
+                _add_sfx("key_tick", type_start + t_idx * tick_step, 0.22)
+            _add_sfx("ui_click", type_start + int(1.1 * fps), 0.36)
+            _add_sfx("ui_click", sc_start + int(scene.durationInFrames * 0.70), 0.28)
 
         if scene.type == "RapidKineticBeatsScene" and scene.rapidBeats:
             rb_cursor = sc_start
             for b_i, rb in enumerate(scene.rapidBeats):
                 _add_sfx(
-                    "sub_impact" if b_i == 0 else "ui_click", rb_cursor, 0.58 if b_i == 0 else 0.48
+                    "sub_impact" if b_i == 0 else "ui_click", rb_cursor, 0.54 if b_i == 0 else 0.34
                 )
                 rb_cursor += rb.durationInFrames
 
@@ -294,10 +294,10 @@ def snap_timeline_to_beats(
             n_cards = max(2, min(4, len(scene.bentoItems) or 3))
             step_f = max(4, int(round(0.28 * fps)))
             for c_idx in range(n_cards):
-                _add_sfx("ui_click", sc_start + int(0.25 * fps) + c_idx * step_f, 0.42)
+                _add_sfx("ui_click", sc_start + int(0.25 * fps) + c_idx * step_f, 0.34)
 
         if scene.type == "BrandLockupScene":
-            _add_sfx("glass_chime", sc_start + int(0.15 * fps), 0.68)
+            _add_sfx("glass_chime", sc_start + int(0.15 * fps), 0.40)
 
     spec.sfxEvents = sorted(sfx_events, key=lambda e: e.startFrame)
     return spec

@@ -204,7 +204,10 @@ class TimelineSceneSpec(BaseModel):
     uiChartLabel: str = ""
     uiPrompt: str = ""
     uiOutputTitle: str = ""
+    uiOutputMode: Literal["code_preview", "chart_metrics"] = "chart_metrics"
     uiOutputBullets: list[str] = Field(default_factory=list)
+    uiCodeLines: list[str] = Field(default_factory=list)
+    uiStatusBadge: str = ""
     uiChartValues: list[int] = Field(default_factory=list)
     uiScreenshotFile: str | None = None
     rapidBeats: list[RapidBeatItem] = Field(default_factory=list)
@@ -357,12 +360,23 @@ def validate_no_cliches_and_word_limits(spec: VideoTimelineSpec) -> VideoTimelin
 
 
 _FILLER_PATTERNS = (
-    re.compile(r"^\s*\d+\.\s+"),
+    re.compile(r"^\s*\d+[.)]\s+"),
+    re.compile(r"\bто\s+как\b", re.IGNORECASE),
     re.compile(r"\bв\s+общем\b", re.IGNORECASE),
     re.compile(r"\bтипа\b", re.IGNORECASE),
     re.compile(r"\bкак\s+бы\b", re.IGNORECASE),
     re.compile(r"\bкороче\b", re.IGNORECASE),
     re.compile(r"\bда[её]т\s+воз\b", re.IGNORECASE),
+    re.compile(r"\bопишите\s+задачу\b", re.IGNORECASE),
+)
+
+_COMPETITOR_BRANDS = (
+    "claude",
+    "anthropic",
+    "openai",
+    "chatgpt",
+    "apple",
+    "google",
 )
 
 _RU_ENGLISH_LEAKS = (
@@ -426,4 +440,7 @@ def audit_spec_anti_slop(spec: VideoTimelineSpec) -> list[str]:
             for stale in _STALE_KNOWLY_PHRASES:
                 if stale in low:
                     issues.append(f"Stale Knowly copy ({stale}) in {loc}: {txt!r}")
+        for brand in _COMPETITOR_BRANDS:
+            if brand not in prod_low and re.search(rf"\b{re.escape(brand)}\b", low):
+                issues.append(f"Competitor brand leak ({brand}) in {loc}: {txt!r}")
     return issues

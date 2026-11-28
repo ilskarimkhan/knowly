@@ -94,7 +94,43 @@ def _trim_and_normalize_video(src_mp4: Path, dest_mp4: Path, aspect_ratio: str) 
     return False
 
 
-async def _vision_accepts_media(image_bytes: bytes, query: str) -> bool:
+_BANNED_BROLL_TAGS: tuple[str, ...] = (
+    "bed",
+    "bedroom",
+    "pillow",
+    "mattress",
+    "sofa",
+    "couch",
+    "kitchen",
+    "food",
+    "meal",
+    "cat",
+    "dog",
+    "pet",
+    "animal",
+    "furniture",
+    "living room",
+    "hotel",
+    "dining",
+    "blanket",
+)
+
+
+def _has_banned_tag(meta_text: str) -> bool:
+    low = f" {str(meta_text or '').lower()} "
+    return any(
+        f" {tag} " in low or f",{tag}" in low or f"{tag}," in low or tag in low.split()
+        for tag in _BANNED_BROLL_TAGS
+    )
+
+
+async def _vision_accepts_media(
+    image_bytes: bytes,
+    query: str,
+    *,
+    product_domain: str = "",
+    scene_headline: str = "",
+) -> bool:
     """Uses Gemini Flash Vision via FreeAIRouter to reject watermarked or off-topic visuals."""
     if _is_offline() or not os.getenv("GEMINI_API_KEY", "").strip():
         return True
@@ -105,11 +141,17 @@ async def _vision_accepts_media(image_bytes: bytes, query: str) -> bool:
 
         b64 = base64.b64encode(image_bytes).decode("ascii")
         router = FreeAIRouter()
+        domain_txt = product_domain or "software / AI productivity"
+        head_txt = scene_headline or query
         raw = await router.chat_or_code(
             prompt=(
-                f"Evaluate this candidate background visual for a high-craft Product Launch video scene about '{query}'. "
-                "Reject if it has stock watermarks, ugly overlay text, distracting UI clutter, or is completely off-topic. "
-                'Return strict JSON: {"ok": true|false, "reason": "short"}'
+                f"Evaluate this candidate background visual for a Product Launch scene.\n"
+                f"Product domain: '{domain_txt}'.\n"
+                f"Scene headline: '{head_txt}'. Search query: '{query}'.\n"
+                f'Отклони кадр ("approved": false, "ok": false), если на нём изображены бытовые/нерелевантные объекты '
+                f'(кровать, спальня, еда, животные, случайная мебель), не связанные с темой "{domain_txt}" и заголовком "{head_txt}", '
+                "или если есть водяные знаки / посторонний текст.\n"
+                'Return strict JSON: {"approved": true|false, "ok": true|false, "reason": "short"}'
             ),
             system_prompt="You are a strict Visual Curator. Reply with compact single-line JSON only.",
             role="vision",
@@ -118,7 +160,12 @@ async def _vision_accepts_media(image_bytes: bytes, query: str) -> bool:
             max_tokens=256,
         )
         text = str(raw or "").lower()
-        return '"ok": false' not in text and '"ok":false' not in text
+        return (
+            '"approved": false' not in text
+            and '"approved":false' not in text
+            and '"ok": false' not in text
+            and '"ok":false' not in text
+        )
     except Exception:
         return True
 
@@ -176,6 +223,9 @@ async def _search_pixabay_videos(
             continue
         w = int(chosen.get("width") or 0)
         h = int(chosen.get("height") or 0)
+        tags_title = str(hit.get("tags") or query)
+        if _has_banned_tag(tags_title):
+            continue
         is_portrait = h > w
         want_portrait = aspect_ratio == "9:16"
         score = 10 if (is_portrait == want_portrait) else 3
@@ -184,7 +234,7 @@ async def _search_pixabay_videos(
                 "url": str(chosen["url"]),
                 "source": "pixabay_video",
                 "mediaType": "video",
-                "title": str(hit.get("tags") or query),
+                "title": tags_title,
                 "score": score,
             }
         )
@@ -218,6 +268,9 @@ async def _search_pixabay_photos(
     for hit in (resp.json() or {}).get("hits") or []:
         if not isinstance(hit, dict):
             continue
+        tags_title = str(hit.get("tags") or query)
+        if _has_banned_tag(tags_title):
+            continue
         url = str(hit.get("largeImageURL") or hit.get("webformatURL") or "").strip()
         if url.startswith("https://"):
             out.append(
@@ -225,7 +278,7 @@ async def _search_pixabay_photos(
                     "url": url,
                     "source": "pixabay_photo",
                     "mediaType": "image",
-                    "title": str(hit.get("tags") or query),
+                    "title": tags_title,
                 }
             )
     return out
@@ -337,6 +390,8 @@ async def hunt_broll_for_query(
     aspect_ratio: str = "16:9",
     vault_dir: Path = VAULT_DIR,
     exclude_files: set[str] | None = None,
+    product_domain: str = "",
+    scene_headline: str = "",
 ) -> dict[str, str] | None:
     """Finds/downloads/trims B-Roll into assets_vault/broll and copies to remotion_studio/public/broll/."""
     clean_q = " ".join(str(query or "").strip().split())
@@ -408,7 +463,12 @@ async def hunt_broll_for_query(
                     if not _trim_and_normalize_video(raw_mp4, trimmed_vault_mp4, aspect_ratio):
                         continue
                     frame_jpg = _extract_first_frame_jpeg(trimmed_vault_mp4)
-                    if frame_jpg and not await _vision_accepts_media(frame_jpg, clean_q):
+                    if frame_jpg and not await _vision_accepts_media(
+                        frame_jpg,
+                        clean_q,
+                        product_domain=product_domain,
+                        scene_headline=scene_headline,
+                    ):
                         trimmed_vault_mp4.unlink(missing_ok=True)
                         continue
                     dst = pub_broll / trimmed_vault_mp4.name
@@ -490,7 +550,12 @@ async def hunt_broll_for_query(
                 resp = await client.get(cand["url"])
                 if resp.status_code != 200 or len(resp.content) < 15_000:
                     continue
-                if not await _vision_accepts_media(resp.content, clean_q):
+                if not await _vision_accepts_media(
+                    resp.content,
+                    clean_q,
+                    product_domain=product_domain,
+                    scene_headline=scene_headline,
+                ):
                     continue
                 ext = ".png" if cand["url"].lower().endswith(".png") else ".jpg"
                 vault_img = vault_broll / f"{q_hash}_{idx}{ext}"

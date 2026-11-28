@@ -38,6 +38,29 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Video Studio v3 Polish (Rhythmic Music DSP, Domain Vision Filter, Anti-Slop + `code_preview` UI & Remotion Dynamics)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Ритмичная музыка и чистые SFX (`app/video_agent/audio_vault.py`, `audio_engine.py`)**:
+    - Добавлены `MUSIC_BLACKLIST` (`drone`, `horror`, `scary`, `dark ambient`, `atonal`, `experimental`, `noise`, `ufo`, `creepy`, `ominous`, `cinematic pad`, `soundscape`, `[fx]`, `sfx`) и ритмичные запросы (`electronic beat loop`, `upbeat tech groove`, `minimal house beat`, `modern synth drums`, `clean lo-fi beat`).
+    - Добавлен `scipy` DSP-фильтр `is_rhythmic_launch_track` (BPM `95–138` и плотность ударов `>= 1.2/сек`), а также `--force` пересборка и `lowpass`-очистка SFX с сокращением тиков в `UiMorphStageScene`.
+  - **2. Доменные B-Roll и Vision-фильтр (`app/video_agent/broll_harvester.py`, `media_harvester.py`, `asset_hunter.py`, `pipeline.py`)**:
+    - Добавлен бан-лист бытовых тегов (`_BANNED_BROLL_TAGS`) и передача `product_domain` + `scene_headline` в Gemini Flash Vision (`_vision_accepts_media`) с жёстким отклонением бытовых/нерелевантных объектов.
+  - **3. Анти-Слоп копирайтинг и режим `code_preview` (`app/video_agent/copywriter.py`, `schemas.py`, `director.py`)**:
+    - Добавлен `infer_product_domain`, зачистка `«То как»` / обрывков речи / `«Опишите задачу»` / брендов-конкурентов (`Claude`, `Anthropic`, `OpenAI`, `ChatGPT`, `Apple`, `Google`) в `copywriter.py` и `audit_spec_anti_slop`.
+    - Для `ai_coding` включён `uiOutputMode="code_preview"` (реалистичный запрос FastAPI/JWT + подсвеченный код + `✓ Тесты пройдены`), для аналитики/финансов/учёбы — `"chart_metrics"`.
+  - **4. Визуальные правки и динамика Remotion (`remotion_studio/src/`)**:
+    - `MaskedKineticText.tsx`: увеличены `lineHeight >= 1.15`, `paddingTop: 6`, `paddingBottom`, `paddingRight` против вертикальной обрезки букв; контраст подзаголовков поднят до `#4B4A46` (light) и `#A1A1AA` (dark).
+    - `ProductLaunchVideo.tsx`: убрана чёрная полоса в `WhipPan` (`scaleX(1.16)`, `overflow: 'hidden'`) и перекрестье слоёв в `ZoomBlur`.
+    - `ContrastSplitScene.tsx`: удалён `clipPath`, увеличены карточки, добавлен пружинный вход всей панели `ПОСЛЕ` и поочерёдное вылетание строк `+`.
+    - `MaskedTypeScene.tsx` (`scale 1.0→1.08→3.2` за финальные 15 кадров + cross-fade) и `UiMorphStageScene.tsx` (`scale 1.24` на ввод → `1.04` на результат + панель `code_preview`).
+  - **5. Верификация**:
+    - `--force` пересборка аудио: `apple_minimal_electronic.wav` (`Gritty Gated Vapor-Trap Beat`, `120.0` BPM, `3.45` уд/сек, `rhythmic_ok=True`), `linear_synth_drive.wav` (`zMors Synth(1).wav`, `103.4` BPM, `3.28` уд/сек, `rhythmic_ok=True`).
+    - `npx tsc --noEmit`: `0`; `ruff format --check` (`18 files`) & `ruff check`: `All checks passed!`; `22/22` unittest (`test_product_launch_video_agent`, `test_phase3_video_integration`, `test_phase4_artifact_editor`, `test_brain_orchestrator`): `OK`.
+    - Живой рендер `studio_v3_polish_demo.mp4` (`1920×1080`, `30.0 fps`, `h264`, `yuv420p`, `aac`, `24.469s`, `8,669,388` байт): `0` утечек (`"То как"`, `"Claude"`, `"Anthropic"`, `"Опишите задачу"`), B-Roll видео Pixabay (`developer coding laptop dark`, `hands typing keyboard studio`), `Motion QA passed=True`, `probe_sheet.png` визуально проверен.
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен с Video Studio v3 Polish и готов к тестам в Telegram.
+
 ### `[Gemini]` — Video Studio v3 (Freesound Studio Vault, Pixabay/Wikimedia/NASA/Playwright B-Roll, `LockedVideoSpec`, Playbooks & Motion QA)
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

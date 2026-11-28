@@ -70,7 +70,7 @@ export const KineticHookScene: React.FC<SceneProps> = ({ scene, theme }) => {
             accentWord={scene.accentWord}
             theme={theme}
             fontSize={headlineSize}
-            lineHeight={1.03}
+            lineHeight={1.15}
             align="center"
             staggerFrames={2}
             instantFirstFrame={true}

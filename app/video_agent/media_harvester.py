@@ -18,6 +18,8 @@ async def harvest_media_bundle(
     visual_preset: str = "apple_obsidian",
     vault_dir: Path = VAULT_DIR,
     fps: int = 30,
+    product_domain: str = "",
+    scene_headlines: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Synchronizes studio SFX + music and fetches/caches B-Roll assets concurrently."""
     unique_queries = []
@@ -28,6 +30,7 @@ async def harvest_media_bundle(
             seen.add(norm.lower())
             unique_queries.append(norm)
 
+    hl_map = scene_headlines or {}
     audio_task = sync_audio_to_remotion_public(
         public_dir,
         visual_preset=visual_preset,
@@ -40,6 +43,8 @@ async def harvest_media_bundle(
             public_dir=public_dir,
             aspect_ratio=aspect_ratio,
             vault_dir=vault_dir,
+            product_domain=product_domain,
+            scene_headline=hl_map.get(q, ""),
         )
         for q in unique_queries
     ]
