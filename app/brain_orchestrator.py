@@ -590,6 +590,55 @@ async def _process_user_request_inner(
     if session_ctx and session_ctx.get("recent_context"):
         recent_summary = f"{recent_summary}\n{session_ctx['recent_context']}".strip()
 
+    # 0.4 Active Product Launch Video Intake Session Gate (analyze -> clarify -> approve -> render)
+    if preclassified is None:
+        from app.video_agent.intake import (
+            has_active_intake_session,
+            mark_session_done,
+            process_intake_message,
+        )
+        from app.video_agent.schemas import IntakeSessionState
+
+        if has_active_intake_session(user_id):
+            intake_res = await process_intake_message(user_id, clean_text)
+            if intake_res.should_render:
+                from app.video_agent.pipeline import render_product_launch_video
+
+                report, spec, mp4_bytes = await render_product_launch_video(
+                    intake_res.brief,
+                    plan=intake_res.plan,
+                    user_id=user_id,
+                    on_status=on_status,
+                )
+                mark_session_done(user_id)
+                safe_prod = (
+                    re.sub(r"[^A-Za-z0-9_-]+", "_", spec.productName or "Product").strip("_")
+                    or "Product"
+                )
+                ratio_tag = "9x16" if spec.aspectRatio == "9:16" else "16x9"
+                return OrchestratorResult(
+                    text=(
+                        f"🎬 **Product Launch видео для {spec.productName} готово!**\n"
+                        f"• Формат: `{report.width}×{report.height}` (`{report.fps:.0f} fps`, `{report.vcodec}/{report.pix_fmt}`)\n"
+                        f"• Длительность: `{report.duration_sec:.1f}с` • QA итераций: `{report.qa_iterations}`"
+                    ),
+                    file_bytes=mp4_bytes,
+                    filename=f"{safe_prod}_Launch_{ratio_tag}.mp4",
+                    format="mp4",
+                    action_type="generate_video",
+                    metadata=report.model_dump(),
+                )
+            if intake_res.state == IntakeSessionState.DONE:
+                return OrchestratorResult(
+                    text=intake_res.reply_text,
+                    action_type="clarify_cancelled",
+                )
+            return OrchestratorResult(
+                text=intake_res.reply_text,
+                action_type="video_intake",
+                metadata={"state": intake_res.state.value, "session_id": intake_res.session_id},
+            )
+
     # 0.5 Pending Clarification Slot (single-turn topic follow-up)
     if preclassified is None:
         pending = get_pending_clarification(user_id)
@@ -1098,6 +1147,43 @@ async def _process_user_request_inner(
         from app.telegram_ui import button, inline
 
         attrs = structured.attributes or {}
+        if attrs.get("style") == "launch_video":
+            from app.video_agent.intake import mark_session_done, process_intake_message
+
+            intake_res = await process_intake_message(user_id, clean_text)
+            if intake_res.should_render:
+                from app.video_agent.pipeline import render_product_launch_video
+
+                report, spec, mp4_bytes = await render_product_launch_video(
+                    intake_res.brief,
+                    plan=intake_res.plan,
+                    user_id=user_id,
+                    on_status=on_status,
+                )
+                mark_session_done(user_id)
+                safe_prod = (
+                    re.sub(r"[^A-Za-z0-9_-]+", "_", spec.productName or "Product").strip("_")
+                    or "Product"
+                )
+                ratio_tag = "9x16" if spec.aspectRatio == "9:16" else "16x9"
+                return OrchestratorResult(
+                    text=(
+                        f"🎬 **Product Launch видео для {spec.productName} готово!**\n"
+                        f"• Формат: `{report.width}×{report.height}` (`{report.fps:.0f} fps`, `{report.vcodec}/{report.pix_fmt}`)\n"
+                        f"• Длительность: `{report.duration_sec:.1f}с` • QA итераций: `{report.qa_iterations}`"
+                    ),
+                    file_bytes=mp4_bytes,
+                    filename=f"{safe_prod}_Launch_{ratio_tag}.mp4",
+                    format="mp4",
+                    action_type="generate_video",
+                    metadata=report.model_dump(),
+                )
+            return OrchestratorResult(
+                text=intake_res.reply_text,
+                action_type="video_intake",
+                metadata={"state": intake_res.state.value, "session_id": intake_res.session_id},
+            )
+
         raw_vid_topic = str(attrs.get("topic") or "").strip()
         resolved = resolve_study_artifact_context(
             raw_query=clean_text,

@@ -38,6 +38,26 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Product Launch Video Studio (`app/video_agent/`, `remotion_studio/`, Intake Gate, Beat-Sync SFX, Vision QA)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Диалоговый шлюз и оркестрация (`app/video_agent/`, `app/brain_orchestrator.py`, `app/reflex_gate.py`)**:
+    - Реализован конечный автомат сессий `IntakeSessionState` (`ANALYZING` → `NEEDS_CLARIFICATION` | `AWAITING_PLAN_APPROVAL` → `RENDERING` → `DONE`) с персистентностью в SQLite (`video_intake_sessions`). Размытые запросы возвращают 2–3 точных вопроса с дефолтами; полные брифы формируют 6–7-сценовый `Creative Plan` с явным подтверждением или правками; флаг `skip_confirmation` срабатывает только по явному запросу.
+    - В `app/reflex_gate.py` добавлены триггеры `product launch` / `видос`, а в `app/brain_orchestrator.py` подключён шаг `0.4` и ветка `style == "launch_video"`.
+  - **2. Data-Driven Remotion Studio (`remotion_studio/`)**:
+    - Установлены точные версии `remotion@4.0.547` (`--save-exact`, без `^`, проверено `remotion versions`) и `zod@4.6.7`. Все анимации строго на `useCurrentFrame()`/`spring()`/`interpolate()`, без CSS `transition` и `@keyframes`.
+    - Подключены кириллические шрифты `@remotion/google-fonts` (`Inter`, `CormorantGaramond` italic, `JetBrainsMono`), 4 пресета (`apple_obsidian`, `anthropic_editorial`, `google_clean`, `linear_monochrome`), 2 композиции (`ProductLaunchLandscape` 1920×1080 и `ProductLaunchVertical` 1080×1920) и 8 сцен (`KineticHookScene`, `BrollCutawayScene`, `AbstractRevealScene`, `UiMorphStageScene`, `BentoFeatureGridScene`, `MetricProofScene`, `ContrastSplitScene`, `BrandLockupScene`).
+  - **3. Звук, Beat-Map, B-Roll и Vision QA (`sfx_synth.py`, `audio_engine.py`, `broll_fetcher.py`, `renderer.py`, `pipeline.py`)**:
+    - Установлен `scipy==1.18.1`. `sfx_synth.py` генерирует 6 процедурных WAV (`sub_impact`, `air_whoosh`, `ui_click`, `key_tick`, `riser`, `glass_chime`) с точным `peak_offset_frames` + базовый трек `minimal_launch_pulse.wav`. `audio_engine.py` строит `BeatMapSpec` (`bpm`, `beatFrames`, `dropFrame`), выравнивает сцены и SFX строго в бит и поддерживает `edge-tts` + `silenceremove` + Groq Whisper + ducking.
+    - `broll_fetcher.py` интегрирует Pexels/Pixabay API + Gemini Vision-фильтр с чистым fallback на `AbstractNoiseCanvas` при отсутствии ключей.
+    - `renderer.py` снимает `probe_sheet.png` (`remotion still --concurrency=2`), гоняет через Gemini Flash Vision QA (до 2 итераций) и рендерит `--codec=h264 --pixel-format=yuv420p --crf=18` с проверкой `ffprobe`.
+  - **4. Верификация (`tests/test_product_launch_video_agent.py`)**:
+    - `remotion versions` — `All packages have the correct version`; `tsc --noEmit` — `0 errors`; `ruff format --check` (`490` files) и `ruff check` — `All checks passed!`.
+    - `19/19` тестов (`test_product_launch_video_agent`, `test_phase3_video_integration`, `test_phase4_artifact_editor`, `test_brain_orchestrator`) — `OK`.
+    - Тест 2 (живой рендер `remotion_studio/out/knowly_launch_demo.mp4` + `probe_sheet.png`): `1920x1080`, `30.0 fps`, `h264`, `yuv420p`, `aac`, `29.504s`, `4,292,775` байт.
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен с новым `video_agent` пайплайном и готов к диалоговому сценарию Product Launch в Telegram.
+
 ### `[Gemini]` — Фикс роутинга `launch video` и видео-запросов (`reflex_gate`, `video_schema`)
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

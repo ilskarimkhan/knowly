@@ -1,0 +1,357 @@
+"""app/video_agent/renderer.py - Contact Sheet Vision QA and safe Remotion MP4 renderer."""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+from PIL import Image, ImageDraw, ImageFont
+
+from app import ffmpeg_engine
+from app.video_agent.schemas import (
+    VideoTimelineSpec,
+    VisionQaReport,
+    tighten_headline,
+)
+
+load_dotenv()
+
+_log = logging.getLogger("knowly.video_agent.renderer")
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+REMOTION_STUDIO_DIR = REPO_ROOT / "remotion_studio"
+
+
+def _remotion_base_cmd() -> list[str]:
+    win_bin = REMOTION_STUDIO_DIR / "node_modules" / ".bin" / "remotion.cmd"
+    if os.name == "nt" and win_bin.is_file():
+        return [str(win_bin)]
+    unix_bin = REMOTION_STUDIO_DIR / "node_modules" / ".bin" / "remotion"
+    if unix_bin.is_file():
+        return [str(unix_bin)]
+    npx = shutil.which("npx") or "npx"
+    return [npx, "remotion"]
+
+
+def find_ffprobe_bin() -> str | None:
+    """Locates ffprobe from KNOWLY_FFPROBE_BIN, PATH, or Remotion's bundled compositor."""
+    existing = ffmpeg_engine.get_ffprobe_bin()
+    if existing:
+        return existing
+    comp_root = REMOTION_STUDIO_DIR / "node_modules" / "@remotion"
+    if comp_root.is_dir():
+        for exe in comp_root.rglob("ffprobe*"):
+            if exe.is_file() and exe.suffix.lower() in (".exe", ""):
+                return str(exe)
+    return None
+
+
+def _composition_id(spec: VideoTimelineSpec) -> str:
+    return "ProductLaunchVertical" if spec.aspectRatio == "9:16" else "ProductLaunchLandscape"
+
+
+def write_props_json(spec: VideoTimelineSpec, props_path: Path | None = None) -> Path:
+    props_dir = REMOTION_STUDIO_DIR / "props"
+    props_dir.mkdir(parents=True, exist_ok=True)
+    target = props_path or (props_dir / f"{spec.jobId}.json")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(spec.model_dump_json(indent=2), encoding="utf-8")
+    return target
+
+
+def _scene_midpoint_frames(spec: VideoTimelineSpec) -> list[tuple[int, str, int]]:
+    """Returns [(scene_idx_1based, scene_id_and_type, mid_frame)] matching TransitionSeries."""
+    points: list[tuple[int, str, int]] = []
+    cur = 0
+    n = len(spec.scenes)
+    for idx, sc in enumerate(spec.scenes):
+        mid = cur + max(6, int(sc.durationInFrames * 0.55))
+        points.append((idx + 1, f"Scene {idx + 1}: {sc.type}", mid))
+        trans = sc.transitionDurationInFrames if idx < n - 1 else 0
+        cur += max(1, sc.durationInFrames - trans)
+    return points
+
+
+def _load_label_font(size: int = 20) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
+    for cand in (
+        "C:/Windows/Fonts/arial.ttf",
+        "C:/Windows/Fonts/segoeui.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ):
+        if Path(cand).is_file():
+            try:
+                return ImageFont.truetype(cand, size=size)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+
+def _stitch_contact_sheet(
+    cell_items: list[tuple[str, Path]],
+    output_png: Path,
+    *,
+    is_vertical: bool = False,
+) -> Path:
+    cols = 3
+    rows = max(1, (len(cell_items) + cols - 1) // cols)
+    cell_w = 380 if is_vertical else 580
+    cell_h = 660 if is_vertical else 330
+    header_h = 34
+    gap = 18
+
+    sheet_w = cols * cell_w + (cols + 1) * gap
+    sheet_h = rows * (cell_h + header_h) + (rows + 1) * gap
+    sheet = Image.new("RGB", (sheet_w, sheet_h), (12, 13, 18))
+    draw = ImageDraw.Draw(sheet)
+    font = _load_label_font(18)
+
+    for idx, (label, img_path) in enumerate(cell_items):
+        r, c = divmod(idx, cols)
+        x0 = gap + c * (cell_w + gap)
+        y0 = gap + r * (cell_h + header_h + gap)
+        draw.text((x0 + 4, y0 + 5), label[:52], fill=(235, 238, 245), font=font)
+        with Image.open(img_path) as raw_im:
+            im = raw_im.convert("RGB").resize((cell_w, cell_h), Image.Resampling.LANCZOS)
+            sheet.paste(im, (x0, y0 + header_h))
+        draw.rectangle(
+            [x0 - 1, y0 + header_h - 1, x0 + cell_w, y0 + header_h + cell_h], outline=(55, 62, 78)
+        )
+
+    output_png.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(output_png, format="PNG")
+    return output_png
+
+
+def _run_remotion_cmd(
+    args: list[str], *, timeout: float = 300.0
+) -> subprocess.CompletedProcess[str]:
+    cmd = [*_remotion_base_cmd(), *args]
+    proc = subprocess.run(
+        cmd,
+        cwd=str(REMOTION_STUDIO_DIR),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+    if proc.returncode != 0:
+        tail = "\n".join((proc.stderr or proc.stdout or "").splitlines()[-25:])
+        raise RuntimeError(f"Remotion command failed ({proc.returncode}): {tail}")
+    return proc
+
+
+def render_probe_contact_sheet(
+    spec: VideoTimelineSpec,
+    props_path: Path,
+    work_dir: Path,
+) -> Path:
+    """Captures midpoint stills of every scene via `remotion still` and stitches probe_sheet.png."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    comp_id = _composition_id(spec)
+    midpoints = _scene_midpoint_frames(spec)
+
+    cells: list[tuple[str, Path]] = []
+    for idx, label, frame_num in midpoints:
+        still_path = (work_dir / f"probe_scene_{idx}.png").resolve()
+        _run_remotion_cmd(
+            [
+                "still",
+                "src/index.ts",
+                comp_id,
+                str(still_path),
+                f"--frame={frame_num}",
+                f"--props={props_path.resolve()}",
+                "--concurrency=2",
+            ],
+            timeout=180.0,
+        )
+        cells.append((label, still_path))
+
+    sheet_path = (work_dir / "probe_sheet.png").resolve()
+    return _stitch_contact_sheet(cells, sheet_path, is_vertical=(spec.aspectRatio == "9:16"))
+
+
+async def _evaluate_probe_with_vision(
+    sheet_png: Path,
+    spec: VideoTimelineSpec,
+) -> VisionQaReport:
+    if os.getenv("KNOWLY_OFFLINE") == "1" or not os.getenv("GEMINI_API_KEY"):
+        return VisionQaReport(passed=True, summary="Vision QA skipped (offline/no key).")
+
+    try:
+        from app.ai_router import FreeAIRouter
+
+        b64 = base64.b64encode(sheet_png.read_bytes()).decode("ascii")
+        router = FreeAIRouter()
+        prompt = (
+            "Inspect this 3x3 Product Launch probe_sheet.png contact sheet (each frame is the midpoint of a scene).\n"
+            "Check strictly for:\n"
+            "1. Blank/broken frames or missing graphics;\n"
+            "2. Clipped/cut-off text or overlapping layers;\n"
+            "3. Poor contrast or unreadable text on mobile screens;\n"
+            "4. Whether it looks like modern kinetic/UI product launch (good) vs plain boring slideshow.\n"
+            f"Current scene headlines: {[s.headline for s in spec.scenes]}.\n"
+            'Return strict compact JSON (summary <= 15 words): {"passed": true|false, "summary": "...", '
+            '"issues": [{"scene_index": 1, "issue": "...", "fix_action": "shorten_text", "shorter_headline": "..."}]}'
+        )
+        raw = await router.chat_or_code(
+            prompt=prompt,
+            system_prompt="You are a meticulous Motion Design & Apple Keynote QA Director. Output single-line compact JSON only, no markdown fences.",
+            role="vision",
+            image_b64=b64,
+            json_mode=True,
+            max_tokens=4096,
+        )
+        clean_json = raw.strip()
+        if "```json" in clean_json:
+            clean_json = clean_json.split("```json", 1)[1].split("```", 1)[0].strip()
+        elif "```" in clean_json:
+            clean_json = clean_json.split("```", 1)[1].split("```", 1)[0].strip()
+        first_brace = clean_json.find("{")
+        last_brace = clean_json.rfind("}")
+        if first_brace != -1 and last_brace > first_brace:
+            clean_json = clean_json[first_brace : last_brace + 1]
+        data = json.loads(clean_json, strict=False)
+        return VisionQaReport.model_validate(data)
+    except Exception as exc:
+        _log.warning("Vision QA request failed, proceeding safely: %s", exc)
+        return VisionQaReport(passed=True, summary=f"Vision QA fallback pass: {exc}")
+
+
+async def run_vision_qa_loop(
+    spec: VideoTimelineSpec,
+    props_path: Path,
+    work_dir: Path,
+    *,
+    max_iterations: int = 2,
+) -> tuple[VideoTimelineSpec, Path, VisionQaReport, int]:
+    """Renders probe_sheet.png, runs Gemini Flash Vision QA, and auto-fixes defects up to 2x."""
+    current_spec = spec
+    last_report = VisionQaReport(passed=True)
+    sheet_path = work_dir / "probe_sheet.png"
+    iterations = 0
+
+    for it in range(1, max_iterations + 1):
+        iterations = it
+        sheet_path = render_probe_contact_sheet(current_spec, props_path, work_dir)
+        report = await _evaluate_probe_with_vision(sheet_path, current_spec)
+        last_report = report
+        if report.passed or not report.issues:
+            break
+
+        # Apply targeted JSON fixes and re-probe
+        changed = False
+        for issue in report.issues:
+            s_idx = int(issue.scene_index) - 1
+            if 0 <= s_idx < len(current_spec.scenes):
+                sc = current_spec.scenes[s_idx]
+                if issue.shorter_headline:
+                    sc.headline = tighten_headline(issue.shorter_headline, max_words=5)
+                    changed = True
+                elif len(sc.headline.split()) > 4:
+                    sc.headline = tighten_headline(sc.headline, max_words=4)
+                    changed = True
+                if sc.subline and len(sc.subline.split()) > 6:
+                    sc.subline = tighten_headline(sc.subline, max_words=6)
+                    changed = True
+        if not changed:
+            break
+        write_props_json(current_spec, props_path)
+
+    return current_spec, sheet_path, last_report, iterations
+
+
+def probe_mp4_with_ffprobe(mp4_path: Path) -> dict[str, Any]:
+    """Probes rendered MP4 streams via ffprobe (or ffmpeg_engine fallback)."""
+    ffprobe_bin = find_ffprobe_bin()
+    if ffprobe_bin:
+        proc = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v",
+                "error",
+                "-show_format",
+                "-show_streams",
+                "-of",
+                "json",
+                str(mp4_path),
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30.0,
+        )
+        if proc.returncode == 0:
+            data = json.loads(proc.stdout or "{}")
+            fmt = data.get("format") or {}
+            streams = data.get("streams") or []
+            v_st = next((s for s in streams if s.get("codec_type") == "video"), {})
+            a_st = next((s for s in streams if s.get("codec_type") == "audio"), {})
+            r_rate = str(v_st.get("r_frame_rate") or "30/1")
+            fps_val = 30.0
+            if "/" in r_rate:
+                n_s, d_s = r_rate.split("/", 1)
+                if float(d_s or 1) > 0:
+                    fps_val = round(float(n_s) / float(d_s), 2)
+            return {
+                "duration_sec": round(float(fmt.get("duration") or 0.0), 3),
+                "width": int(v_st.get("width") or 0),
+                "height": int(v_st.get("height") or 0),
+                "fps": fps_val,
+                "vcodec": str(v_st.get("codec_name") or ""),
+                "pix_fmt": str(v_st.get("pix_fmt") or ""),
+                "has_audio": bool(a_st),
+                "acodec": str(a_st.get("codec_name") or ""),
+                "file_size_bytes": mp4_path.stat().st_size,
+            }
+
+    info = ffmpeg_engine.probe_media(mp4_path)
+    return {
+        "duration_sec": round(info.duration_ms / 1000.0, 3),
+        "width": info.width,
+        "height": info.height,
+        "fps": info.fps or 30.0,
+        "vcodec": info.vcodec,
+        "pix_fmt": "yuv420p",
+        "has_audio": info.has_audio,
+        "acodec": info.acodec,
+        "file_size_bytes": info.file_size_bytes,
+    }
+
+
+def render_final_mp4(
+    spec: VideoTimelineSpec,
+    props_path: Path,
+    output_mp4: Path,
+) -> dict[str, Any]:
+    """Executes Windows-safe Remotion render (--concurrency=2, h264, yuv420p, crf=18)."""
+    output_mp4.parent.mkdir(parents=True, exist_ok=True)
+    comp_id = _composition_id(spec)
+    _run_remotion_cmd(
+        [
+            "render",
+            "src/index.ts",
+            comp_id,
+            str(output_mp4.resolve()),
+            f"--props={props_path.resolve()}",
+            "--concurrency=2",
+            "--codec=h264",
+            "--pixel-format=yuv420p",
+            "--crf=18",
+        ],
+        timeout=600.0,
+    )
+    if not output_mp4.is_file() or output_mp4.stat().st_size == 0:
+        raise RuntimeError(f"Remotion produced empty output: {output_mp4}")
+    return probe_mp4_with_ffprobe(output_mp4)

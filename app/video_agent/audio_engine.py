@@ -1,0 +1,354 @@
+"""app/video_agent/audio_engine.py - Music discovery, scipy Beat Map analysis, beat-snap & VO."""
+
+from __future__ import annotations
+
+import logging
+import math
+import os
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Any
+
+import httpx
+import numpy as np
+from scipy.io import wavfile
+from scipy.signal import butter, find_peaks, sosfilt
+
+from app import ffmpeg_engine
+from app.video_agent.schemas import BeatMapSpec, SfxEventSpec, VideoTimelineSpec
+from app.video_agent.sfx_synth import SAMPLE_RATE, ensure_default_music_track
+
+_log = logging.getLogger("knowly.video_agent.audio_engine")
+
+_AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".ogg")
+
+
+def discover_music_track(music_dir: Path) -> Path:
+    """Returns a user-supplied track from music_dir if present, else generates default launch pulse."""
+    music_dir.mkdir(parents=True, exist_ok=True)
+    default_name = "minimal_launch_pulse.wav"
+    candidates = sorted(
+        p
+        for p in music_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in _AUDIO_EXTS and p.name != default_name
+    )
+    if candidates:
+        return candidates[0]
+    return ensure_default_music_track(music_dir, filename=default_name)
+
+
+def _load_mono_44k(audio_path: Path) -> tuple[np.ndarray, int]:
+    """Loads WAV directly or decodes MP3/M4A via FFmpeg into a 44.1kHz mono float array."""
+    suffix = audio_path.suffix.lower()
+    if suffix == ".wav":
+        sr, data = wavfile.read(str(audio_path))
+        arr = data.astype(np.float64)
+        if arr.ndim == 2:
+            arr = np.mean(arr, axis=1)
+        max_val = float(np.max(np.abs(arr))) or 1.0
+        return arr / max_val, int(sr)
+
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+        tmp_wav = Path(tmp.name)
+    try:
+        ffmpeg_engine.run_ffmpeg(
+            ["-i", str(audio_path), "-ac", "1", "-ar", str(SAMPLE_RATE), str(tmp_wav)]
+        )
+        sr, data = wavfile.read(str(tmp_wav))
+        arr = data.astype(np.float64)
+        max_val = float(np.max(np.abs(arr))) or 1.0
+        return arr / max_val, int(sr)
+    finally:
+        tmp_wav.unlink(missing_ok=True)
+
+
+def analyze_beat_map(audio_path: Path, fps: int = 30) -> BeatMapSpec:
+    """Computes BPM, rhythmic beatFrames[], and main dropFrame using scipy signal processing."""
+    mono, sr = _load_mono_44k(audio_path)
+    duration_sec = len(mono) / max(1, sr)
+
+    # Low-pass energy envelope emphasizing kick/sub bass (<= 180Hz) for clean beat detection
+    nyq = sr * 0.5
+    cutoff = min(180.0, nyq * 0.8)
+    sos = butter(2, cutoff, btype="lowpass", fs=sr, output="sos")
+    low_band = sosfilt(sos, mono)
+
+    hop_sec = 0.01  # 100 Hz envelope frame rate
+    hop_samples = max(1, int(sr * hop_sec))
+    n_hops = len(low_band) // hop_samples
+    if n_hops < 20:
+        step = max(1, int(round(0.5 * fps)))
+        return BeatMapSpec(
+            bpm=120.0,
+            beatFrames=list(range(0, max(fps * 30, step), step)),
+            dropFrame=8 * fps,
+        )
+
+    trimmed = low_band[: n_hops * hop_samples].reshape(n_hops, hop_samples)
+    low_rms = np.sqrt(np.mean(trimmed**2, axis=1))
+    full_trimmed = mono[: n_hops * hop_samples].reshape(n_hops, hop_samples)
+    full_rms = np.sqrt(np.mean(full_trimmed**2, axis=1))
+
+    # Onset strength = positive first-order difference of bass energy
+    onset = np.maximum(0.0, np.diff(low_rms, prepend=low_rms[0]))
+
+    # Autocorrelation BPM estimation across 85..160 BPM
+    env_rate = 1.0 / hop_sec
+    ac = np.correlate(onset - np.mean(onset), onset - np.mean(onset), mode="full")[n_hops - 1 :]
+    min_lag = int(round((60.0 / 160.0) * env_rate))
+    max_lag = int(round((60.0 / 85.0) * env_rate))
+    bpm = 120.0
+    if max_lag > min_lag and max_lag < len(ac):
+        best_lag = min_lag + int(np.argmax(ac[min_lag : max_lag + 1]))
+        bpm = round(60.0 * env_rate / max(1, best_lag), 1)
+        if bpm < 90.0:
+            bpm = round(bpm * 2.0, 1)
+        elif bpm > 155.0:
+            bpm = round(bpm * 0.5, 1)
+
+    min_beat_dist = max(1, int(round((60.0 / max(bpm, 80.0)) * env_rate * 0.78)))
+    prom = float(np.percentile(onset, 72)) * 0.45
+    peaks, _ = find_peaks(onset, distance=min_beat_dist, prominence=max(prom, 1e-5))
+
+    beat_frames = sorted(
+        {int(round((p * hop_sec) * fps)) for p in peaks if 0 <= p * hop_sec <= duration_sec}
+    )
+    if not beat_frames or beat_frames[0] > fps:
+        beat_period_frames = (60.0 / bpm) * fps
+        beat_frames = [
+            int(round(k * beat_period_frames))
+            for k in range(int(duration_sec * fps / max(1.0, beat_period_frames)) + 1)
+        ]
+
+    # Detect main drop: largest sustained 2s RMS energy jump in the first half (4s..16s)
+    win_hops = int(round(2.0 * env_rate))
+    drop_frame = int(round(8.0 * fps))
+    if n_hops > win_hops * 3:
+        best_ratio = 0.0
+        search_start = int(round(3.5 * env_rate))
+        search_end = min(n_hops - win_hops, int(round(16.0 * env_rate)))
+        for idx in range(max(win_hops, search_start), max(search_start + 1, search_end)):
+            prev_e = float(np.mean(full_rms[idx - win_hops : idx])) + 1e-6
+            next_e = float(np.mean(full_rms[idx : idx + win_hops]))
+            ratio = next_e / prev_e
+            if ratio > best_ratio:
+                best_ratio = ratio
+                raw_drop_frame = int(round((idx * hop_sec) * fps))
+                if beat_frames:
+                    drop_frame = min(beat_frames, key=lambda bf: abs(bf - raw_drop_frame))
+                else:
+                    drop_frame = raw_drop_frame
+
+    return BeatMapSpec(bpm=float(bpm), beatFrames=beat_frames, dropFrame=max(fps * 3, drop_frame))
+
+
+def _nearest_beat(target: int, beat_frames: list[int], min_val: int, max_val: int) -> int:
+    candidates = [b for b in beat_frames if min_val <= b <= max_val]
+    if not candidates:
+        return max(min_val, min(target, max_val))
+    return min(candidates, key=lambda b: abs(b - target))
+
+
+def snap_timeline_to_beats(
+    spec: VideoTimelineSpec,
+    beat_map: BeatMapSpec,
+    sfx_catalog: dict[str, dict[str, Any]],
+) -> VideoTimelineSpec:
+    """Snaps scene cut points to beatFrames and aligns SFX amplitude peaks cleanly onto hits."""
+    fps = spec.fps
+    beat_frames = beat_map.beatFrames or [
+        int(round(k * (60.0 / max(80.0, beat_map.bpm)) * fps)) for k in range(120)
+    ]
+    spec.beatMap = beat_map
+
+    if not spec.scenes:
+        return spec
+
+    # 1. Snap cumulative timeline cuts onto musical beats while respecting minimum durations
+    n_scenes = len(spec.scenes)
+    cum_target = 0
+    prev_end_effective = 0
+    for idx, scene in enumerate(spec.scenes):
+        trans = scene.transitionDurationInFrames if idx < n_scenes - 1 else 0
+        min_dur = int(round(2.4 * fps))
+        if scene.type == "BrandLockupScene":
+            min_dur = 3 * fps
+        elif scene.type in ("UiMorphStageScene", "BentoFeatureGridScene"):
+            min_dur = int(round(3.4 * fps))
+
+        desired_dur = max(min_dur, scene.durationInFrames)
+        if idx < n_scenes - 1:
+            ideal_cut = prev_end_effective + desired_dur - trans
+            # Prefer landing AbstractRevealScene right near beat_map.dropFrame if close
+            if (
+                idx + 1 < n_scenes
+                and spec.scenes[idx + 1].type == "AbstractRevealScene"
+                and abs(ideal_cut - beat_map.dropFrame) <= int(2.5 * fps)
+            ):
+                ideal_cut = beat_map.dropFrame
+            snapped_cut = _nearest_beat(
+                ideal_cut,
+                beat_frames,
+                min_val=prev_end_effective + min_dur - trans,
+                max_val=prev_end_effective + desired_dur + int(1.2 * fps) - trans,
+            )
+            scene.durationInFrames = max(min_dur, snapped_cut - prev_end_effective + trans)
+            prev_end_effective = snapped_cut
+        else:
+            # Final scene holds cleanly to a rhythmic bar/beat
+            snapped_end = _nearest_beat(
+                prev_end_effective + desired_dur,
+                beat_frames,
+                min_val=prev_end_effective + min_dur,
+                max_val=prev_end_effective + desired_dur + int(1.5 * fps),
+            )
+            scene.durationInFrames = max(min_dur, snapped_end - prev_end_effective)
+            cum_target = snapped_end
+
+    _ = cum_target
+
+    # 2. Compute exact scene start frames matching TransitionSeries overlap
+    starts: list[int] = []
+    cur = 0
+    for idx, scene in enumerate(spec.scenes):
+        starts.append(cur)
+        trans = scene.transitionDurationInFrames if idx < n_scenes - 1 else 0
+        cur += max(1, scene.durationInFrames - trans)
+
+    # 3. Build phase/peak-aligned SFX track
+    sfx_events: list[SfxEventSpec] = []
+
+    def _add_sfx(name: str, target_hit_frame: int, volume: float) -> None:
+        meta = sfx_catalog.get(name)
+        if not meta:
+            return
+        peak_off = int(meta.get("peak_offset_frames", 0))
+        start_f = max(0, int(target_hit_frame) - peak_off)
+        sfx_events.append(
+            SfxEventSpec(
+                id=f"{name}_{len(sfx_events)}_{target_hit_frame}",
+                file=str(meta["file"]),
+                startFrame=start_f,
+                volume=volume,
+                peakOffsetFrames=peak_off,
+            )
+        )
+
+    # Frame 0 hook impact
+    _add_sfx("sub_impact", 2, 0.80)
+
+    for idx, scene in enumerate(spec.scenes):
+        sc_start = starts[idx]
+        if idx > 0:
+            _add_sfx("air_whoosh", sc_start, 0.55)
+
+        if scene.type == "AbstractRevealScene":
+            riser_meta = sfx_catalog.get("riser")
+            if riser_meta and sc_start > int(riser_meta["duration_sec"] * fps * 0.7):
+                _add_sfx("riser", max(10, sc_start - 2), 0.58)
+            _add_sfx("sub_impact", sc_start, 0.84)
+
+        if scene.type == "UiMorphStageScene":
+            # Crisp tactile key ticks while typing prompt, then UI click for card morph
+            type_start = sc_start + int(0.45 * fps)
+            tick_step = max(2, int(round(0.11 * fps)))
+            for t_idx in range(6):
+                _add_sfx("key_tick", type_start + t_idx * tick_step, 0.36)
+            _add_sfx("ui_click", type_start + 7 * tick_step, 0.58)
+            _add_sfx("ui_click", sc_start + int(scene.durationInFrames * 0.58), 0.50)
+
+        if scene.type == "BentoFeatureGridScene":
+            n_cards = max(2, min(4, len(scene.bentoItems) or 3))
+            step_f = max(4, int(round(0.28 * fps)))
+            for c_idx in range(n_cards):
+                _add_sfx("ui_click", sc_start + int(0.25 * fps) + c_idx * step_f, 0.42)
+
+        if scene.type == "BrandLockupScene":
+            _add_sfx("glass_chime", sc_start + int(0.2 * fps), 0.72)
+
+    spec.sfxEvents = sorted(sfx_events, key=lambda e: e.startFrame)
+    return spec
+
+
+async def _transcribe_groq_whisper_words(
+    wav_path: Path, language: str = "ru"
+) -> list[dict[str, Any]]:
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    if not groq_key or os.getenv("KNOWLY_OFFLINE") == "1":
+        return []
+    url = "https://api.groq.com/openai/v1/audio/transcriptions"
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=8.0)) as client:
+            resp = await client.post(
+                url,
+                headers={"Authorization": f"Bearer {groq_key}"},
+                data={
+                    "model": os.getenv("GROQ_STT_MODEL", "whisper-large-v3-turbo"),
+                    "response_format": "verbose_json",
+                    "timestamp_granularities[]": "word",
+                    "language": language,
+                },
+                files={"file": (wav_path.name, wav_path.read_bytes(), "audio/wav")},
+            )
+            resp.raise_for_status()
+            return list(resp.json().get("words") or [])
+    except Exception as exc:
+        _log.debug("Groq Whisper timestamps skipped: %s", exc)
+        return []
+
+
+async def synthesize_voiceover_track(
+    scenes_narration: list[str],
+    *,
+    voiceover_dir: Path,
+    language: str = "ru",
+    job_id: str = "",
+) -> dict[str, Any] | None:
+    """Optional edge-tts voiceover with FFmpeg silence trim + optional Groq Whisper word sync."""
+    script = " ... ".join(s.strip() for s in scenes_narration if s.strip()).strip()
+    if not script:
+        return None
+    from app.voice_tts import synthesize_speech_with_timings
+
+    voiceover_dir.mkdir(parents=True, exist_ok=True)
+    raw_mp3 = voiceover_dir / f"{job_id or uuid.uuid4().hex[:8]}_raw.mp3"
+    clean_wav = voiceover_dir / f"{job_id or uuid.uuid4().hex[:8]}.wav"
+
+    res = await synthesize_speech_with_timings(
+        text=script,
+        output_path=raw_mp3,
+        language="kk" if language == "kk" else ("en" if language == "en" else "ru"),
+        rate="+4%",
+    )
+    if not raw_mp3.is_file() or raw_mp3.stat().st_size == 0:
+        return None
+
+    # Trim dead leading/trailing silence and convert to stereo 44.1kHz WAV
+    ffmpeg_engine.run_ffmpeg(
+        [
+            "-i",
+            str(raw_mp3),
+            "-af",
+            "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-45dB,"
+            "areverse,silenceremove=start_periods=1:start_duration=0.08:start_threshold=-45dB,areverse",
+            "-ac",
+            "2",
+            "-ar",
+            str(SAMPLE_RATE),
+            str(clean_wav),
+        ]
+    )
+    raw_mp3.unlink(missing_ok=True)
+    probe = ffmpeg_engine.probe_media(clean_wav)
+    whisper_words = await _transcribe_groq_whisper_words(clean_wav, language=language)
+    return {
+        "file": f"voiceover/{clean_wav.name}",
+        "duration_ms": probe.duration_ms,
+        "word_count": len(res.word_timings),
+        "whisper_words": whisper_words,
+    }
+
+
+def compute_beat_count(duration_sec: float, bpm: float) -> int:
+    return max(1, int(math.floor(duration_sec * (bpm / 60.0))))

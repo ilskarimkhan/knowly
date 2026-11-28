@@ -166,6 +166,7 @@ _VIDEO_CREATE_PHRASES = (
     "сделай шортс",
     "создай шортс",
     "launch video",
+    "product launch",
     "лаунч видео",
     "лаунч-видео",
     "продукт лаунч",
@@ -187,13 +188,13 @@ _VIDEO_CREATE_PHRASES = (
 
 _VIDEO_CREATE_RX = re.compile(
     r"\b(?:сделай|создай|сгенерируй|собери|запиши|подготовь|сними|make|create|generate)\b"
-    r".{0,40}\b(?:видео(?:ролик)?|ролик|reels|рилс|shorts|шортс|video)\b"
+    r".{0,40}\b(?:видео(?:ролик)?|ролик|видос|reels|рилс|shorts|шортс|video)\b"
 )
 
 _VIDEO_CREATE_LEAD_RX = re.compile(
     r"^\s*(?:пожалуйста[,\s]+)?"
     r"(?:сделай|создай|сгенерируй|собери|запиши|подготовь|сними|make|create|generate)\b"
-    r".{0,48}\b(?:launch\s+video|лаунч[- ]?видео|промо[- ]?ролик|рекламн\w*\s+ролик|видео(?:ролик)?|ролик|reels|рилс|shorts|шортс|video)\b"
+    r".{0,48}\b(?:launch\s+video|product\s+launch|лаунч[- ]?видео|промо[- ]?ролик|рекламн\w*\s+ролик|видео(?:ролик)?|ролик|видос|reels|рилс|shorts|шортс|video)\b"
 )
 
 _STUDY_ARTIFACT_LEAD_RX = re.compile(
