@@ -177,14 +177,20 @@ def snap_timeline_to_beats(
         if scene.type == "RapidKineticBeatsScene" and scene.rapidBeats:
             rapid_sum = sum(rb.durationInFrames for rb in scene.rapidBeats)
             min_dur = max(60, rapid_sum - 12)
+        elif scene.type == "staccato_stutter":
+            min_dur = 27
         elif scene.type == "BrandLockupScene":
             min_dur = 3 * fps
-        elif scene.type == "UiMorphStageScene":
+        elif scene.type in ("UiMorphStageScene", "wireframe_split_ui"):
             min_dur = int(round(3.8 * fps))
         else:
             min_dur = int(round(1.6 * fps))
 
-        desired_dur = max(min_dur, scene.durationInFrames)
+        desired_dur = (
+            min(39, max(27, scene.durationInFrames))
+            if scene.type == "staccato_stutter"
+            else max(min_dur, scene.durationInFrames)
+        )
         if idx < n_scenes - 1:
             ideal_cut = prev_end_effective + desired_dur - trans
             if (
@@ -274,12 +280,25 @@ def snap_timeline_to_beats(
         elif idx > 0 and scene.type in ("ContrastSplitScene", "BrandLockupScene"):
             _add_sfx("sub_impact", sc_start, 0.68)
 
-        if scene.type == "RapidBrollMontageScene" and scene.montageClips:
+        if (
+            scene.type in ("RapidBrollMontageScene", "subsecond_macro_montage")
+            and scene.montageClips
+        ):
             mc_cur = sc_start
             for m_i, mc in enumerate(scene.montageClips):
                 if m_i > 0:
-                    _add_sfx("air_whoosh", mc_cur, 0.36)
+                    _add_sfx(
+                        "shutter" if scene.type == "subsecond_macro_montage" else "air_whoosh",
+                        mc_cur,
+                        0.40,
+                    )
                 mc_cur += mc.durationInFrames
+
+        if scene.type == "staccato_stutter":
+            seg = max(9, scene.durationInFrames // 3)
+            _add_sfx("shutter", sc_start, 0.52)
+            _add_sfx("sub_impact", sc_start + seg, 0.68)
+            _add_sfx("sub_impact", sc_start + seg * 2, 0.78)
 
         if scene.type in ("FluidAuraScene", "AbstractRevealScene", "MaskedTypeScene"):
             riser_meta = _lookup_sfx("riser")
@@ -294,6 +313,14 @@ def snap_timeline_to_beats(
             for t_idx in range(3):
                 _add_sfx("ui_click", type_start + t_idx * tick_step, 0.24)
             _add_sfx("ui_click", sc_start + int(scene.durationInFrames * 0.56), 0.38)
+
+        if scene.type == "wireframe_split_ui":
+            _add_sfx("shutter", sc_start + 13, 0.34)
+            type_start = sc_start + 16
+            tick_step = max(4, int(round(0.26 * fps)))
+            for t_idx in range(3):
+                _add_sfx("ui_click", type_start + t_idx * tick_step, 0.24)
+            _add_sfx("ui_click", sc_start + int(scene.durationInFrames * 0.48), 0.46)
 
         if scene.type == "RapidKineticBeatsScene" and scene.rapidBeats:
             rb_cursor = sc_start
@@ -310,7 +337,12 @@ def snap_timeline_to_beats(
                 _add_sfx("ui_click", sc_start + int(0.25 * fps) + c_idx * step_f, 0.32)
 
     for gap in spec.breathGaps:
-        _add_sfx("sub_impact", gap.endFrame, 0.78)
+        _add_sfx(
+            "shutter" if gap.endFrame - gap.startFrame >= 5 else "ui_click",
+            gap.startFrame + 3,
+            0.50,
+        )
+        _add_sfx("sub_impact", gap.endFrame, 0.82)
 
     spec.sfxEvents = sorted(sfx_events, key=lambda e: e.startFrame)
     return spec

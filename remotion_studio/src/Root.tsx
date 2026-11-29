@@ -15,6 +15,7 @@ const DEFAULT_LANDSCAPE_PROPS: VideoTimelineSpec = {
   referenceBlueprintId: '',
   playbookId: 'obsidian_cinema:manifesto_fast',
   visualPreset: 'apple_obsidian',
+  letterboxMode: 'none',
   productName: 'Human',
   language: 'ru',
   fontPairId: 'apple_precision',
@@ -78,6 +79,11 @@ const DEFAULT_LANDSCAPE_PROPS: VideoTimelineSpec = {
       logoFile: null,
       ctaText: '',
       ctaSubtext: '',
+      focusPullTarget: 'none',
+      shortcutHud: '',
+      backdropStyle: 'solid',
+      staccatoWords: [],
+      macroHorizonMode: 'horizon',
     },
     {
       id: 's9_lockup',
@@ -127,10 +133,17 @@ const DEFAULT_LANDSCAPE_PROPS: VideoTimelineSpec = {
       logoFile: null,
       ctaText: 'Попробовать сейчас',
       ctaSubtext: 'НАЧНИТЕ СЕГОДНЯ',
+      focusPullTarget: 'none',
+      shortcutHud: '',
+      backdropStyle: 'solid',
+      staccatoWords: [],
+      macroHorizonMode: 'horizon',
     },
   ],
   sfxEvents: [],
   breathGaps: [],
+  breathGapFrames: [],
+  transientFlashFrames: [],
 };
 
 const DEFAULT_VERTICAL_PROPS: VideoTimelineSpec = {

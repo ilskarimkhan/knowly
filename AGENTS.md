@@ -38,6 +38,24 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Shot Subdivision Guard, -28 dB Breath Gaps & 7 Cinema Primitives (Reference DNA v2)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Shot Subdivision Guard & дедупликация UI-сцен (`app/video_agent/creative_matrix.py`, `director.py`)**:
+    - Реализован `subdivide_long_blueprint_shots(bp, max_shot_sec=4.5)` (встроен в `load_reference_blueprints` и `_steps_from_reference_blueprint`): длинные UI-шоты из `linear_agents` / `stripe_checkout` автоматически дробятся на `1.8–2.5s` camera-beats (`wide_establish -> push_in_1.38x -> focus_pull_result -> pan_across`).
+    - Добавлена дедупликация UI-сцен и заголовков (`dark_ui_hero`: 1× `wireframe_split_ui` + 1× `UiMorphStageScene`, остальные слоты переводятся в `ContrastSplitScene` / `FramedCinemaScene` / `SplitEditorialScene` / `SwissAsymmetricScene`), а также кириллический фолбэк слов для `staccato_stutter`.
+  - **2. Гарантированные паузы дыхания `-28.0 dB` (`schemas.py`, `schema.ts`, `Root.tsx`, `director.py`, `audio_engine.py`, `ProductLaunchVideo.tsx`)**:
+    - Порог `BreathGapSpec.duckDb` зафиксирован на `-28.0`; `director.py` заполняет `breathGapFrames` и `transientFlashFrames`, а `snap_timeline_to_beats` ставит сухой `shutter`/`ui_click` внутри тишины и `sub_impact` на возврате музыки (`gap.endFrame`).
+  - **3. 7 кино-приёмов в `remotion_studio/src/` и маппинг архетипов (`pipeline.py`, `renderer.py`)**:
+    - Добавлены `StaccatoStutterScene.tsx`, `TransientFlashOverlay.tsx`, `DynamicLetterbox.tsx`, `FocusPullOsWindow.tsx`, `ChoreographedCursor.tsx`, `KeycapHud.tsx`, `WireframeSplitUiScene.tsx`, `SilkyClothBackdrop.tsx`, `SubSecondMacroMontageScene.tsx`; обновлены `UiMorphStageScene.tsx`, `ProductLaunchVideo.tsx`, `renderer.py` (Motion QA для новых сцен) и `pipeline.py` (выбор `chosen_bp` до `harvest_media_bundle` + тактильные макро-запросы Pixabay для `hybrid_broll` / `ultra_fast_kinetic`).
+  - **4. Верификация**:
+    - `npx tsc --noEmit`: `0`; `ruff format` & `ruff check app/ tests/ run_telegram_bot.py`: `All checks passed!`; `28/28` unittest (`test_product_launch_video_agent`, `test_phase3_video_integration`, `test_phase4_artifact_editor`, `test_brain_orchestrator`): `OK`.
+    - Рендер 2 контрастных `16:9` демо (`--concurrency=2`, визуальная проверка обоих `probe_sheet.png`, `anti_slop=[]`, `Motion QA passed=True`):
+      - Demo A (`demo_dark_ui_hero.mp4`, `raycast_launch` / `obsidian_cinema`, `25.771s`, `10,520,772` байт, `9` уникальных сцен, `breathGaps=[51..60fr, -28.0 dB]`).
+      - Demo B (`demo_kinetic_hybrid.mp4`, `apple_dont_blink` / `kinetic_bold`, `26.752s`, `10,503,834` байт, `letterboxMode="cinema_punch"`, `breathGaps=[149..158, 348..357fr, -28.0 dB]`, `transientFlashFrames=[60, 72, 84, 158, 357]`).
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен на коммите `feat/adaptive-canva-latex-presentations` и готов к тестам Product Launch в Telegram.
+
 ### `[Gemini]` — Reference DNA + Studio Audio Vault & Blueprint-Driven Breath Gaps
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

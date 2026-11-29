@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ from app.video_agent.creative_matrix import (
     CreativeDirection,
     choose_creative_direction,
     choose_reference_blueprint,
+    subdivide_long_blueprint_shots,
 )
 from app.video_agent.schemas import (
     BeatMapSpec,
@@ -109,16 +111,18 @@ def enforce_pacing_and_polarity(
                 sc.emphasisStyle = "weight_contrast" if idx % 2 == 0 else "accent_color"
 
         if (
-            sc.type in ("BrollCutawayScene", "RapidBrollMontageScene")
+            sc.type in ("BrollCutawayScene", "RapidBrollMontageScene", "subsecond_macro_montage")
             and sc.mediaType != "none"
             and sc.mediaFile
         ):
             sc.surfaceMode = "media"
+        elif sc.type == "staccato_stutter":
+            pass
         elif (
             prev_mode is not None
             and sc.surfaceMode == prev_mode
             and sc.surfaceMode != "media"
-            and sc.type not in ("UiMorphStageScene", "BrandLockupScene")
+            and sc.type not in ("UiMorphStageScene", "wireframe_split_ui", "BrandLockupScene")
         ):
             sc.surfaceMode = "light" if prev_mode == "dark" else "dark"
 
@@ -158,17 +162,22 @@ def _steps_from_reference_blueprint(
     blueprint: Any,
     fallback_steps: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Translates a ReferenceBlueprint's shot_map into 7-10 weighted Remotion steps."""
-    raw_shots = list(getattr(blueprint, "shot_map", []) or [])
+    """Translates a subdivided ReferenceBlueprint's shot_map into 7-10 archetype-aware steps."""
+    guarded_bp = subdivide_long_blueprint_shots(blueprint)
+    raw_shots = list(getattr(guarded_bp, "shot_map", []) or [])
     if len(raw_shots) < 3:
         return fallback_steps
 
+    archetype = str(getattr(guarded_bp, "style_archetype", "dark_ui_hero") or "dark_ui_hero")
     layout_to_scene = {
         "centered": ("KineticHookScene", "centered_minimal"),
         "split_50_50": ("SplitEditorialScene", "split_50_50"),
         "swiss_asymmetric": ("SwissAsymmetricScene", "swiss_asymmetric"),
         "framed_cinema": ("FramedCinemaScene", "framed_cinema"),
-        "ui_zoom": ("UiMorphStageScene", "ui_stage"),
+        "ui_zoom": (
+            "wireframe_split_ui" if archetype == "dark_ui_hero" else "UiMorphStageScene",
+            "ui_stage",
+        ),
         "giant_word_mask": ("MaskedTypeScene", "masked_word_zoom"),
     }
 
@@ -255,23 +264,109 @@ def _steps_from_reference_blueprint(
         merged[-1]["surface"] = "dark"
         merged[-1]["transition"] = "hard_cut"
 
-    has_ui = any(s["type"] == "UiMorphStageScene" for s in merged)
+    has_ui = any(s["type"] in ("UiMorphStageScene", "wireframe_split_ui") for s in merged)
     if not has_ui and len(merged) >= 4:
         mid_candidates = [k for k in range(1, len(merged) - 1)]
         best_mid = max(mid_candidates, key=lambda k: float(merged[k]["raw_dur"]))
         merged[best_mid]["slot"] = "ui_demo"
-        merged[best_mid]["type"] = "UiMorphStageScene"
+        merged[best_mid]["type"] = (
+            "wireframe_split_ui" if archetype == "dark_ui_hero" else "UiMorphStageScene"
+        )
         merged[best_mid]["layout"] = "ui_stage"
         merged[best_mid]["surface"] = "dark"
         merged[best_mid]["raw_dur"] = max(4.2, float(merged[best_mid]["raw_dur"]))
+
+    # Archetype-specific cinema primitive guarantees:
+    if archetype == "ultra_fast_kinetic":
+        # Must include StaccatoStutterScene + SubSecondMacroMontageScene
+        if not any(s["type"] == "staccato_stutter" for s in merged) and len(merged) >= 4:
+            slot_s = (
+                1 if merged[1]["type"] not in ("UiMorphStageScene", "wireframe_split_ui") else 2
+            )
+            merged[slot_s]["slot"] = "staccato"
+            merged[slot_s]["type"] = "staccato_stutter"
+            merged[slot_s]["layout"] = "centered_minimal"
+            merged[slot_s]["surface"] = "dark"
+            merged[slot_s]["transition"] = "hard_cut"
+            merged[slot_s]["raw_dur"] = 1.2
+        if not any(s["type"] == "subsecond_macro_montage" for s in merged) and len(merged) >= 5:
+            cand_m = next(
+                (
+                    k
+                    for k in range(1, len(merged) - 1)
+                    if merged[k]["type"]
+                    not in ("UiMorphStageScene", "wireframe_split_ui", "staccato_stutter")
+                ),
+                None,
+            )
+            if cand_m is not None:
+                merged[cand_m]["slot"] = "macro_montage"
+                merged[cand_m]["type"] = "subsecond_macro_montage"
+                merged[cand_m]["layout"] = "full_bleed_montage"
+                merged[cand_m]["surface"] = "media"
+                merged[cand_m]["transition"] = "hard_cut"
+                merged[cand_m]["raw_dur"] = 2.4
+    elif archetype == "hybrid_broll":
+        if not any(s["type"] == "subsecond_macro_montage" for s in merged) and len(merged) >= 4:
+            cand_m = next(
+                (
+                    k
+                    for k in range(1, len(merged) - 1)
+                    if merged[k]["type"]
+                    in ("RapidBrollMontageScene", "FramedCinemaScene", "SplitEditorialScene")
+                ),
+                1,
+            )
+            if (
+                merged[cand_m]["type"] in ("UiMorphStageScene", "wireframe_split_ui")
+                and len(merged) > 3
+            ):
+                cand_m = 1 if cand_m != 1 else 2
+            merged[cand_m]["slot"] = "macro_montage"
+            merged[cand_m]["type"] = "subsecond_macro_montage"
+            merged[cand_m]["layout"] = "full_bleed_montage"
+            merged[cand_m]["surface"] = "media"
+            merged[cand_m]["transition"] = "hard_cut"
+            merged[cand_m]["raw_dur"] = 2.6
+        if not any(s["type"] == "SplitEditorialScene" for s in merged) and len(merged) >= 5:
+            cand_s = next(
+                (
+                    k
+                    for k in range(1, len(merged) - 1)
+                    if merged[k]["type"]
+                    not in ("UiMorphStageScene", "wireframe_split_ui", "subsecond_macro_montage")
+                ),
+                None,
+            )
+            if cand_s is not None:
+                merged[cand_s]["slot"] = "split_editorial"
+                merged[cand_s]["type"] = "SplitEditorialScene"
+                merged[cand_s]["layout"] = "split_50_50"
+    elif archetype == "dark_ui_hero":
+        # Guarantee wireframe_split_ui for Hero UI showcase
+        for step in merged:
+            if step["type"] == "UiMorphStageScene":
+                step["type"] = "wireframe_split_ui"
+                break
 
     # Ensure at least one RapidKineticBeatsScene or ContrastSplitScene contrast punch if missing
     if len(merged) >= 6 and not any(
         s["type"] in ("RapidKineticBeatsScene", "ContrastSplitScene") for s in merged
     ):
-        target_k = len(merged) - 2
-        if merged[target_k]["type"] == "UiMorphStageScene" and target_k > 1:
-            target_k -= 1
+        target_k = next(
+            (
+                k
+                for k in range(len(merged) - 2, 0, -1)
+                if merged[k]["type"]
+                not in (
+                    "UiMorphStageScene",
+                    "wireframe_split_ui",
+                    "staccato_stutter",
+                    "subsecond_macro_montage",
+                )
+            ),
+            len(merged) - 2,
+        )
         merged[target_k]["slot"] = "rapid_beats"
         merged[target_k]["type"] = "RapidKineticBeatsScene"
         merged[target_k]["layout"] = "kinetic_grid"
@@ -302,6 +397,45 @@ def _steps_from_reference_blueprint(
             else:
                 seen_masked = True
 
+    # Deduplicate UI stages so dark_ui_hero keeps 1 WireframeSplit + at most 1 UiMorphStage
+    ui_count = 0
+    non_ui_fallbacks = [
+        ("ContrastSplitScene", "full_curtain", "dark"),
+        ("FramedCinemaScene", "framed_cinema", "light"),
+        ("SplitEditorialScene", "split_50_50", "light"),
+        ("SwissAsymmetricScene", "swiss_asymmetric", "light"),
+    ]
+    non_ui_idx = 0
+    for step in merged:
+        if step["type"] in ("wireframe_split_ui", "UiMorphStageScene"):
+            ui_count += 1
+            if archetype == "dark_ui_hero":
+                if ui_count == 1:
+                    step["type"] = "wireframe_split_ui"
+                    step["layout"] = "ui_stage"
+                    step["surface"] = "dark"
+                elif ui_count == 2:
+                    step["type"] = "UiMorphStageScene"
+                    step["layout"] = "ui_stage"
+                    step["surface"] = "dark"
+                else:
+                    t_name, l_name, s_mode = non_ui_fallbacks[non_ui_idx % len(non_ui_fallbacks)]
+                    non_ui_idx += 1
+                    step["type"] = t_name
+                    step["layout"] = l_name
+                    step["surface"] = s_mode
+            else:
+                if ui_count == 1:
+                    step["type"] = "UiMorphStageScene"
+                    step["layout"] = "ui_stage"
+                    step["surface"] = "dark"
+                else:
+                    t_name, l_name, s_mode = non_ui_fallbacks[non_ui_idx % len(non_ui_fallbacks)]
+                    non_ui_idx += 1
+                    step["type"] = t_name
+                    step["layout"] = l_name
+                    step["surface"] = s_mode
+
     total_raw = sum(max(0.8, float(s["raw_dur"])) for s in merged) or 1.0
     for step in merged:
         step["weight"] = round(max(0.06, float(step["raw_dur"]) / total_raw), 4)
@@ -309,23 +443,28 @@ def _steps_from_reference_blueprint(
 
 
 def _schedule_breath_gaps_for_spec(spec: VideoTimelineSpec, blueprint: Any | None) -> None:
-    """Places 0.25-0.35s -30dB breath gaps before the hero UI reveal or blueprint silence_drop."""
+    """Places 0.25-0.35s -28dB breath gaps before the hero UI reveal or blueprint silence_drop."""
     if blueprint is None and not getattr(spec, "referenceBlueprintId", ""):
         return
     starts = _scene_starts_for_spec(spec)
     gaps: list[BreathGapSpec] = []
     gap_frames = max(7, min(11, int(round(0.30 * spec.fps))))  # 0.30s = 9fr at 30fps
 
-    # Anchor before Hero UiMorphStageScene when >= 24 frames into timeline
+    # Anchor before Hero UI / Wireframe UI reveal (or finale Lockup for ultra-fast without UI)
     for idx, sc in enumerate(spec.scenes):
-        if sc.type == "UiMorphStageScene" and starts[idx] >= 24:
+        if sc.type in ("UiMorphStageScene", "wireframe_split_ui") and starts[idx] >= 24:
             st = max(12, starts[idx] - gap_frames)
             en = starts[idx]
             if en > st:
-                gaps.append(BreathGapSpec(startFrame=st, endFrame=en, duckDb=-30.0, fadeFrames=3))
+                gaps.append(BreathGapSpec(startFrame=st, endFrame=en, duckDb=-28.0, fadeFrames=3))
                 break
 
-    # Also honor extra blueprint breath_gap if separated cleanly from the hero UI gap
+    if not gaps and len(spec.scenes) >= 3 and starts[-1] >= 48:
+        en = starts[-1]
+        st = max(12, en - gap_frames)
+        gaps.append(BreathGapSpec(startFrame=st, endFrame=en, duckDb=-28.0, fadeFrames=3))
+
+    # Also honor extra blueprint breath_gap if separated cleanly from hero gap
     if blueprint is not None:
         bp_gaps = list(getattr(blueprint, "breath_gaps", []) or [])
         bp_dur = max(1.0, float(getattr(blueprint, "duration_sec", 0.0) or 25.0))
@@ -335,7 +474,6 @@ def _schedule_breath_gaps_for_spec(spec: VideoTimelineSpec, blueprint: Any | Non
             cand_end = int(round(rel * total_frames))
             if 36 <= cand_end <= total_frames - 45:
                 if not any(abs(g.endFrame - cand_end) < 45 for g in gaps):
-                    # Align to nearest scene cut if within 12 frames
                     nearest_cut = min(
                         starts[1:], key=lambda sf: abs(sf - cand_end), default=cand_end
                     )
@@ -345,12 +483,24 @@ def _schedule_breath_gaps_for_spec(spec: VideoTimelineSpec, blueprint: Any | Non
                         BreathGapSpec(
                             startFrame=max(12, cand_end - gap_frames),
                             endFrame=cand_end,
-                            duckDb=-30.0,
+                            duckDb=-28.0,
                             fadeFrames=3,
                         )
                     )
 
     spec.breathGaps = sorted(gaps, key=lambda g: g.startFrame)[:2]
+    spec.breathGapFrames = [g.startFrame for g in spec.breathGaps]
+
+    # Populate transientFlashFrames on staccato_stutter beats + hero reveal impact
+    flashes: list[int] = []
+    for idx, sc in enumerate(spec.scenes):
+        if sc.type == "staccato_stutter":
+            seg = max(9, sc.durationInFrames // 3)
+            flashes.extend([starts[idx], starts[idx] + seg, starts[idx] + seg * 2])
+    if getattr(spec, "letterboxMode", "none") == "cinema_punch":
+        for g in spec.breathGaps:
+            flashes.append(g.endFrame)
+    spec.transientFlashFrames = sorted(set(flashes))
 
 
 async def build_timeline_spec(
@@ -444,6 +594,7 @@ async def build_timeline_spec(
         steps = list(eff_dir.arc_meta.get("steps") or [])
     scenes: list[TimelineSceneSpec] = []
     split_counter = 0
+    used_primary_ui_headline = False
 
     for idx, step in enumerate(steps):
         sc_type = str(step["type"])
@@ -592,19 +743,30 @@ async def build_timeline_spec(
                     noiseVariant="grid_3d",
                 )
             )
-        elif sc_type == "UiMorphStageScene":
+        elif sc_type in ("UiMorphStageScene", "wireframe_split_ui"):
+            is_wire = sc_type == "wireframe_split_ui"
+            if not used_primary_ui_headline:
+                ui_hl = deck.ui_headline
+                ui_ac = deck.ui_accent or _pick_accent_word(ui_hl)
+                used_primary_ui_headline = True
+            else:
+                ui_hl = deck.broll_2_headline or deck.contrast_headline or deck.reveal_headline
+                ui_ac = _pick_accent_word(ui_hl)
             scenes.append(
                 TimelineSceneSpec(
                     id=sc_id,
-                    type="UiMorphStageScene",
-                    durationInFrames=max(110, dur),
+                    type="wireframe_split_ui" if is_wire else "UiMorphStageScene",
+                    durationInFrames=max(120 if is_wire else 110, dur),
                     surfaceMode="dark",
                     layoutVariant="ui_stage",
                     textAnimation=text_anim,  # type: ignore[arg-type]
                     emphasisStyle=emphasis,  # type: ignore[arg-type]
                     transitionType=trans,  # type: ignore[arg-type]
-                    headline=deck.ui_headline,
-                    accentWord=deck.ui_accent or _pick_accent_word(deck.ui_headline),
+                    backdropStyle="silky_cloth",
+                    focusPullTarget="preview" if is_wire else "code",
+                    shortcutHud="⌘ K" if is_wire else "⏎",
+                    headline=ui_hl,
+                    accentWord=ui_ac,
                     uiWorkspaceLabel=deck.ui_workspace_label,
                     uiActionLabel=deck.ui_action_label,
                     uiChartLabel=deck.ui_chart_label,
@@ -616,6 +778,75 @@ async def build_timeline_spec(
                     uiStatusBadge=deck.ui_status_badge,
                     uiChartValues=[34, 52, 68, 84, 96],
                     uiScreenshotFile=brief.attachments[0] if brief.attachments else None,
+                )
+            )
+        elif sc_type == "staccato_stutter":
+            st_words = [w.strip(".,!?:;") for w in deck.montage_words if w.strip()][:3]
+            if brief.language == "ru" and any(not re.search(r"[А-Яа-яЁё]", w) for w in st_words):
+                st_words = [
+                    w
+                    for w in [deck.masked_type_word, "СКОРОСТЬ", "ТОЧНОСТЬ", "РЕЛИЗ"]
+                    if w and re.search(r"[А-Яа-яЁё]", w)
+                ][:3]
+            if len(st_words) < 3:
+                st_words = [
+                    (deck.masked_type_word or "КОД"),
+                    "СКОРОСТЬ",
+                    "РЕЗУЛЬТАТ",
+                ]
+            scenes.append(
+                TimelineSceneSpec(
+                    id=sc_id,
+                    type="staccato_stutter",
+                    durationInFrames=36,
+                    surfaceMode="dark",
+                    layoutVariant="centered_minimal",
+                    textAnimation="beat_punch",
+                    emphasisStyle="clean_monochrome",
+                    transitionType="hard_cut",
+                    headline=" ".join(st_words[:3]),
+                    accentWord=st_words[2] if len(st_words) >= 3 else st_words[-1],
+                    staccatoWords=st_words[:3],
+                )
+            )
+        elif sc_type == "subsecond_macro_montage":
+            macro_clips: list[MontageClipSpec] = []
+            macro_words = (
+                list(deck.montage_words) + ["СКОРОСТЬ", "ТОЧНОСТЬ", "КОНТРОЛЬ", "РЕЛИЗ"]
+            )[:4]
+            for m_i in range(4):
+                if m_i < len(all_media_items):
+                    mt, mf = all_media_items[m_i]
+                elif all_media_items:
+                    mt, mf = all_media_items[m_i % len(all_media_items)]
+                else:
+                    mt, mf = m1_type, m1_file
+                cap = macro_words[m_i]
+                macro_clips.append(
+                    MontageClipSpec(
+                        mediaType=mt,  # type: ignore[arg-type]
+                        mediaFile=mf,
+                        caption=cap,
+                        accentWord=_pick_accent_word(cap),
+                        durationInFrames=22,
+                    )
+                )
+            scenes.append(
+                TimelineSceneSpec(
+                    id=sc_id,
+                    type="subsecond_macro_montage",
+                    durationInFrames=sum(c.durationInFrames for c in macro_clips),
+                    surfaceMode="media",
+                    layoutVariant="full_bleed_montage",
+                    textAnimation="beat_punch",
+                    emphasisStyle="clean_monochrome",
+                    transitionType="hard_cut",
+                    headline=deck.broll_1_headline,
+                    accentWord=deck.broll_1_accent or _pick_accent_word(deck.broll_1_headline),
+                    mediaType=m1_type,  # type: ignore[arg-type]
+                    mediaFile=m1_file,
+                    montageClips=macro_clips,
+                    macroHorizonMode="horizon",
                 )
             )
         elif sc_type == "RapidKineticBeatsScene":
@@ -676,6 +907,8 @@ async def build_timeline_spec(
     eff_font_pair = font_pair_id or eff_dir.font_pair
     eff_music = music_file or eff_dir.music_file
     bp_slug = str(getattr(eff_bp, "slug", "") or "")
+    bp_arch = str(getattr(eff_bp, "style_archetype", "") or "")
+    letterbox_mode = "cinema_punch" if bp_arch == "ultra_fast_kinetic" else "none"
     spec = VideoTimelineSpec(
         jobId=job_id,
         fps=locked.fps,
@@ -688,6 +921,7 @@ async def build_timeline_spec(
         referenceBlueprintId=bp_slug,
         playbookId=f"ref:{bp_slug}" if bp_slug else f"{eff_dir.visual_world}:{eff_dir.story_arc}",
         visualPreset=eff_dir.preset_compat,
+        letterboxMode=letterbox_mode,  # type: ignore[arg-type]
         productName=prod,
         language=brief.language,
         fontPairId=eff_font_pair,

@@ -60,6 +60,7 @@ async def render_product_launch_video(
     job_id: str = "",
     output_mp4: Path | None = None,
     memory_path: Path | None = None,
+    reference_blueprint_slug: str | None = None,
     on_status: Any = None,
 ) -> tuple[RenderOutputReport, VideoTimelineSpec, bytes]:
     """Orchestrates CreativeMatrix + Copywriter + Gemini Audio QA + Sharp B-Roll + Motion/Vision QA."""
@@ -84,6 +85,23 @@ async def render_product_launch_video(
         available_music_entries=music_entries,
         memory_path=memory_path,
     )
+    from app.video_agent.creative_matrix import (
+        choose_reference_blueprint,
+        load_reference_blueprints,
+    )
+
+    all_bps = load_reference_blueprints()
+    chosen_bp = None
+    if reference_blueprint_slug:
+        chosen_bp = next((b for b in all_bps if b.slug == reference_blueprint_slug), None)
+    if chosen_bp is None and all_bps:
+        chosen_bp = choose_reference_blueprint(
+            brief,
+            direction,
+            blueprints=all_bps,
+            memory_path=memory_path,
+        )
+
     history = load_generation_memory(memory_path)
     last_music_list = (
         [str(history[-1].get("music_file"))] if history and history[-1].get("music_file") else []
@@ -97,16 +115,25 @@ async def render_product_launch_video(
     font_families, font_faces = await ensure_font_pair_local(direction.font_pair, fonts_dir)
 
     product_domain = infer_product_domain(brief)
-    broll_queries: list[str] = [
-        copy_deck.broll_1_query,
-        copy_deck.broll_2_query,
-        copy_deck.broll_3_query,
-        "modern glass reflection studio crisp",
-    ]
+    bp_archetype = str(getattr(chosen_bp, "style_archetype", "") or "")
+    if bp_archetype in ("hybrid_broll", "ultra_fast_kinetic"):
+        broll_queries = [
+            "macro glass light refraction",
+            "dark silk fabric waves macro",
+            "mechanical keyboard close up macro",
+            "architecture shadow minimal",
+        ]
+    else:
+        broll_queries = [
+            copy_deck.broll_1_query,
+            copy_deck.broll_2_query,
+            copy_deck.broll_3_query,
+            "modern glass reflection studio crisp",
+        ]
     scene_headlines = {
-        copy_deck.broll_1_query: copy_deck.broll_1_headline,
-        copy_deck.broll_2_query: copy_deck.broll_2_headline,
-        copy_deck.broll_3_query: copy_deck.masked_type_word,
+        broll_queries[0]: copy_deck.broll_1_headline,
+        broll_queries[1]: copy_deck.broll_2_headline,
+        broll_queries[2]: copy_deck.masked_type_word,
     }
 
     await _notify(
@@ -162,6 +189,7 @@ async def render_product_launch_video(
         broll_map=broll_map,
         copy_deck=copy_deck,
         direction=direction,
+        reference_blueprint=chosen_bp,
         memory_path=memory_path,
         font_pair_id=direction.font_pair,
         font_families=font_families,

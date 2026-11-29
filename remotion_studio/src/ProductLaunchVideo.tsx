@@ -18,6 +18,8 @@ import { slide } from '@remotion/transitions/slide';
 import { wipe } from '@remotion/transitions/wipe';
 import { FilmOverlay } from './components/FilmOverlay';
 import { FontLoader } from './components/FontLoader';
+import { DynamicLetterbox } from './components/DynamicLetterbox';
+import { TransientFlashOverlay } from './components/TransientFlashOverlay';
 import { resolveSurfaceTheme } from './presets';
 import { TimelineScene, VideoTimelineSpec } from './schema';
 import { BentoFeatureGridScene } from './scenes/BentoFeatureGridScene';
@@ -32,8 +34,11 @@ import { MetricProofScene } from './scenes/MetricProofScene';
 import { RapidBrollMontageScene } from './scenes/RapidBrollMontageScene';
 import { RapidKineticBeatsScene } from './scenes/RapidKineticBeatsScene';
 import { SplitEditorialScene } from './scenes/SplitEditorialScene';
+import { StaccatoStutterScene } from './scenes/StaccatoStutterScene';
+import { SubSecondMacroMontageScene } from './scenes/SubSecondMacroMontageScene';
 import { SwissAsymmetricScene } from './scenes/SwissAsymmetricScene';
 import { UiMorphStageScene } from './scenes/UiMorphStageScene';
+import { WireframeSplitUiScene } from './scenes/WireframeSplitUiScene';
 
 const WhipPanComponent: React.FC<TransitionPresentationComponentProps<Record<string, never>>> = ({
   children,
@@ -140,6 +145,12 @@ const renderScene = (scene: TimelineScene, spec: VideoTimelineSpec) => {
       return <ContrastSplitScene {...props} />;
     case 'BrandLockupScene':
       return <BrandLockupScene {...props} />;
+    case 'staccato_stutter':
+      return <StaccatoStutterScene {...props} />;
+    case 'subsecond_macro_montage':
+      return <SubSecondMacroMontageScene {...props} />;
+    case 'wireframe_split_ui':
+      return <WireframeSplitUiScene {...props} />;
     default:
       return <KineticHookScene {...props} />;
   }
@@ -150,6 +161,8 @@ export const ProductLaunchVideo: React.FC<VideoTimelineSpec> = (spec) => {
   const { durationInFrames } = useVideoConfig();
   const baseTheme = resolveSurfaceTheme(spec.visualPreset, 'dark', spec);
   let activeMode: string = spec.scenes[0]?.surfaceMode || 'dark';
+  let activeSceneType: string = spec.scenes[0]?.type || 'KineticHookScene';
+  let activeSceneLocalFrame = frame;
   let modeCur = 0;
   for (let i = 0; i < spec.scenes.length; i++) {
     const sc = spec.scenes[i];
@@ -161,9 +174,23 @@ export const ProductLaunchVideo: React.FC<VideoTimelineSpec> = (spec) => {
     const step = sc.durationInFrames - (isCut ? 0 : sc.transitionDurationInFrames || 0);
     if (frame < modeCur + step || i === spec.scenes.length - 1) {
       activeMode = sc.surfaceMode || 'dark';
+      activeSceneType = sc.type || 'KineticHookScene';
+      activeSceneLocalFrame = Math.max(0, frame - modeCur);
       break;
     }
     modeCur += step;
+  }
+
+  const effectiveGaps = [...(spec.breathGaps || [])];
+  for (const bgFrame of spec.breathGapFrames || []) {
+    if (!effectiveGaps.some((g) => Math.abs(g.startFrame - bgFrame) <= 6)) {
+      effectiveGaps.push({
+        startFrame: bgFrame,
+        endFrame: bgFrame + 9,
+        duckDb: -28,
+        fadeFrames: 3,
+      });
+    }
   }
 
   return (
@@ -185,9 +212,9 @@ export const ProductLaunchVideo: React.FC<VideoTimelineSpec> = (spec) => {
               { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }
             );
             let breathMult = 1.0;
-            for (const gap of spec.breathGaps || []) {
+            for (const gap of effectiveGaps) {
               const fade = Math.max(1, gap.fadeFrames || 4);
-              const duckGain = Math.pow(10, (gap.duckDb ?? -30) / 20);
+              const duckGain = Math.pow(10, (gap.duckDb ?? -28) / 20);
               const enterF = Math.max(0, gap.startFrame - fade);
               const exitF = gap.endFrame + fade;
               if (f >= enterF && f <= exitF) {
@@ -260,6 +287,12 @@ export const ProductLaunchVideo: React.FC<VideoTimelineSpec> = (spec) => {
         })}
       </TransitionSeries>
 
+      <DynamicLetterbox
+        mode={spec.letterboxMode || 'none'}
+        activeSceneType={activeSceneType}
+        sceneLocalFrame={activeSceneLocalFrame}
+      />
+      <TransientFlashOverlay flashFrames={spec.transientFlashFrames || []} />
       <FilmOverlay grainOpacity={spec.filmGrainOpacity ?? 0.032} isDark={activeMode !== 'light'} />
     </AbsoluteFill>
   );

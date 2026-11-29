@@ -671,8 +671,76 @@ def choose_creative_direction(
 DEFAULT_BLUEPRINTS_DIR = Path(__file__).resolve().parents[2] / "references" / "blueprints"
 
 
+def subdivide_long_blueprint_shots(
+    bp: Any,
+    *,
+    max_shot_sec: float = 4.5,
+) -> Any:
+    """Splits >4.5s static blueprint shots into 1.8-2.5s internal camera beats."""
+    from app.video_agent.reference_analyzer import ReferenceShotSpec
+
+    raw_shots = list(getattr(bp, "shot_map", []) or [])
+    if not raw_shots:
+        return bp
+
+    beat_patterns = [
+        ("split_50_50", "wide_establish", "masked_rise", "hard_cut", "sub_impact"),
+        ("ui_zoom", "push_in_1.38x", "word_spotlight", "hard_cut", "ui_click"),
+        ("ui_zoom", "focus_pull_result", "tracking_resolve", "whip_pan", "shutter"),
+        ("swiss_asymmetric", "pan_across", "opposing_split", "hard_cut", "soft_whoosh"),
+    ]
+
+    new_shots: list[ReferenceShotSpec] = []
+    modified = False
+    for sh in raw_shots:
+        dur = float(getattr(sh, "duration_sec", 2.0))
+        if dur <= max_shot_sec:
+            new_shots.append(sh.model_copy(update={"index": len(new_shots)}))
+            continue
+
+        modified = True
+        k = max(2, int(round(dur / 2.2)))
+        sub_dur = round(dur / k, 3)
+        start_base = float(getattr(sh, "start_sec", 0.0))
+        pol = getattr(sh, "surface_polarity", "dark")
+
+        for sub_i in range(k):
+            layout_v, cam_m, txt_a, tr_out, sfx_c = beat_patterns[sub_i % len(beat_patterns)]
+            s0 = round(start_base + sub_i * sub_dur, 3)
+            s1 = round(
+                start_base + dur if sub_i == k - 1 else start_base + (sub_i + 1) * sub_dur, 3
+            )
+            new_shots.append(
+                ReferenceShotSpec(
+                    index=len(new_shots),
+                    start_sec=s0,
+                    end_sec=s1,
+                    duration_sec=round(max(0.5, s1 - s0), 3),
+                    surface_polarity="light"
+                    if (sub_i % 2 == 1 and pol == "dark" and layout_v == "swiss_asymmetric")
+                    else pol,
+                    layout_variant=layout_v,  # type: ignore[arg-type]
+                    camera_motion=cam_m,
+                    text_animation=txt_a,  # type: ignore[arg-type]
+                    transition_out=tr_out,  # type: ignore[arg-type]
+                    sfx_cue="silence_drop"
+                    if (sub_i == 1 and getattr(sh, "has_breath_gap_before", False))
+                    else ("ui_click" if sfx_c == "shutter" else sfx_c),  # type: ignore[arg-type]
+                    has_breath_gap_before=bool(
+                        sub_i == 0 and getattr(sh, "has_breath_gap_before", False)
+                    ),
+                    notes=f"subdivided_beat_{sub_i + 1}_of_{k}",
+                )
+            )
+
+    if not modified:
+        return bp
+    avg_d = round(sum(s.duration_sec for s in new_shots) / max(1, len(new_shots)), 3)
+    return bp.model_copy(update={"shot_map": new_shots, "avg_shot_duration_sec": avg_d})
+
+
 def load_reference_blueprints(blueprints_dir: Path | None = None) -> list[Any]:
-    """Loads validated ReferenceBlueprint objects from references/blueprints/*.json."""
+    """Loads validated ReferenceBlueprint objects (with Shot Subdivision Guard applied)."""
     from app.video_agent.reference_analyzer import ReferenceBlueprint
 
     folder = blueprints_dir or DEFAULT_BLUEPRINTS_DIR
@@ -683,7 +751,7 @@ def load_reference_blueprints(blueprints_dir: Path | None = None) -> list[Any]:
         try:
             bp = ReferenceBlueprint.model_validate_json(p.read_text(encoding="utf-8"))
             if bp.shot_map:
-                out.append(bp)
+                out.append(subdivide_long_blueprint_shots(bp))
         except Exception:
             continue
     return out

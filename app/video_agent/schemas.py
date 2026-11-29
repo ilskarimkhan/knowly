@@ -85,7 +85,13 @@ SceneType = Literal[
     "MetricProofScene",
     "ContrastSplitScene",
     "BrandLockupScene",
+    "staccato_stutter",
+    "subsecond_macro_montage",
+    "wireframe_split_ui",
 ]
+LetterboxMode = Literal["none", "cinema_punch", "always_239"]
+BackdropStyle = Literal["silky_cloth", "liquid_mesh", "solid"]
+FocusPullTarget = Literal["none", "input", "code", "preview", "button"]
 TransitionType = Literal[
     "cut",
     "hard_cut",
@@ -284,6 +290,11 @@ class TimelineSceneSpec(BaseModel):
     ctaText: str = ""
     ctaSubtext: str = ""
     montageClips: list[MontageClipSpec] = Field(default_factory=list)
+    focusPullTarget: FocusPullTarget = "none"
+    shortcutHud: str = ""
+    backdropStyle: BackdropStyle = "solid"
+    staccatoWords: list[str] = Field(default_factory=list)
+    macroHorizonMode: Literal["center", "horizon"] = "horizon"
 
 
 class SfxEventSpec(BaseModel):
@@ -297,7 +308,7 @@ class SfxEventSpec(BaseModel):
 class BreathGapSpec(BaseModel):
     startFrame: int = Field(ge=0)
     endFrame: int = Field(ge=1)
-    duckDb: float = Field(default=-30.0, ge=-60.0, le=0.0)
+    duckDb: float = Field(default=-28.0, ge=-60.0, le=0.0)
     fadeFrames: int = Field(default=4, ge=1, le=12)
 
 
@@ -313,6 +324,7 @@ class VideoTimelineSpec(BaseModel):
     referenceBlueprintId: str = ""
     playbookId: str = "apple_dont_blink"
     visualPreset: VisualPresetId = "apple_obsidian"
+    letterboxMode: LetterboxMode = "none"
     productName: str
     language: str = "ru"
     fontPairId: FontPairId = "editorial_luxury"
@@ -330,6 +342,8 @@ class VideoTimelineSpec(BaseModel):
     scenes: list[TimelineSceneSpec]
     sfxEvents: list[SfxEventSpec] = Field(default_factory=list)
     breathGaps: list[BreathGapSpec] = Field(default_factory=list)
+    breathGapFrames: list[int] = Field(default_factory=list)
+    transientFlashFrames: list[int] = Field(default_factory=list)
 
 
 class QaIssue(BaseModel):
@@ -558,6 +572,9 @@ def audit_spec_anti_slop(spec: VideoTimelineSpec) -> list[str]:
                 texts.append((f"scene_{idx}.montageClips[{mc_i}].caption", mc.caption))
         for ln_i, ln in enumerate(sc.beforeLines + sc.afterLines):
             texts.append((f"scene_{idx}.splitLine[{ln_i}]", ln))
+        for sw_i, sw in enumerate(sc.staccatoWords):
+            if sw:
+                texts.append((f"scene_{idx}.staccatoWords[{sw_i}]", sw))
 
         if sc.type == "MaskedTypeScene":
             words = sc.headline.strip().split()

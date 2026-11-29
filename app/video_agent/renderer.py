@@ -131,13 +131,18 @@ def _scene_probe_frames(spec: VideoTimelineSpec) -> list[tuple[int, str, int]]:
         s_start = starts[idx]
         short_type = sc.type.replace("Scene", "")
         mode = sc.surfaceMode
-        if sc.type == "UiMorphStageScene":
+        if sc.type in ("UiMorphStageScene", "wireframe_split_ui"):
             raw_points.append(
                 (f"{short_type} zoom [{mode}]", s_start + int(sc.durationInFrames * 0.34))
             )
             raw_points.append(
                 (f"{short_type} out [{mode}]", s_start + int(sc.durationInFrames * 0.78))
             )
+        elif sc.type == "staccato_stutter":
+            seg = max(8, sc.durationInFrames // 3)
+            raw_points.append(("Staccato #1 [black]", s_start + max(2, seg // 2)))
+            raw_points.append(("Staccato #2 [white]", s_start + seg + max(2, seg // 2)))
+            raw_points.append(("Staccato #3 [accent]", s_start + 2 * seg + max(2, seg // 2)))
         elif sc.type == "ContrastSplitScene":
             raw_points.append(
                 (f"Curtain Before [{mode}]", s_start + max(4, int(sc.durationInFrames * 0.22)))
@@ -145,16 +150,20 @@ def _scene_probe_frames(spec: VideoTimelineSpec) -> list[tuple[int, str, int]]:
             raw_points.append(
                 (f"Curtain After [{mode}]", s_start + max(8, int(sc.durationInFrames * 0.78)))
             )
-        elif sc.type == "RapidBrollMontageScene" and len(sc.montageClips) >= 2:
+        elif (
+            sc.type in ("RapidBrollMontageScene", "subsecond_macro_montage")
+            and len(sc.montageClips) >= 2
+        ):
+            lbl_prefix = "Macro" if sc.type == "subsecond_macro_montage" else "Montage"
             raw_points.append(
                 (
-                    "Montage #1 [media]",
+                    f"{lbl_prefix} #1 [media]",
                     s_start + max(4, int(sc.montageClips[0].durationInFrames * 0.5)),
                 )
             )
             raw_points.append(
                 (
-                    "Montage #2 [media]",
+                    f"{lbl_prefix} #2 [media]",
                     s_start
                     + sc.montageClips[0].durationInFrames
                     + max(4, int(sc.montageClips[1].durationInFrames * 0.5)),
@@ -210,6 +219,9 @@ def run_motion_qa(
     for idx, sc in enumerate(spec.scenes):
         if sc.type in (
             "UiMorphStageScene",
+            "wireframe_split_ui",
+            "staccato_stutter",
+            "subsecond_macro_montage",
             "ContrastSplitScene",
             "SplitEditorialScene",
             "FramedCinemaScene",

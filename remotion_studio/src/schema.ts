@@ -84,7 +84,14 @@ export const SceneTypeSchema = z.enum([
   'MetricProofScene',
   'ContrastSplitScene',
   'BrandLockupScene',
+  'staccato_stutter',
+  'subsecond_macro_montage',
+  'wireframe_split_ui',
 ]);
+
+export const LetterboxModeSchema = z.enum(['none', 'cinema_punch', 'always_239']);
+export const BackdropStyleSchema = z.enum(['silky_cloth', 'liquid_mesh', 'solid']);
+export const FocusPullTargetSchema = z.enum(['none', 'input', 'code', 'preview', 'button']);
 
 export const TransitionTypeSchema = z.enum([
   'cut',
@@ -178,6 +185,11 @@ export const TimelineSceneSchema = z.object({
   logoFile: z.string().nullable().default(null),
   ctaText: z.string().default(''),
   ctaSubtext: z.string().default(''),
+  focusPullTarget: FocusPullTargetSchema.default('none'),
+  shortcutHud: z.string().default(''),
+  backdropStyle: BackdropStyleSchema.default('solid'),
+  staccatoWords: z.array(z.string()).default([]),
+  macroHorizonMode: z.enum(['center', 'horizon']).default('horizon'),
 });
 
 export const SfxEventSchema = z.object({
@@ -191,7 +203,7 @@ export const SfxEventSchema = z.object({
 export const BreathGapSchema = z.object({
   startFrame: z.number().int().min(0),
   endFrame: z.number().int().min(1),
-  duckDb: z.number().min(-60).max(0).default(-30),
+  duckDb: z.number().min(-60).max(0).default(-28),
   fadeFrames: z.number().int().min(1).max(12).default(4),
 });
 
@@ -213,6 +225,7 @@ export const VideoTimelineSpecSchema = z.object({
   referenceBlueprintId: z.string().default(''),
   playbookId: z.string().default('apple_dont_blink'),
   visualPreset: VisualPresetSchema.default('apple_obsidian'),
+  letterboxMode: LetterboxModeSchema.default('none'),
   productName: z.string(),
   language: z.string().default('ru'),
   fontPairId: FontPairIdSchema.default('editorial_luxury'),
@@ -230,6 +243,8 @@ export const VideoTimelineSpecSchema = z.object({
   scenes: z.array(TimelineSceneSchema).min(1),
   sfxEvents: z.array(SfxEventSchema).default([]),
   breathGaps: z.array(BreathGapSchema).default([]),
+  breathGapFrames: z.array(z.number().int().min(0)).default([]),
+  transientFlashFrames: z.array(z.number().int().min(0)).default([]),
 });
 
 export type VideoTimelineSpec = z.infer<typeof VideoTimelineSpecSchema>;

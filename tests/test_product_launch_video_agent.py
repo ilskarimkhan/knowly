@@ -455,7 +455,69 @@ class ProductLaunchIntakeAndAudioTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(spec.referenceBlueprintId, sel1.slug)
             self.assertGreaterEqual(len(spec.breathGaps), 1)
-            self.assertEqual(spec.breathGaps[0].duckDb, -30.0)
+            self.assertEqual(spec.breathGaps[0].duckDb, -28.0)
+
+    def test_shot_subdivision_guard_splits_long_ui_shots(self) -> None:
+        from app.video_agent import creative_matrix
+
+        bps = {bp.slug: bp for bp in creative_matrix.load_reference_blueprints()}
+        for slug in ("linear_agents", "stripe_checkout"):
+            self.assertIn(slug, bps)
+            bp = bps[slug]
+            self.assertGreaterEqual(len(bp.shot_map), 6)
+            for shot in bp.shot_map:
+                self.assertLessEqual(shot.duration_sec, 4.5, f"{slug} shot too long: {shot}")
+
+    async def test_archetype_mapping_dark_ui_hero_and_ultra_fast_kinetic(self) -> None:
+        from app.video_agent import creative_matrix, director
+        from app.video_agent.schemas import BeatMapSpec
+
+        brief = CreativeBrief(
+            product_name="Human",
+            one_line_pitch="Инструмент для быстрой разработки с чистым кодом и автотестами",
+            key_features=["Чистый код", "Автотесты сразу", "Контроль архитектуры"],
+            aspect_ratio="16:9",
+            duration_sec=24,
+            language="ru",
+        )
+        bps = {bp.slug: bp for bp in creative_matrix.load_reference_blueprints()}
+
+        d_ui = creative_matrix.choose_creative_direction(brief)
+        spec_ui = await director.build_timeline_spec(
+            brief,
+            beat_map=BeatMapSpec(bpm=120.0, beatFrames=list(range(0, 900, 15)), dropFrame=180),
+            sfx_catalog={},
+            direction=d_ui,
+            reference_blueprint=bps["raycast_launch"],
+            job_id="test_dark_ui_hero",
+        )
+        wire_scenes = [s for s in spec_ui.scenes if s.type == "wireframe_split_ui"]
+        all_ui_scenes = [
+            s for s in spec_ui.scenes if s.type in ("wireframe_split_ui", "UiMorphStageScene")
+        ]
+        self.assertEqual(len(wire_scenes), 1)
+        self.assertLessEqual(len(all_ui_scenes), 2)
+        if len(all_ui_scenes) == 2:
+            self.assertNotEqual(all_ui_scenes[0].headline, all_ui_scenes[1].headline)
+        self.assertEqual(wire_scenes[0].backdropStyle, "silky_cloth")
+        self.assertNotEqual(wire_scenes[0].shortcutHud, "")
+        self.assertEqual(spec_ui.letterboxMode, "none")
+        self.assertGreaterEqual(len(spec_ui.breathGaps), 1)
+        self.assertGreaterEqual(len(spec_ui.breathGapFrames), 1)
+
+        spec_kin = await director.build_timeline_spec(
+            brief,
+            beat_map=BeatMapSpec(bpm=125.0, beatFrames=list(range(0, 900, 14)), dropFrame=168),
+            sfx_catalog={},
+            direction=d_ui,
+            reference_blueprint=bps["apple_dont_blink"],
+            job_id="test_ultra_fast_kinetic",
+        )
+        scene_types = {s.type for s in spec_kin.scenes}
+        self.assertIn("staccato_stutter", scene_types)
+        self.assertEqual(spec_kin.letterboxMode, "cinema_punch")
+        self.assertGreaterEqual(len(spec_kin.transientFlashFrames), 3)
+        self.assertGreaterEqual(len(spec_kin.breathGaps), 1)
 
     def test_audio_vault_builder_user_local_music_and_sfx_pools(self) -> None:
         from app.video_agent import audio_vault_builder
