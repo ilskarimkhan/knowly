@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from app import artifact_store, session_context
+from app.video_agent.asset_manifest import prepare_asset_manifest
 from app.video_agent.audio_engine import analyze_beat_map, synthesize_voiceover_track
 from app.video_agent.audio_vault import VAULT_DIR, ensure_vault_music_catalog, load_vault_index
 from app.video_agent.copywriter import generate_launch_copy_deck, infer_product_domain
@@ -19,7 +20,7 @@ from app.video_agent.creative_matrix import (
 from app.video_agent.director import build_timeline_spec
 from app.video_agent.font_manager import ensure_font_pair_local
 from app.video_agent.intake import build_creative_plan
-from app.video_agent.media_harvester import harvest_media_bundle
+from app.video_agent.preproduction import validate_and_enforce_preproduction
 from app.video_agent.renderer import (
     REMOTION_STUDIO_DIR,
     bundle_remotion_project,
@@ -115,34 +116,38 @@ async def render_product_launch_video(
     font_families, font_faces = await ensure_font_pair_local(direction.font_pair, fonts_dir)
 
     product_domain = infer_product_domain(brief)
-    bp_archetype = str(getattr(chosen_bp, "style_archetype", "") or "")
-    if bp_archetype in ("hybrid_broll", "ultra_fast_kinetic"):
+    bp_archetype = str(getattr(chosen_bp, "style_archetype", "dark_ui_hero") or "dark_ui_hero")
+    broll_mode = (
+        "motion_video_only"
+        if bp_archetype in ("hybrid_broll", "ultra_fast_kinetic")
+        else "pure_3d_motion"
+    )
+    if broll_mode == "motion_video_only":
         broll_queries = [
-            "macro glass light refraction",
-            "dark silk fabric waves macro",
-            "mechanical keyboard close up macro",
-            "architecture shadow minimal",
+            "developer coding dark laptop screen",
+            "hands typing mechanical keyboard studio",
+            "digital interface glowing light waves",
         ]
     else:
-        broll_queries = [
-            copy_deck.broll_1_query,
-            copy_deck.broll_2_query,
-            copy_deck.broll_3_query,
-            "modern glass reflection studio crisp",
-        ]
-    scene_headlines = {
-        broll_queries[0]: copy_deck.broll_1_headline,
-        broll_queries[1]: copy_deck.broll_2_headline,
-        broll_queries[2]: copy_deck.masked_type_word,
-    }
+        broll_queries = []
+    scene_headlines = (
+        {
+            broll_queries[0]: copy_deck.broll_1_headline,
+            broll_queries[1]: copy_deck.broll_2_headline,
+            broll_queries[2]: copy_deck.masked_type_word,
+        }
+        if broll_queries
+        else {}
+    )
 
     await _notify(
         on_status,
-        "🎵 Синхронизирую одобренную музыку / SFX и отбираю резкие HD B-Roll футажи...",
+        "🎵 Синхронизирую 99Sounds SFX / музыку из сейфа и проверяю 3D-ассеты...",
     )
-    media_bundle = await harvest_media_bundle(
-        broll_queries[:4],
+    manifest = await prepare_asset_manifest(
+        broll_queries,
         public_dir=public_dir,
+        broll_mode=broll_mode,  # type: ignore[arg-type]
         aspect_ratio=locked_spec.aspect_ratio,
         visual_preset=direction.preset_compat,
         visual_world=direction.visual_world,
@@ -153,7 +158,7 @@ async def render_product_launch_video(
         product_domain=product_domain,
         scene_headlines=scene_headlines,
     )
-    audio_info = dict(media_bundle.get("audio") or {})
+    audio_info = dict(manifest.audio or {})
     sfx_catalog = dict(audio_info.get("sfx") or {})
     music_rel = str(audio_info.get("music_file") or direction.music_file)
     raw_bm = audio_info.get("beat_map")
@@ -162,7 +167,7 @@ async def render_product_launch_video(
         if isinstance(raw_bm, dict)
         else analyze_beat_map(public_dir / music_rel, fps=locked_spec.fps)
     )
-    broll_map = dict(media_bundle.get("broll") or {})
+    broll_map = dict(manifest.broll_by_query or {})
 
     voiceover_rel: str | None = None
     if brief.audio_mode == "with_voiceover":
@@ -199,6 +204,9 @@ async def render_product_launch_video(
         voiceover_file=voiceover_rel,
         fps=locked_spec.fps,
     )
+    spec, pre_warnings = validate_and_enforce_preproduction(spec, video_only_broll=True)
+    if pre_warnings:
+        _log.info("Preproduction adjusted/flagged: %s", pre_warnings[:6])
     anti_slop_issues = audit_spec_anti_slop(spec)
     props_path = write_props_json(spec)
 

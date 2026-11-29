@@ -17,6 +17,7 @@ from app.video_agent.creative_matrix import (
     choose_reference_blueprint,
     subdivide_long_blueprint_shots,
 )
+from app.video_agent.preproduction import validate_and_enforce_preproduction
 from app.video_agent.schemas import (
     BeatMapSpec,
     BreathGapSpec,
@@ -54,23 +55,24 @@ def _resolve_broll(
     *,
     used_files: set[str],
 ) -> tuple[str, str | None]:
+    """Resolves strictly a verified .mp4 video clip without static photo fallbacks or duplicates."""
     hit = broll_map.get(query)
-    if hit and hit.get("mediaFile") in used_files:
-        hit = None
-    if not hit:
-        for val in broll_map.values():
-            if val and val.get("mediaFile") not in used_files:
-                hit = val
-                break
-    if not hit:
-        for val in broll_map.values():
-            if val and val.get("mediaFile"):
-                hit = val
-                break
-    if not hit or not hit.get("mediaFile"):
-        return "none", None
-    used_files.add(str(hit["mediaFile"]))
-    return hit.get("mediaType", "none"), hit.get("mediaFile")
+    if hit and hit.get("mediaFile"):
+        mf = str(hit["mediaFile"])
+        if hit.get("mediaType") == "video" and mf.lower().endswith(".mp4") and mf not in used_files:
+            used_files.add(mf)
+            return "video", mf
+    for val in broll_map.values():
+        if val and val.get("mediaFile"):
+            mf = str(val["mediaFile"])
+            if (
+                val.get("mediaType") == "video"
+                and mf.lower().endswith(".mp4")
+                and mf not in used_files
+            ):
+                used_files.add(mf)
+                return "video", mf
+    return "none", None
 
 
 def enforce_pacing_and_polarity(
@@ -122,7 +124,13 @@ def enforce_pacing_and_polarity(
             prev_mode is not None
             and sc.surfaceMode == prev_mode
             and sc.surfaceMode != "media"
-            and sc.type not in ("UiMorphStageScene", "wireframe_split_ui", "BrandLockupScene")
+            and sc.type
+            not in (
+                "Continuous3DUiWorld",
+                "UiMorphStageScene",
+                "wireframe_split_ui",
+                "BrandLockupScene",
+            )
         ):
             sc.surfaceMode = "light" if prev_mode == "dark" else "dark"
 
@@ -170,15 +178,12 @@ def _steps_from_reference_blueprint(
 
     archetype = str(getattr(guarded_bp, "style_archetype", "dark_ui_hero") or "dark_ui_hero")
     layout_to_scene = {
-        "centered": ("KineticHookScene", "centered_minimal"),
-        "split_50_50": ("SplitEditorialScene", "split_50_50"),
-        "swiss_asymmetric": ("SwissAsymmetricScene", "swiss_asymmetric"),
-        "framed_cinema": ("FramedCinemaScene", "framed_cinema"),
-        "ui_zoom": (
-            "wireframe_split_ui" if archetype == "dark_ui_hero" else "UiMorphStageScene",
-            "ui_stage",
-        ),
-        "giant_word_mask": ("MaskedTypeScene", "masked_word_zoom"),
+        "centered": ("AppleKineticTypeScene", "centered_minimal"),
+        "split_50_50": ("ContrastSplitScene", "full_curtain"),
+        "swiss_asymmetric": ("AppleKineticTypeScene", "centered_minimal"),
+        "framed_cinema": ("FullBleedMotionBrollScene", "full_bleed_montage"),
+        "ui_zoom": ("Continuous3DUiWorld", "ui_stage"),
+        "giant_word_mask": ("AppleKineticTypeScene", "centered_minimal"),
     }
 
     # Collapse runs of consecutive fast b-roll shots into RapidBrollMontageScene buckets
@@ -252,11 +257,13 @@ def _steps_from_reference_blueprint(
         sample_idx.append(len(merged) - 1)
         merged = [merged[idx_m] for idx_m in sample_idx]
 
-    # Enforce Hook opening, Hero UiMorphStageScene, and BrandLockupScene finale
+    # Cohesive 5-6 act Storyboard assembly from subdivided ReferenceBlueprint
     merged[0]["slot"] = "hook"
-    if merged[0]["type"] not in ("KineticHookScene", "SwissAsymmetricScene"):
-        merged[0]["type"] = "KineticHookScene"
-        merged[0]["layout"] = "centered_minimal"
+    merged[0]["type"] = "AppleKineticTypeScene"
+    merged[0]["layout"] = "centered_minimal"
+    merged[0]["surface"] = "dark"
+    merged[0]["transition"] = "hard_cut"
+
     if len(merged) >= 2:
         merged[-1]["slot"] = "lockup"
         merged[-1]["type"] = "BrandLockupScene"
@@ -264,182 +271,111 @@ def _steps_from_reference_blueprint(
         merged[-1]["surface"] = "dark"
         merged[-1]["transition"] = "hard_cut"
 
-    has_ui = any(s["type"] in ("UiMorphStageScene", "wireframe_split_ui") for s in merged)
-    if not has_ui and len(merged) >= 4:
-        mid_candidates = [k for k in range(1, len(merged) - 1)]
-        best_mid = max(mid_candidates, key=lambda k: float(merged[k]["raw_dur"]))
-        merged[best_mid]["slot"] = "ui_demo"
-        merged[best_mid]["type"] = (
-            "wireframe_split_ui" if archetype == "dark_ui_hero" else "UiMorphStageScene"
-        )
-        merged[best_mid]["layout"] = "ui_stage"
-        merged[best_mid]["surface"] = "dark"
-        merged[best_mid]["raw_dur"] = max(4.2, float(merged[best_mid]["raw_dur"]))
-
-    # Archetype-specific cinema primitive guarantees:
+    is_broll_arch = archetype in ("hybrid_broll", "ultra_fast_kinetic")
+    story_steps: list[dict[str, Any]] = [
+        {
+            "slot": "hook",
+            "type": "AppleKineticTypeScene",
+            "layout": "centered_minimal",
+            "surface": "dark",
+            "text_anim": "masked_rise",
+            "emphasis": "accent_color",
+            "transition": "hard_cut",
+            "raw_dur": 2.3,
+            "breath_before": False,
+        }
+    ]
     if archetype == "ultra_fast_kinetic":
-        # Must include StaccatoStutterScene + SubSecondMacroMontageScene
-        if not any(s["type"] == "staccato_stutter" for s in merged) and len(merged) >= 4:
-            slot_s = (
-                1 if merged[1]["type"] not in ("UiMorphStageScene", "wireframe_split_ui") else 2
-            )
-            merged[slot_s]["slot"] = "staccato"
-            merged[slot_s]["type"] = "staccato_stutter"
-            merged[slot_s]["layout"] = "centered_minimal"
-            merged[slot_s]["surface"] = "dark"
-            merged[slot_s]["transition"] = "hard_cut"
-            merged[slot_s]["raw_dur"] = 1.2
-        if not any(s["type"] == "subsecond_macro_montage" for s in merged) and len(merged) >= 5:
-            cand_m = next(
-                (
-                    k
-                    for k in range(1, len(merged) - 1)
-                    if merged[k]["type"]
-                    not in ("UiMorphStageScene", "wireframe_split_ui", "staccato_stutter")
-                ),
-                None,
-            )
-            if cand_m is not None:
-                merged[cand_m]["slot"] = "macro_montage"
-                merged[cand_m]["type"] = "subsecond_macro_montage"
-                merged[cand_m]["layout"] = "full_bleed_montage"
-                merged[cand_m]["surface"] = "media"
-                merged[cand_m]["transition"] = "hard_cut"
-                merged[cand_m]["raw_dur"] = 2.4
-    elif archetype == "hybrid_broll":
-        if not any(s["type"] == "subsecond_macro_montage" for s in merged) and len(merged) >= 4:
-            cand_m = next(
-                (
-                    k
-                    for k in range(1, len(merged) - 1)
-                    if merged[k]["type"]
-                    in ("RapidBrollMontageScene", "FramedCinemaScene", "SplitEditorialScene")
-                ),
-                1,
-            )
-            if (
-                merged[cand_m]["type"] in ("UiMorphStageScene", "wireframe_split_ui")
-                and len(merged) > 3
-            ):
-                cand_m = 1 if cand_m != 1 else 2
-            merged[cand_m]["slot"] = "macro_montage"
-            merged[cand_m]["type"] = "subsecond_macro_montage"
-            merged[cand_m]["layout"] = "full_bleed_montage"
-            merged[cand_m]["surface"] = "media"
-            merged[cand_m]["transition"] = "hard_cut"
-            merged[cand_m]["raw_dur"] = 2.6
-        if not any(s["type"] == "SplitEditorialScene" for s in merged) and len(merged) >= 5:
-            cand_s = next(
-                (
-                    k
-                    for k in range(1, len(merged) - 1)
-                    if merged[k]["type"]
-                    not in ("UiMorphStageScene", "wireframe_split_ui", "subsecond_macro_montage")
-                ),
-                None,
-            )
-            if cand_s is not None:
-                merged[cand_s]["slot"] = "split_editorial"
-                merged[cand_s]["type"] = "SplitEditorialScene"
-                merged[cand_s]["layout"] = "split_50_50"
-    elif archetype == "dark_ui_hero":
-        # Guarantee wireframe_split_ui for Hero UI showcase
-        for step in merged:
-            if step["type"] == "UiMorphStageScene":
-                step["type"] = "wireframe_split_ui"
-                break
-
-    # Ensure at least one RapidKineticBeatsScene or ContrastSplitScene contrast punch if missing
-    if len(merged) >= 6 and not any(
-        s["type"] in ("RapidKineticBeatsScene", "ContrastSplitScene") for s in merged
-    ):
-        target_k = next(
-            (
-                k
-                for k in range(len(merged) - 2, 0, -1)
-                if merged[k]["type"]
-                not in (
-                    "UiMorphStageScene",
-                    "wireframe_split_ui",
-                    "staccato_stutter",
-                    "subsecond_macro_montage",
-                )
-            ),
-            len(merged) - 2,
+        story_steps.append(
+            {
+                "slot": "staccato",
+                "type": "staccato_stutter",
+                "layout": "centered_minimal",
+                "surface": "dark",
+                "text_anim": "beat_punch",
+                "emphasis": "clean_monochrome",
+                "transition": "hard_cut",
+                "raw_dur": 1.6,
+                "breath_before": False,
+            }
         )
-        merged[target_k]["slot"] = "rapid_beats"
-        merged[target_k]["type"] = "RapidKineticBeatsScene"
-        merged[target_k]["layout"] = "kinetic_grid"
-        merged[target_k]["surface"] = "accent"
+    else:
+        story_steps.append(
+            {
+                "slot": "contrast",
+                "type": "ContrastSplitScene",
+                "layout": "full_curtain",
+                "surface": "light",
+                "text_anim": "beat_punch",
+                "emphasis": "accent_color",
+                "transition": "hard_cut",
+                "raw_dur": 3.4,
+                "breath_before": True,
+            }
+        )
 
-    # Replace any intermediate centered KineticHookScene clones with varied non-centered scenes
-    alt_mid_types = [
-        ("SwissAsymmetricScene", "swiss_asymmetric"),
-        ("SplitEditorialScene", "split_50_50"),
-        ("ContrastSplitScene", "full_curtain"),
-        ("FluidAuraScene", "swiss_asymmetric"),
-    ]
-    alt_idx = 0
-    for k in range(1, max(1, len(merged) - 1)):
-        if merged[k]["type"] == "KineticHookScene":
-            t_name, l_name = alt_mid_types[alt_idx % len(alt_mid_types)]
-            alt_idx += 1
-            merged[k]["type"] = t_name
-            merged[k]["layout"] = l_name
+    # Single continuous 7-9s 3D UI Hero flight (never split into duplicate consecutive UI slides)
+    ui_raw_dur = 8.0 if archetype == "dark_ui_hero" else 7.4
+    story_steps.append(
+        {
+            "slot": "continuous_3d_ui",
+            "type": "Continuous3DUiWorld",
+            "layout": "ui_stage",
+            "surface": "dark",
+            "text_anim": "masked_rise",
+            "emphasis": "accent_color",
+            "transition": "whip_pan",
+            "raw_dur": ui_raw_dur,
+            "breath_before": True,
+        }
+    )
 
-    # Prevent duplicate MaskedTypeScene
-    seen_masked = False
-    for step in merged:
-        if step["type"] == "MaskedTypeScene":
-            if seen_masked:
-                step["type"] = "FramedCinemaScene"
-                step["layout"] = "framed_cinema"
-            else:
-                seen_masked = True
+    if is_broll_arch:
+        story_steps.append(
+            {
+                "slot": "motion_broll",
+                "type": "FullBleedMotionBrollScene",
+                "layout": "full_bleed_montage",
+                "surface": "media",
+                "text_anim": "masked_rise",
+                "emphasis": "accent_color",
+                "transition": "hard_cut",
+                "raw_dur": 2.8,
+                "breath_before": False,
+            }
+        )
 
-    # Deduplicate UI stages so dark_ui_hero keeps 1 WireframeSplit + at most 1 UiMorphStage
-    ui_count = 0
-    non_ui_fallbacks = [
-        ("ContrastSplitScene", "full_curtain", "dark"),
-        ("FramedCinemaScene", "framed_cinema", "light"),
-        ("SplitEditorialScene", "split_50_50", "light"),
-        ("SwissAsymmetricScene", "swiss_asymmetric", "light"),
-    ]
-    non_ui_idx = 0
-    for step in merged:
-        if step["type"] in ("wireframe_split_ui", "UiMorphStageScene"):
-            ui_count += 1
-            if archetype == "dark_ui_hero":
-                if ui_count == 1:
-                    step["type"] = "wireframe_split_ui"
-                    step["layout"] = "ui_stage"
-                    step["surface"] = "dark"
-                elif ui_count == 2:
-                    step["type"] = "UiMorphStageScene"
-                    step["layout"] = "ui_stage"
-                    step["surface"] = "dark"
-                else:
-                    t_name, l_name, s_mode = non_ui_fallbacks[non_ui_idx % len(non_ui_fallbacks)]
-                    non_ui_idx += 1
-                    step["type"] = t_name
-                    step["layout"] = l_name
-                    step["surface"] = s_mode
-            else:
-                if ui_count == 1:
-                    step["type"] = "UiMorphStageScene"
-                    step["layout"] = "ui_stage"
-                    step["surface"] = "dark"
-                else:
-                    t_name, l_name, s_mode = non_ui_fallbacks[non_ui_idx % len(non_ui_fallbacks)]
-                    non_ui_idx += 1
-                    step["type"] = t_name
-                    step["layout"] = l_name
-                    step["surface"] = s_mode
+    story_steps.append(
+        {
+            "slot": "proof_beats",
+            "type": "RapidKineticBeatsScene",
+            "layout": "kinetic_grid",
+            "surface": "accent",
+            "text_anim": "beat_punch",
+            "emphasis": "weight_contrast",
+            "transition": "hard_cut",
+            "raw_dur": 4.2,
+            "breath_before": False,
+        }
+    )
+    story_steps.append(
+        {
+            "slot": "lockup",
+            "type": "BrandLockupScene",
+            "layout": "centered_minimal",
+            "surface": "dark",
+            "text_anim": "masked_rise",
+            "emphasis": "clean_monochrome",
+            "transition": "hard_cut",
+            "raw_dur": 3.0,
+            "breath_before": False,
+        }
+    )
 
-    total_raw = sum(max(0.8, float(s["raw_dur"])) for s in merged) or 1.0
-    for step in merged:
+    total_raw = sum(max(0.8, float(s["raw_dur"])) for s in story_steps) or 1.0
+    for step in story_steps:
         step["weight"] = round(max(0.06, float(step["raw_dur"]) / total_raw), 4)
-    return merged
+    return story_steps
 
 
 def _schedule_breath_gaps_for_spec(spec: VideoTimelineSpec, blueprint: Any | None) -> None:
@@ -450,9 +386,12 @@ def _schedule_breath_gaps_for_spec(spec: VideoTimelineSpec, blueprint: Any | Non
     gaps: list[BreathGapSpec] = []
     gap_frames = max(7, min(11, int(round(0.30 * spec.fps))))  # 0.30s = 9fr at 30fps
 
-    # Anchor before Hero UI / Wireframe UI reveal (or finale Lockup for ultra-fast without UI)
+    # Anchor before Hero UI reveal (Continuous3DUiWorld / UiMorphStageScene / wireframe_split_ui)
     for idx, sc in enumerate(spec.scenes):
-        if sc.type in ("UiMorphStageScene", "wireframe_split_ui") and starts[idx] >= 24:
+        if (
+            sc.type in ("Continuous3DUiWorld", "UiMorphStageScene", "wireframe_split_ui")
+            and starts[idx] >= 24
+        ):
             st = max(12, starts[idx] - gap_frames)
             en = starts[idx]
             if en > st:
@@ -591,14 +530,64 @@ async def build_timeline_spec(
     if eff_bp is not None and getattr(eff_bp, "shot_map", None):
         steps = _steps_from_reference_blueprint(eff_bp, list(eff_dir.arc_meta.get("steps") or []))
     else:
-        steps = list(eff_dir.arc_meta.get("steps") or [])
+        steps = [
+            {
+                "slot": "hook",
+                "type": "AppleKineticTypeScene",
+                "layout": "centered_minimal",
+                "surface": "dark",
+                "text_anim": "masked_rise",
+                "emphasis": "accent_color",
+                "transition": "hard_cut",
+                "weight": 0.12,
+            },
+            {
+                "slot": "contrast",
+                "type": "ContrastSplitScene",
+                "layout": "full_curtain",
+                "surface": "light",
+                "text_anim": "beat_punch",
+                "emphasis": "accent_color",
+                "transition": "hard_cut",
+                "weight": 0.16,
+            },
+            {
+                "slot": "continuous_3d_ui",
+                "type": "Continuous3DUiWorld",
+                "layout": "ui_stage",
+                "surface": "dark",
+                "text_anim": "masked_rise",
+                "emphasis": "accent_color",
+                "transition": "whip_pan",
+                "weight": 0.36,
+            },
+            {
+                "slot": "proof_beats",
+                "type": "RapidKineticBeatsScene",
+                "layout": "kinetic_grid",
+                "surface": "accent",
+                "text_anim": "beat_punch",
+                "emphasis": "weight_contrast",
+                "transition": "hard_cut",
+                "weight": 0.21,
+            },
+            {
+                "slot": "lockup",
+                "type": "BrandLockupScene",
+                "layout": "centered_minimal",
+                "surface": "dark",
+                "text_anim": "masked_rise",
+                "emphasis": "clean_monochrome",
+                "transition": "hard_cut",
+                "weight": 0.15,
+            },
+        ]
     scenes: list[TimelineSceneSpec] = []
     split_counter = 0
     used_primary_ui_headline = False
 
     for idx, step in enumerate(steps):
         sc_type = str(step["type"])
-        layout = str(step["layout"])
         surface = str(step["surface"])
         text_anim = str(step["text_anim"])
         emphasis = str(step["emphasis"])
@@ -608,21 +597,41 @@ async def build_timeline_spec(
         slot = str(step.get("slot") or f"s{idx + 1}")
         sc_id = f"s{idx + 1}_{slot}"
 
-        if sc_type == "KineticHookScene":
+        if sc_type in ("KineticHookScene", "AppleKineticTypeScene"):
             scenes.append(
                 TimelineSceneSpec(
                     id=sc_id,
-                    type="KineticHookScene",
-                    durationInFrames=dur,
+                    type="AppleKineticTypeScene",
+                    durationInFrames=max(56, dur),
                     surfaceMode=surface,  # type: ignore[arg-type]
-                    layoutVariant=layout,  # type: ignore[arg-type]
+                    layoutVariant="centered_minimal",
                     textAnimation=text_anim,  # type: ignore[arg-type]
                     emphasisStyle=emphasis,  # type: ignore[arg-type]
                     transitionType=trans,  # type: ignore[arg-type]
-                    eyebrow=deck.hook_eyebrow,
-                    headline=deck.hook_headline,
-                    accentWord=deck.hook_accent_word or _pick_accent_word(deck.hook_headline),
-                    subline=deck.hook_subline,
+                    headline=deck.hook_headline if idx == 0 else deck.reveal_headline,
+                    accentWord=deck.hook_accent_word
+                    if idx == 0
+                    else (deck.reveal_accent or _pick_accent_word(deck.reveal_headline)),
+                    subline=deck.hook_subline if idx == 0 else deck.reveal_subline,
+                )
+            )
+        elif sc_type == "FullBleedMotionBrollScene":
+            has_vid = bool(m1_type == "video" and m1_file and m1_file.lower().endswith(".mp4"))
+            scenes.append(
+                TimelineSceneSpec(
+                    id=sc_id,
+                    type="FullBleedMotionBrollScene",
+                    durationInFrames=max(64, dur),
+                    surfaceMode="media" if has_vid else "dark",
+                    layoutVariant="full_bleed_montage",
+                    textAnimation=text_anim,  # type: ignore[arg-type]
+                    emphasisStyle=emphasis,  # type: ignore[arg-type]
+                    transitionType=trans,  # type: ignore[arg-type]
+                    headline=deck.broll_1_headline,
+                    accentWord=deck.broll_1_accent or _pick_accent_word(deck.broll_1_headline),
+                    subline=deck.reveal_subline,
+                    mediaType="video" if has_vid else "none",
+                    mediaFile=m1_file if has_vid else None,
                 )
             )
         elif sc_type == "RapidBrollMontageScene":
@@ -743,7 +752,8 @@ async def build_timeline_spec(
                     noiseVariant="grid_3d",
                 )
             )
-        elif sc_type in ("UiMorphStageScene", "wireframe_split_ui"):
+        elif sc_type in ("Continuous3DUiWorld", "UiMorphStageScene", "wireframe_split_ui"):
+            is_cont = sc_type == "Continuous3DUiWorld"
             is_wire = sc_type == "wireframe_split_ui"
             if not used_primary_ui_headline:
                 ui_hl = deck.ui_headline
@@ -752,19 +762,25 @@ async def build_timeline_spec(
             else:
                 ui_hl = deck.broll_2_headline or deck.contrast_headline or deck.reveal_headline
                 ui_ac = _pick_accent_word(ui_hl)
+            eff_type = (
+                "Continuous3DUiWorld"
+                if is_cont
+                else ("wireframe_split_ui" if is_wire else "UiMorphStageScene")
+            )
+            min_ui_dur = 225 if is_cont else (120 if is_wire else 110)
             scenes.append(
                 TimelineSceneSpec(
                     id=sc_id,
-                    type="wireframe_split_ui" if is_wire else "UiMorphStageScene",
-                    durationInFrames=max(120 if is_wire else 110, dur),
+                    type=eff_type,
+                    durationInFrames=max(min_ui_dur, min(270, dur) if is_cont else dur),
                     surfaceMode="dark",
                     layoutVariant="ui_stage",
                     textAnimation=text_anim,  # type: ignore[arg-type]
                     emphasisStyle=emphasis,  # type: ignore[arg-type]
                     transitionType=trans,  # type: ignore[arg-type]
                     backdropStyle="silky_cloth",
-                    focusPullTarget="preview" if is_wire else "code",
-                    shortcutHud="⌘ K" if is_wire else "⏎",
+                    focusPullTarget="code" if is_cont else ("preview" if is_wire else "code"),
+                    shortcutHud="⌘ ⏎" if is_cont else ("⌘ K" if is_wire else "⏎"),
                     headline=ui_hl,
                     accentWord=ui_ac,
                     uiWorkspaceLabel=deck.ui_workspace_label,
@@ -909,6 +925,13 @@ async def build_timeline_spec(
     bp_slug = str(getattr(eff_bp, "slug", "") or "")
     bp_arch = str(getattr(eff_bp, "style_archetype", "") or "")
     letterbox_mode = "cinema_punch" if bp_arch == "ultra_fast_kinetic" else "none"
+    has_video_broll = any(
+        sc.mediaType == "video"
+        and bool(sc.mediaFile)
+        and str(sc.mediaFile).lower().endswith(".mp4")
+        for sc in scenes
+    )
+    broll_mode = "motion_video_only" if has_video_broll else "pure_3d_motion"
     spec = VideoTimelineSpec(
         jobId=job_id,
         fps=locked.fps,
@@ -922,6 +945,7 @@ async def build_timeline_spec(
         playbookId=f"ref:{bp_slug}" if bp_slug else f"{eff_dir.visual_world}:{eff_dir.story_arc}",
         visualPreset=eff_dir.preset_compat,
         letterboxMode=letterbox_mode,  # type: ignore[arg-type]
+        brollMode=broll_mode,  # type: ignore[arg-type]
         productName=prod,
         language=brief.language,
         fontPairId=eff_font_pair,
@@ -933,15 +957,17 @@ async def build_timeline_spec(
         filmGrainOpacity=0.032,
         audioMode=brief.audio_mode,
         musicFile=eff_music,
-        musicVolume=0.24 if voiceover_file else 0.76,
+        musicVolume=0.24 if voiceover_file else 0.68,
         voiceoverFile=voiceover_file,
         scenes=scenes,
     )
 
     validate_no_cliches_and_word_limits(spec)
     enforce_pacing_and_polarity(spec, eff_dir)
+    spec, _ = validate_and_enforce_preproduction(spec, video_only_broll=True)
     _schedule_breath_gaps_for_spec(spec, eff_bp)
     snapped = snap_timeline_to_beats(spec, beat_map, sfx_catalog)
+    snapped, _ = validate_and_enforce_preproduction(snapped, video_only_broll=True)
     _schedule_breath_gaps_for_spec(snapped, eff_bp)
     slop = audit_spec_anti_slop(snapped)
     if slop:

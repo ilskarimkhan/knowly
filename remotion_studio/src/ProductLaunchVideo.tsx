@@ -39,6 +39,9 @@ import { SubSecondMacroMontageScene } from './scenes/SubSecondMacroMontageScene'
 import { SwissAsymmetricScene } from './scenes/SwissAsymmetricScene';
 import { UiMorphStageScene } from './scenes/UiMorphStageScene';
 import { WireframeSplitUiScene } from './scenes/WireframeSplitUiScene';
+import { Continuous3DUiWorld } from './scenes/Continuous3DUiWorld';
+import { AppleKineticTypeScene } from './scenes/AppleKineticTypeScene';
+import { FullBleedMotionBrollScene } from './scenes/FullBleedMotionBrollScene';
 
 const WhipPanComponent: React.FC<TransitionPresentationComponentProps<Record<string, never>>> = ({
   children,
@@ -145,6 +148,12 @@ const renderScene = (scene: TimelineScene, spec: VideoTimelineSpec) => {
       return <ContrastSplitScene {...props} />;
     case 'BrandLockupScene':
       return <BrandLockupScene {...props} />;
+    case 'Continuous3DUiWorld':
+      return <Continuous3DUiWorld {...props} />;
+    case 'AppleKineticTypeScene':
+      return <AppleKineticTypeScene {...props} />;
+    case 'FullBleedMotionBrollScene':
+      return <FullBleedMotionBrollScene {...props} />;
     case 'staccato_stutter':
       return <StaccatoStutterScene {...props} />;
     case 'subsecond_macro_montage':

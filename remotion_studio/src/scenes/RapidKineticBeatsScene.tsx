@@ -3,6 +3,7 @@ import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } fr
 import { CameraRig } from '../components/CameraRig';
 import { VisualPresetTheme, resolveSurfaceTheme } from '../presets';
 import { TimelineScene, VideoTimelineSpec } from '../schema';
+import { ensureWcagTextContrast } from '../utils/easing';
 
 interface SceneProps {
   scene: TimelineScene;
@@ -38,6 +39,7 @@ export const RapidKineticBeatsScene: React.FC<SceneProps> = ({ scene, theme, spe
 
   const activeBeat = beats[activeIdx];
   const beatTheme = resolveSurfaceTheme(theme.id, activeBeat.surfaceMode || 'accent', spec);
+  const safeAccent = ensureWcagTextContrast(beatTheme.accent, beatTheme.bg, 4.5);
 
   const punch = spring({
     frame: localFrame,
@@ -70,30 +72,16 @@ export const RapidKineticBeatsScene: React.FC<SceneProps> = ({ scene, theme, spe
             transform: `scale(${punchScale.toFixed(4)})`,
           }}
         >
-          {/* Architectural Beat Index Numeral */}
-          <div
-            style={{
-              fontFamily: beatTheme.monoFont,
-              fontSize: isVertical ? 26 : 24,
-              fontWeight: 600,
-              letterSpacing: '0.2em',
-              color: beatTheme.mutedText,
-              marginBottom: 26,
-              filter: idxBlur > 0.2 ? `blur(${idxBlur.toFixed(1)}px)` : undefined,
-            }}
-          >
-            0{activeIdx + 1} / 0{beats.length}
-          </div>
-
-          {/* Sub-beat word reveal locked to localFrame */}
+          {/* Sub-beat word reveal locked to localFrame — 1 bold thought, zero corner counters */}
           <div
             style={{
               display: 'flex',
               flexWrap: 'wrap',
               justifyContent: 'center',
               gap: `0 ${isVertical ? 22 : 28}px`,
-              rowGap: 10,
+              rowGap: 14,
               maxWidth: isVertical ? 900 : 1440,
+              padding: '18px 0',
             }}
           >
             {beatWords.map((w, wi) => {
@@ -108,7 +96,7 @@ export const RapidKineticBeatsScene: React.FC<SceneProps> = ({ scene, theme, spe
               const blur = interpolate(wp, [0, 1], [10, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
               const fSize = isVertical ? 88 : 112;
               return (
-                <span key={`${activeIdx}-${wi}`} style={{ display: 'inline-block', overflow: 'hidden', paddingBottom: 12 }}>
+                <span key={`${activeIdx}-${wi}`} style={{ display: 'inline-block', overflow: 'hidden', padding: '12px 0' }}>
                   <span
                     style={{
                       display: 'inline-block',
@@ -118,9 +106,9 @@ export const RapidKineticBeatsScene: React.FC<SceneProps> = ({ scene, theme, spe
                       fontStyle: isAcc ? 'italic' : 'normal',
                       fontWeight: isAcc ? 600 : 800,
                       fontSize: isAcc ? Math.round(fSize * 1.07) : fSize,
-                      lineHeight: 1.03,
+                      lineHeight: 1.18,
                       letterSpacing: '-0.035em',
-                      color: isAcc ? beatTheme.accent : beatTheme.text,
+                      color: isAcc ? safeAccent : beatTheme.text,
                     }}
                   >
                     {w}

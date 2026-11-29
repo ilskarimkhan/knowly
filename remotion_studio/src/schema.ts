@@ -84,10 +84,14 @@ export const SceneTypeSchema = z.enum([
   'MetricProofScene',
   'ContrastSplitScene',
   'BrandLockupScene',
+  'Continuous3DUiWorld',
+  'AppleKineticTypeScene',
+  'FullBleedMotionBrollScene',
   'staccato_stutter',
   'subsecond_macro_montage',
   'wireframe_split_ui',
 ]);
+export const BrollModeSchema = z.enum(['pure_3d_motion', 'motion_video_only']);
 
 export const LetterboxModeSchema = z.enum(['none', 'cinema_punch', 'always_239']);
 export const BackdropStyleSchema = z.enum(['silky_cloth', 'liquid_mesh', 'solid']);
@@ -190,6 +194,8 @@ export const TimelineSceneSchema = z.object({
   backdropStyle: BackdropStyleSchema.default('solid'),
   staccatoWords: z.array(z.string()).default([]),
   macroHorizonMode: z.enum(['center', 'horizon']).default('horizon'),
+  typingEndFrameOffset: z.number().int().min(10).default(86),
+  clickFrameOffset: z.number().int().min(12).default(108),
 });
 
 export const SfxEventSchema = z.object({
@@ -226,6 +232,8 @@ export const VideoTimelineSpecSchema = z.object({
   playbookId: z.string().default('apple_dont_blink'),
   visualPreset: VisualPresetSchema.default('apple_obsidian'),
   letterboxMode: LetterboxModeSchema.default('none'),
+  brollMode: BrollModeSchema.default('pure_3d_motion'),
+  textAccentHex: z.string().default(''),
   productName: z.string(),
   language: z.string().default('ru'),
   fontPairId: FontPairIdSchema.default('editorial_luxury'),

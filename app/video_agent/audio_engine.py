@@ -228,14 +228,16 @@ def snap_timeline_to_beats(
     # 3. Build studio SFX layers (impact, whoosh, click, riser, chime, shutter - rotating pool variations)
     sfx_events: list[SfxEventSpec] = []
     cue_aliases = {
-        "sub_impact": ("impact", "sub_impact"),
-        "air_whoosh": ("whoosh", "air_whoosh", "soft_whoosh"),
-        "soft_whoosh": ("whoosh", "air_whoosh", "soft_whoosh"),
-        "ui_click": ("click", "ui_click"),
-        "key_tick": ("click", "ui_click"),
+        "sub_impact": ("sub_impact", "impact"),
+        "air_whoosh": ("whoosh_soft", "whoosh", "air_whoosh", "soft_whoosh"),
+        "soft_whoosh": ("whoosh_soft", "whoosh", "air_whoosh", "soft_whoosh"),
+        "ui_click": ("ui_click", "click", "hit_punch"),
+        "hit_punch": ("ui_click", "hit_punch", "click"),
+        "key_tick": ("ui_click", "click"),
         "riser": ("riser",),
-        "chime": ("chime", "glass_chime"),
-        "shutter": ("shutter", "click", "ui_click"),
+        "chime": ("shimmer_outro", "chime", "glass_chime"),
+        "shimmer_outro": ("shimmer_outro", "chime", "glass_chime"),
+        "shutter": ("ui_click", "shutter", "click"),
     }
     var_counters: dict[str, int] = {}
 
@@ -307,12 +309,16 @@ def snap_timeline_to_beats(
                 _add_sfx("riser", max(8, sc_start - 2), 0.44)
             _add_sfx("sub_impact", sc_start, 0.76)
 
-        if scene.type == "UiMorphStageScene":
-            type_start = sc_start + int(0.55 * fps)
-            tick_step = max(4, int(round(0.28 * fps)))
-            for t_idx in range(3):
-                _add_sfx("ui_click", type_start + t_idx * tick_step, 0.24)
-            _add_sfx("ui_click", sc_start + int(scene.durationInFrames * 0.56), 0.38)
+        if scene.type in ("UiMorphStageScene", "Continuous3DUiWorld"):
+            type_start = sc_start + int(0.9 * fps)
+            click_off = int(getattr(scene, "clickFrameOffset", int(scene.durationInFrames * 0.45)))
+            tick_step = max(5, int(round(0.28 * fps)))
+            for t_idx in range(4):
+                tick_f = type_start + t_idx * tick_step
+                if tick_f < sc_start + click_off - 6:
+                    _add_sfx("ui_click", tick_f, 0.36)
+            _add_sfx("ui_click", sc_start + min(click_off, scene.durationInFrames - 20), 0.56)
+            _add_sfx("shimmer_outro", sc_start + int(scene.durationInFrames * 0.72), 0.48)
 
         if scene.type == "wireframe_split_ui":
             _add_sfx("shutter", sc_start + 13, 0.34)
@@ -338,12 +344,16 @@ def snap_timeline_to_beats(
 
     for gap in spec.breathGaps:
         _add_sfx(
-            "shutter" if gap.endFrame - gap.startFrame >= 5 else "ui_click",
+            "ui_click",
             gap.startFrame + 3,
-            0.50,
+            0.54,
         )
         _add_sfx("sub_impact", gap.endFrame, 0.82)
 
+    if spec.scenes and spec.scenes[-1].type == "BrandLockupScene":
+        _add_sfx("shimmer_outro", starts[-1] + 4, 0.54)
+
+    spec.musicVolume = 0.68
     spec.sfxEvents = sorted(sfx_events, key=lambda e: e.startFrame)
     return spec
 

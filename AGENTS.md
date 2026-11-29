@@ -38,6 +38,24 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — 99Sounds Vault Ingest, 2-Stage Preproduction Validators & Three.js `Continuous3DUiWorld`
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Инжест 99Sounds SFX-паков и музыкального сейфа (`app/video_agent/ingest_audio_vault.py`, `audio_vault.py`, `audio_engine.py`)**:
+    - Распакованы оба архива из `assets_vault/raw_packs/` (`99SxFS Cinematic Sounds.zip` + `99 Sound Effects.rar` через `tar -xf`), отобраны, очищены (`silenceremove`, `lowpass`, `-5 LUFS` `loudnorm`, fade-out) и проиндексированы с `peak_offset_frames` **31** студийный SFX в 5 пулах (`sub_impact`: 10, `whoosh_soft`: 7, `riser`: 4, `ui_click`: 6, `shimmer_outro`: 4).
+    - Проиндексированы **11** треков (`6` пользовательских `.mp3` из `assets_vault/music/` + `5` Freesound `.wav`) с вычислением `best_start_sec`, `drop_frame`, `bpm`, `beatFrames[]` и `mood` (`dark_tech` / `energetic_percussion` / `editorial_warm`), `loudnorm=-13 LUFS`, паузами дыхания `-28.0 dB` + `sub_impact` на возврате. Исправлен `ensure_vault_music_catalog` для возврата `source in ("user_local", "user_mp3")`.
+  - **2. 2-этапный Пре-продакшн, Video-Only B-Roll и валидаторы (`app/video_agent/preproduction.py`, `asset_manifest.py`, `broll_harvester.py`, `copywriter.py`, `font_manager.py`, `schemas.py`)**:
+    - Реализован `validate_and_enforce_preproduction`: закон бюджета чтения `min_duration_sec = max(beat_min, (word_count / 2.6) + 0.75)`, `0` микротекстов `< 28px` (`eyebrow=""`, `markerLabel=""`), `0` английских затычек в RU, `0` оборванных предлогов (`перед` и т.п. в заголовках и `uiPrompt`), `0` сырых `\n` в `uiCodeLines`, 100% допечатывание `uiPrompt` до клика курсора (`typingEndFrameOffset <= clickFrameOffset - 6`), анти-слоп и WCAG-контраст `>= 4.5:1`.
+    - `asset_manifest.py` и `broll_harvester.py`: строгий запрет фото `.jpg`/`.png` в B-Roll (`video_only=True`), проверка движения `compute_video_motion_score`, защита от дублей и режим `pure_3d_motion` для `dark_ui_hero`. Замена `Unbounded` на `Manrope + Inter`.
+  - **3. Remotion Three.js WebGL & Motion Engine (`remotion_studio/`)**:
+    - Установлены точные версии `@remotion/three@4.0.547`, `@remotion/paths@4.0.547`, `@remotion/shapes@4.0.547`, `three@0.187.0`, `@types/three@0.187.0`, `@react-three/fiber@9.8.2`; добавлен `Config.setChromiumOpenGlRenderer('angle')` в `remotion.config.ts`.
+    - Созданы `utils/easing.ts` (`expoInOut`, `quartOut`, `overshootSnap`, `secondaryDelay`, `ensureWcagTextContrast`), `components/ThreeAbstractWorld.tsx` (Three.js 3D сцена с `visualizeAudio`), `scenes/Continuous3DUiWorld.tsx` (единый 7–9с 3D-пролёт с DoF-фокус-пуллом, 100% набором текста, кликом, `@remotion/paths` галочкой и многострочным кодом), `scenes/AppleKineticTypeScene.tsx` и `scenes/FullBleedMotionBrollScene.tsx`; обновлены `ProductLaunchVideo.tsx`, `BrandLockupScene.tsx`, `ContrastSplitScene.tsx`, `RapidKineticBeatsScene.tsx`, `director.py`, `pipeline.py`, `renderer.py`.
+  - **4. Верификация**:
+    - `npx tsc --noEmit`: `0`; `ruff format` & `ruff check app/ tests/ run_telegram_bot.py`: `All checks passed!`; `30/30` unittest (`test_product_launch_video_agent`, `test_phase3_video_integration`, `test_phase4_artifact_editor`, `test_brain_orchestrator`): `OK`.
+    - Рендер и аудит эталона `remotion_studio/out/flagship_3d_launch.mp4` (`obsidian_cinema` / `raycast_launch` / `pure_3d_motion`, музыка `music/monume_techno_570702.wav` из пользовательского `.mp3`, 18 SFX из 99Sounds, `1920x1080`, `30.0 fps`, `h264`, `aac`, `27.819s`, `11,343,780` байт, `Motion QA passed=True`, `0` нарушений по всем 9 метрикам, `probe_sheet.png` проверен визуально).
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен на новом движке (`Continuous3DUiWorld` + Three.js + 99Sounds + user MP3s) и готов к тестам в Telegram.
+
 ### `[Gemini]` — Shot Subdivision Guard, -28 dB Breath Gaps & 7 Cinema Primitives (Reference DNA v2)
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

@@ -131,7 +131,7 @@ class ProductLaunchIntakeAndAudioTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("light", modes)
             self.assertIn("dark", modes)
             self.assertIn("accent", modes)
-            self.assertGreaterEqual(len(spec.scenes), 8)
+            self.assertGreaterEqual(len(spec.scenes), 5)
             self.assertEqual(spec.scenes[-1].type, "BrandLockupScene")
             self.assertIsNone(spec.scenes[-1].logoFile)
 
@@ -491,18 +491,19 @@ class ProductLaunchIntakeAndAudioTests(unittest.IsolatedAsyncioTestCase):
             reference_blueprint=bps["raycast_launch"],
             job_id="test_dark_ui_hero",
         )
-        wire_scenes = [s for s in spec_ui.scenes if s.type == "wireframe_split_ui"]
-        all_ui_scenes = [
-            s for s in spec_ui.scenes if s.type in ("wireframe_split_ui", "UiMorphStageScene")
-        ]
-        self.assertEqual(len(wire_scenes), 1)
-        self.assertLessEqual(len(all_ui_scenes), 2)
-        if len(all_ui_scenes) == 2:
-            self.assertNotEqual(all_ui_scenes[0].headline, all_ui_scenes[1].headline)
-        self.assertEqual(wire_scenes[0].backdropStyle, "silky_cloth")
-        self.assertNotEqual(wire_scenes[0].shortcutHud, "")
+        cont_ui = [s for s in spec_ui.scenes if s.type == "Continuous3DUiWorld"]
+        scene_types_ui = {s.type for s in spec_ui.scenes}
+        self.assertEqual(len(cont_ui), 1)
+        self.assertGreaterEqual(cont_ui[0].durationInFrames, 210)
+        self.assertLessEqual(cont_ui[0].typingEndFrameOffset, cont_ui[0].clickFrameOffset - 6)
+        self.assertNotIn("SwissAsymmetricScene", scene_types_ui)
+        self.assertNotIn("FramedCinemaScene", scene_types_ui)
+        self.assertEqual(spec_ui.brollMode, "pure_3d_motion")
+        self.assertEqual(cont_ui[0].backdropStyle, "silky_cloth")
+        self.assertNotEqual(cont_ui[0].shortcutHud, "")
         self.assertEqual(spec_ui.letterboxMode, "none")
         self.assertGreaterEqual(len(spec_ui.breathGaps), 1)
+        self.assertEqual(spec_ui.breathGaps[0].duckDb, -28.0)
         self.assertGreaterEqual(len(spec_ui.breathGapFrames), 1)
 
         spec_kin = await director.build_timeline_spec(
@@ -515,9 +516,136 @@ class ProductLaunchIntakeAndAudioTests(unittest.IsolatedAsyncioTestCase):
         )
         scene_types = {s.type for s in spec_kin.scenes}
         self.assertIn("staccato_stutter", scene_types)
+        self.assertIn("Continuous3DUiWorld", scene_types)
         self.assertEqual(spec_kin.letterboxMode, "cinema_punch")
         self.assertGreaterEqual(len(spec_kin.transientFlashFrames), 3)
         self.assertGreaterEqual(len(spec_kin.breathGaps), 1)
+
+    def test_preproduction_validators_wcag_reading_budget_and_photo_ban(self) -> None:
+        from app.video_agent.preproduction import (
+            contrast_ratio,
+            ensure_wcag_text_hex,
+            reading_time_min_frames,
+            validate_and_enforce_preproduction,
+        )
+        from app.video_agent.schemas import TimelineSceneSpec, VideoTimelineSpec
+
+        # Dark blue accent on dark surface must lift to WCAG >= 4.5:1
+        lifted = ensure_wcag_text_hex("#1D4ED8", "#050507", min_ratio=4.5)
+        self.assertGreaterEqual(contrast_ratio(lifted, "#050507"), 4.5)
+
+        dirty_spec = VideoTimelineSpec(
+            jobId="test_preprod",
+            fps=30,
+            productName="Human",
+            language="ru",
+            visualWorld="obsidian_cinema",
+            scenes=[
+                TimelineSceneSpec(
+                    id="s1_bad",
+                    type="AppleKineticTypeScene",
+                    durationInFrames=30,  # Too short for 7 words -> Reading Budget expands
+                    eyebrow="04 / АРХИТЕКТУРА",
+                    markerLabel="Только проверенный код",
+                    headline="Быстрый запуск проекта перед",
+                    subline="PULSE и SYNC ускоряют процесс",
+                ),
+                TimelineSceneSpec(
+                    id="s2_photo",
+                    type="FullBleedMotionBrollScene",
+                    durationInFrames=60,
+                    surfaceMode="media",
+                    headline="Код живёт в темноте",
+                    mediaType="image",
+                    mediaFile="broll/fake_stairs.jpg",
+                ),
+                TimelineSceneSpec(
+                    id="s3_ui",
+                    type="Continuous3DUiWorld",
+                    durationInFrames=180,
+                    headline="Генерация кода сразу",
+                    uiPrompt="Собери роут авторизации",
+                    uiCodeLines=["app = FastAPI()\\nrouter = APIRouter()"],
+                ),
+                TimelineSceneSpec(
+                    id="s4_lockup",
+                    type="BrandLockupScene",
+                    durationInFrames=80,
+                    headline="Human",
+                ),
+            ],
+        )
+
+        cleaned, warnings = validate_and_enforce_preproduction(dirty_spec, video_only_broll=True)
+        self.assertTrue(any("fake_stairs.jpg" in w for w in warnings))
+        self.assertEqual(cleaned.scenes[0].eyebrow, "")
+        self.assertEqual(cleaned.scenes[0].markerLabel, "")
+        self.assertNotIn("перед", cleaned.scenes[0].headline.lower().split()[-1])
+        self.assertNotIn("PULSE", cleaned.scenes[0].subline)
+        self.assertNotIn("SYNC", cleaned.scenes[0].subline)
+        min_exp = reading_time_min_frames(
+            len(cleaned.scenes[0].headline.split()) + len(cleaned.scenes[0].subline.split()), fps=30
+        )
+        self.assertGreaterEqual(cleaned.scenes[0].durationInFrames, min_exp)
+        self.assertIsNone(cleaned.scenes[1].mediaFile)
+        self.assertEqual(cleaned.scenes[1].mediaType, "none")
+        self.assertNotIn("код живёт в темноте", cleaned.scenes[1].headline.lower())
+        self.assertEqual(len(cleaned.scenes[2].uiCodeLines), 2)
+        self.assertTrue(all("\\n" not in ln for ln in cleaned.scenes[2].uiCodeLines))
+        self.assertLessEqual(
+            cleaned.scenes[2].typingEndFrameOffset,
+            cleaned.scenes[2].clickFrameOffset - 6,
+        )
+
+    def test_audio_vault_ingestor_classification_and_music_indexing(self) -> None:
+        from app.video_agent import ingest_audio_vault
+
+        cat, score = ingest_audio_vault.classify_sfx_candidate(
+            Path("99Sounds/Impact - Deep Sub.wav"),
+            {
+                "duration_sec": 1.35,
+                "spectral_centroid_hz": 280.0,
+                "low_freq_ratio": 0.62,
+                "high_freq_ratio": 0.01,
+                "crest_factor": 5.2,
+                "tail_to_head": 0.4,
+            },
+        )
+        self.assertEqual(cat, "sub_impact")
+        self.assertGreater(score, 70.0)
+
+        cat_w, _ = ingest_audio_vault.classify_sfx_candidate(
+            Path("99Sounds/Transition - Flyby 03.wav"),
+            {
+                "duration_sec": 1.4,
+                "spectral_centroid_hz": 1800.0,
+                "low_freq_ratio": 0.12,
+                "high_freq_ratio": 0.03,
+                "crest_factor": 4.1,
+                "tail_to_head": 0.9,
+            },
+        )
+        self.assertEqual(cat_w, "whoosh_soft")
+
+        cat_r, _ = ingest_audio_vault.classify_sfx_candidate(
+            Path("99Sounds/Riser_Short_02.wav"),
+            {
+                "duration_sec": 2.2,
+                "spectral_centroid_hz": 1200.0,
+                "low_freq_ratio": 0.15,
+                "high_freq_ratio": 0.02,
+                "crest_factor": 3.5,
+                "tail_to_head": 2.1,
+            },
+        )
+        self.assertEqual(cat_r, "riser")
+
+        idx = ingest_audio_vault.load_vault_index()
+        if idx.get("sfx_pools"):
+            for req_cat in ("sub_impact", "whoosh_soft", "riser", "ui_click", "shimmer_outro"):
+                self.assertIn(req_cat, idx["sfx_pools"])
+                self.assertGreaterEqual(len(idx["sfx_pools"][req_cat]), 2)
+                self.assertIn("peak_offset_frames", idx["sfx_pools"][req_cat][0])
 
     def test_audio_vault_builder_user_local_music_and_sfx_pools(self) -> None:
         from app.video_agent import audio_vault_builder

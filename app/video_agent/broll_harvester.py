@@ -172,9 +172,9 @@ async def _vision_accepts_media(
                 f"Product domain: '{domain_txt}'. Target look: '{mood_txt}'.\n"
                 f"Scene headline: '{head_txt}'. Search query: '{query}'.\n"
                 "Strictly REJECT (approved: false, ok: false) if ANY holds:\n"
-                "1. Frame is blurry, out-of-focus, muddy, or murky dark grey;\n"
-                "2. Contains domestic/unrelated objects (bed, bedroom, food, pets, sofa, random living room);\n"
-                "3. Contains stock watermarks or ugly overlaid text.\n"
+                "1. Frame is blurry, out-of-focus, muddy, murky dark grey, or a static still;\n"
+                "2. Contains unrelated/random objects (stairs, buildings, skyscrapers, red curtains, spheres/balls, bedrooms, food, pets, sofa, living room, foreign jQuery/legacy code screenshots);\n"
+                "3. Contains stock watermarks or overlaid UI/text.\n"
                 'Return strict JSON: {"approved": true|false, "ok": true|false, "reason": "short"}'
             ),
             system_prompt="You are a strict Visual Curator. Reply with compact single-line JSON only.",
@@ -194,12 +194,12 @@ async def _vision_accepts_media(
         return True
 
 
-def _extract_first_frame_jpeg(mp4_path: Path) -> bytes:
+def _extract_first_frame_jpeg(mp4_path: Path, ss_sec: str = "1.5") -> bytes:
     with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
         jpg = Path(tmp.name)
     try:
         res = ffmpeg_engine.run_ffmpeg(
-            ["-ss", "1.5", "-i", str(mp4_path), "-frames:v", "1", "-q:v", "3", str(jpg)]
+            ["-ss", ss_sec, "-i", str(mp4_path), "-frames:v", "1", "-q:v", "3", str(jpg)]
         )
         if res.returncode == 0 and jpg.exists():
             return jpg.read_bytes()
@@ -208,6 +208,25 @@ def _extract_first_frame_jpeg(mp4_path: Path) -> bytes:
     finally:
         jpg.unlink(missing_ok=True)
     return b""
+
+
+def compute_video_motion_score(mp4_path: Path) -> float:
+    """Computes inter-frame luminance diff (optical-flow proxy) across 0.4s/1.4s/2.4s frames."""
+    arrays: list[np.ndarray] = []
+    for ss in ("0.4", "1.4", "2.4"):
+        raw_jpg = _extract_first_frame_jpeg(mp4_path, ss_sec=ss)
+        if not raw_jpg:
+            continue
+        try:
+            with Image.open(io.BytesIO(raw_jpg)) as im:
+                gray = im.convert("L").resize((160, 90), Image.Resampling.BILINEAR)
+                arrays.append(np.asarray(gray, dtype=np.float32))
+        except Exception:
+            continue
+    if len(arrays) < 2:
+        return 0.0
+    diffs = [float(np.mean(np.abs(arrays[i + 1] - arrays[i]))) for i in range(len(arrays) - 1)]
+    return round(max(diffs) if diffs else 0.0, 2)
 
 
 async def _search_pixabay_videos(
@@ -417,13 +436,14 @@ async def hunt_broll_for_query(
     product_domain: str = "",
     scene_headline: str = "",
     visual_world_mood: str = "",
+    video_only: bool = True,
 ) -> dict[str, str] | None:
     """Finds/downloads/trims B-Roll into assets_vault/broll and copies to remotion_studio/public/broll/."""
     clean_q = " ".join(str(query or "").strip().split())
     if not clean_q:
         return None
 
-    excluded = exclude_files or set()
+    excluded = exclude_files if exclude_files is not None else set()
     vault_broll = vault_dir / "broll"
     vault_broll.mkdir(parents=True, exist_ok=True)
     pub_broll = public_dir / "broll"
@@ -436,13 +456,19 @@ async def hunt_broll_for_query(
     cached = broll_index.get(q_hash)
     if isinstance(cached, dict):
         c_path = Path(str(cached.get("path") or ""))
+        c_type = str(cached.get("mediaType") or "video")
         rel_name = f"broll/{c_path.name}"
-        if c_path.exists() and c_path.stat().st_size > 10_000 and rel_name not in excluded:
+        if (
+            (not video_only or (c_type == "video" and c_path.suffix.lower() == ".mp4"))
+            and c_path.exists()
+            and c_path.stat().st_size > 10_000
+            and rel_name not in excluded
+        ):
             dst = pub_broll / c_path.name
             shutil.copy2(c_path, dst)
             excluded.add(rel_name)
             return {
-                "mediaType": str(cached.get("mediaType") or "video"),
+                "mediaType": c_type,
                 "mediaFile": rel_name,
                 "source": str(cached.get("source") or "vault"),
             }
@@ -487,6 +513,13 @@ async def hunt_broll_for_query(
                     trimmed_vault_mp4 = vault_broll / f"{q_hash}_{idx}.mp4"
                     if not _trim_and_normalize_video(raw_mp4, trimmed_vault_mp4, aspect_ratio):
                         continue
+                    motion_score = compute_video_motion_score(trimmed_vault_mp4)
+                    if motion_score < 1.8:
+                        _log.info(
+                            "Rejected near-static B-Roll %r (motion=%.2f)", clean_q, motion_score
+                        )
+                        trimmed_vault_mp4.unlink(missing_ok=True)
+                        continue
                     frame_jpg = _extract_first_frame_jpeg(trimmed_vault_mp4)
                     if frame_jpg:
                         sharpness = compute_sharpness_laplacian(frame_jpg)
@@ -507,11 +540,14 @@ async def hunt_broll_for_query(
                             continue
                     dst = pub_broll / trimmed_vault_mp4.name
                     shutil.copy2(trimmed_vault_mp4, dst)
+                    rel_vid = f"broll/{dst.name}"
+                    excluded.add(rel_vid)
                     broll_index[q_hash] = {
                         "query": clean_q,
                         "aspect_ratio": aspect_ratio,
                         "mediaType": "video",
                         "path": str(trimmed_vault_mp4),
+                        "motion_score": motion_score,
                         "source": cand["source"],
                         "updated_at": time.time(),
                     }
@@ -519,7 +555,7 @@ async def hunt_broll_for_query(
                     save_vault_index(index, vault_dir)
                     return {
                         "mediaType": "video",
-                        "mediaFile": f"broll/{dst.name}",
+                        "mediaFile": rel_vid,
                         "source": cand["source"],
                     }
                 finally:
@@ -556,6 +592,9 @@ async def hunt_broll_for_query(
                 }
         except Exception:
             pass
+
+        if video_only:
+            return None
 
         # Fallback to Pixabay Photo + NASA + Wikimedia Commons + Openverse
         if api_key:

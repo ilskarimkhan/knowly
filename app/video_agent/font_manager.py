@@ -44,15 +44,14 @@ FONT_PAIRS: dict[FontPairId, dict[str, str]] = {
         ),
     },
     "bold_launch": {
-        "label": "Bold Launch (Unbounded + Manrope)",
-        "display_family": "Unbounded",
-        "body_family": "Manrope",
-        "accent_family": "Cormorant Garamond",
+        "label": "Clean Modern (Manrope + Inter)",
+        "display_family": "Manrope",
+        "body_family": "Inter",
+        "accent_family": "Manrope",
         "mono_family": "JetBrains Mono",
         "css2_query": (
-            "family=Unbounded:wght@500;700"
-            "&family=Manrope:wght@400;500;600;700"
-            "&family=Cormorant+Garamond:ital,wght@1,600"
+            "family=Manrope:wght@300;400;600;700;800"
+            "&family=Inter:wght@400;500;600;700"
             "&family=JetBrains+Mono:wght@400;500&display=swap"
         ),
     },

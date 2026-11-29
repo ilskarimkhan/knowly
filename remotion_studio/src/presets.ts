@@ -2,6 +2,7 @@ import { loadFont as loadInter } from '@remotion/google-fonts/Inter';
 import { loadFont as loadCormorant } from '@remotion/google-fonts/CormorantGaramond';
 import { loadFont as loadJetBrainsMono } from '@remotion/google-fonts/JetBrainsMono';
 import { SurfaceMode, VideoTimelineSpec, VisualPresetId, VisualWorldId } from './schema';
+import { ensureWcagTextContrast } from './utils/easing';
 
 const interLoaded = loadInter('normal', {
   weights: ['300', '400', '500', '600', '700', '800'],
@@ -128,6 +129,7 @@ export function resolveSurfaceTheme(
   const mono = spec?.monoFontFamily ? `'${spec.monoFontFamily}', ${monoLoaded.fontFamily}, monospace` : monoLoaded.fontFamily;
 
   if (surfaceMode === 'light') {
+    const safeAccent = ensureWcagTextContrast(c.accent, c.lightBg, 4.5);
     return {
       id: c.presetCompat,
       visualWorld: worldId,
@@ -137,7 +139,7 @@ export function resolveSurfaceTheme(
       surfaceElevated: '#FFFFFF',
       text: '#121212',
       mutedText: '#4B4A46',
-      accent: c.accent,
+      accent: safeAccent,
       accentSecondary: c.accentSecondary,
       accentSoft: `${c.accent}1A`,
       hairline: 'rgba(18, 18, 18, 0.14)',
@@ -150,15 +152,16 @@ export function resolveSurfaceTheme(
   }
 
   if (surfaceMode === 'accent') {
+    const safeBg = ensureWcagTextContrast('#FFFFFF', c.accent, 4.5) === '#FFFFFF' ? c.accent : c.accentSecondary;
     return {
       id: c.presetCompat,
       visualWorld: worldId,
       surfaceMode,
-      bg: c.accent,
+      bg: safeBg,
       surface: c.accentSecondary,
       surfaceElevated: c.accentSecondary,
       text: '#FFFFFF',
-      mutedText: 'rgba(255, 255, 255, 0.86)',
+      mutedText: 'rgba(255, 255, 255, 0.90)',
       accent: '#FFFFFF',
       accentSecondary: '#0A0B0E',
       accentSoft: 'rgba(255, 255, 255, 0.18)',
@@ -171,6 +174,7 @@ export function resolveSurfaceTheme(
     };
   }
 
+  const safeDarkAccent = spec?.textAccentHex || ensureWcagTextContrast(c.accent, c.darkBg, 4.5);
   return {
     id: c.presetCompat,
     visualWorld: worldId,
@@ -179,8 +183,8 @@ export function resolveSurfaceTheme(
     surface: c.darkSurface,
     surfaceElevated: c.darkElevated,
     text: '#FAFAFA',
-    mutedText: '#A1A1AA',
-    accent: c.accent,
+    mutedText: '#B4B4BD',
+    accent: safeDarkAccent,
     accentSecondary: c.accentSecondary,
     accentSoft: `${c.accent}24`,
     hairline: 'rgba(255, 255, 255, 0.14)',

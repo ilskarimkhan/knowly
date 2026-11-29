@@ -131,7 +131,17 @@ def _scene_probe_frames(spec: VideoTimelineSpec) -> list[tuple[int, str, int]]:
         s_start = starts[idx]
         short_type = sc.type.replace("Scene", "")
         mode = sc.surfaceMode
-        if sc.type in ("UiMorphStageScene", "wireframe_split_ui"):
+        if sc.type == "Continuous3DUiWorld":
+            raw_points.append((f"3D UI Enter [{mode}]", s_start + int(sc.durationInFrames * 0.12)))
+            raw_points.append(
+                (
+                    f"3D UI Prompt [{mode}]",
+                    s_start
+                    + max(42, min(int(sc.durationInFrames * 0.44), sc.typingEndFrameOffset + 2)),
+                )
+            )
+            raw_points.append((f"3D UI Result [{mode}]", s_start + int(sc.durationInFrames * 0.78)))
+        elif sc.type in ("UiMorphStageScene", "wireframe_split_ui"):
             raw_points.append(
                 (f"{short_type} zoom [{mode}]", s_start + int(sc.durationInFrames * 0.34))
             )
@@ -218,6 +228,9 @@ def run_motion_qa(
     check_indices: list[int] = []
     for idx, sc in enumerate(spec.scenes):
         if sc.type in (
+            "Continuous3DUiWorld",
+            "AppleKineticTypeScene",
+            "FullBleedMotionBrollScene",
             "UiMorphStageScene",
             "wireframe_split_ui",
             "staccato_stutter",

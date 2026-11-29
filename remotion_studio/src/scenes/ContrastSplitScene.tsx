@@ -53,10 +53,11 @@ export const ContrastSplitScene: React.FC<SceneProps> = ({ scene, theme }) => {
         >
           <div
             style={{
-              fontFamily: darkTheme.monoFont,
-              fontSize: 22,
-              letterSpacing: '0.18em',
-              color: '#EF4444',
+              fontFamily: darkTheme.sansFont,
+              fontSize: 28,
+              fontWeight: 700,
+              letterSpacing: '0.06em',
+              color: '#F87171',
               textTransform: 'uppercase',
               marginBottom: 24,
             }}
@@ -108,11 +109,11 @@ export const ContrastSplitScene: React.FC<SceneProps> = ({ scene, theme }) => {
           >
             <div
               style={{
-                fontFamily: lightTheme.monoFont,
-                fontSize: 22,
-                letterSpacing: '0.18em',
+                fontFamily: lightTheme.sansFont,
+                fontSize: 28,
+                letterSpacing: '0.06em',
                 color: lightTheme.accent,
-                fontWeight: 700,
+                fontWeight: 800,
                 textTransform: 'uppercase',
                 marginBottom: 18,
               }}

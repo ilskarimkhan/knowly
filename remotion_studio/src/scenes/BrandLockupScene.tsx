@@ -1,10 +1,11 @@
 import React from 'react';
 import { AbsoluteFill, Img, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
 import { CameraRig } from '../components/CameraRig';
-import { FluidAuraCanvas } from '../components/FluidAuraCanvas';
 import { MaskedKineticText } from '../components/MaskedKineticText';
+import { ThreeAbstractWorld } from '../components/ThreeAbstractWorld';
 import { VisualPresetTheme } from '../presets';
 import { TimelineScene } from '../schema';
+import { ensureWcagTextContrast, expoInOut } from '../utils/easing';
 
 interface SceneProps {
   scene: TimelineScene;
@@ -17,7 +18,12 @@ export const BrandLockupScene: React.FC<SceneProps> = ({ scene, theme, musicFile
   const { fps, width, height } = useVideoConfig();
   const isVertical = height > width;
 
-  const lineProg = spring({ frame, fps, config: { damping: 18, stiffness: 150, mass: 0.7 } });
+  const safeAccent = ensureWcagTextContrast(theme.accent, theme.bg, 4.5);
+  const lineProg = interpolate(frame, [0, 16], [0, 1], {
+    easing: expoInOut,
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
   const lineW = interpolate(lineProg, [0, 1], [24, isVertical ? 140 : 180], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
@@ -34,7 +40,7 @@ export const BrandLockupScene: React.FC<SceneProps> = ({ scene, theme, musicFile
 
   return (
     <AbsoluteFill style={{ backgroundColor: theme.bg, overflow: 'hidden' }}>
-      <FluidAuraCanvas theme={theme} variant="fluid_mesh" musicFile={musicFile} intensity={0.85} />
+      <ThreeAbstractWorld theme={{ ...theme, accent: safeAccent }} musicFile={musicFile} intensity={0.85} variant="orbits" />
 
       <CameraRig startScale={0.99} endScale={1.035} durationInFrames={scene.durationInFrames}>
         <AbsoluteFill
@@ -85,12 +91,12 @@ export const BrandLockupScene: React.FC<SceneProps> = ({ scene, theme, musicFile
                 opacity: ctaProg,
                 transform: `translateY(${ctaY.toFixed(1)}px)`,
                 marginTop: 48,
-                padding: '20px 48px',
+                padding: '20px 52px',
                 borderRadius: 999,
                 backgroundColor: theme.text,
                 color: theme.bg,
                 fontFamily: theme.sansFont,
-                fontSize: isVertical ? 28 : 26,
+                fontSize: isVertical ? 30 : 30,
                 fontWeight: 700,
                 letterSpacing: '-0.01em',
               }}
@@ -104,11 +110,11 @@ export const BrandLockupScene: React.FC<SceneProps> = ({ scene, theme, musicFile
               style={{
                 opacity: ctaProg,
                 marginTop: 22,
-                fontFamily: theme.monoFont,
-                fontSize: 22,
-                letterSpacing: '0.12em',
-                color: '#A1A1AA',
-                textTransform: 'uppercase',
+                fontFamily: theme.sansFont,
+                fontSize: 28,
+                letterSpacing: '0.02em',
+                color: '#D4D4D8',
+                fontWeight: 500,
               }}
             >
               {scene.ctaSubtext}

@@ -85,10 +85,14 @@ SceneType = Literal[
     "MetricProofScene",
     "ContrastSplitScene",
     "BrandLockupScene",
+    "Continuous3DUiWorld",
+    "AppleKineticTypeScene",
+    "FullBleedMotionBrollScene",
     "staccato_stutter",
     "subsecond_macro_montage",
     "wireframe_split_ui",
 ]
+BrollMode = Literal["pure_3d_motion", "motion_video_only"]
 LetterboxMode = Literal["none", "cinema_punch", "always_239"]
 BackdropStyle = Literal["silky_cloth", "liquid_mesh", "solid"]
 FocusPullTarget = Literal["none", "input", "code", "preview", "button"]
@@ -295,6 +299,8 @@ class TimelineSceneSpec(BaseModel):
     backdropStyle: BackdropStyle = "solid"
     staccatoWords: list[str] = Field(default_factory=list)
     macroHorizonMode: Literal["center", "horizon"] = "horizon"
+    typingEndFrameOffset: int = Field(default=86, ge=10)
+    clickFrameOffset: int = Field(default=108, ge=12)
 
 
 class SfxEventSpec(BaseModel):
@@ -325,6 +331,8 @@ class VideoTimelineSpec(BaseModel):
     playbookId: str = "apple_dont_blink"
     visualPreset: VisualPresetId = "apple_obsidian"
     letterboxMode: LetterboxMode = "none"
+    brollMode: BrollMode = "pure_3d_motion"
+    textAccentHex: str = ""
     productName: str
     language: str = "ru"
     fontPairId: FontPairId = "editorial_luxury"
@@ -404,6 +412,10 @@ _DANGLING_PREPOSITIONS = {
     "между",
     "через",
     "без",
+    "перед",
+    "чтобы",
+    "когда",
+    "если",
     "или",
     "но",
     "твоей",
@@ -513,6 +525,15 @@ AI_SLOP_STOPWORDS = (
     "магия",
     "традиционный vs",
     "инновация",
+    "код живёт в темноте",
+    "код живет в темноте",
+    "клавиши летят",
+    "тесты бегут",
+    "клавиши ускоряют",
+    "код в тёмном мониторе",
+    "код в темном мониторе",
+    "система видит весь проект",
+    "только проверенный код",
 )
 
 _COMPETITOR_BRANDS = (
@@ -528,6 +549,9 @@ _RU_ENGLISH_LEAKS = (
     "AUTO",
     "DOCS",
     "DATA",
+    "PULSE",
+    "SYNC",
+    "FLOW",
     "PRODUCT LAUNCH",
     "VISUAL CHART OUTPUT",
     "workspace / studio",

@@ -737,7 +737,7 @@ async def ensure_vault_music_catalog(
     for k, v in music_index.items():
         if (
             isinstance(v, dict)
-            and v.get("source") == "user_local"
+            and v.get("source") in ("user_local", "user_mp3")
             and Path(str(v.get("path") or "")).is_file()
         ):
             out[k] = v
@@ -985,12 +985,14 @@ async def sync_audio_to_remotion_public(
         "riser": "riser.wav",
     }
     pool_map_to_cue = {
-        "soft_whoosh": ("whoosh",),
-        "sub_impact": ("impact",),
-        "ui_click": ("click",),
+        "soft_whoosh": ("whoosh", "whoosh_soft", "air_whoosh"),
+        "whoosh_soft": ("whoosh", "whoosh_soft", "air_whoosh", "soft_whoosh"),
+        "sub_impact": ("impact", "sub_impact"),
+        "ui_click": ("click", "ui_click", "hit_punch", "shutter"),
         "riser": ("riser",),
-        "chime": ("chime",),
-        "shutter": ("shutter",),
+        "shimmer_outro": ("chime", "shimmer_outro"),
+        "chime": ("chime", "shimmer_outro"),
+        "shutter": ("shutter", "ui_click"),
     }
     copied_variations: dict[str, list[dict[str, Any]]] = {}
     for pool_cat, pool_items in sfx_pools_raw.items():
@@ -1002,11 +1004,16 @@ async def sync_audio_to_remotion_public(
                 continue
             src_v = Path(str(item.get("path") or ""))
             if src_v.is_file():
-                shutil.copy2(src_v, pub_sfx / src_v.name)
+                rel_file = str(item.get("file") or f"sfx/{src_v.name}")
+                rel_sub = rel_file[4:] if rel_file.startswith("sfx/") else src_v.name
+                dst_v = pub_sfx / rel_sub
+                dst_v.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_v, dst_v)
                 var_list.append(
                     {
-                        "file": f"sfx/{src_v.name}",
+                        "file": f"sfx/{rel_sub.replace(chr(92), '/')}",
                         "peak_offset_frames": int(item.get("peak_offset_frames") or 0),
+                        "duration_sec": float(item.get("duration_sec") or 0.0),
                         "source": str(item.get("source") or "vault"),
                     }
                 )
@@ -1017,19 +1024,33 @@ async def sync_audio_to_remotion_public(
 
     for cue, info in sfx_catalog.items():
         src = Path(info["path"])
+        rel_info = str(info.get("file") or f"sfx/{Path(info['file']).name}")
+        rel_sub = rel_info[4:] if rel_info.startswith("sfx/") else Path(info["file"]).name
         canonical_name = Path(info["file"]).name
         if src.exists():
+            dst_nested = pub_sfx / rel_sub
+            dst_nested.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst_nested)
             shutil.copy2(src, pub_sfx / canonical_name)
             alias = legacy_aliases.get(cue)
             if alias:
                 shutil.copy2(src, pub_sfx / alias)
         remotion_sfx_meta[cue] = {
-            "file": f"sfx/{canonical_name}",
+            "file": f"sfx/{rel_sub.replace(chr(92), '/')}",
             "peak_offset_frames": int(info.get("peak_offset_frames") or 0),
+            "duration_sec": float(info.get("duration_sec") or 0.0),
             "source": str(info.get("source") or "vault"),
             "variations": copied_variations.get(cue, []),
         }
-    for extra_cue in ("chime", "shutter"):
+    for extra_cue in (
+        "chime",
+        "shutter",
+        "shimmer_outro",
+        "whoosh_soft",
+        "sub_impact",
+        "ui_click",
+        "hit_punch",
+    ):
         if (
             extra_cue not in remotion_sfx_meta
             and extra_cue in copied_variations
@@ -1039,12 +1060,27 @@ async def sync_audio_to_remotion_public(
             remotion_sfx_meta[extra_cue] = {
                 "file": first_v["file"],
                 "peak_offset_frames": int(first_v.get("peak_offset_frames") or 0),
+                "duration_sec": float(first_v.get("duration_sec") or 0.0),
                 "source": str(first_v.get("source") or "vault"),
                 "variations": copied_variations[extra_cue],
             }
 
     excluded = set(exclude_music_files or [])
     pref_name = Path(preferred_music_file).name if preferred_music_file else ""
+    world_to_mood = {
+        "obsidian_cinema": "dark_tech",
+        "precision_mono": "dark_tech",
+        "kinetic_bold": "energetic_percussion",
+        "swiss_editorial": "editorial_warm",
+        "clean_studio_light": "editorial_warm",
+    }
+    target_mood = world_to_mood.get(visual_world or "", "dark_tech")
+    user_mp3_matching = [
+        k
+        for k, v in music_catalog.items()
+        if str(v.get("source") or "") == "user_mp3" and str(v.get("mood") or "") == target_mood
+    ]
+    user_mp3_any = [k for k, v in music_catalog.items() if str(v.get("source") or "") == "user_mp3"]
     world_default = WORLD_TO_MUSIC_FILE.get(visual_world or "", "")
     if not world_default:
         world_default = {
@@ -1055,7 +1091,14 @@ async def sync_audio_to_remotion_public(
         }.get(visual_preset, "obsidian_minimal_tech.wav")
 
     chosen_entry = None
-    for cand_name in [pref_name, world_default, *music_catalog.keys()]:
+    ordered_cands = [
+        *user_mp3_matching,
+        pref_name,
+        *user_mp3_any,
+        world_default,
+        *music_catalog.keys(),
+    ]
+    for cand_name in ordered_cands:
         if cand_name and cand_name in music_catalog:
             rel = f"music/{cand_name}"
             if rel not in excluded:
