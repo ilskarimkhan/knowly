@@ -3,7 +3,7 @@ import { evolvePath } from '@remotion/paths';
 import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from 'remotion';
 import { ChoreographedCursor } from '../components/ChoreographedCursor';
 import { KeycapHud } from '../components/KeycapHud';
-import { ThreeAbstractWorld } from '../components/ThreeAbstractWorld';
+import { AmbientLightMesh } from '../kit/AmbientLightMesh';
 import { VisualPresetTheme } from '../presets';
 import { TimelineScene } from '../schema';
 import { ensureWcagTextContrast, expoInOut, quartOut, secondaryDelay } from '../utils/easing';
@@ -15,11 +15,11 @@ interface SceneProps {
 }
 
 const DEFAULT_CODE_LINES = [
-  'from fastapi import APIRouter, Depends',
-  'router = APIRouter(prefix="/v1")',
-  '@router.post("/tokens")',
-  'def issue_token(user = Depends(auth)):',
-  '    return {"token": sign_jwt(user.id)}',
+  'export const runWorkflow = async (input: TaskSpec) => {',
+  '  const plan = await buildPlan(input.goal);',
+  '  const verified = await verifyOutput(plan);',
+  '  return { status: "ready", score: verified.score };',
+  '};',
 ];
 
 function sanitizeCodeLines(rawLines: string[]): string[] {
@@ -107,7 +107,7 @@ export const Continuous3DUiWorld: React.FC<SceneProps> = ({ scene, theme, musicF
   const rightOp = focusZone === 'left' ? 0.54 : 1;
 
   // 100% prompt typing strictly before clickFrameOffset
-  const promptText = scene.uiPrompt || 'Собери FastAPI роут авторизации с JWT';
+  const promptText = scene.uiPrompt || scene.headline || 'Запустить рабочий сценарий';
   const typeFrac = interpolate(frame, [phase2Start + 6, typingEnd], [0, 1], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
@@ -146,7 +146,19 @@ export const Continuous3DUiWorld: React.FC<SceneProps> = ({ scene, theme, musicF
 
   return (
     <AbsoluteFill style={{ backgroundColor: theme.bg, overflow: 'hidden' }}>
-      <ThreeAbstractWorld theme={theme} musicFile={musicFile} intensity={0.72} variant="prism" />
+      <AmbientLightMesh
+        palette={{
+          bg: theme.bg,
+          primary: theme.accent,
+          secondary: theme.accentSecondary,
+          accent: safeAccent,
+          ink: theme.text,
+        }}
+        mode={theme.isDark ? 'dark' : 'light'}
+        showGrid={true}
+        musicFile={musicFile}
+        intensity={0.72}
+      />
 
       <AbsoluteFill
         style={{

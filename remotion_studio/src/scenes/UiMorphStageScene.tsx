@@ -53,7 +53,7 @@ export const UiMorphStageScene: React.FC<SceneProps> = ({ scene, theme, musicFil
     extrapolateRight: 'clamp',
   });
 
-  const promptText = scene.uiPrompt || 'Собери FastAPI роут авторизации с JWT';
+  const promptText = scene.uiPrompt || scene.headline || 'Запустить рабочий сценарий';
   const typeEnd = Math.max(p25 + 8, p60 - 8);
   const typeProg = interpolate(frame, [Math.floor(dur * 0.14), typeEnd], [0, promptText.length], {
     extrapolateLeft: 'clamp',
@@ -101,12 +101,7 @@ export const UiMorphStageScene: React.FC<SceneProps> = ({ scene, theme, musicFil
   const codeLines =
     scene.uiCodeLines && scene.uiCodeLines.length > 0
       ? scene.uiCodeLines.slice(0, 6)
-      : [
-          '@router.post("/auth/login")',
-          'async def login(payload: Credentials):',
-          '    token = await verify_jwt(payload)',
-          '    return {"access": token, "ok": True}',
-        ];
+      : [];
   const isCodeMode = scene.uiOutputMode === 'code_preview';
 
   const workspaceLabel = scene.uiWorkspaceLabel || `${scene.headline.split(' ')[0]} · среда разработки`;

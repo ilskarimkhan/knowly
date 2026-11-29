@@ -34,13 +34,15 @@ remotion_studio/props/
 remotion_studio/public/broll/
 remotion_studio/public/cache/
 remotion_studio/public/fonts/
-remotion_studio/public/sfx/*.wav
-remotion_studio/public/music/*.wav
+remotion_studio/public/sfx/
+remotion_studio/public/music/
 remotion_studio/public/voiceover/
 assets_vault/
 references/raw/
 app/video_agent/generation_memory.json
 remotion_studio/build_bundle/
+remotion_studio/build_bundle_*/
+remotion_studio/src/generated/
 scratch/
 .superpowers/
 output_test/

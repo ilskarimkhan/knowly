@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 import logging
+import math
+import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from dotenv import load_dotenv
+from pydantic import BaseModel, Field
 
-from app.video_agent.audio_engine import snap_timeline_to_beats
-from app.video_agent.copywriter import LaunchCopyDeck, generate_launch_copy_deck
+from app.video_agent.audio_engine import compute_bar_frames, snap_timeline_to_beats
+from app.video_agent.copywriter import (
+    LaunchCopyDeck,
+    generate_launch_copy_deck,
+    infer_product_domain,
+)
 from app.video_agent.creative_matrix import (
     CreativeDirection,
     choose_creative_direction,
@@ -19,18 +26,22 @@ from app.video_agent.creative_matrix import (
 )
 from app.video_agent.preproduction import validate_and_enforce_preproduction
 from app.video_agent.schemas import (
+    AI_SLOP_STOPWORDS,
     BeatMapSpec,
     BreathGapSpec,
     CreativeBrief,
     CreativePlan,
     FontFaceSpec,
     FontPairId,
+    FreeformScenePlan,
+    FreeformStoryboard,
     MontageClipSpec,
     RapidBeatItem,
     SurfaceMode,
     TimelineSceneSpec,
     VideoTimelineSpec,
     audit_spec_anti_slop,
+    is_grammatically_complete_phrase,
     tighten_headline,
     validate_no_cliches_and_word_limits,
 )
@@ -973,3 +984,746 @@ async def build_timeline_spec(
     if slop:
         _log.warning("Anti-slop audit flagged issues after copywriting: %s", slop)
     return snapped
+
+
+_WORLD_PALETTES: dict[str, dict[str, str]] = {
+    "obsidian_cinema": {
+        "bg": "#06070B",
+        "primary": "#1E293B",
+        "secondary": "#0F172A",
+        "accent": "#3B82F6",
+        "ink": "#F8FAFC",
+        "light_bg": "#F4F5F7",
+        "light_ink": "#0F172A",
+    },
+    "swiss_editorial": {
+        "bg": "#F6F3EC",
+        "primary": "#D97745",
+        "secondary": "#EAE4D7",
+        "accent": "#C85A2B",
+        "ink": "#141311",
+        "light_bg": "#F6F3EC",
+        "light_ink": "#141311",
+    },
+    "kinetic_bold": {
+        "bg": "#09090D",
+        "primary": "#E11D48",
+        "secondary": "#18181F",
+        "accent": "#F43F5E",
+        "ink": "#FAFAFA",
+        "light_bg": "#FFFFFF",
+        "light_ink": "#09090D",
+    },
+    "clean_studio_light": {
+        "bg": "#F8FAFC",
+        "primary": "#0F766E",
+        "secondary": "#E2E8F0",
+        "accent": "#0D9488",
+        "ink": "#0F172A",
+        "light_bg": "#FFFFFF",
+        "light_ink": "#0F172A",
+    },
+    "precision_mono": {
+        "bg": "#090D16",
+        "primary": "#10B981",
+        "secondary": "#111827",
+        "accent": "#34D399",
+        "ink": "#F1F5F9",
+        "light_bg": "#F1F5F9",
+        "light_ink": "#0F172A",
+    },
+}
+
+_DANGLING_ADJECTIVE_TAIL_RX = re.compile(
+    r"(?i)\b(?:рабочего|нового|быстрого|чистого|умного|современного|каждого|первого|полного|единого)$"
+)
+_CODE_SYNTAX_RX = re.compile(
+    r"(?i)(?:^\s*(?:from\s+\w+\s+import|import\s+\w+|def\s+\w+|async\s+def|const\s+\w+|let\s+\w+|SELECT\s+)|=>|\# pytest placeholder)"
+)
+_BANNED_PLACEHOLDER_RX = re.compile(
+    r"(?i)(?:pytest\s+placeholder|\bTODO\b|\bFIXME\b|lorem\s+ipsum)"
+)
+
+
+class _LlmFreeformScene(BaseModel):
+    title: str
+    visual_concept: str
+    layout_archetype: str
+    surface_mode: Literal["light", "dark", "accent", "media"] = "dark"
+    beat_count: int = Field(default=6, ge=2, le=12)
+    kicker: str = ""
+    headline: str
+    accent_word: str = ""
+    subline: str = ""
+    bullets: list[str] = Field(default_factory=list)
+    broll_query: str = ""
+    broll_mode: Literal["none", "full_bleed", "split_frame", "cinema_frame"] = "none"
+    transition_in: Literal["hard_cut", "whip_cut", "clean_mask_wipe"] = "hard_cut"
+    sfx_cue: Literal["none", "soft_whoosh", "clean_sub", "ui_click", "gentle_rise"] = "none"
+    ui_snippet: list[str] = Field(default_factory=list)
+
+
+class _LlmFreeformStoryboard(BaseModel):
+    dramaturgy_thesis: str
+    scenes: list[_LlmFreeformScene] = Field(min_length=5, max_length=8)
+
+
+def _strip_dangling_tail(text: str, fallback: str = "") -> str:
+    txt = tighten_headline(str(text or "").strip(), max_words=6)
+    while txt and (
+        not is_grammatically_complete_phrase(txt) or _DANGLING_ADJECTIVE_TAIL_RX.search(txt)
+    ):
+        parts = txt.split()
+        if len(parts) <= 2:
+            return tighten_headline(fallback, max_words=5) if fallback else txt
+        txt = " ".join(parts[:-1]).strip(" ,.;:!?—-")
+    if not txt or len(txt.split()) < 2:
+        return tighten_headline(fallback, max_words=5) if fallback else txt
+    return txt
+
+
+def validate_freeform_copy(
+    storyboard: FreeformStoryboard,
+    brief: CreativeBrief,
+) -> tuple[FreeformStoryboard, list[str]]:
+    """Strict Copyright & Integrity Gate for freeform storyboards."""
+    issues: list[str] = []
+    brief_blob = f"{brief.product_name} {brief.topic_title} {brief.one_line_pitch} {' '.join(brief.user_notes)}".lower()
+    explicit_fastapi = any(k in brief_blob for k in ("fastapi", "jwt", "oauth"))
+    is_ru = brief.language.lower().startswith("ru")
+    prod_low = (brief.product_name or brief.topic_title or "").lower()
+    prod_has_ai = bool(re.search(r"\b(?:ai|ии)\b", prod_low))
+
+    for idx, sc in enumerate(storyboard.scenes, start=1):
+        # 1. Remove placeholder / FastAPI unrequested leaks
+        for field_name in ("headline", "subline", "kicker"):
+            val = str(getattr(sc, field_name, "") or "").strip()
+            if not val:
+                continue
+            if _BANNED_PLACEHOLDER_RX.search(val):
+                issues.append(f"Removed placeholder in {sc.id}.{field_name}")
+                setattr(
+                    sc,
+                    field_name,
+                    ""
+                    if field_name != "headline"
+                    else (sc.title or brief.topic_title or "Новый взгляд"),
+                )
+            if not explicit_fastapi and any(
+                tok in val.lower() for tok in ("fastapi", "jwt", "oauth")
+            ):
+                issues.append(f"Removed unrequested FastAPI/JWT mention in {sc.id}.{field_name}")
+                cleaned = re.sub(r"(?i)\b(?:fastapi|jwt|oauth)\b", "", val).strip(" ,.;:—-")
+                setattr(sc, field_name, cleaned or sc.title or "Живой сценарий")
+
+        # 2. Repair dangling prepositions / truncated Russian adjectives
+        if sc.headline:
+            orig_hl = sc.headline
+            repaired_hl = _strip_dangling_tail(
+                orig_hl, fallback=sc.title or brief.topic_title or "Точный результат"
+            )
+            if repaired_hl != orig_hl:
+                issues.append(
+                    f"Repaired truncated headline in scene {idx}: {orig_hl!r} -> {repaired_hl!r}"
+                )
+                sc.headline = repaired_hl
+            if not prod_has_ai:
+                for stop in AI_SLOP_STOPWORDS:
+                    if stop in sc.headline.lower():
+                        issues.append(f"Removed AI slop '{stop}' in scene {idx}")
+                        sc.headline = (
+                            re.sub(
+                                re.escape(stop) + r"\w*", "", sc.headline, flags=re.IGNORECASE
+                            ).strip(" ,.;:—-")
+                            or "Чистая точность"
+                        )
+
+        if sc.subline:
+            sc.subline = _strip_dangling_tail(sc.subline, fallback="")
+
+        # 3. Ensure bullets never contain code syntax or placeholders
+        clean_bullets: list[str] = []
+        for b in sc.bullets:
+            b_str = str(b or "").strip()
+            if not b_str or _CODE_SYNTAX_RX.search(b_str) or _BANNED_PLACEHOLDER_RX.search(b_str):
+                issues.append(f"Filtered code/placeholder bullet in scene {idx}: {b_str!r}")
+                continue
+            if not explicit_fastapi and any(
+                tok in b_str.lower() for tok in ("fastapi", "jwt", "oauth")
+            ):
+                issues.append(f"Filtered unrequested backend bullet in scene {idx}")
+                continue
+            clean_bullets.append(_strip_dangling_tail(b_str))
+        sc.bullets = clean_bullets[:4]
+
+        # 4. Ensure ui_snippet contains zero placeholder comments or English prose filler in RU
+        if sc.ui_snippet:
+            clean_snip: list[str] = []
+            for ln in sc.ui_snippet:
+                s_ln = ln.strip()
+                if not s_ln or _BANNED_PLACEHOLDER_RX.search(s_ln):
+                    continue
+                if is_ru and re.match(r"^(?:prompt|status|output)\s*:", s_ln, re.IGNORECASE):
+                    continue
+                clean_snip.append(s_ln)
+            sc.ui_snippet = clean_snip[:5]
+
+        # 5. Strip English UI badges in Russian mode
+        if (
+            is_ru
+            and sc.kicker
+            and sc.kicker.upper() in ("AUTO", "DOCS", "DATA", "WORKFLOW", "SYNC", "FLOW", "PULSE")
+        ):
+            sc.kicker = ""
+
+        # Refresh accent_word if stale
+        if sc.accent_word and sc.accent_word.lower() not in sc.headline.lower():
+            sc.accent_word = _pick_accent_word(sc.headline)
+
+    return storyboard, issues
+
+
+def _build_freeform_fallback_storyboard(
+    brief: CreativeBrief,
+    *,
+    job_id: str,
+    visual_world: str,
+    font_pair_id: str,
+    bpm: float,
+    beat_frames: list[int],
+    bar_frames: list[int],
+    best_start_sec: float,
+    drop_frame: int,
+    palette: dict[str, str],
+) -> FreeformStoryboard:
+    """Topic-adaptive freeform dramaturgy fallback (completely distinct between domains)."""
+    domain = infer_product_domain(brief)
+    name = (brief.topic_title or brief.product_name or "Новый продукт").strip()
+    pitch = (brief.one_line_pitch or "").strip()
+    feats = [f for f in brief.key_features if f.strip()][:3]
+
+    if domain == "ai_coding" or brief.subject_type == "concept_or_trend":
+        raw_scenes = [
+            FreeformScenePlan(
+                id="scene_01",
+                title="Культурный сдвиг",
+                visual_concept="Manifesto opener with moody architectural light and rising kinetic typography",
+                layout_archetype="editorial_manifesto",
+                surface_mode="dark",
+                beat_count=6,
+                kicker="",
+                headline=tighten_headline(f"{name} меняет правила", 5),
+                accent_word="меняет",
+                subline=tighten_headline(pitch or "От идеи в диалоге к живому продукту", 8),
+                transition_in="hard_cut",
+                sfx_cue="clean_sub",
+            ),
+            FreeformScenePlan(
+                id="scene_02",
+                title="Живой поток создания",
+                visual_concept="Full-bleed cinematic studio footage with editorial bottom-left title and parallax zoom",
+                layout_archetype="full_bleed_broll_statement",
+                surface_mode="media",
+                beat_count=6,
+                headline="Идея оживает за минуты",
+                accent_word="минуты",
+                subline=feats[0] if feats else "Один замысел — работающий прототип на экране",
+                broll_query="creative person laptop modern studio night",
+                broll_mode="full_bleed",
+                transition_in="whip_cut",
+                sfx_cue="soft_whoosh",
+            ),
+            FreeformScenePlan(
+                id="scene_03",
+                title="Диалог вместо рутины",
+                visual_concept="50/50 split screen pairing real human hands typing with luminous prompt card",
+                layout_archetype="split_broll_dialogue",
+                surface_mode="light",
+                beat_count=8,
+                headline="Говоришь смыслом, без рутины",
+                accent_word="смыслом",
+                subline="",
+                bullets=[
+                    "Цель простым языком",
+                    "Проверка сразу в деле",
+                    "Правки в реальном времени",
+                ],
+                broll_query="hands typing keyboard warm studio light",
+                broll_mode="split_frame",
+                transition_in="clean_mask_wipe",
+                sfx_cue="clean_sub",
+            ),
+            FreeformScenePlan(
+                id="scene_04",
+                title="Импульс по всему миру",
+                visual_concept="Swiss asymmetric metric & momentum diagram with evolved SVG vector curves",
+                layout_archetype="swiss_svg_telemetry",
+                surface_mode="dark",
+                beat_count=6,
+                headline="Волна новых создателей",
+                accent_word="создателей",
+                subline="",
+                bullets=[
+                    "Быстрый старт",
+                    "Гипотезы за вечер",
+                    "Живой результат",
+                ],
+                transition_in="hard_cut",
+                sfx_cue="ui_click",
+            ),
+            FreeformScenePlan(
+                id="scene_05",
+                title="Человек у штурвала",
+                visual_concept="Cinema-framed real-world portrait/workspace footage with crisp editorial caption",
+                layout_archetype="framed_cinema_proof",
+                surface_mode="media",
+                beat_count=6,
+                headline=feats[2] if len(feats) > 2 else "Вкус важнее ручного синтаксиса",
+                accent_word="Вкус",
+                subline="Технология берёт рутину, оставляя автору замысел",
+                broll_query="software designer smiling office natural light",
+                broll_mode="cinema_frame",
+                transition_in="whip_cut",
+                sfx_cue="soft_whoosh",
+            ),
+            FreeformScenePlan(
+                id="scene_06",
+                title="Финальный аккорд",
+                visual_concept="Minimal oversized typographic lockup with subtle luminous grid",
+                layout_archetype="editorial_lockup",
+                surface_mode="light" if visual_world == "swiss_editorial" else "dark",
+                beat_count=8,
+                headline=tighten_headline(name, 4),
+                accent_word=_pick_accent_word(name),
+                subline=brief.cta_text or "Время собирать смелее",
+                transition_in="hard_cut",
+                sfx_cue="clean_sub",
+            ),
+        ]
+    else:
+        # Non-coding lifestyle / hardware / product launch dramaturgy (radically different structure!)
+        raw_scenes = [
+            FreeformScenePlan(
+                id="scene_01",
+                title="Открытие ритуала",
+                visual_concept="Full-bleed cinematic macro B-roll opening with sculptural display typography",
+                layout_archetype="full_bleed_broll_hook",
+                surface_mode="media",
+                beat_count=6,
+                headline=tighten_headline(f"{name}. Точность в каждой капле.", 5),
+                accent_word="капле",
+                subline=tighten_headline(pitch or "Чистый вкус без случайностей", 7),
+                broll_query="espresso coffee pour over dark moody lighting",
+                broll_mode="full_bleed",
+                transition_in="hard_cut",
+                sfx_cue="clean_sub",
+            ),
+            FreeformScenePlan(
+                id="scene_02",
+                title="Инженерия тепла",
+                visual_concept="Split architectural layout with smooth animated thermal curve and precision gauges",
+                layout_archetype="precision_curve_stage",
+                surface_mode="light",
+                beat_count=8,
+                headline="Стабильная температура до градуса",
+                accent_word="градуса",
+                subline=feats[0] if feats else "Контроль пролива адаптируется под выбранное зерно",
+                bullets=feats
+                or [
+                    "Плавный предсмачивающий импульс",
+                    "Точный профиль экстракции",
+                    "Тихая работа утром",
+                ],
+                transition_in="clean_mask_wipe",
+                sfx_cue="ui_click",
+            ),
+            FreeformScenePlan(
+                id="scene_03",
+                title="Тактильный момент",
+                visual_concept="Split 50/50 lifestyle video frame paired with clean typographic manifesto",
+                layout_archetype="split_broll_editorial",
+                surface_mode="dark",
+                beat_count=6,
+                headline="Утро без суеты и настроек",
+                accent_word="суеты",
+                subline=feats[1]
+                if len(feats) > 1
+                else "Один поворот кольца запускает нужный рецепт",
+                broll_query="coffee beans roasted aroma slow motion",
+                broll_mode="split_frame",
+                transition_in="whip_cut",
+                sfx_cue="soft_whoosh",
+            ),
+            FreeformScenePlan(
+                id="scene_04",
+                title="Профили обжарки",
+                visual_concept="Clean 3-card horizon strip using Lucide icons and beat-synchronized entrance",
+                layout_archetype="tactile_pillar_trio",
+                surface_mode="accent",
+                beat_count=6,
+                headline="Раскрывает характер каждого сорта",
+                accent_word="характер",
+                bullets=[
+                    "Светлая цветочная обжарка",
+                    "Плотный эспрессо-баланс",
+                    "Холодная медленная заварка",
+                ],
+                transition_in="hard_cut",
+                sfx_cue="clean_sub",
+            ),
+            FreeformScenePlan(
+                id="scene_05",
+                title="Эстетика на кухне",
+                visual_concept="Cinema-framed architectural B-roll with restrained caption",
+                layout_archetype="framed_cinema_showcase",
+                surface_mode="media",
+                beat_count=6,
+                headline=feats[2] if len(feats) > 2 else "Матовый алюминий и тишина",
+                accent_word="тишина",
+                subline="Создана для долгой службы каждый день",
+                broll_query="minimalist kitchen countertop morning sunlight coffee",
+                broll_mode="cinema_frame",
+                transition_in="whip_cut",
+                sfx_cue="soft_whoosh",
+            ),
+            FreeformScenePlan(
+                id="scene_06",
+                title="Подпись бренда",
+                visual_concept="Clean centered typographic finale with call to action",
+                layout_archetype="editorial_lockup",
+                surface_mode="dark",
+                beat_count=8,
+                headline=tighten_headline(name, 4),
+                accent_word=_pick_accent_word(name),
+                subline=brief.cta_text or "Открыть предзаказ",
+                transition_in="hard_cut",
+                sfx_cue="clean_sub",
+            ),
+        ]
+
+    return FreeformStoryboard(
+        job_id=job_id,
+        topic_summary=pitch or name,
+        dramaturgy_thesis="Contrasting visual worlds, crisp beat-locked cuts, real cinematography",
+        visual_world=visual_world,  # type: ignore[arg-type]
+        story_arc="bespoke_freeform",
+        font_pair_id=font_pair_id,  # type: ignore[arg-type]
+        palette=palette,
+        bpm=bpm,
+        best_start_sec=best_start_sec,
+        drop_frame=drop_frame,
+        beat_frames=beat_frames,
+        bar_frames=bar_frames,
+        scenes=raw_scenes,
+    )
+
+
+def _enforce_storyboard_timing_and_broll(
+    sb: FreeformStoryboard,
+    brief: CreativeBrief,
+    *,
+    fps: int = 30,
+) -> FreeformStoryboard:
+    """Enforces musical beat-locking, reading-time floor (words/2.6 + 0.8s), 22-28.5s total, and 2-4 B-Roll clips."""
+    bpm = max(95.0, min(140.0, float(sb.bpm or 120.0)))
+    beat_sec = 60.0 / bpm
+
+    # 1. Guarantee 2-4 scenes have active real English B-Roll queries AND active broll_mode
+    domain = infer_product_domain(brief)
+    default_qs = (
+        [
+            ("creative person laptop studio night", "full_bleed"),
+            ("hands typing keyboard warm light", "split_frame"),
+            ("modern workspace designer sunlight", "cinema_frame"),
+        ]
+        if domain == "ai_coding"
+        else [
+            ("modern technology hands close up studio", "full_bleed"),
+            ("minimalist lifestyle craft precision motion", "split_frame"),
+            ("morning sunlight minimalist desk detail", "cinema_frame"),
+        ]
+    )
+    fallback_modes = ("full_bleed", "split_frame", "cinema_frame")
+
+    # If surface_mode == "media", scene must have both query & active broll_mode
+    q_idx = 0
+    for sc in sb.scenes:
+        if sc.surface_mode == "media":
+            if not sc.broll_query:
+                sc.broll_query = default_qs[q_idx % len(default_qs)][0]
+                q_idx += 1
+            if sc.broll_mode == "none":
+                sc.broll_mode = "full_bleed"
+
+    # Promote existing broll_query scenes or assign default queries until >= 3 active B-Roll slots exist
+    def _active_broll_count() -> int:
+        return sum(1 for s in sb.scenes if s.broll_query and s.broll_mode != "none")
+
+    mode_cursor = 0
+    for s_idx, sc in enumerate(sb.scenes):
+        if _active_broll_count() >= 3:
+            break
+        if sc.broll_query and sc.broll_mode == "none" and s_idx < len(sb.scenes) - 1:
+            sc.broll_mode = fallback_modes[mode_cursor % len(fallback_modes)]  # type: ignore[assignment]
+            if sc.broll_mode == "full_bleed":
+                sc.surface_mode = "media"
+            mode_cursor += 1
+
+    for s_idx in (1, len(sb.scenes) - 2, 2, 0):
+        if _active_broll_count() >= 3:
+            break
+        if 0 <= s_idx < len(sb.scenes):
+            sc = sb.scenes[s_idx]
+            if not sc.broll_query or sc.broll_mode == "none":
+                dq, dm = default_qs[q_idx % len(default_qs)]
+                sc.broll_query = sc.broll_query or dq
+                sc.broll_mode = dm  # type: ignore[assignment]
+                if dm == "full_bleed":
+                    sc.surface_mode = "media"
+                q_idx += 1
+
+    # Cap to 4 B-Roll slots to keep harvest crisp and fast
+    seen_broll_slots = 0
+    for sc in sb.scenes:
+        if sc.broll_query and sc.broll_mode != "none":
+            seen_broll_slots += 1
+            if seen_broll_slots > 4:
+                sc.broll_query = None
+                sc.broll_mode = "none"
+
+    # 2. Reading budget per scene & snap to even beat counts (4, 6, 8, 10)
+    for sc in sb.scenes:
+        text_blob = " ".join([sc.headline, sc.subline, *sc.bullets]).strip()
+        word_cnt = max(1, len(text_blob.split()))
+        min_read_sec = max(1.9, (word_cnt / 2.6) + 0.8)
+        min_beats = max(4, int(math.ceil(min_read_sec / beat_sec)))
+        if min_beats % 2 != 0:
+            min_beats += 1
+        beats = max(
+            4,
+            min(10, max(min_beats, sc.beat_count if sc.beat_count % 2 == 0 else sc.beat_count + 1)),
+        )
+        sc.beat_count = beats
+        sc.duration_sec = round(beats * beat_sec, 3)
+
+    # 3. Clamp total duration into 22.0..28.0s by trimming longest scenes +/-2 beats
+    def _total_sec() -> float:
+        return sum(s.duration_sec for s in sb.scenes)
+
+    while _total_sec() > 28.0:
+        adjusted = False
+        for sc in sorted(sb.scenes, key=lambda x: x.beat_count, reverse=True):
+            if sc.beat_count >= 6:
+                sc.beat_count -= 2
+                sc.duration_sec = round(sc.beat_count * beat_sec, 3)
+                adjusted = True
+                break
+        if not adjusted:
+            break
+
+    while _total_sec() < 22.0 and sb.scenes:
+        target = min(sb.scenes, key=lambda x: x.beat_count)
+        if target.beat_count >= 12:
+            break
+        target.beat_count += 2
+        target.duration_sec = round(target.beat_count * beat_sec, 3)
+
+    # Guarantee reading budget holds cleanly for final clamped scene durations
+    for sc in sb.scenes:
+        max_words = max(4, int((sc.duration_sec - 0.8) * 2.6))
+        while len(" ".join([sc.headline, sc.subline, *sc.bullets]).split()) > max_words:
+            if sc.bullets and sc.subline:
+                sc.subline = ""
+            elif len(sc.bullets) > 2:
+                sc.bullets = sc.bullets[:2]
+            elif sc.bullets:
+                sc.bullets.pop()
+            elif sc.subline:
+                sc.subline = tighten_headline(
+                    sc.subline, max_words=max(2, len(sc.subline.split()) - 2)
+                )
+                if len(" ".join([sc.headline, sc.subline]).split()) > max_words:
+                    sc.subline = ""
+            else:
+                break
+
+    # 4. Snap scene starts strictly to beat grid
+    beat_frames = list(sb.beat_frames or [])
+    if len(beat_frames) < 12:
+        step = beat_sec * fps
+        beat_frames = [int(round(k * step)) for k in range(120)]
+        sb.beat_frames = beat_frames
+    if not sb.bar_frames:
+        sb.bar_frames = compute_bar_frames(beat_frames, bpm, fps=fps, total_frames=900)
+
+    cursor_beat_idx = 0
+    for idx, sc in enumerate(sb.scenes):
+        if idx == 0:
+            sc.start_frame = 0
+        else:
+            sc.start_frame = (
+                beat_frames[cursor_beat_idx]
+                if cursor_beat_idx < len(beat_frames)
+                else sb.scenes[idx - 1].start_frame + sb.scenes[idx - 1].duration_frames
+            )
+        next_beat_idx = cursor_beat_idx + sc.beat_count
+        end_f = (
+            beat_frames[next_beat_idx]
+            if next_beat_idx < len(beat_frames)
+            else sc.start_frame + int(round(sc.beat_count * beat_sec * fps))
+        )
+        dur_f = max(45, end_f - sc.start_frame)
+        sc.duration_frames = dur_f
+        sc.duration_sec = round(dur_f / float(fps), 3)
+        cursor_beat_idx = next_beat_idx
+
+    # Update durations of earlier scenes to match exact next.start_frame so cuts are seamless
+    for idx in range(len(sb.scenes) - 1):
+        sb.scenes[idx].duration_frames = max(
+            45, sb.scenes[idx + 1].start_frame - sb.scenes[idx].start_frame
+        )
+        sb.scenes[idx].duration_sec = round(sb.scenes[idx].duration_frames / float(fps), 3)
+
+    last = sb.scenes[-1]
+    sb.total_frames = last.start_frame + last.duration_frames
+
+    # Place -18 dB 0.25s breath gap right before the hero scene (index 2 or middle)
+    hero_idx = min(2, max(1, len(sb.scenes) // 2))
+    hero_start = sb.scenes[hero_idx].start_frame
+    gap_frames = max(7, int(round(0.25 * fps)))
+    sb.breath_gap_end_frame = max(gap_frames + 2, hero_start)
+    sb.breath_gap_start_frame = max(0, sb.breath_gap_end_frame - gap_frames)
+    return sb
+
+
+async def plan_freeform_storyboard(
+    brief: CreativeBrief,
+    *,
+    beat_map: BeatMapSpec,
+    bar_frames: list[int],
+    best_start_sec: float = 0.0,
+    direction: CreativeDirection | None = None,
+    reference_inspirations: list[Any] | None = None,
+    memory_history: list[dict[str, Any]] | None = None,
+    job_id: str = "bespoke_job",
+    fps: int = 30,
+) -> FreeformStoryboard:
+    """Stage 1 FirstPrinciplesDirector: invents a bespoke 5-8 scene storyboard from first principles."""
+    eff_dir = direction or choose_creative_direction(brief)
+    world_pal = dict(_WORLD_PALETTES.get(eff_dir.visual_world, _WORLD_PALETTES["obsidian_cinema"]))
+    bpm = float(beat_map.bpm or 120.0)
+    beat_frames = list(beat_map.beatFrames or [])
+
+    fallback_sb = _build_freeform_fallback_storyboard(
+        brief,
+        job_id=job_id,
+        visual_world=eff_dir.visual_world,
+        font_pair_id=eff_dir.font_pair,
+        bpm=bpm,
+        beat_frames=beat_frames,
+        bar_frames=bar_frames,
+        best_start_sec=best_start_sec,
+        drop_frame=int(beat_map.dropFrame or 240),
+        palette=world_pal,
+    )
+
+    if os.getenv("KNOWLY_OFFLINE") == "1" or (
+        not os.getenv("GEMINI_API_KEY") and not os.getenv("GROQ_API_KEY")
+    ):
+        validated, _ = validate_freeform_copy(fallback_sb, brief)
+        return _enforce_storyboard_timing_and_broll(validated, brief, fps=fps)
+
+    insp_notes = []
+    for bp in (reference_inspirations or [])[:2]:
+        insp_notes.append(
+            f"- {getattr(bp, 'slug', 'ref')}: ~{getattr(bp, 'avg_shot_sec', 2.4):.1f}s avg shot cadence, archetype={getattr(bp, 'style_archetype', '')}"
+        )
+    recent_worlds = [str(m.get("visual_world") or "") for m in (memory_history or [])[-3:]]
+    recent_arcs = [
+        str(m.get("dramaturgy_thesis") or m.get("story_arc") or "")
+        for m in (memory_history or [])[-3:]
+    ]
+
+    try:
+        from app.ai_router import FreeAIRouter
+
+        router = FreeAIRouter()
+        prompt = (
+            f"BRIEF:\n"
+            f"- Subject type: {brief.subject_type}\n"
+            f"- Product/Topic: {brief.topic_title or brief.product_name}\n"
+            f"- Pitch: {brief.one_line_pitch}\n"
+            f"- Key points: {brief.key_features}\n"
+            f"- Visual World: {eff_dir.visual_world} ({eff_dir.world_meta.get('mood_prompt', '')})\n"
+            f"- Language: {brief.language} | Aspect: {brief.aspect_ratio}\n"
+            f"- Track BPM: {bpm:.1f} (~{60.0 / bpm:.2f}s/beat), target total 22-28s (~40-52 total beats across 5-8 scenes).\n\n"
+            f"RHYTHM INSPIRATIONS (do NOT copy rigidly):\n{chr(10).join(insp_notes) or '- Apple / Anthropic crisp alternating cadence'}\n"
+            f"AVOID REPEATING RECENT RUNS: worlds={recent_worlds}, theses={recent_arcs}\n\n"
+            "STRICT RULES:\n"
+            "1. Invent an ORIGINAL 5-8 scene dramaturgy tailored specifically to THIS topic. NO rigid ДО/ПОСЛЕ template! NO coding terminal unless topic truly calls for one scene with code.\n"
+            "2. Include 2-4 scenes with concrete English stock video `broll_query` (2-4 visual keywords, no rooms/bedrooms) and `broll_mode` in ('full_bleed','split_frame','cinema_frame').\n"
+            "3. Every `headline` (2-5 words) MUST be grammatically complete! NEVER truncate mid-phrase or end on an adjective/preposition like 'рабочего', 'перед', 'для'.\n"
+            "4. ZERO FastAPI/JWT/OAuth unless explicitly requested in the pitch. ZERO `# pytest placeholder`, `TODO`, `AI`, `ИИ`, `нейросеть`, or code syntax inside marketing `bullets`.\n"
+            "5. Output `FreeformStoryboard` JSON with varied `surface_mode` ('dark','light','accent','media') and `beat_count` in {4, 6, 8, 10}."
+        )
+        llm_sb = await router.chat_structured(
+            _LlmFreeformStoryboard,
+            prompt=prompt,
+            system_prompt=(
+                "You are an award-winning Apple / Anthropic / Teenage Engineering Creative Director. "
+                "Design an original, non-templated 5-8 scene video storyboard with crisp editorial copy in the brief's language."
+            ),
+            role="creative",
+            max_tokens=2600,
+        )
+        scenes: list[FreeformScenePlan] = []
+        for idx, ls in enumerate(llm_sb.scenes, start=1):
+            bq = " ".join(ls.broll_query.split()).strip() if ls.broll_query else ""
+            bmode = ls.broll_mode if bq else "none"
+            if bq and bmode == "none":
+                bmode = "full_bleed" if ls.surface_mode == "media" else "split_frame"
+            scenes.append(
+                FreeformScenePlan(
+                    id=f"scene_{idx:02d}",
+                    title=ls.title,
+                    visual_concept=ls.visual_concept,
+                    layout_archetype=ls.layout_archetype,
+                    surface_mode=ls.surface_mode,
+                    beat_count=ls.beat_count if ls.beat_count % 2 == 0 else ls.beat_count + 1,
+                    kicker=""
+                    if brief.language.lower().startswith("ru") and ls.kicker.isascii()
+                    else ls.kicker,
+                    headline=ls.headline,
+                    accent_word=ls.accent_word or _pick_accent_word(ls.headline),
+                    subline=ls.subline,
+                    bullets=ls.bullets,
+                    broll_query=bq or None,
+                    broll_mode=bmode,
+                    transition_in=ls.transition_in,
+                    sfx_cue=ls.sfx_cue,
+                    ui_snippet=ls.ui_snippet,
+                )
+            )
+        sb = FreeformStoryboard(
+            job_id=job_id,
+            topic_summary=brief.one_line_pitch or brief.topic_title or brief.product_name,
+            dramaturgy_thesis=llm_sb.dramaturgy_thesis,
+            visual_world=eff_dir.visual_world,
+            story_arc=eff_dir.story_arc,
+            font_pair_id=eff_dir.font_pair,
+            palette=world_pal,
+            bpm=bpm,
+            best_start_sec=best_start_sec,
+            drop_frame=int(beat_map.dropFrame or 240),
+            beat_frames=beat_frames,
+            bar_frames=bar_frames,
+            scenes=scenes,
+        )
+        validated, issues = validate_freeform_copy(sb, brief)
+        if issues:
+            _log.info("Freeform copy gate repaired %d items: %s", len(issues), issues[:4])
+        return _enforce_storyboard_timing_and_broll(validated, brief, fps=fps)
+    except Exception as exc:
+        _log.warning("FirstPrinciplesDirector LLM fallback (%s): %s", job_id, exc)
+        validated, _ = validate_freeform_copy(fallback_sb, brief)
+        return _enforce_storyboard_timing_and_broll(validated, brief, fps=fps)

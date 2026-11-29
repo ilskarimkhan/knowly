@@ -61,7 +61,7 @@ export const WireframeSplitUiScene: React.FC<SceneProps> = ({ scene, theme, musi
   const focusedZone: 'all' | 'left' | 'right' =
     frame < wireEnd ? 'all' : frame < splitFrame ? 'left' : 'right';
 
-  const promptText = scene.uiPrompt || 'Создай FastAPI роут с JWT авторизацией';
+  const promptText = scene.uiPrompt || scene.headline || 'Запустить рабочий сценарий';
   const typeProg = interpolate(frame, [wireEnd, splitFrame - 6], [0, promptText.length], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
@@ -72,12 +72,7 @@ export const WireframeSplitUiScene: React.FC<SceneProps> = ({ scene, theme, musi
   const codeLines =
     scene.uiCodeLines && scene.uiCodeLines.length > 0
       ? scene.uiCodeLines.slice(0, 5)
-      : [
-          '@router.post("/auth/login")',
-          'async def login(payload: Credentials):',
-          '    token = await verify_jwt(payload)',
-          '    return {"access": token, "ok": True}',
-        ];
+      : [];
   const bullets =
     scene.uiOutputBullets && scene.uiOutputBullets.length > 0
       ? scene.uiOutputBullets.slice(0, 3)
@@ -110,7 +105,7 @@ export const WireframeSplitUiScene: React.FC<SceneProps> = ({ scene, theme, musi
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <span style={{ fontFamily: theme.monoFont, fontSize: 16, color: '#94A3B8' }}>
-          задача · auth_router.py
+          {scene.uiWorkspaceLabel || 'задача · сценарий'}
         </span>
         <span
           style={{

@@ -2,7 +2,7 @@ import React from 'react';
 import { AbsoluteFill, Img, interpolate, spring, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
 import { CameraRig } from '../components/CameraRig';
 import { MaskedKineticText } from '../components/MaskedKineticText';
-import { ThreeAbstractWorld } from '../components/ThreeAbstractWorld';
+import { AmbientLightMesh } from '../kit/AmbientLightMesh';
 import { VisualPresetTheme } from '../presets';
 import { TimelineScene } from '../schema';
 import { ensureWcagTextContrast, expoInOut } from '../utils/easing';
@@ -40,7 +40,18 @@ export const BrandLockupScene: React.FC<SceneProps> = ({ scene, theme, musicFile
 
   return (
     <AbsoluteFill style={{ backgroundColor: theme.bg, overflow: 'hidden' }}>
-      <ThreeAbstractWorld theme={{ ...theme, accent: safeAccent }} musicFile={musicFile} intensity={0.85} variant="orbits" />
+      <AmbientLightMesh
+        palette={{
+          bg: theme.bg,
+          primary: theme.accent,
+          secondary: theme.accentSecondary,
+          accent: safeAccent,
+          ink: theme.text,
+        }}
+        mode={theme.isDark ? 'dark' : 'light'}
+        musicFile={musicFile}
+        intensity={0.85}
+      />
 
       <CameraRig startScale={0.99} endScale={1.035} durationInFrames={scene.durationInFrames}>
         <AbsoluteFill

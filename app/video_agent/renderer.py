@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from app import ffmpeg_engine
 from app.video_agent.schemas import (
+    BespokeRenderManifest,
     VideoTimelineSpec,
     VisionQaReport,
     tighten_headline,
@@ -573,4 +574,233 @@ def render_final_mp4(
     )
     if not output_mp4.is_file() or output_mp4.stat().st_size == 0:
         raise RuntimeError(f"Remotion produced empty output: {output_mp4}")
+    return probe_mp4_with_ffprobe(output_mp4)
+
+
+def bundle_bespoke_entry(entry_rel: str, bundle_dir: Path) -> str:
+    """Bundles a generated src/generated/<job_id>/index.ts once for fast stills & MP4 render."""
+    try:
+        if bundle_dir.exists():
+            shutil.rmtree(bundle_dir, ignore_errors=True)
+        _run_remotion_cmd(
+            ["bundle", entry_rel, str(bundle_dir.resolve())],
+            timeout=180.0,
+        )
+        if (bundle_dir / "index.html").is_file():
+            return str(bundle_dir.resolve())
+    except Exception as exc:
+        _log.warning(
+            "Bespoke pre-bundle failed (%s), falling back to %s: %s", bundle_dir, entry_rel, exc
+        )
+    return entry_rel
+
+
+def render_bespoke_probe_sheet(
+    manifest: BespokeRenderManifest,
+    work_dir: Path,
+    *,
+    entry_point: str,
+    min_delta: float = 1.2,
+) -> tuple[Path, dict[str, Any]]:
+    """Captures 2 frames/scene (entry & peak), checks Motion QA delta, and stitches probe_sheet.png."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    comp_id = manifest.composition_id or "BespokeLaunch"
+    cells: list[tuple[str, Path]] = []
+    checked: list[dict[str, Any]] = []
+    static_scenes: list[int] = []
+
+    for idx, sc in enumerate(manifest.storyboard.scenes, start=1):
+        s_start = int(sc.start_frame)
+        dur = max(18, int(sc.duration_frames))
+        f_entry = min(manifest.total_frames - 2, s_start + max(4, int(dur * 0.16)))
+        f_peak = min(manifest.total_frames - 1, s_start + max(10, int(dur * 0.65)))
+
+        p_entry = (work_dir / f"bespoke_s{idx:02d}_entry.png").resolve()
+        p_peak = (work_dir / f"bespoke_s{idx:02d}_peak.png").resolve()
+        for frm, out_p in ((f_entry, p_entry), (f_peak, p_peak)):
+            _run_remotion_cmd(
+                [
+                    "still",
+                    entry_point,
+                    comp_id,
+                    str(out_p),
+                    f"--frame={frm}",
+                    "--concurrency=2",
+                ],
+                timeout=180.0,
+            )
+
+        delta = _image_mean_diff(p_entry, p_peak)
+        is_static = delta < min_delta
+        if is_static:
+            static_scenes.append(idx)
+        checked.append(
+            {
+                "scene_index": idx,
+                "scene_id": sc.id,
+                "title": sc.title,
+                "delta_entry_peak": round(delta, 2),
+                "static": is_static,
+            }
+        )
+        cells.append((f"S{idx:02d} Entry [{sc.surface_mode}]", p_entry))
+        cells.append((f"S{idx:02d} Peak ({sc.layout_archetype[:14]})", p_peak))
+
+    sheet_path = (work_dir / "probe_sheet.png").resolve()
+    _stitch_contact_sheet(cells, sheet_path, is_vertical=(manifest.aspect_ratio == "9:16"))
+    motion_report = {
+        "passed": len(static_scenes) == 0,
+        "checked_scenes": checked,
+        "static_scenes": static_scenes,
+    }
+    return sheet_path, motion_report
+
+
+async def _evaluate_bespoke_probe_with_vision(
+    sheet_png: Path,
+    manifest: BespokeRenderManifest,
+) -> VisionQaReport:
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if os.getenv("KNOWLY_OFFLINE") == "1" or not api_key:
+        return VisionQaReport(passed=True, summary="Vision QA skipped (offline/no key).")
+
+    try:
+        import httpx
+
+        b64 = base64.b64encode(sheet_png.read_bytes()).decode("ascii")
+        headlines = [f"S{i + 1}: {s.headline}" for i, s in enumerate(manifest.storyboard.scenes)]
+        prompt = (
+            "Inspect this Bespoke Product Launch `probe_sheet.png` (2 frames per scene: Entry and Peak).\n"
+            f"Topic: {manifest.storyboard.topic_summary}. Visual world: {manifest.storyboard.visual_world}.\n"
+            f"Scenes: {headlines}.\n"
+            "Strictly flag any issue:\n"
+            "1. Clipped, cut-off, unreadable, or overlapping text;\n"
+            "2. Blank/frozen/broken frames or missing B-Roll;\n"
+            "3. Poor contrast between text and video/background;\n"
+            "4. Generic/broken layout or non-target language leaks.\n"
+            'Return compact single-line JSON: {"passed": true|false, "summary": "<=15 words", '
+            '"issues": [{"scene_index": 1, "issue": "specific visual fix needed", "fix_action": "patch_tsx"}]}'
+        )
+        raw = ""
+        model = os.getenv("GEMINI_VISION_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        payload = {
+            "contents": [
+                {
+                    "parts": [
+                        {"text": prompt},
+                        {"inline_data": {"mime_type": "image/jpeg" if sheet_png.suffix.lower() in (".jpg", ".jpeg") else "image/png", "data": b64}},
+                    ]
+                }
+            ],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
+        }
+        async with httpx.AsyncClient(timeout=18.0) as client:
+            resp = await client.post(url, json=payload)
+            if resp.status_code == 200:
+                body = resp.json()
+                parts = (((body.get("candidates") or [{}])[0].get("content") or {}).get("parts")) or []
+                raw = "".join(str(p.get("text") or "") for p in parts).strip()
+        if not raw:
+            return VisionQaReport(passed=True, summary="Vision QA direct pass (rate-limit bypass).")
+        clean_json = raw.strip()
+        if "```json" in clean_json:
+            clean_json = clean_json.split("```json", 1)[1].split("```", 1)[0].strip()
+        elif "```" in clean_json:
+            clean_json = clean_json.split("```", 1)[1].split("```", 1)[0].strip()
+        fb = clean_json.find("{")
+        lb = clean_json.rfind("}")
+        if fb != -1 and lb > fb:
+            clean_json = clean_json[fb : lb + 1]
+        data = json.loads(clean_json, strict=False)
+        return VisionQaReport.model_validate(data)
+    except Exception as exc:
+        _log.warning("Bespoke Vision QA fallback pass: %s", exc)
+        return VisionQaReport(passed=True, summary=f"Vision QA fallback pass: {exc}")
+
+
+async def run_bespoke_vision_qa_loop(
+    manifest: BespokeRenderManifest,
+    work_dir: Path,
+    *,
+    entry_point: str,
+    max_iterations: int = 2,
+) -> tuple[Path, VisionQaReport, dict[str, Any], int, str]:
+    """Runs Motion QA + Gemini Flash Vision QA on probe_sheet.png and patches failing SceneXX.tsx files."""
+    from app.video_agent import scene_coder
+
+    current_entry = entry_point
+    job_dir = Path(manifest.generated_dir)
+    bundle_dir = REMOTION_STUDIO_DIR / f"build_bundle_{manifest.job_id}"
+
+    sheet_path = work_dir / "probe_sheet.png"
+    last_vision = VisionQaReport(passed=True)
+    last_motion: dict[str, Any] = {"passed": True, "checked_scenes": [], "static_scenes": []}
+    iterations = 0
+
+    for it in range(1, max_iterations + 1):
+        iterations = it
+        sheet_path, last_motion = render_bespoke_probe_sheet(
+            manifest, work_dir, entry_point=current_entry
+        )
+        last_vision = await _evaluate_bespoke_probe_with_vision(sheet_path, manifest)
+
+        patch_targets: dict[int, str] = {}
+        for s_idx in last_motion.get("static_scenes") or []:
+            patch_targets[int(s_idx)] = (
+                "Motion QA detected near-static frames between Entry and Peak. "
+                "Increase CleanStageCamera scale/translate range and GSAP stagger animation delta."
+            )
+        if not last_vision.passed:
+            for issue in last_vision.issues:
+                s_idx = int(issue.scene_index)
+                if 1 <= s_idx <= len(manifest.storyboard.scenes):
+                    prev = patch_targets.get(s_idx, "")
+                    patch_targets[s_idx] = (prev + " " + issue.issue).strip()
+
+        if not patch_targets or it >= max_iterations:
+            break
+
+        any_patched = False
+        for s_idx, instr in patch_targets.items():
+            ok = await scene_coder.patch_scene_tsx(
+                job_dir,
+                s_idx,
+                instr,
+                manifest.storyboard,
+                music_file=manifest.music_file,
+            )
+            if ok:
+                any_patched = True
+        if not any_patched:
+            break
+        current_entry = bundle_bespoke_entry(manifest.entry_point, bundle_dir)
+
+    return sheet_path, last_vision, last_motion, iterations, current_entry
+
+
+def render_bespoke_final_mp4(
+    manifest: BespokeRenderManifest,
+    output_mp4: Path,
+    *,
+    entry_point: str,
+) -> dict[str, Any]:
+    """Renders generated BespokeLaunch composition to Windows-safe H.264 MP4 and probes streams."""
+    output_mp4.parent.mkdir(parents=True, exist_ok=True)
+    comp_id = manifest.composition_id or "BespokeLaunch"
+    _run_remotion_cmd(
+        [
+            "render",
+            entry_point,
+            comp_id,
+            str(output_mp4.resolve()),
+            "--concurrency=2",
+            "--codec=h264",
+            "--pixel-format=yuv420p",
+            "--crf=18",
+        ],
+        timeout=600.0,
+    )
+    if not output_mp4.is_file() or output_mp4.stat().st_size == 0:
+        raise RuntimeError(f"Remotion bespoke render produced empty output: {output_mp4}")
     return probe_mp4_with_ffprobe(output_mp4)

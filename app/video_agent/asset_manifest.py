@@ -23,7 +23,7 @@ class ManifestMediaClip(BaseModel):
 
 
 class AssetManifest(BaseModel):
-    broll_mode: BrollMode = "pure_3d_motion"
+    broll_mode: BrollMode = "motion_video_only"
     audio: dict[str, Any] = Field(default_factory=dict)
     broll_by_query: dict[str, dict[str, str] | None] = Field(default_factory=dict)
     unique_video_files: list[str] = Field(default_factory=list)
@@ -33,7 +33,7 @@ async def prepare_asset_manifest(
     queries: list[str],
     *,
     public_dir: Path,
-    broll_mode: BrollMode = "pure_3d_motion",
+    broll_mode: BrollMode = "motion_video_only",
     aspect_ratio: str = "16:9",
     visual_preset: str = "apple_obsidian",
     visual_world: str | None = None,

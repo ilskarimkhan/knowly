@@ -16,7 +16,7 @@ from scipy.io import wavfile
 from scipy.signal import butter, find_peaks, sosfilt
 
 from app import ffmpeg_engine
-from app.video_agent.schemas import BeatMapSpec, SfxEventSpec, VideoTimelineSpec
+from app.video_agent.schemas import BeatMapSpec, BespokeAudioCue, SfxEventSpec, VideoTimelineSpec
 from app.video_agent.sfx_synth import SAMPLE_RATE, ensure_default_music_track
 
 _log = logging.getLogger("knowly.video_agent.audio_engine")
@@ -353,9 +353,159 @@ def snap_timeline_to_beats(
     if spec.scenes and spec.scenes[-1].type == "BrandLockupScene":
         _add_sfx("shimmer_outro", starts[-1] + 4, 0.54)
 
-    spec.musicVolume = 0.68
+    spec.musicVolume = 0.45
     spec.sfxEvents = sorted(sfx_events, key=lambda e: e.startFrame)
     return spec
+
+
+def compute_bar_frames(
+    beat_frames: list[int],
+    bpm: float,
+    *,
+    fps: int = 30,
+    total_frames: int = 900,
+) -> list[int]:
+    """Returns 4-beat bar boundary frames aligned to detected beats."""
+    clean_beats = sorted({int(b) for b in beat_frames if b >= 0})
+    if len(clean_beats) >= 8:
+        bars = [clean_beats[i] for i in range(0, len(clean_beats), 4)]
+        if bars and bars[0] > 0:
+            bars.insert(0, 0)
+        return bars
+    beat_step = (60.0 / max(90.0, min(145.0, bpm or 120.0))) * fps
+    bar_step = beat_step * 4.0
+    return [int(round(k * bar_step)) for k in range(int(total_frames / max(1.0, bar_step)) + 2)]
+
+
+BESPOKE_SFX_VOLUMES: dict[str, float] = {
+    "soft_whoosh": 0.28,
+    "clean_sub": 0.42,
+    "ui_click": 0.35,
+    "gentle_rise": 0.30,
+}
+
+
+def plan_bespoke_audio_mix(
+    scene_starts: list[int],
+    scene_durations: list[int],
+    preferred_cues: list[str],
+    sfx_catalog: dict[str, dict[str, Any]],
+    *,
+    fps: int = 30,
+    hero_scene_index: int = 2,
+    breath_gap_start_frame: int = 0,
+    breath_gap_end_frame: int = 0,
+) -> list[BespokeAudioCue]:
+    """Schedules clean peak-aligned SFX on 50-60% of key scene cuts (max 1 SFX per cut)."""
+    aliases = {
+        "soft_whoosh": ("soft_whoosh", "whoosh_soft", "whoosh"),
+        "clean_sub": ("clean_sub", "sub_impact", "impact"),
+        "ui_click": ("ui_click", "click"),
+        "gentle_rise": ("gentle_rise", "riser"),
+    }
+    var_idx: dict[str, int] = {}
+
+    def _pick_cue(kind: str) -> tuple[str, int, float] | None:
+        for key in aliases.get(kind, (kind,)):
+            meta = sfx_catalog.get(key)
+            if not isinstance(meta, dict):
+                continue
+            vars_list = meta.get("variations")
+            if isinstance(vars_list, list) and vars_list:
+                idx = var_idx.get(kind, 0) % len(vars_list)
+                var_idx[kind] = idx + 1
+                item = vars_list[idx]
+                if isinstance(item, dict) and item.get("file"):
+                    return (
+                        str(item["file"]),
+                        int(item.get("peak_offset_frames") or 0),
+                        float(item.get("duration_sec") or 1.2),
+                    )
+            if meta.get("file"):
+                return (
+                    str(meta["file"]),
+                    int(meta.get("peak_offset_frames") or 0),
+                    float(meta.get("duration_sec") or 1.2),
+                )
+        return None
+
+    cues: list[BespokeAudioCue] = []
+    n_scenes = len(scene_starts)
+    if n_scenes == 0:
+        return cues
+
+    # Keep active cut SFX strictly around 50-60% of scene transitions (max 1 per cut)
+    target_cuts = max(2, min(n_scenes, round(n_scenes * 0.56)))
+    chosen_cuts: set[int] = {0, min(hero_scene_index, n_scenes - 1), n_scenes - 1}
+    for i in range(1, n_scenes - 1):
+        if len(chosen_cuts) >= target_cuts:
+            break
+        pref = preferred_cues[i] if i < len(preferred_cues) else "none"
+        if pref != "none" and (i - 1 not in chosen_cuts or i == hero_scene_index):
+            chosen_cuts.add(i)
+    for i in range(1, n_scenes - 1):
+        if len(chosen_cuts) >= target_cuts:
+            break
+        chosen_cuts.add(i)
+
+    for idx in sorted(chosen_cuts):
+        start_f = scene_starts[idx]
+        pref = preferred_cues[idx] if idx < len(preferred_cues) else "none"
+        if idx == 0:
+            kind = "clean_sub"
+        elif idx == hero_scene_index:
+            kind = "clean_sub"
+        elif idx == n_scenes - 1:
+            kind = "clean_sub" if pref in ("none", "clean_sub") else pref
+        else:
+            kind = (
+                pref
+                if pref in BESPOKE_SFX_VOLUMES
+                else ("soft_whoosh" if idx % 2 == 1 else "ui_click")
+            )
+
+        picked = _pick_cue(kind)
+        if not picked:
+            continue
+        file_rel, peak_off, dur_sec = picked
+        event_f = start_f if idx > 0 else 2
+        from_f = max(0, event_f - peak_off)
+        dur_f = max(12, min(int(round(dur_sec * fps)) + 4, 75))
+        cues.append(
+            BespokeAudioCue(
+                id=f"sfx_{idx}_{kind}",
+                cue_type=kind,
+                file=file_rel,
+                event_frame=event_f,
+                peak_offset_frames=peak_off,
+                from_frame=from_f,
+                duration_frames=dur_f,
+                volume=BESPOKE_SFX_VOLUMES.get(kind, 0.32),
+            )
+        )
+
+    # Optional gentle riser leading into hero breath gap
+    if breath_gap_start_frame > int(1.2 * fps):
+        riser = _pick_cue("gentle_rise")
+        if riser:
+            file_rel, peak_off, dur_sec = riser
+            dur_f = max(24, min(int(round(dur_sec * fps)), 54))
+            event_f = max(8, breath_gap_start_frame - 2)
+            from_f = max(0, event_f - peak_off if peak_off > 6 else event_f - int(dur_f * 0.8))
+            cues.append(
+                BespokeAudioCue(
+                    id="sfx_hero_gentle_rise",
+                    cue_type="gentle_rise",
+                    file=file_rel,
+                    event_frame=event_f,
+                    peak_offset_frames=peak_off,
+                    from_frame=from_f,
+                    duration_frames=dur_f,
+                    volume=BESPOKE_SFX_VOLUMES["gentle_rise"],
+                )
+            )
+
+    return sorted(cues, key=lambda c: c.from_frame)
 
 
 async def _transcribe_groq_whisper_words(

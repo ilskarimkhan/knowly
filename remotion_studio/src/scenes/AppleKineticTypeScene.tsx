@@ -1,7 +1,7 @@
 import React from 'react';
 import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from 'remotion';
 import { KineticText } from '../components/KineticText';
-import { ThreeAbstractWorld } from '../components/ThreeAbstractWorld';
+import { AmbientLightMesh } from '../kit/AmbientLightMesh';
 import { VisualPresetTheme } from '../presets';
 import { TimelineScene } from '../schema';
 import { ensureWcagTextContrast, expoInOut, quartOut, secondaryDelay } from '../utils/easing';
@@ -40,7 +40,18 @@ export const AppleKineticTypeScene: React.FC<SceneProps> = ({ scene, theme, musi
   return (
     <AbsoluteFill style={{ backgroundColor: theme.bg, overflow: 'hidden' }}>
       {theme.isDark ? (
-        <ThreeAbstractWorld theme={themedSafe} musicFile={musicFile} intensity={0.85} variant="orbits" />
+        <AmbientLightMesh
+          palette={{
+            bg: theme.bg,
+            primary: theme.accent,
+            secondary: theme.accentSecondary,
+            accent: safeAccent,
+            ink: theme.text,
+          }}
+          mode="dark"
+          musicFile={musicFile}
+          intensity={0.85}
+        />
       ) : null}
 
       <AbsoluteFill

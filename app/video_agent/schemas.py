@@ -347,7 +347,7 @@ class VideoTimelineSpec(BaseModel):
     playbookId: str = "apple_dont_blink"
     visualPreset: VisualPresetId = "apple_obsidian"
     letterboxMode: LetterboxMode = "none"
-    brollMode: BrollMode = "pure_3d_motion"
+    brollMode: BrollMode = "motion_video_only"
     textAccentHex: str = ""
     productName: str
     language: str = "ru"
@@ -401,6 +401,91 @@ class RenderOutputReport(BaseModel):
     qa_report: dict[str, Any] = Field(default_factory=dict)
     motion_qa_report: dict[str, Any] = Field(default_factory=dict)
     anti_slop_issues: list[str] = Field(default_factory=list)
+
+
+class BrollAssetSpec(BaseModel):
+    slot_id: str
+    query: str
+    media_file: str  # relative inside remotion_studio/public/, forward slashes
+    duration_sec: float = 0.0
+    width: int = 1920
+    height: int = 1080
+    source: str = "pixabay_video"
+    motion_score: float = 0.0
+    sharpness_score: float = 0.0
+
+
+class FreeformScenePlan(BaseModel):
+    id: str
+    title: str = ""
+    visual_concept: str = ""
+    layout_archetype: str = "editorial_split"
+    surface_mode: SurfaceMode = "dark"
+    beat_count: int = Field(default=6, ge=2, le=16)
+    duration_sec: float = Field(default=3.0, ge=1.5, le=8.0)
+    duration_frames: int = Field(default=90, ge=36, le=300)
+    start_frame: int = Field(default=0, ge=0)
+    kicker: str = ""
+    headline: str
+    accent_word: str = ""
+    subline: str = ""
+    bullets: list[str] = Field(default_factory=list)
+    broll_query: str | None = None
+    broll_mode: Literal["none", "full_bleed", "split_frame", "cinema_frame"] = "none"
+    broll_asset: BrollAssetSpec | None = None
+    transition_in: Literal["hard_cut", "whip_cut", "clean_mask_wipe"] = "hard_cut"
+    sfx_cue: Literal["none", "soft_whoosh", "clean_sub", "ui_click", "gentle_rise"] = "none"
+    ui_snippet: list[str] = Field(default_factory=list)
+
+
+class FreeformStoryboard(BaseModel):
+    job_id: str
+    topic_summary: str
+    dramaturgy_thesis: str
+    visual_world: VisualWorldId = "obsidian_cinema"
+    story_arc: str = "bespoke_arc"
+    font_pair_id: FontPairId = "apple_precision"
+    palette: dict[str, str] = Field(default_factory=dict)
+    bpm: float = 120.0
+    best_start_sec: float = 0.0
+    drop_frame: int = 240
+    beat_frames: list[int] = Field(default_factory=list)
+    bar_frames: list[int] = Field(default_factory=list)
+    total_frames: int = 750
+    breath_gap_start_frame: int = 0
+    breath_gap_end_frame: int = 8
+    scenes: list[FreeformScenePlan] = Field(default_factory=list)
+
+
+class BespokeAudioCue(BaseModel):
+    id: str
+    cue_type: str
+    file: str
+    event_frame: int = Field(ge=0)
+    peak_offset_frames: int = Field(default=0, ge=0)
+    from_frame: int = Field(ge=0)
+    duration_frames: int = Field(default=45, ge=6)
+    volume: float = Field(default=0.35, ge=0.0, le=1.0)
+
+
+class BespokeRenderManifest(BaseModel):
+    job_id: str
+    generated_dir: str
+    entry_point: str
+    composition_id: str = "BespokeLaunch"
+    aspect_ratio: AspectRatio = "16:9"
+    width: int = 1920
+    height: int = 1080
+    fps: int = 30
+    total_frames: int = 750
+    music_file: str
+    music_volume: float = 0.45
+    best_start_sec: float = 0.0
+    storyboard: FreeformStoryboard
+    audio_cues: list[BespokeAudioCue] = Field(default_factory=list)
+    broll_assets: list[BrollAssetSpec] = Field(default_factory=list)
+    tsc_attempts: int = 1
+    lint_warnings: list[str] = Field(default_factory=list)
 
 
 _DANGLING_PREPOSITIONS = {

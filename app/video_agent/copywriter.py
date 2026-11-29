@@ -34,10 +34,11 @@ COPYWRITER_SYSTEM_PROMPT = """Ты ведущий бренд-копирайте�
 3. КОНКРЕТИКА И РЕЗУЛЬТАТ:
    - Пиши по-человечески: «Чистый код без рутины», «От идеи до релиза», «Тесты готовы сразу», «Фокус на архитектуре».
    - Запрещены бренды-конкуренты (Claude, Anthropic, OpenAI, ChatGPT, Apple, Google).
-4. ДОМЕННЫЙ UI-МАКЕТ:
-   - `ui_prompt` — реальный короткий запрос пользователя (напр. «Собери FastAPI роут авторизации с JWT»).
-   - Для разработки/кода: `ui_output_mode = "code_preview"`, 5–6 строк чистого кода в `ui_code_lines`, `ui_status_badge = "✓ Тесты пройдены"`.
-   - Для аналитики/учёбы/финансов: `ui_output_mode = "chart_metrics"`.
+4. ДОМЕННЫЙ МАКЕТ:
+   - `ui_prompt` — реальный короткий запрос пользователя строго по теме ролика (НИКОГДА не выдумывай FastAPI/JWT, если пользователь не просил бэкенд-API).
+   - Для темы программирования/разработки, только если уместно: `ui_output_mode = "code_preview"`, реальные 4–5 строк кода без placeholder-комментариев (`# pytest placeholder`, `TODO`).
+   - Для всех остальных тем и концепций: `ui_output_mode = "chart_metrics"`.
+   - НИКОГДА не вставляй синтаксис кода (`from ... import`, `def `, `=>`) в обычные маркетинговые буллиты (`ui_output_bullets`, `after_lines`).
 5. ДОМЕННЫЕ B-ROLL ЗАПРОСЫ (3 штуки: `broll_1_query`, `broll_2_query`, `broll_3_query`):
    - На английском, строго без комнат/кроватей/интерьеров (напр. `"developer coding dark monitor crisp"`, `"mechanical keyboard typing close up"`, `"dark glass geometric architecture macro"`).
 """
@@ -62,23 +63,23 @@ _DOMAIN_BROLL_DEFAULTS: dict[str, tuple[str, str, str]] = {
 
 
 def infer_product_domain(brief: CreativeBrief) -> Literal["ai_coding", "analytics", "productivity"]:
-    text = f"{brief.product_name} {brief.one_line_pitch} {' '.join(brief.key_features)} {' '.join(brief.user_notes)}".lower()
+    text = f"{brief.product_name} {brief.topic_title} {brief.one_line_pitch} {' '.join(brief.key_features)} {' '.join(brief.user_notes)}".lower()
     if any(
         k in text
         for k in (
             "код",
             "code",
+            "vibe",
             "ide",
             "cli",
             "разработ",
             "программ",
             "python",
-            "fastapi",
             "api",
             "репозитор",
             "git",
             "автотест",
-            "тест",
+            "софт",
             "dev",
             "sdk",
             "скрипт",
@@ -259,12 +260,10 @@ def _clean_feature_phrases(brief: CreativeBrief) -> list[str]:
 def _default_code_lines(prod: str) -> list[str]:
     slug = re.sub(r"[^a-zA-Z0-9_]", "", prod.lower()) or "studio"
     return [
-        f"from {slug}_core import create_router, verify_jwt",
-        "",
-        "@router.post('/auth/login')",
-        "async def login(payload: Credentials):",
-        "    token = await verify_jwt(payload)",
-        "    return {'access_token': token, 'ok': True}",
+        f"import {{ compileScene }} from './{slug}';",
+        "const draft = await compileScene(brief);",
+        "const checks = await verifyLayout(draft);",
+        "export const release = publish(checks);",
     ]
 
 
@@ -286,15 +285,19 @@ def _build_clean_fallback_copy(brief: CreativeBrief) -> LaunchCopyDeck:
     )
     if domain == "ai_coding":
         default_feats = (
-            ["Deep architecture context", "Instant multi-file edits", "Automated test checks"]
+            ["Clear system intent", "Rapid working prototypes", "Verified clean output"]
             if is_en
-            else ["Чистый код без рутины", "Понимает весь репозиторий", "Тесты готовы сразу"]
+            else [
+                "От замысла к прототипу",
+                "Живой диалог со средой",
+                "Проверенный рабочий результат",
+            ]
         )
         ui_mode: Literal["code_preview", "chart_metrics"] = "code_preview"
         ui_prompt_def = (
-            "Build a FastAPI JWT auth route with tests"
+            f"Build an interactive release dashboard for {prod}"
             if is_en
-            else "Собери FastAPI роут авторизации с JWT"
+            else f"Собери интерактивный интерфейс для {prod}"
         )
         code_lines = _default_code_lines(prod)
         status_badge = "✓ Tests passed" if is_en else "✓ Тесты пройдены"

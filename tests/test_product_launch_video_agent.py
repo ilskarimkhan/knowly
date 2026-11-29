@@ -667,6 +667,251 @@ class ProductLaunchIntakeAndAudioTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(entry["audio_qa_score"], 10)
             self.assertGreater(len(entry["beatFrames"]), 8)
 
+    async def test_freeform_director_distinct_dramaturgy_and_integrity_gates(self) -> None:
+        from app.video_agent import director
+        from app.video_agent.schemas import (
+            BeatMapSpec,
+            FreeformScenePlan,
+            FreeformStoryboard,
+        )
+
+        beat_frames = list(range(0, 960, 15))  # 120 BPM @ 30fps
+        bm = BeatMapSpec(bpm=120.0, beatFrames=beat_frames, dropFrame=240)
+        bars = [beat_frames[i] for i in range(0, len(beat_frames), 4)]
+
+        b_vibe = CreativeBrief(
+            subject_type="concept_or_trend",
+            product_name="Vibe-coding",
+            topic_title="Vibe-coding",
+            one_line_pitch="Vibe-coding — новая эра создания софта по всему миру",
+            visual_preset="anthropic_editorial",
+            explicit_visual_world="swiss_editorial",
+            aspect_ratio="16:9",
+            language="ru",
+        )
+        b_coffee = CreativeBrief(
+            subject_type="product",
+            product_name="Aether Brew",
+            one_line_pitch="Умная кофеварка точного пролива с профилями обжарки",
+            key_features=["Стабильная температура до градуса", "Профили под любое зерно"],
+            visual_preset="apple_obsidian",
+            explicit_visual_world="obsidian_cinema",
+            aspect_ratio="16:9",
+            language="ru",
+        )
+
+        sb1 = await director.plan_freeform_storyboard(
+            b_vibe, beat_map=bm, bar_frames=bars, job_id="t_vibe"
+        )
+        sb2 = await director.plan_freeform_storyboard(
+            b_coffee, beat_map=bm, bar_frames=bars, job_id="t_coffee"
+        )
+
+        self.assertGreaterEqual(len(sb1.scenes), 5)
+        self.assertGreaterEqual(len(sb2.scenes), 5)
+        self.assertNotEqual(
+            [s.layout_archetype for s in sb1.scenes],
+            [s.layout_archetype for s in sb2.scenes],
+        )
+        for sb in (sb1, sb2):
+            total_s = sb.total_frames / 30.0
+            self.assertGreaterEqual(total_s, 21.5)
+            self.assertLessEqual(total_s, 29.0)
+            broll_slots = [s for s in sb.scenes if s.broll_query and s.broll_mode != "none"]
+            self.assertGreaterEqual(len(broll_slots), 2)
+            self.assertLessEqual(len(broll_slots), 4)
+            for sc in sb.scenes:
+                words = len(" ".join([sc.headline, sc.subline, *sc.bullets]).split())
+                self.assertGreaterEqual(sc.duration_sec + 0.05, words / 2.6 + 0.75)
+
+        dirty_sb = FreeformStoryboard(
+            job_id="t_dirty",
+            topic_summary="Test topic",
+            dramaturgy_thesis="Test",
+            scenes=[
+                FreeformScenePlan(
+                    id="s1",
+                    title="Чистый старт",
+                    headline="От идеи до рабочего",
+                    subline="FastAPI и # pytest placeholder здесь",
+                    bullets=[
+                        "from fastapi import FastAPI",
+                        "Чистая архитектура продукта",
+                    ],
+                )
+            ],
+        )
+        fixed_sb, gate_issues = director.validate_freeform_copy(dirty_sb, b_coffee)
+        self.assertTrue(any("рабочего" in i or "truncated" in i.lower() for i in gate_issues))
+        self.assertFalse(fixed_sb.scenes[0].headline.lower().endswith("рабочего"))
+        self.assertNotIn("fastapi", fixed_sb.scenes[0].subline.lower())
+        self.assertEqual(fixed_sb.scenes[0].bullets, ["Чистая архитектура продукта"])
+
+    def test_bespoke_audio_mix_peak_align_and_sparsity(self) -> None:
+        from app.video_agent.audio_engine import plan_bespoke_audio_mix
+
+        starts = [0, 90, 180, 270, 360, 450]
+        durs = [90, 90, 90, 90, 90, 90]
+        prefs = ["clean_sub", "soft_whoosh", "clean_sub", "ui_click", "soft_whoosh", "clean_sub"]
+        catalog = {
+            "soft_whoosh": {
+                "file": "sfx/launch_clean/soft_whoosh/soft_whoosh_01.wav",
+                "peak_offset_frames": 7,
+                "duration_sec": 0.6,
+            },
+            "clean_sub": {
+                "file": "sfx/launch_clean/clean_sub/clean_sub_01.wav",
+                "peak_offset_frames": 3,
+                "duration_sec": 0.4,
+            },
+            "ui_click": {
+                "file": "sfx/launch_clean/ui_click/ui_click_01.wav",
+                "peak_offset_frames": 1,
+                "duration_sec": 0.1,
+            },
+            "gentle_rise": {
+                "file": "sfx/launch_clean/gentle_rise/gentle_rise_01.wav",
+                "peak_offset_frames": 24,
+                "duration_sec": 1.1,
+            },
+        }
+        cues = plan_bespoke_audio_mix(
+            starts,
+            durs,
+            prefs,
+            catalog,
+            fps=30,
+            hero_scene_index=2,
+            breath_gap_start_frame=172,
+            breath_gap_end_frame=180,
+        )
+        cut_cues = [c for c in cues if c.id != "sfx_hero_gentle_rise"]
+        self.assertGreaterEqual(len(cut_cues), 3)
+        self.assertLessEqual(len(cut_cues), 4)  # 50-60% of 6 scenes
+        for c in cues:
+            self.assertEqual(
+                c.from_frame,
+                max(0, c.event_frame - c.peak_offset_frames)
+                if c.cue_type != "gentle_rise"
+                else c.from_frame,
+            )
+            if c.cue_type == "soft_whoosh":
+                self.assertAlmostEqual(c.volume, 0.28, places=2)
+            elif c.cue_type == "clean_sub":
+                self.assertAlmostEqual(c.volume, 0.42, places=2)
+            elif c.cue_type == "ui_click":
+                self.assertAlmostEqual(c.volume, 0.35, places=2)
+            elif c.cue_type == "gentle_rise":
+                self.assertAlmostEqual(c.volume, 0.30, places=2)
+
+    async def test_bespoke_scene_coder_lint_and_generation(self) -> None:
+        import shutil
+
+        from app.video_agent import director, scene_coder
+        from app.video_agent.schemas import BeatMapSpec, FontFaceSpec
+
+        with tempfile.TemporaryDirectory() as tmp_d:
+            bad_dir = Path(tmp_d)
+            (bad_dir / "Scene01.tsx").write_text(
+                "import { ThreeAbstractWorld } from '../../x';\n"
+                "export const Scene01 = () => { const r = Math.random(); return <img src='a' />; };",
+                encoding="utf-8",
+            )
+            bad_issues = scene_coder.lint_generated_tsx(bad_dir)
+            self.assertTrue(any("Math.random" in i for i in bad_issues))
+            self.assertTrue(any("<img>" in i for i in bad_issues))
+            self.assertTrue(any("Three.js" in i for i in bad_issues))
+
+        brief = CreativeBrief(
+            product_name="Knowly Studio",
+            one_line_pitch="Точный визуальный контроль для релизов",
+            aspect_ratio="16:9",
+            language="ru",
+        )
+        bm = BeatMapSpec(bpm=120.0, beatFrames=list(range(0, 960, 15)), dropFrame=240)
+        sb = await director.plan_freeform_storyboard(
+            brief,
+            beat_map=bm,
+            bar_frames=list(range(0, 960, 60)),
+            job_id="unit_test_bespoke_01",
+        )
+        job_dir = scene_coder.GENERATED_ROOT_DIR / sb.job_id
+        try:
+            manifest = await scene_coder.generate_bespoke_job_code(
+                sb,
+                [],
+                "music/obsidian_minimal_tech.wav",
+                [
+                    FontFaceSpec(
+                        family="Inter", weight=400, style="normal", file="fonts/Inter.woff2"
+                    )
+                ],
+                {
+                    "display_family": "Inter",
+                    "body_family": "Inter",
+                    "accent_family": "Georgia",
+                    "mono_family": "monospace",
+                },
+            )
+            self.assertTrue((job_dir / "Scene01.tsx").is_file())
+            self.assertTrue((job_dir / "Composition.tsx").is_file())
+            self.assertTrue((job_dir / "index.ts").is_file())
+            self.assertEqual(manifest.lint_warnings, [])
+            self.assertGreaterEqual(manifest.tsc_attempts, 1)
+        finally:
+            if job_dir.exists():
+                shutil.rmtree(job_dir, ignore_errors=True)
+
+    async def test_broll_wikimedia_video_query_variants(self) -> None:
+        from unittest.mock import AsyncMock, MagicMock
+
+        from app.video_agent.broll_harvester import (
+            _expand_video_query_variants,
+            _search_wikimedia_commons_videos,
+        )
+
+        variants = _expand_video_query_variants("espresso coffee pour dark moody")
+        self.assertEqual(variants[0], "espresso coffee pour dark moody")
+        self.assertIn("espresso coffee pour", variants)
+        self.assertIn("espresso coffee", variants)
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "query": {
+                "pages": {
+                    "1": {
+                        "title": "File:Espresso_pour.webm",
+                        "imageinfo": [
+                            {
+                                "url": "https://upload.wikimedia.org/wikipedia/commons/e/e1/Espresso.webm",
+                                "mime": "video/webm",
+                                "width": 1920,
+                                "size": 5_000_000,
+                            }
+                        ],
+                    },
+                    "2": {
+                        "title": "File:Static_image.jpg",
+                        "imageinfo": [
+                            {
+                                "url": "https://upload.wikimedia.org/wikipedia/commons/a/a1/Static.jpg",
+                                "mime": "image/jpeg",
+                                "width": 1920,
+                                "size": 200_000,
+                            }
+                        ],
+                    },
+                }
+            }
+        }
+        mock_client = MagicMock()
+        mock_client.get = AsyncMock(return_value=mock_resp)
+        res = await _search_wikimedia_commons_videos("espresso pour", client=mock_client)
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["source"], "wikimedia_video")
+        self.assertTrue(res[0]["url"].endswith(".webm"))
+
 
 if __name__ == "__main__":
     unittest.main()

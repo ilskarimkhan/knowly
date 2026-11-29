@@ -38,6 +38,31 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Free-Form Director, Studio Motion Kit (GSAP + AmbientLightMesh + Real B-Roll), Bespoke TSX Codegen & Clean Audio Vault
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Зачистка шаблонов, Three.js-примитивов и жёстких заглушек (`remotion_studio/src/`, `schemas.py`, `asset_manifest.py`, `copywriter.py`)**:
+    - Удалён `remotion_studio/src/components/ThreeAbstractWorld.tsx` (бублики `TorusKnotGeometry`, `IcosahedronGeometry`, кольца); во всех сценах заменён на чистый 2D Canvas/CSS `AmbientLightMesh`.
+    - Удалены дефолты `# pytest placeholder`, `from fastapi import ...`, `'Собери FastAPI роут авторизации с JWT'` и `brollMode="pure_3d_motion"` из `Root.tsx`, `Continuous3DUiWorld.tsx`, `UiMorphStageScene.tsx`, `WireframeSplitUiScene.tsx`, `schemas.py`, `asset_manifest.py`, `copywriter.py`.
+    - В `.gitignore` добавлены `remotion_studio/src/generated/`, `remotion_studio/build_bundle_*/`, `remotion_studio/public/sfx/`, `remotion_studio/public/music/`.
+  - **2. Studio Motion Kit (`remotion_studio/src/kit/`)**:
+    - Установлены `gsap` и `lucide-react`; созданы 7 модулей: `useGsapTimeline.ts` (`gsap.timeline({ paused: true })` с детерминированным `tl.time(frame / fps)`), `AmbientLightMesh.tsx`, `EditorialType.tsx` (авто-фит шрифтов без обрезки), `CinematicBroll.tsx` (`<OffthreadVideo muted />` + dolly zoom + scrim), `CleanStageCamera.tsx`, `transitions.ts` (`HardCutOnBeat`, 6fr `WhipCut`, 8fr `CleanMaskWipe`), `index.ts`.
+  - **3. Хирургическая очистка аудио-сейфа и Audio-Visual Lock (`audio_vault.py`, `audio_engine.py`)**:
+    - Реализованы `audit_sfx_vault_launch_clean` и `audit_music_vault_instrumental` (Gemini Flash Audio QA): из **68** SFX (**52** уникальных) отбракованы **34** sci-fi/хоррор/бластер/металлических файла и собраны **18** чистых студийных SFX в `assets_vault/sfx/launch_clean/` (`soft_whoosh`: 5, `clean_sub`: 3, `ui_click`: 8, `gentle_rise`: 2); из **11** треков отобраны **4** инструментала в сетке `105–130 BPM` (`paulyudin_inspiring_piano_151882.wav` 113.2 BPM, `obsidian_minimal_tech.wav` 111.1 BPM, `precision_mono_drive.wav` 127.7 BPM, `studio_clean_pulse.wav` 117.6 BPM).
+    - Реализованы `compute_bar_frames` и `plan_bespoke_audio_mix` (1 SFX на ключевую склейку на 50–60% переходов, сдвиг на `peak_offset_frames`, музыка `0.45` с `-18 dB` `breath_gap`, `soft_whoosh` `0.28`, `clean_sub` `0.42`, `ui_click` `0.35`, `gentle_rise` `0.30`).
+  - **4. 4-этапный Free-Form пайплайн (`director.py`, `broll_harvester.py`, `scene_coder.py`, `renderer.py`, `pipeline.py`)**:
+    - Stage 1 (`FirstPrinciplesDirector` — `plan_freeform_storyboard`, `validate_freeform_copy`): уникальная 5–8-сценовая драматургия с нуля, beat-lock, бюджет чтения `words/2.6 + 0.8s`, квота 2–4 реальных `.mp4` B-Roll, анти-обрыв прилагательных/предлогов.
+    - Stage 2 (`RealBrollHarvester` — `harvest_real_broll_for_job`, `_search_wikimedia_commons_videos`): реальные HD `.mp4` (Pixabay Video + Wikimedia Commons Video + Playwright Mixkit/Coverr) с Laplacian/motion/Vision проверкой в `remotion_studio/public/broll/<job_id>/`.
+    - Stage 3 (`BespokeSceneCoder` — `generate_bespoke_job_code`, `lint_generated_tsx`, `compile_and_self_heal_tsc`): уникальные `Scene01..SceneNN.tsx`, `Composition.tsx`, `index.ts` в `src/generated/<job_id>/`, regex-линтер (запрет `Math.random()`, CSS `@keyframes`/`transition:`, `<img>`/`<video>`, `ThreeAbstractWorld`, локального `useGsapTimeline`-стаба, `as any`, >1 `display/headline`) + `tsc --noEmit` self-heal до 3 попыток.
+    - Stage 4 (`renderer.py`, `pipeline.py`): `render_bespoke_probe_sheet` (2 кадра на сцену, Motion QA дельта), `run_bespoke_vision_qa_loop` с точечным `patch_scene_tsx` и финальный H.264 рендер (`--concurrency=2`).
+  - **5. Верификация и экзамен из 2 разных роликов**:
+    - `ruff check app/ tests/ run_telegram_bot.py`: `All checks passed!`; `npx tsc --noEmit`: `0`; `34/34` `unittest` (`test_video_intake_bugfix`, `test_product_launch_video_agent`, `test_phase3_video_integration`, `test_brain_orchestrator`): `OK`.
+    - Экзамен `16:9` (`30.0 fps`, `h264`, `yuv420p`, `aac`, `--concurrency=2`), оба `probe_sheet.png` проверены визуально:
+      - Видео 1 (`remotion_studio/out/exam_v1_vibecoding.mp4`): тема `Vibe-coding`, мир `swiss_editorial`, музыка `paulyudin_inspiring_piano_151882.wav`, `27.115s` (`12,765,755` байт), 4 реальных `.mp4` B-Roll, `Motion QA passed=True` (`5/5` сцен).
+      - Видео 2 (`remotion_studio/out/exam_v2_aether_brew.mp4`): тема `Aether Brew` (умная кофеварка), мир `obsidian_cinema`, музыка `obsidian_minimal_tech.wav`, `27.413s` (`13,199,411` байт), 4 `.mp4` B-Roll, `Motion QA passed=True` (`5/5` сцен), `Vision QA passed=True`.
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен на новом Free-Form + Studio Motion Kit движке (`remotion_bespoke_v5`) и готов к проверке в Telegram.
+
 ### `[Gemini]` — Fix Video Intake Infinite Loop, Parser (`Vibe-coding`/`Anthropic\n3`) & Telegram HTML
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

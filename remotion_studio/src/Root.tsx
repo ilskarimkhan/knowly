@@ -16,7 +16,7 @@ const DEFAULT_LANDSCAPE_PROPS: VideoTimelineSpec = {
   playbookId: 'obsidian_cinema:manifesto_fast',
   visualPreset: 'apple_obsidian',
   letterboxMode: 'none',
-  brollMode: 'pure_3d_motion',
+  brollMode: 'motion_video_only',
   textAccentHex: '#60A5FA',
   productName: 'Human',
   language: 'ru',

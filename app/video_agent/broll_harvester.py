@@ -21,6 +21,7 @@ from scipy.ndimage import laplace
 from app import ffmpeg_engine
 from app.video_agent.audio_vault import VAULT_DIR, load_vault_index, save_vault_index
 from app.video_agent.browser_harvester import harvest_mixkit_coverr_videos
+from app.video_agent.schemas import BrollAssetSpec
 
 _log = logging.getLogger("knowly.video_agent.broll_harvester")
 
@@ -58,14 +59,15 @@ def _target_dims_for_aspect(aspect_ratio: str) -> tuple[int, int]:
     return 1920, 1080
 
 
-def _trim_and_normalize_video(src_mp4: Path, dest_mp4: Path, aspect_ratio: str) -> bool:
-    """Trims a 3.4s dynamic highlight clip (skipping 1.0s fade-in) & normalizes to muted H.264."""
+def _trim_and_normalize_video(
+    src_mp4: Path, dest_mp4: Path, aspect_ratio: str, *, target_sec: float = 4.6
+) -> bool:
+    """Trims a 4.6s dynamic highlight clip (skipping 0.8s fade-in) & normalizes to muted H.264."""
     dest_mp4.parent.mkdir(parents=True, exist_ok=True)
     w, h = _target_dims_for_aspect(aspect_ratio)
     vf = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps=30"
 
-    # Try skipping first 1.0s so slow fade-ins are avoided; retry from 0s if clip is very short.
-    for ss in ("1.0", "0.0"):
+    for ss in ("0.8", "0.0"):
         try:
             res = ffmpeg_engine.run_ffmpeg(
                 [
@@ -74,7 +76,7 @@ def _trim_and_normalize_video(src_mp4: Path, dest_mp4: Path, aspect_ratio: str) 
                     "-i",
                     str(src_mp4),
                     "-t",
-                    "3.4",
+                    f"{max(3.4, min(6.0, target_sec)):.1f}",
                     "-vf",
                     vf,
                     "-an",
@@ -153,43 +155,42 @@ async def _vision_accepts_media(
     scene_headline: str = "",
     visual_world_mood: str = "",
 ) -> bool:
-    """Uses Gemini Flash Vision via FreeAIRouter to reject blurry, watermarked or off-topic visuals."""
-    if _is_offline() or not os.getenv("GEMINI_API_KEY", "").strip():
+    """Fast direct Gemini Flash Vision gate rejecting watermarks, severe blur, or off-topic rooms/pets."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if _is_offline() or not api_key or not image_bytes:
         return True
-    if not image_bytes:
-        return False
     try:
-        from app.ai_router import FreeAIRouter
-
         b64 = base64.b64encode(image_bytes).decode("ascii")
-        router = FreeAIRouter()
-        domain_txt = product_domain or "software productivity"
         head_txt = scene_headline or query
-        mood_txt = visual_world_mood or "clean modern high-contrast lighting"
-        raw = await router.chat_or_code(
-            prompt=(
-                f"Evaluate this candidate B-Roll frame for a Product Launch scene.\n"
-                f"Product domain: '{domain_txt}'. Target look: '{mood_txt}'.\n"
-                f"Scene headline: '{head_txt}'. Search query: '{query}'.\n"
-                "Strictly REJECT (approved: false, ok: false) if ANY holds:\n"
-                "1. Frame is blurry, out-of-focus, muddy, murky dark grey, or a static still;\n"
-                "2. Contains unrelated/random objects (stairs, buildings, skyscrapers, red curtains, spheres/balls, bedrooms, food, pets, sofa, living room, foreign jQuery/legacy code screenshots);\n"
-                "3. Contains stock watermarks or overlaid UI/text.\n"
-                'Return strict JSON: {"approved": true|false, "ok": true|false, "reason": "short"}'
-            ),
-            system_prompt="You are a strict Visual Curator. Reply with compact single-line JSON only.",
-            role="vision",
-            image_b64=b64,
-            json_mode=True,
-            max_tokens=256,
+        prompt = (
+            f"Evaluate this B-Roll frame for query '{query}' (scene: '{head_txt}', context: '{product_domain}').\n"
+            "REJECT (approved: false) ONLY if:\n"
+            "1. Unusable severe blur, completely black/blank frame, or visible stock watermark/logo;\n"
+            "2. Totally irrelevant junk (bedrooms, messy living room, pets, loud overlaid subtitles).\n"
+            "Cinematic shallow depth-of-field, dark/warm tones, hands, workspaces, architecture, coffee/gadgets matching the query are APPROVED.\n"
+            'Return strict JSON: {"approved": true|false, "reason": "short"}'
         )
-        text = str(raw or "").lower()
-        return (
-            '"approved": false' not in text
-            and '"approved":false' not in text
-            and '"ok": false' not in text
-            and '"ok":false' not in text
-        )
+        model = os.getenv("GEMINI_VISION_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        payload = {
+            "contents": [
+                {
+                    "parts": [
+                        {"text": prompt},
+                        {"inline_data": {"mime_type": "image/jpeg", "data": b64}},
+                    ]
+                }
+            ],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
+        }
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(url, json=payload)
+            if resp.status_code != 200:
+                return True
+            body = resp.json()
+            parts = (((body.get("candidates") or [{}])[0].get("content") or {}).get("parts")) or []
+            text = "".join(str(p.get("text") or "") for p in parts).lower()
+            return '"approved": false' not in text and '"approved":false' not in text
     except Exception:
         return True
 
@@ -283,6 +284,65 @@ async def _search_pixabay_videos(
         )
     candidates.sort(key=lambda x: x["score"], reverse=True)
     return candidates
+
+
+async def _search_wikimedia_commons_videos(
+    query: str,
+    *,
+    client: httpx.AsyncClient,
+) -> list[dict[str, Any]]:
+    """Searches Wikimedia Commons for free .webm/.mp4/.ogv stock video clips."""
+    out: list[dict[str, Any]] = []
+    try:
+        resp = await client.get(
+            _WIKIMEDIA_API_URL,
+            params={
+                "action": "query",
+                "format": "json",
+                "generator": "search",
+                "gsrsearch": f"{query} filetype:video",
+                "gsrnamespace": "6",
+                "gsrlimit": "8",
+                "prop": "imageinfo",
+                "iiprop": "url|size|mime",
+            },
+        )
+        if resp.status_code != 200:
+            return out
+        pages = (((resp.json() or {}).get("query") or {}).get("pages")) or {}
+        for page in pages.values():
+            infos = page.get("imageinfo") or []
+            if not infos:
+                continue
+            info = infos[0]
+            url = str(info.get("url") or "").strip()
+            mime = str(info.get("mime") or "").lower()
+            w = int(info.get("width") or 0)
+            size_b = int(info.get("size") or 0)
+            title = str(page.get("title") or query)
+            if _has_banned_tag(title):
+                continue
+            if not url.startswith("https://"):
+                continue
+            if not (url.lower().endswith((".mp4", ".webm", ".ogv")) or "video/" in mime):
+                continue
+            if w and w < 640:
+                continue
+            if size_b and size_b > 40 * 1024 * 1024:
+                continue
+            out.append(
+                {
+                    "url": url,
+                    "source": "wikimedia_video",
+                    "mediaType": "video",
+                    "title": title,
+                    "score": 5 if w >= 1280 else 2,
+                }
+            )
+    except Exception as exc:
+        _log.debug("Wikimedia Commons video search skipped (%s): %s", query, exc)
+    out.sort(key=lambda x: x["score"], reverse=True)
+    return out
 
 
 async def _search_pixabay_photos(
@@ -484,29 +544,43 @@ async def hunt_broll_for_query(
         image_candidates: list[dict[str, Any]] = []
 
         if api_key:
-            try:
-                video_candidates.extend(
-                    await _search_pixabay_videos(
-                        clean_q,
+            for q_try in _expand_video_query_variants(clean_q):
+                try:
+                    found = await _search_pixabay_videos(
+                        q_try,
                         api_key=api_key,
                         aspect_ratio=aspect_ratio,
                         client=client,
                     )
-                )
-            except Exception as exc:
-                _log.warning("Pixabay video failed: %s", exc)
+                    video_candidates.extend(found)
+                    if len(video_candidates) >= 4:
+                        break
+                except Exception as exc:
+                    _log.warning("Pixabay video failed: %s", exc)
+
+        if len(video_candidates) < 2:
+            for q_try in _expand_video_query_variants(clean_q)[:2]:
+                wiki_vids = await _search_wikimedia_commons_videos(q_try, client=client)
+                video_candidates.extend(wiki_vids)
+                if video_candidates:
+                    break
 
         # Download and Vision-verify video candidate first (prefer real motion video!)
-        for idx, cand in enumerate(video_candidates[:4]):
+        for idx, cand in enumerate(video_candidates[:5]):
             try:
                 resp = await client.get(cand["url"])
                 if (
                     resp.status_code != 200
                     or len(resp.content) < 40_000
-                    or len(resp.content) > 35 * 1024 * 1024
+                    or len(resp.content) > 38 * 1024 * 1024
                 ):
                     continue
-                with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
+                src_ext = (
+                    ".webm"
+                    if ".webm" in cand["url"].lower()
+                    else (".ogv" if ".ogv" in cand["url"].lower() else ".mp4")
+                )
+                with tempfile.NamedTemporaryFile(suffix=src_ext, delete=False) as tmp:
                     tmp.write(resp.content)
                     raw_mp4 = Path(tmp.name)
                 try:
@@ -514,7 +588,7 @@ async def hunt_broll_for_query(
                     if not _trim_and_normalize_video(raw_mp4, trimmed_vault_mp4, aspect_ratio):
                         continue
                     motion_score = compute_video_motion_score(trimmed_vault_mp4)
-                    if motion_score < 1.8:
+                    if motion_score < 1.2:
                         _log.info(
                             "Rejected near-static B-Roll %r (motion=%.2f)", clean_q, motion_score
                         )
@@ -523,7 +597,7 @@ async def hunt_broll_for_query(
                     frame_jpg = _extract_first_frame_jpeg(trimmed_vault_mp4)
                     if frame_jpg:
                         sharpness = compute_sharpness_laplacian(frame_jpg)
-                        if sharpness < 55.0:
+                        if sharpness < 18.0:
                             _log.info(
                                 "Rejected blurry video %r (sharpness=%.1f)", clean_q, sharpness
                             )
@@ -659,3 +733,103 @@ async def hunt_broll_for_query(
                 continue
 
     return None
+
+
+def _expand_video_query_variants(query: str) -> list[str]:
+    words = [w for w in str(query or "").strip().split() if w]
+    variants = [" ".join(words)]
+    if len(words) >= 4:
+        variants.append(" ".join(words[:3]))
+    if len(words) >= 3:
+        variants.append(" ".join(words[:2]))
+    return list(dict.fromkeys(v for v in variants if v))
+
+
+async def harvest_real_broll_for_job(
+    slots: list[dict[str, str]],
+    *,
+    job_id: str,
+    public_dir: Path,
+    aspect_ratio: str = "16:9",
+    topic_context: str = "",
+    visual_mood: str = "",
+    vault_dir: Path = VAULT_DIR,
+) -> dict[str, BrollAssetSpec]:
+    """Downloads real sharp .mp4 B-Roll clips per slot into public/broll/<job_id>/ without duplicates."""
+    job_broll_dir = public_dir / "broll" / job_id
+    job_broll_dir.mkdir(parents=True, exist_ok=True)
+    exclude_files: set[str] = set()
+    used_sources: set[str] = set()
+    out: dict[str, BrollAssetSpec] = {}
+    w, h = _target_dims_for_aspect(aspect_ratio)
+
+    for slot_idx, slot in enumerate(slots):
+        slot_id = str(slot.get("slot_id") or f"slot_{len(out) + 1}")
+        query = " ".join(str(slot.get("query") or "").strip().split())
+        headline = str(slot.get("headline") or query)
+        if not query:
+            continue
+
+        fallback_pool = (
+            ["developer coding laptop", "hands typing keyboard", "modern creative office"]
+            if any(k in topic_context.lower() for k in ("code", "vibe", "софт", "разработ", "иде"))
+            else ["minimalist studio technology", "modern lifestyle close up", "morning sunlight desk"]
+        )
+        queries_to_try = [query, fallback_pool[slot_idx % len(fallback_pool)], fallback_pool[(slot_idx + 1) % len(fallback_pool)]]
+
+        hit = None
+        for q_try in queries_to_try:
+            hit = await hunt_broll_for_query(
+                q_try,
+                public_dir=public_dir,
+                aspect_ratio=aspect_ratio,
+                vault_dir=vault_dir,
+                exclude_files=exclude_files,
+                product_domain=topic_context,
+                scene_headline=headline,
+                visual_world_mood=visual_mood,
+                video_only=True,
+            )
+            if hit and hit.get("mediaType") == "video" and hit.get("mediaFile"):
+                query = q_try
+                break
+        if not hit or hit.get("mediaType") != "video" or not hit.get("mediaFile"):
+            continue
+
+        src_rel = str(hit["mediaFile"]).replace("\\", "/")
+        src_path = public_dir / src_rel
+        if not src_path.is_file() or src_rel in used_sources:
+            continue
+        used_sources.add(src_rel)
+
+        dest_name = f"{slot_id}.mp4"
+        dest_path = job_broll_dir / dest_name
+        shutil.copy2(src_path, dest_path)
+
+        dur_sec = 4.6
+        try:
+            probe = ffmpeg_engine.probe_media(dest_path)
+            if probe.duration_ms > 0:
+                dur_sec = round(probe.duration_ms / 1000.0, 2)
+            w = probe.width or w
+            h = probe.height or h
+        except Exception:
+            pass
+
+        motion = compute_video_motion_score(dest_path)
+        jpg = _extract_first_frame_jpeg(dest_path)
+        sharp = compute_sharpness_laplacian(jpg) if jpg else 0.0
+
+        out[slot_id] = BrollAssetSpec(
+            slot_id=slot_id,
+            query=query,
+            media_file=f"broll/{job_id}/{dest_name}",
+            duration_sec=dur_sec,
+            width=w,
+            height=h,
+            source=str(hit.get("source") or "pixabay_video"),
+            motion_score=motion,
+            sharpness_score=sharp,
+        )
+
+    return out

@@ -1,7 +1,7 @@
 import React from 'react';
 import { AbsoluteFill, OffthreadVideo, interpolate, staticFile, useCurrentFrame, useVideoConfig } from 'remotion';
 import { KineticText } from '../components/KineticText';
-import { ThreeAbstractWorld } from '../components/ThreeAbstractWorld';
+import { AmbientLightMesh } from '../kit/AmbientLightMesh';
 import { VisualPresetTheme } from '../presets';
 import { TimelineScene } from '../schema';
 import { ensureWcagTextContrast, expoInOut, quartOut, secondaryDelay } from '../utils/easing';
@@ -54,7 +54,18 @@ export const FullBleedMotionBrollScene: React.FC<SceneProps> = ({ scene, theme, 
           />
         </AbsoluteFill>
       ) : (
-        <ThreeAbstractWorld theme={darkOverlayTheme} musicFile={musicFile} intensity={0.9} variant="silk" />
+        <AmbientLightMesh
+          palette={{
+            bg: '#050507',
+            primary: darkOverlayTheme.accent,
+            secondary: darkOverlayTheme.accentSecondary,
+            accent: darkOverlayTheme.accent,
+            ink: '#FAFAFA',
+          }}
+          mode="dark"
+          musicFile={musicFile}
+          intensity={0.9}
+        />
       )}
 
       <AbsoluteFill
