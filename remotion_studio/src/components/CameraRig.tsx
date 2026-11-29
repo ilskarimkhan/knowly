@@ -7,6 +7,7 @@ interface CameraRigProps {
   endScale?: number;
   panY?: number;
   cameraBoost?: number;
+  durationInFrames?: number;
 }
 
 export const CameraRig: React.FC<CameraRigProps> = ({
@@ -15,10 +16,11 @@ export const CameraRig: React.FC<CameraRigProps> = ({
   endScale = 1.07,
   panY = 8,
   cameraBoost = 1.0,
+  durationInFrames,
 }) => {
   const frame = useCurrentFrame();
-  const { durationInFrames } = useVideoConfig();
-  const dur = Math.max(3, durationInFrames - 1);
+  const { durationInFrames: compDur } = useVideoConfig();
+  const dur = Math.max(3, (durationInFrames ?? compDur) - 1);
   const boost = Math.max(0.8, cameraBoost);
 
   const s0 = startScale;

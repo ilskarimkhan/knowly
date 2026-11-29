@@ -1,10 +1,10 @@
 import { loadFont as loadInter } from '@remotion/google-fonts/Inter';
 import { loadFont as loadCormorant } from '@remotion/google-fonts/CormorantGaramond';
 import { loadFont as loadJetBrainsMono } from '@remotion/google-fonts/JetBrainsMono';
-import { SurfaceMode, VideoTimelineSpec, VisualPresetId } from './schema';
+import { SurfaceMode, VideoTimelineSpec, VisualPresetId, VisualWorldId } from './schema';
 
 const interLoaded = loadInter('normal', {
-  weights: ['400', '500', '600', '700', '800'],
+  weights: ['300', '400', '500', '600', '700', '800'],
   subsets: ['cyrillic', 'latin'],
 });
 
@@ -20,6 +20,7 @@ const monoLoaded = loadJetBrainsMono('normal', {
 
 export interface VisualPresetTheme {
   id: VisualPresetId;
+  visualWorld: VisualWorldId;
   surfaceMode: SurfaceMode;
   bg: string;
   surface: string;
@@ -37,7 +38,8 @@ export interface VisualPresetTheme {
   monoFont: string;
 }
 
-interface PresetAccents {
+interface WorldAccents {
+  presetCompat: VisualPresetId;
   accent: string;
   accentSecondary: string;
   accentTextOnFill: string;
@@ -45,45 +47,72 @@ interface PresetAccents {
   lightSurface: string;
   darkBg: string;
   darkSurface: string;
+  darkElevated: string;
 }
 
-const PRESET_COLORS: Record<VisualPresetId, PresetAccents> = {
-  apple_obsidian: {
-    accent: '#2997FF',
-    accentSecondary: '#0A66C2',
+const WORLD_COLORS: Record<VisualWorldId, WorldAccents> = {
+  obsidian_cinema: {
+    presetCompat: 'apple_obsidian',
+    accent: '#3B82F6',
+    accentSecondary: '#1D4ED8',
     accentTextOnFill: '#FFFFFF',
-    lightBg: '#F5F5F7',
+    lightBg: '#F4F5F7',
     lightSurface: '#FFFFFF',
-    darkBg: '#06070A',
-    darkSurface: '#12141B',
+    darkBg: '#050507',
+    darkSurface: '#111114',
+    darkElevated: '#18181D',
   },
-  anthropic_editorial: {
-    accent: '#C8643B',
+  swiss_editorial: {
+    presetCompat: 'anthropic_editorial',
+    accent: '#C85A2B',
     accentSecondary: '#8F3E1E',
     accentTextOnFill: '#FFFDF9',
-    lightBg: '#F4EFE6',
-    lightSurface: '#FBF8F3',
-    darkBg: '#161412',
-    darkSurface: '#221E1B',
+    lightBg: '#F6F4EF',
+    lightSurface: '#EFECE4',
+    darkBg: '#121212',
+    darkSurface: '#1E1C1A',
+    darkElevated: '#262320',
   },
-  google_clean: {
-    accent: '#1A73E8',
-    accentSecondary: '#1557B0',
+  kinetic_bold: {
+    presetCompat: 'apple_obsidian',
+    accent: '#E11D48',
+    accentSecondary: '#9F1239',
     accentTextOnFill: '#FFFFFF',
-    lightBg: '#FAFAFC',
-    lightSurface: '#FFFFFF',
-    darkBg: '#0E1117',
-    darkSurface: '#181D27',
+    lightBg: '#FFFFFF',
+    lightSurface: '#F4F4F5',
+    darkBg: '#09090B',
+    darkSurface: '#18181B',
+    darkElevated: '#222228',
   },
-  linear_monochrome: {
-    accent: '#5E6AD2',
-    accentSecondary: '#414BA8',
+  clean_studio_light: {
+    presetCompat: 'google_clean',
+    accent: '#0F766E',
+    accentSecondary: '#115E59',
     accentTextOnFill: '#FFFFFF',
-    lightBg: '#F4F5F8',
-    lightSurface: '#FFFFFF',
-    darkBg: '#08090C',
-    darkSurface: '#13161D',
+    lightBg: '#FFFFFF',
+    lightSurface: '#F1F5F9',
+    darkBg: '#0F172A',
+    darkSurface: '#1E293B',
+    darkElevated: '#273549',
   },
+  precision_mono: {
+    presetCompat: 'linear_monochrome',
+    accent: '#10B981',
+    accentSecondary: '#047857',
+    accentTextOnFill: '#052E16',
+    lightBg: '#F1F5F9',
+    lightSurface: '#FFFFFF',
+    darkBg: '#0A0E17',
+    darkSurface: '#111827',
+    darkElevated: '#1A2333',
+  },
+};
+
+const PRESET_TO_WORLD: Record<VisualPresetId, VisualWorldId> = {
+  apple_obsidian: 'obsidian_cinema',
+  anthropic_editorial: 'swiss_editorial',
+  google_clean: 'clean_studio_light',
+  linear_monochrome: 'precision_mono',
 };
 
 export function resolveSurfaceTheme(
@@ -91,7 +120,8 @@ export function resolveSurfaceTheme(
   surfaceMode: SurfaceMode = 'dark',
   spec?: Partial<VideoTimelineSpec>
 ): VisualPresetTheme {
-  const c = PRESET_COLORS[id] || PRESET_COLORS.apple_obsidian;
+  const worldId: VisualWorldId = spec?.visualWorld || PRESET_TO_WORLD[id] || 'obsidian_cinema';
+  const c = WORLD_COLORS[worldId] || WORLD_COLORS.obsidian_cinema;
   const sans = spec?.bodyFontFamily ? `'${spec.bodyFontFamily}', ${interLoaded.fontFamily}, sans-serif` : interLoaded.fontFamily;
   const display = spec?.displayFontFamily ? `'${spec.displayFontFamily}', ${interLoaded.fontFamily}, sans-serif` : sans;
   const serif = spec?.accentFontFamily ? `'${spec.accentFontFamily}', ${cormorantLoaded.fontFamily}, serif` : cormorantLoaded.fontFamily;
@@ -99,17 +129,18 @@ export function resolveSurfaceTheme(
 
   if (surfaceMode === 'light') {
     return {
-      id,
+      id: c.presetCompat,
+      visualWorld: worldId,
       surfaceMode,
       bg: c.lightBg,
       surface: c.lightSurface,
       surfaceElevated: '#FFFFFF',
-      text: '#111216',
+      text: '#121212',
       mutedText: '#4B4A46',
       accent: c.accent,
       accentSecondary: c.accentSecondary,
       accentSoft: `${c.accent}1A`,
-      hairline: 'rgba(17, 18, 22, 0.12)',
+      hairline: 'rgba(18, 18, 18, 0.14)',
       isDark: false,
       sansFont: sans,
       displayFont: display,
@@ -120,13 +151,14 @@ export function resolveSurfaceTheme(
 
   if (surfaceMode === 'accent') {
     return {
-      id,
+      id: c.presetCompat,
+      visualWorld: worldId,
       surfaceMode,
       bg: c.accent,
       surface: c.accentSecondary,
       surfaceElevated: c.accentSecondary,
-      text: c.accentTextOnFill,
-      mutedText: 'rgba(255, 255, 255, 0.84)',
+      text: '#FFFFFF',
+      mutedText: 'rgba(255, 255, 255, 0.86)',
       accent: '#FFFFFF',
       accentSecondary: '#0A0B0E',
       accentSoft: 'rgba(255, 255, 255, 0.18)',
@@ -139,19 +171,19 @@ export function resolveSurfaceTheme(
     };
   }
 
-  // 'dark' or 'media'
   return {
-    id,
+    id: c.presetCompat,
+    visualWorld: worldId,
     surfaceMode,
     bg: c.darkBg,
     surface: c.darkSurface,
-    surfaceElevated: '#1A1D26',
-    text: '#F5F6FA',
+    surfaceElevated: c.darkElevated,
+    text: '#FAFAFA',
     mutedText: '#A1A1AA',
     accent: c.accent,
     accentSecondary: c.accentSecondary,
     accentSoft: `${c.accent}24`,
-    hairline: 'rgba(255, 255, 255, 0.13)',
+    hairline: 'rgba(255, 255, 255, 0.14)',
     isDark: true,
     sansFont: sans,
     displayFont: display,

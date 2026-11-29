@@ -138,6 +138,28 @@ def _scene_probe_frames(spec: VideoTimelineSpec) -> list[tuple[int, str, int]]:
             raw_points.append(
                 (f"{short_type} out [{mode}]", s_start + int(sc.durationInFrames * 0.78))
             )
+        elif sc.type == "ContrastSplitScene":
+            raw_points.append(
+                (f"Curtain Before [{mode}]", s_start + max(4, int(sc.durationInFrames * 0.22)))
+            )
+            raw_points.append(
+                (f"Curtain After [{mode}]", s_start + max(8, int(sc.durationInFrames * 0.78)))
+            )
+        elif sc.type == "RapidBrollMontageScene" and len(sc.montageClips) >= 2:
+            raw_points.append(
+                (
+                    "Montage #1 [media]",
+                    s_start + max(4, int(sc.montageClips[0].durationInFrames * 0.5)),
+                )
+            )
+            raw_points.append(
+                (
+                    "Montage #2 [media]",
+                    s_start
+                    + sc.montageClips[0].durationInFrames
+                    + max(4, int(sc.montageClips[1].durationInFrames * 0.5)),
+                )
+            )
         elif sc.type == "RapidKineticBeatsScene" and len(sc.rapidBeats) >= 2:
             b0 = sc.rapidBeats[0]
             b1 = sc.rapidBeats[1]
@@ -188,6 +210,10 @@ def run_motion_qa(
     for idx, sc in enumerate(spec.scenes):
         if sc.type in (
             "UiMorphStageScene",
+            "ContrastSplitScene",
+            "SplitEditorialScene",
+            "FramedCinemaScene",
+            "SwissAsymmetricScene",
             "FluidAuraScene",
             "BrandLockupScene",
             "KineticHookScene",

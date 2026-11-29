@@ -219,14 +219,13 @@ def snap_timeline_to_beats(
         trans = 0 if is_cut else scene.transitionDurationInFrames
         cur += max(1, scene.durationInFrames - trans)
 
-    # 3. Build phase/peak-aligned SFX track (Freesound studio cues with synth fallback aliases)
+    # 3. Build 4 restrained studio SFX layers (impact, whoosh, click, riser - ZERO ringing bells!)
     sfx_events: list[SfxEventSpec] = []
     cue_aliases = {
         "sub_impact": ("impact", "sub_impact"),
         "air_whoosh": ("whoosh", "air_whoosh"),
         "ui_click": ("click", "ui_click"),
-        "key_tick": ("shutter", "key_tick"),
-        "glass_chime": ("chime", "glass_chime"),
+        "key_tick": ("click", "ui_click"),
         "riser": ("riser",),
     }
 
@@ -252,41 +251,42 @@ def snap_timeline_to_beats(
             )
         )
 
-    _add_sfx("sub_impact", 2, 0.78)
+    _add_sfx("sub_impact", 2, 0.72)
 
     for idx, scene in enumerate(spec.scenes):
         sc_start = starts[idx]
-        prev_trans = spec.scenes[idx - 1].transitionType if idx > 0 else "cut"
-        if idx > 0 and prev_trans in ("wipe", "slide", "zoom_cut", "whip_pan", "zoom_blur"):
-            _add_sfx("air_whoosh", sc_start, 0.52)
-        elif idx > 0:
-            _add_sfx(
-                "key_tick" if scene.type == "BrollCutawayScene" else "ui_click", sc_start, 0.40
-            )
+        prev_trans = spec.scenes[idx - 1].transitionType if idx > 0 else "hard_cut"
+        if idx > 0 and prev_trans in ("whip_pan", "shutter_wipe", "wipe", "slide", "zoom_cut"):
+            _add_sfx("air_whoosh", sc_start, 0.42)
+        elif idx > 0 and scene.type in ("ContrastSplitScene", "BrandLockupScene"):
+            _add_sfx("sub_impact", sc_start, 0.68)
 
-        if scene.type in ("FluidAuraScene", "AbstractRevealScene"):
+        if scene.type == "RapidBrollMontageScene" and scene.montageClips:
+            mc_cur = sc_start
+            for m_i, mc in enumerate(scene.montageClips):
+                if m_i > 0:
+                    _add_sfx("air_whoosh", mc_cur, 0.36)
+                mc_cur += mc.durationInFrames
+
+        if scene.type in ("FluidAuraScene", "AbstractRevealScene", "MaskedTypeScene"):
             riser_meta = _lookup_sfx("riser")
-            riser_dur = float((riser_meta or {}).get("duration_sec") or 2.0)
+            riser_dur = float((riser_meta or {}).get("duration_sec") or 1.8)
             if riser_meta and sc_start > int(riser_dur * fps * 0.7):
-                _add_sfx("riser", max(8, sc_start - 2), 0.50)
-            _add_sfx("sub_impact", sc_start, 0.80)
-
-        if scene.type == "MaskedTypeScene":
-            _add_sfx("air_whoosh", sc_start + int(scene.durationInFrames * 0.7), 0.48)
+                _add_sfx("riser", max(8, sc_start - 2), 0.44)
+            _add_sfx("sub_impact", sc_start, 0.76)
 
         if scene.type == "UiMorphStageScene":
-            type_start = sc_start + int(0.6 * fps)
+            type_start = sc_start + int(0.55 * fps)
             tick_step = max(4, int(round(0.28 * fps)))
             for t_idx in range(3):
-                _add_sfx("key_tick", type_start + t_idx * tick_step, 0.22)
-            _add_sfx("ui_click", type_start + int(1.1 * fps), 0.36)
-            _add_sfx("ui_click", sc_start + int(scene.durationInFrames * 0.70), 0.28)
+                _add_sfx("ui_click", type_start + t_idx * tick_step, 0.24)
+            _add_sfx("ui_click", sc_start + int(scene.durationInFrames * 0.56), 0.38)
 
         if scene.type == "RapidKineticBeatsScene" and scene.rapidBeats:
             rb_cursor = sc_start
             for b_i, rb in enumerate(scene.rapidBeats):
                 _add_sfx(
-                    "sub_impact" if b_i == 0 else "ui_click", rb_cursor, 0.54 if b_i == 0 else 0.34
+                    "sub_impact" if b_i == 0 else "ui_click", rb_cursor, 0.54 if b_i == 0 else 0.32
                 )
                 rb_cursor += rb.durationInFrames
 
@@ -294,10 +294,7 @@ def snap_timeline_to_beats(
             n_cards = max(2, min(4, len(scene.bentoItems) or 3))
             step_f = max(4, int(round(0.28 * fps)))
             for c_idx in range(n_cards):
-                _add_sfx("ui_click", sc_start + int(0.25 * fps) + c_idx * step_f, 0.34)
-
-        if scene.type == "BrandLockupScene":
-            _add_sfx("glass_chime", sc_start + int(0.15 * fps), 0.40)
+                _add_sfx("ui_click", sc_start + int(0.25 * fps) + c_idx * step_f, 0.32)
 
     spec.sfxEvents = sorted(sfx_events, key=lambda e: e.startFrame)
     return spec

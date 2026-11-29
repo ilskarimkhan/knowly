@@ -8,8 +8,12 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import { TransitionPresentation, TransitionPresentationComponentProps, TransitionSeries, springTiming } from '@remotion/transitions';
-import { fade } from '@remotion/transitions/fade';
+import {
+  TransitionPresentation,
+  TransitionPresentationComponentProps,
+  TransitionSeries,
+  springTiming,
+} from '@remotion/transitions';
 import { slide } from '@remotion/transitions/slide';
 import { wipe } from '@remotion/transitions/wipe';
 import { FilmOverlay } from './components/FilmOverlay';
@@ -21,10 +25,14 @@ import { BrandLockupScene } from './scenes/BrandLockupScene';
 import { BrollCutawayScene } from './scenes/BrollCutawayScene';
 import { ContrastSplitScene } from './scenes/ContrastSplitScene';
 import { FluidAuraScene } from './scenes/FluidAuraScene';
+import { FramedCinemaScene } from './scenes/FramedCinemaScene';
 import { KineticHookScene } from './scenes/KineticHookScene';
 import { MaskedTypeScene } from './scenes/MaskedTypeScene';
 import { MetricProofScene } from './scenes/MetricProofScene';
+import { RapidBrollMontageScene } from './scenes/RapidBrollMontageScene';
 import { RapidKineticBeatsScene } from './scenes/RapidKineticBeatsScene';
+import { SplitEditorialScene } from './scenes/SplitEditorialScene';
+import { SwissAsymmetricScene } from './scenes/SwissAsymmetricScene';
 import { UiMorphStageScene } from './scenes/UiMorphStageScene';
 
 const WhipPanComponent: React.FC<TransitionPresentationComponentProps<Record<string, never>>> = ({
@@ -32,17 +40,22 @@ const WhipPanComponent: React.FC<TransitionPresentationComponentProps<Record<str
   presentationDirection,
   presentationProgress,
 }) => {
+  const active = presentationProgress > 0.001 && presentationProgress < 0.999;
+  if (!active) {
+    return <AbsoluteFill style={{ overflow: 'hidden' }}>{children}</AbsoluteFill>;
+  }
   const isEntering = presentationDirection === 'entering';
   const offsetPct = isEntering
     ? interpolate(presentationProgress, [0, 1], [100, 0])
     : interpolate(presentationProgress, [0, 1], [0, -100]);
-  const motionBlur = Math.sin(presentationProgress * Math.PI) * 6.0;
+  const motionBlur = Math.sin(presentationProgress * Math.PI) * 7.0;
   const skewX = (isEntering ? 1 : -1) * Math.sin(presentationProgress * Math.PI) * 3.0;
+  const scaleX = 1 + Math.sin(presentationProgress * Math.PI) * 0.16;
   return (
     <AbsoluteFill
       style={{
         overflow: 'hidden',
-        transform: `translateX(${offsetPct}%) skewX(${skewX.toFixed(2)}deg) scaleX(1.16)`,
+        transform: `translateX(${offsetPct}%) skewX(${skewX.toFixed(2)}deg) scaleX(${scaleX.toFixed(4)})`,
         filter: motionBlur > 0.25 ? `blur(${motionBlur.toFixed(1)}px)` : undefined,
       }}
     >
@@ -56,32 +69,30 @@ const whipPanPresentation = (): TransitionPresentation<Record<string, never>> =>
   props: {},
 });
 
-const ZoomBlurComponent: React.FC<TransitionPresentationComponentProps<Record<string, never>>> = ({
+/** Opaque 8-frame vertical shutter wipe with zero semi-transparent ghost text overlap. */
+const VerticalShutterWipeComponent: React.FC<TransitionPresentationComponentProps<Record<string, never>>> = ({
   children,
   presentationDirection,
   presentationProgress,
 }) => {
   const isEntering = presentationDirection === 'entering';
-  const scale = isEntering
-    ? interpolate(presentationProgress, [0, 1], [1.18, 1.0])
-    : interpolate(presentationProgress, [0, 1], [1.0, 0.9]);
-  const opacity = isEntering
-    ? interpolate(presentationProgress, [0, 0.48, 0.85, 1], [0, 0, 1, 1], {
-        extrapolateLeft: 'clamp',
-        extrapolateRight: 'clamp',
-      })
-    : interpolate(presentationProgress, [0, 0.42, 1], [1, 0, 0], {
-        extrapolateLeft: 'clamp',
-        extrapolateRight: 'clamp',
-      });
-  const blurPx = Math.sin(presentationProgress * Math.PI) * 8.0;
+  if (!isEntering) {
+    const push = interpolate(presentationProgress, [0, 1], [0, -6]);
+    return (
+      <AbsoluteFill style={{ overflow: 'hidden', transform: `translateY(${push.toFixed(2)}%)` }}>
+        {children}
+      </AbsoluteFill>
+    );
+  }
+  const topPct = interpolate(presentationProgress, [0, 1], [100, 0], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
   return (
     <AbsoluteFill
       style={{
         overflow: 'hidden',
-        opacity,
-        transform: `scale(${scale.toFixed(4)})`,
-        filter: blurPx > 0.25 ? `blur(${blurPx.toFixed(1)}px)` : undefined,
+        transform: `translateY(${topPct.toFixed(2)}%)`,
       }}
     >
       {children}
@@ -89,8 +100,8 @@ const ZoomBlurComponent: React.FC<TransitionPresentationComponentProps<Record<st
   );
 };
 
-const zoomBlurPresentation = (): TransitionPresentation<Record<string, never>> => ({
-  component: ZoomBlurComponent,
+const verticalShutterWipePresentation = (): TransitionPresentation<Record<string, never>> => ({
+  component: VerticalShutterWipeComponent,
   props: {},
 });
 
@@ -103,6 +114,14 @@ const renderScene = (scene: TimelineScene, spec: VideoTimelineSpec) => {
       return <KineticHookScene {...props} />;
     case 'BrollCutawayScene':
       return <BrollCutawayScene {...props} />;
+    case 'SplitEditorialScene':
+      return <SplitEditorialScene {...props} />;
+    case 'FramedCinemaScene':
+      return <FramedCinemaScene {...props} />;
+    case 'SwissAsymmetricScene':
+      return <SwissAsymmetricScene {...props} />;
+    case 'RapidBrollMontageScene':
+      return <RapidBrollMontageScene {...props} />;
     case 'MaskedTypeScene':
       return <MaskedTypeScene {...props} />;
     case 'FluidAuraScene':
@@ -189,18 +208,16 @@ export const ProductLaunchVideo: React.FC<VideoTimelineSpec> = (spec) => {
             scene.transitionType === 'cut' ||
             scene.transitionType === 'hard_cut' ||
             scene.transitionType === 'zoom_cut';
-          const transDur = isLast || isCut ? 0 : Math.max(0, scene.transitionDurationInFrames || 10);
+          const transDur = isLast || isCut ? 0 : Math.max(0, scene.transitionDurationInFrames || 8);
 
           const transitionPresentation =
             scene.transitionType === 'whip_pan'
               ? whipPanPresentation()
-              : scene.transitionType === 'zoom_blur'
-                ? zoomBlurPresentation()
+              : scene.transitionType === 'shutter_wipe'
+                ? verticalShutterWipePresentation()
                 : scene.transitionType === 'wipe'
                   ? wipe({ direction: 'from-right' })
-                  : scene.transitionType === 'fade'
-                    ? fade()
-                    : slide({ direction: 'from-right' });
+                  : slide({ direction: 'from-right' });
 
           return (
             <React.Fragment key={scene.id}>
@@ -211,7 +228,7 @@ export const ProductLaunchVideo: React.FC<VideoTimelineSpec> = (spec) => {
                 <TransitionSeries.Transition
                   presentation={transitionPresentation as never}
                   timing={springTiming({
-                    config: { damping: 20, stiffness: 220 },
+                    config: { damping: 22, stiffness: 250 },
                     durationInFrames: transDur,
                   })}
                 />
@@ -221,7 +238,7 @@ export const ProductLaunchVideo: React.FC<VideoTimelineSpec> = (spec) => {
         })}
       </TransitionSeries>
 
-      <FilmOverlay grainOpacity={spec.filmGrainOpacity ?? 0.036} isDark={activeMode !== 'light'} />
+      <FilmOverlay grainOpacity={spec.filmGrainOpacity ?? 0.032} isDark={activeMode !== 'light'} />
     </AbsoluteFill>
   );
 };

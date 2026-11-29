@@ -38,6 +38,7 @@ remotion_studio/public/sfx/*.wav
 remotion_studio/public/music/*.wav
 remotion_studio/public/voiceover/
 assets_vault/
+app/video_agent/generation_memory.json
 remotion_studio/build_bundle/
 scratch/
 .superpowers/

@@ -92,6 +92,18 @@ FONT_PAIRS: dict[FontPairId, dict[str, str]] = {
             "&family=JetBrains+Mono:wght@400;500&display=swap"
         ),
     },
+    "studio_clean": {
+        "label": "Studio Clean (Wix Madefor Display + Inter)",
+        "display_family": "Wix Madefor Display",
+        "body_family": "Inter",
+        "accent_family": "Wix Madefor Display",
+        "mono_family": "JetBrains Mono",
+        "css2_query": (
+            "family=Wix+Madefor+Display:wght@500;600;700;800"
+            "&family=Inter:wght@400;500;600;700"
+            "&family=JetBrains+Mono:wght@400;500&display=swap"
+        ),
+    },
 }
 
 FONT_PAIRS["anthropic_editorial"] = dict(FONT_PAIRS["editorial_luxury"])

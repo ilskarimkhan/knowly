@@ -38,6 +38,25 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Video Studio v4 Anti-Template Architecture, Gemini Audio QA Vault & Remotion Scene Timing Fix
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Матрица разнообразия и память запусков (`app/video_agent/creative_matrix.py`, `director.py`, `intake.py`, `font_manager.py`)**:
+    - 5 визуальных миров (`obsidian_cinema`, `swiss_editorial`, `kinetic_bold`, `clean_studio_light`, `precision_mono`), 4 драматургические арки (`manifesto_fast`, `tension_to_clarity`, `editorial_showcase`, `high_energy_reel`), 3 профиля темпа (`hyper`, `balanced_keynote`, `cinematic`), 6+ шрифтовых пар (добавлена `studio_clean`: `Wix Madefor Display` + `Inter` + `JetBrains Mono`) и персистентная память `generation_memory.json` (запрещает повтор подряд мира, арки, шрифта и трека).
+    - Исправлен `_detect_preset` (`"чистым кодом"` больше не перехватывается в `google_clean`), добавлен флаг `skip_confirmation` при `"без вопросов"`.
+  - **2. Новые композиции и фиксы Remotion (`remotion_studio/src/`)**:
+    - Добавлены `SplitEditorialScene` (50/50), `FramedCinemaScene` (76% рамка), `SwissAsymmetricScene`, `RapidBrollMontageScene` (3 быстрых клипа в бит), `KineticText.tsx` (6 режимов кинетической типографики, `padding: 16px 0`, `lineHeight >= 1.18`, максимум 2 `centered_minimal` и 2 `editorial_italic`).
+    - Прокачаны `MaskedTypeScene` (1 слово `3–9` букв, `220–280px`, `1.0→10.0` сквозной пролёт), `UiMorphStageScene` (3-фазный `CameraRig` + `code_preview` и `✓ Тесты пройдены`), полноэкранная шторка `ContrastSplitScene` и 6-кадровый `WhipPan` / 8-кадровый `VerticalShutterWipe`.
+    - Исправлен критический баг `WhipPanComponent` (убран постоянный `scaleX(1.16)` на завершивших переход сценах, обрезавший левый край) и переход всех сцен и `CameraRig` с `useVideoConfig().durationInFrames` (длительность всей композиции) на `scene.durationInFrames`.
+  - **3. Стерильный копирайтинг и фильтры вкуса (`copywriter.py`, `schemas.py`, `audio_vault.py`, `audio_engine.py`, `broll_harvester.py`)**:
+    - Стоп-лист ИИ-клише (`AI_SLOP_STOPWORDS`) и проверка грамматической завершённости `is_grammatically_complete_phrase` (ноль оборванных фраз).
+    - 4 сдержанных SFX (`whoosh`, `impact`, `click`, `riser`), `Gemini Flash Audio QA` (`evaluate_track_with_gemini_audio` через `gemini-3.5-flash-lite`, порог `>= 8/10`): отобрано 4/5 треков с Freesound (`612352` 9/10, `529381` 9/10, `698563` 9/10, `489371` 8/10) + `studio_clean_pulse.wav` (`synth_fallback` 8/10), 28 кандидатов залогировано в `assets_vault/audio_qa_log.json`; добавлен Laplacian sharpness-фильтр для B-Roll (`compute_sharpness_laplacian`).
+  - **4. Верификация**:
+    - `npx tsc --noEmit`: `0`; `ruff format --check` (`19 files`) & `ruff check`: `All checks passed!`; `24/24` unittest (`test_product_launch_video_agent`, `test_phase3_video_integration`, `test_phase4_artifact_editor`, `test_brain_orchestrator`): `OK`.
+    - E2E тест разнообразия на идентичном промпте: `video_run_1.mp4` (`obsidian_cinema` / `high_energy_reel` / `apple_precision` / `obsidian_minimal_tech.wav`, `1920x1080`, `30.0 fps`, `24.171s`, `9,870,294` байт, `Motion QA passed=True`) и `video_run_2.mp4` (`swiss_editorial` / `editorial_showcase` / `editorial_luxury` / `swiss_editorial_warm.wav`, `1920x1080`, `30.0 fps`, `25.344s`, `9,948,502` байт, `Motion QA passed=True`), оба `probe_sheet.png` визуально проверены (ноль клиппинга, код-превью и разные миры).
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен с Video Studio v4 и готов к проверке разных сценариев Product Launch в Telegram.
+
 ### `[Gemini]` — Video Studio v3 Polish (Rhythmic Music DSP, Domain Vision Filter, Anti-Slop + `code_preview` UI & Remotion Dynamics)
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

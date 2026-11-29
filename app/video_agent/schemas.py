@@ -14,6 +14,45 @@ VisualPresetId = Literal[
     "google_clean",
     "linear_monochrome",
 ]
+VisualWorldId = Literal[
+    "obsidian_cinema",
+    "swiss_editorial",
+    "kinetic_bold",
+    "clean_studio_light",
+    "precision_mono",
+]
+StoryArcId = Literal[
+    "manifesto_fast",
+    "tension_to_clarity",
+    "editorial_showcase",
+    "high_energy_reel",
+]
+PacingProfileId = Literal["hyper", "balanced_keynote", "cinematic"]
+LayoutVariant = Literal[
+    "centered_minimal",
+    "split_50_50",
+    "framed_cinema",
+    "swiss_asymmetric",
+    "full_bleed_montage",
+    "masked_word_zoom",
+    "ui_stage",
+    "kinetic_grid",
+    "full_curtain",
+]
+TextAnimationType = Literal[
+    "masked_rise",
+    "tracking_resolve",
+    "word_spotlight",
+    "opposing_split",
+    "beat_punch",
+    "vertical_stack",
+]
+EmphasisStyle = Literal[
+    "weight_contrast",
+    "accent_color",
+    "editorial_italic",
+    "clean_monochrome",
+]
 FontPairId = Literal[
     "editorial_luxury",
     "anthropic_editorial",
@@ -25,6 +64,7 @@ FontPairId = Literal[
     "magazine_contrast",
     "luxury_contrast",
     "nordic_clean",
+    "studio_clean",
 ]
 SurfaceMode = Literal["light", "dark", "accent", "media"]
 AudioMode = Literal["music_and_sfx_only", "with_voiceover"]
@@ -32,6 +72,10 @@ AspectRatio = Literal["16:9", "9:16", "1:1"]
 SceneType = Literal[
     "KineticHookScene",
     "BrollCutawayScene",
+    "SplitEditorialScene",
+    "FramedCinemaScene",
+    "SwissAsymmetricScene",
+    "RapidBrollMontageScene",
     "MaskedTypeScene",
     "FluidAuraScene",
     "AbstractRevealScene",
@@ -45,6 +89,7 @@ SceneType = Literal[
 TransitionType = Literal[
     "cut",
     "hard_cut",
+    "shutter_wipe",
     "wipe",
     "zoom_cut",
     "whip_pan",
@@ -101,8 +146,9 @@ class CreativeBrief(BaseModel):
     verified_metrics: list[VerifiedMetric] = Field(default_factory=list)
     cta_text: str = ""
     aspect_ratio: AspectRatio = "16:9"
-    duration_sec: int = Field(default=28, ge=25, le=40)
+    duration_sec: int = Field(default=26, ge=16, le=40)
     visual_preset: VisualPresetId = "apple_obsidian"
+    explicit_visual_world: VisualWorldId | None = None
     font_pair: FontPairId | None = None
     audio_mode: AudioMode = "music_and_sfx_only"
     language: str = "ru"
@@ -179,15 +225,28 @@ class RapidBeatItem(BaseModel):
     text: str
     accentWord: str = ""
     surfaceMode: SurfaceMode = "dark"
-    durationInFrames: int = Field(default=36, ge=24)
+    durationInFrames: int = Field(default=36, ge=22)
+
+
+class MontageClipSpec(BaseModel):
+    mediaType: Literal["none", "video", "image"] = "none"
+    mediaFile: str | None = None
+    caption: str = ""
+    accentWord: str = ""
+    durationInFrames: int = Field(default=26, ge=18)
 
 
 class TimelineSceneSpec(BaseModel):
     id: str
     type: SceneType
-    durationInFrames: int = Field(ge=24)
+    durationInFrames: int = Field(ge=22)
     surfaceMode: SurfaceMode = "dark"
-    transitionType: TransitionType = "cut"
+    layoutVariant: LayoutVariant = "centered_minimal"
+    textAnimation: TextAnimationType = "masked_rise"
+    emphasisStyle: EmphasisStyle = "weight_contrast"
+    splitPosition: Literal["left", "right"] = "left"
+    markerLabel: str = ""
+    transitionType: TransitionType = "hard_cut"
     transitionDurationInFrames: int = Field(default=0, ge=0, le=24)
     cameraBoost: float = Field(default=1.0, ge=0.8, le=2.0)
     eyebrow: str = ""
@@ -224,6 +283,7 @@ class TimelineSceneSpec(BaseModel):
     logoFile: str | None = None
     ctaText: str = ""
     ctaSubtext: str = ""
+    montageClips: list[MontageClipSpec] = Field(default_factory=list)
 
 
 class SfxEventSpec(BaseModel):
@@ -240,6 +300,9 @@ class VideoTimelineSpec(BaseModel):
     width: int = 1920
     height: int = 1080
     aspectRatio: AspectRatio = "16:9"
+    visualWorld: VisualWorldId = "obsidian_cinema"
+    storyArc: StoryArcId = "manifesto_fast"
+    pacingProfile: PacingProfileId = "balanced_keynote"
     playbookId: str = "apple_dont_blink"
     visualPreset: VisualPresetId = "apple_obsidian"
     productName: str
@@ -295,6 +358,7 @@ class RenderOutputReport(BaseModel):
 
 _DANGLING_PREPOSITIONS = {
     "в",
+    "во",
     "с",
     "со",
     "и",
@@ -304,27 +368,60 @@ _DANGLING_PREPOSITIONS = {
     "о",
     "об",
     "к",
+    "ко",
     "у",
     "от",
     "до",
     "за",
     "из",
     "для",
+    "при",
+    "под",
+    "над",
+    "между",
+    "через",
+    "без",
+    "или",
+    "но",
     "твоей",
     "твоего",
+    "твой",
     "вашей",
     "вашего",
+    "ваш",
     "своей",
+    "свой",
     "нашей",
+    "наш",
+    "один",
+    "одна",
+    "одно",
+    "два",
+    "две",
+    "три",
+    "всех",
+    "всей",
+    "всего",
+    "этот",
+    "этого",
 }
 
 
+def is_grammatically_complete_phrase(text: str) -> bool:
+    """Returns False if phrase ends on a preposition, conjunction, or dangling numeral/pronoun."""
+    words = [w for w in str(text or "").strip().split() if w]
+    if not words:
+        return False
+    tail = words[-1].lower().strip(".,!?:;—-«»\"'")
+    return bool(tail) and tail not in _DANGLING_PREPOSITIONS
+
+
 def tighten_headline(text: str, max_words: int = 5) -> str:
-    """Clamps a scene headline cleanly to <= max_words without trailing prepositions."""
+    """Clamps a scene headline cleanly to <= max_words without trailing dangling words."""
     words = [w for w in str(text or "").strip().split() if w]
     if len(words) > max_words:
         words = words[:max_words]
-    while len(words) > 1 and words[-1].lower().strip(".,!?:;—-") in _DANGLING_PREPOSITIONS:
+    while len(words) > 1 and words[-1].lower().strip(".,!?:;—-«»\"'") in _DANGLING_PREPOSITIONS:
         words.pop()
     res = " ".join(words).strip(" ,;:-")
     if res and res[0].islower():
@@ -345,11 +442,21 @@ def compute_total_duration_frames(spec: VideoTimelineSpec) -> int:
 
 
 def validate_no_cliches_and_word_limits(spec: VideoTimelineSpec) -> VideoTimelineSpec:
-    """Enforces editorial word-count caps, zero dead transition overlap on cuts, and lockup hold."""
-    min_lockup = 3 * spec.fps
+    """Enforces editorial word-count caps, 1-word 3-9 char MaskedTypeScene, and crisp cuts."""
+    min_lockup = int(round(2.4 * spec.fps))
     for idx, scene in enumerate(spec.scenes):
-        cap = 5 if scene.type != "KineticHookScene" else 6
-        scene.headline = tighten_headline(scene.headline, max_words=cap)
+        if scene.type == "MaskedTypeScene":
+            first_w = re.sub(
+                r"[^A-Za-zА-Яа-яЁё0-9-]",
+                "",
+                (scene.headline or "").split()[0] if (scene.headline or "").split() else "КОД",
+            )
+            if len(first_w) < 3 or len(first_w) > 9:
+                first_w = "КОД"
+            scene.headline = first_w.upper()
+        else:
+            cap = 5 if scene.type != "KineticHookScene" else 6
+            scene.headline = tighten_headline(scene.headline, max_words=cap)
         if scene.subline:
             scene.subline = tighten_headline(scene.subline, max_words=9)
         if scene.transitionType in ("cut", "hard_cut", "zoom_cut") or idx == len(spec.scenes) - 1:
@@ -368,6 +475,21 @@ _FILLER_PATTERNS = (
     re.compile(r"\bкороче\b", re.IGNORECASE),
     re.compile(r"\bда[её]т\s+воз\b", re.IGNORECASE),
     re.compile(r"\bопишите\s+задачу\b", re.IGNORECASE),
+)
+
+AI_SLOP_STOPWORDS = (
+    "нейросеть",
+    "интеллектуальн",
+    "мозг в облаке",
+    "секрет раскрыт",
+    "новый уровень",
+    "клавиши в действии",
+    "наш интеллект",
+    "будущее уже здесь",
+    "революция",
+    "магия",
+    "традиционный vs",
+    "инновация",
 )
 
 _COMPETITOR_BRANDS = (
@@ -396,7 +518,7 @@ _STALE_KNOWLY_PHRASES = (
 
 
 def audit_spec_anti_slop(spec: VideoTimelineSpec) -> list[str]:
-    """Audits every text field in VideoTimelineSpec for raw speech, English badge leaks, and stale text."""
+    """Audits every text field for AI-slop, English leaks, dangling endings, and word-zoom bounds."""
     issues: list[str] = []
     texts: list[tuple[str, str]] = []
     for idx, sc in enumerate(spec.scenes, start=1):
@@ -404,6 +526,7 @@ def audit_spec_anti_slop(spec: VideoTimelineSpec) -> list[str]:
             "eyebrow",
             "headline",
             "subline",
+            "markerLabel",
             "uiWorkspaceLabel",
             "uiActionLabel",
             "uiChartLabel",
@@ -421,10 +544,24 @@ def audit_spec_anti_slop(spec: VideoTimelineSpec) -> list[str]:
             texts.append((f"scene_{idx}.uiOutputBullets[{b_i}]", b_txt))
         for rb_i, rb in enumerate(sc.rapidBeats):
             texts.append((f"scene_{idx}.rapidBeats[{rb_i}].text", rb.text))
+        for mc_i, mc in enumerate(sc.montageClips):
+            if mc.caption:
+                texts.append((f"scene_{idx}.montageClips[{mc_i}].caption", mc.caption))
         for ln_i, ln in enumerate(sc.beforeLines + sc.afterLines):
             texts.append((f"scene_{idx}.splitLine[{ln_i}]", ln))
 
+        if sc.type == "MaskedTypeScene":
+            words = sc.headline.strip().split()
+            clean_w = re.sub(r"[^A-Za-zА-Яа-яЁё0-9-]", "", sc.headline.strip())
+            if len(words) != 1 or not (3 <= len(clean_w) <= 9):
+                issues.append(
+                    f"MaskedTypeScene word must be 1 word (3-9 chars), got {sc.headline!r}"
+                )
+        if sc.headline and not is_grammatically_complete_phrase(sc.headline):
+            issues.append(f"Incomplete trailing word in scene_{idx}.headline: {sc.headline!r}")
+
     prod_low = (spec.productName or "").strip().lower()
+    prod_has_ai = bool(re.search(r"\b(?:ai|ии)\b", prod_low))
     is_ru = spec.language.lower().startswith("ru")
 
     for loc, txt in texts:
@@ -432,6 +569,13 @@ def audit_spec_anti_slop(spec: VideoTimelineSpec) -> list[str]:
         for pat in _FILLER_PATTERNS:
             if pat.search(txt):
                 issues.append(f"Raw speech filler in {loc}: {txt!r}")
+        for stop in AI_SLOP_STOPWORDS:
+            if stop in low:
+                issues.append(f"AI-slop stopword ({stop}) in {loc}: {txt!r}")
+        if not prod_has_ai and (
+            re.search(r"(?<![a-z])ai(?![a-z])", low) or re.search(r"(?<![а-яё])ии(?![а-яё])", low)
+        ):
+            issues.append(f"Banned AI/ИИ cliche outside brand name in {loc}: {txt!r}")
         if is_ru:
             for leak in _RU_ENGLISH_LEAKS:
                 if leak.lower() in low:

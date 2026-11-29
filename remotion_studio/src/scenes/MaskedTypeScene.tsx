@@ -19,57 +19,52 @@ interface SceneProps {
   musicFile?: string;
 }
 
-/** MatchCutWordZoom: slow push (1.0 -> 1.08) then exponential fly-through zoom (1.08 -> 3.2) with cross-fade. */
+/** MatchCutWordZoom: massive 220-280px 1-word (3-9 chars) Video-in-Text with exponential 1.0->10.0 fly-through. */
 export const MaskedTypeScene: React.FC<SceneProps> = ({ scene, theme, musicFile }) => {
   const frame = useCurrentFrame();
-  const { fps, width, height, durationInFrames } = useVideoConfig();
+  const { fps, width, height } = useVideoConfig();
   const isVertical = height > width;
   const isSquare = Math.abs(width - height) < 40;
   const boost = Math.max(0.8, scene.cameraBoost ?? 1.0);
+  const sceneDur = Math.max(30, scene.durationInFrames || 75);
 
-  const entry = spring({ frame, fps, config: { damping: 16, stiffness: 190, mass: 0.65 } });
-  const flyStart = Math.max(18, durationInFrames - 15);
-  const fadeStart = Math.max(flyStart, durationInFrames - 12);
+  const entry = spring({ frame, fps, config: { damping: 16, stiffness: 200, mass: 0.65 } });
+  const flyStart = Math.max(18, sceneDur - 14);
 
   let zoomThrough = 1.0;
   if (frame <= flyStart) {
-    zoomThrough = interpolate(frame, [0, flyStart], [1.0, 1.08 * boost], {
+    zoomThrough = interpolate(frame, [0, flyStart], [1.0, 1.12 * boost], {
       extrapolateLeft: 'clamp',
       extrapolateRight: 'clamp',
     });
   } else {
-    const t = interpolate(frame, [flyStart, Math.max(flyStart + 1, durationInFrames - 1)], [0, 1], {
+    const t = interpolate(frame, [flyStart, Math.max(flyStart + 1, sceneDur - 1)], [0, 1], {
       extrapolateLeft: 'clamp',
       extrapolateRight: 'clamp',
     });
-    zoomThrough = 1.08 * boost + 2.12 * Math.pow(t, 2.4);
+    // True exponential camera fly-through right into the center of the masked word!
+    zoomThrough = 1.12 * boost + 8.88 * Math.pow(t, 2.7);
   }
 
-  const sceneOpacity = interpolate(
-    frame,
-    [fadeStart, Math.max(fadeStart + 1, durationInFrames - 1)],
-    [1, 0],
-    { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }
-  );
-
-  const subOp = interpolate(frame, [6, 18, flyStart - 2, flyStart + 6], [0, 1, 1, 0], {
+  const subOp = interpolate(frame, [5, 14, flyStart - 2, flyStart + 4], [0, 1, 1, 0], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
 
   const mediaSrc = scene.mediaFile || scene.brollFile;
-  const word = (scene.headline || 'ИНТЕЛЛЕКТ').toUpperCase();
-  const wordLen = Math.max(4, word.length);
+  const word = (scene.headline || 'КОД').trim().split(/\s+/)[0].toUpperCase();
+  const wordLen = Math.max(3, Math.min(9, word.length));
+  // Large 220-280px display weight so interior B-Roll video reads vividly
   const fontSize =
     isVertical || isSquare
-      ? Math.round(Math.min(165, (width * 0.78) / (wordLen * 0.8)))
-      : Math.round(Math.min(205, (width * 0.76) / (wordLen * 0.82)));
+      ? Math.round(Math.min(220, (width * 0.88) / (wordLen * 0.66)))
+      : Math.round(Math.min(280, Math.max(220, (width * 0.84) / (wordLen * 0.64))));
 
   const maskId = `mask-${scene.id}`;
 
   return (
-    <AbsoluteFill style={{ backgroundColor: theme.bg, overflow: 'hidden', opacity: sceneOpacity }}>
-      <LiquidMeshShader theme={theme} variant="fluid_mesh" musicFile={musicFile} intensity={0.65} />
+    <AbsoluteFill style={{ backgroundColor: theme.bg, overflow: 'hidden' }}>
+      <LiquidMeshShader theme={theme} variant="fluid_mesh" musicFile={musicFile} intensity={0.75} />
 
       <AbsoluteFill
         style={{
@@ -81,24 +76,25 @@ export const MaskedTypeScene: React.FC<SceneProps> = ({ scene, theme, musicFile 
       >
         <svg
           width={width}
-          height={Math.round(fontSize * 1.48)}
-          viewBox={`0 0 ${width} ${Math.round(fontSize * 1.48)}`}
+          height={Math.round(fontSize * 1.4)}
+          viewBox={`0 0 ${width} ${Math.round(fontSize * 1.4)}`}
           style={{
             transform: `scale(${(entry * zoomThrough).toFixed(4)})`,
+            transformOrigin: '50% 50%',
             overflow: 'visible',
           }}
         >
           <defs>
             <mask id={maskId}>
-              <rect width={width} height={Math.round(fontSize * 1.48)} fill="black" />
+              <rect width={width} height={Math.round(fontSize * 1.4)} fill="black" />
               <text
                 x="50%"
-                y="56%"
+                y="54%"
                 textAnchor="middle"
                 dominantBaseline="middle"
                 fill="white"
                 fontFamily={theme.displayFont}
-                fontWeight="800"
+                fontWeight="900"
                 fontSize={fontSize}
                 letterSpacing="-0.04em"
               >
@@ -110,7 +106,7 @@ export const MaskedTypeScene: React.FC<SceneProps> = ({ scene, theme, musicFile 
             x={0}
             y={0}
             width={width}
-            height={Math.round(fontSize * 1.48)}
+            height={Math.round(fontSize * 1.4)}
             mask={`url(#${maskId})`}
           >
             <div style={{ width: '100%', height: '100%', position: 'relative', backgroundColor: theme.accent }}>
@@ -122,7 +118,7 @@ export const MaskedTypeScene: React.FC<SceneProps> = ({ scene, theme, musicFile 
                     width: '100%',
                     height: '100%',
                     objectFit: 'cover',
-                    filter: 'contrast(1.2) saturate(1.26)',
+                    filter: 'contrast(1.2) saturate(1.22) brightness(1.06)',
                   }}
                 />
               ) : mediaSrc && scene.mediaType === 'image' ? (
@@ -133,7 +129,7 @@ export const MaskedTypeScene: React.FC<SceneProps> = ({ scene, theme, musicFile 
                     height: '100%',
                     objectFit: 'cover',
                     transform: `scale(${(1.06 + frame * 0.004 * boost).toFixed(3)})`,
-                    filter: 'contrast(1.16) saturate(1.22) brightness(1.06)',
+                    filter: 'contrast(1.16) saturate(1.2) brightness(1.08)',
                   }}
                 />
               ) : (
@@ -147,9 +143,9 @@ export const MaskedTypeScene: React.FC<SceneProps> = ({ scene, theme, musicFile 
           <div
             style={{
               opacity: subOp,
-              marginTop: 28,
+              marginTop: 22,
               fontFamily: theme.sansFont,
-              fontSize: isVertical ? 32 : 30,
+              fontSize: isVertical ? 30 : 28,
               fontWeight: 500,
               color: theme.mutedText,
               maxWidth: isVertical || isSquare ? 820 : 960,

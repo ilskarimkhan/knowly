@@ -7,6 +7,51 @@ export const VisualPresetSchema = z.enum([
   'linear_monochrome',
 ]);
 
+export const VisualWorldSchema = z.enum([
+  'obsidian_cinema',
+  'swiss_editorial',
+  'kinetic_bold',
+  'clean_studio_light',
+  'precision_mono',
+]);
+
+export const StoryArcSchema = z.enum([
+  'manifesto_fast',
+  'tension_to_clarity',
+  'editorial_showcase',
+  'high_energy_reel',
+]);
+
+export const PacingProfileSchema = z.enum(['hyper', 'balanced_keynote', 'cinematic']);
+
+export const LayoutVariantSchema = z.enum([
+  'centered_minimal',
+  'split_50_50',
+  'framed_cinema',
+  'swiss_asymmetric',
+  'full_bleed_montage',
+  'masked_word_zoom',
+  'ui_stage',
+  'kinetic_grid',
+  'full_curtain',
+]);
+
+export const TextAnimationSchema = z.enum([
+  'masked_rise',
+  'tracking_resolve',
+  'word_spotlight',
+  'opposing_split',
+  'beat_punch',
+  'vertical_stack',
+]);
+
+export const EmphasisStyleSchema = z.enum([
+  'weight_contrast',
+  'accent_color',
+  'editorial_italic',
+  'clean_monochrome',
+]);
+
 export const FontPairIdSchema = z.enum([
   'editorial_luxury',
   'anthropic_editorial',
@@ -18,6 +63,7 @@ export const FontPairIdSchema = z.enum([
   'magazine_contrast',
   'luxury_contrast',
   'nordic_clean',
+  'studio_clean',
 ]);
 
 export const SurfaceModeSchema = z.enum(['light', 'dark', 'accent', 'media']);
@@ -25,6 +71,10 @@ export const SurfaceModeSchema = z.enum(['light', 'dark', 'accent', 'media']);
 export const SceneTypeSchema = z.enum([
   'KineticHookScene',
   'BrollCutawayScene',
+  'SplitEditorialScene',
+  'FramedCinemaScene',
+  'SwissAsymmetricScene',
+  'RapidBrollMontageScene',
   'MaskedTypeScene',
   'FluidAuraScene',
   'AbstractRevealScene',
@@ -39,6 +89,7 @@ export const SceneTypeSchema = z.enum([
 export const TransitionTypeSchema = z.enum([
   'cut',
   'hard_cut',
+  'shutter_wipe',
   'wipe',
   'zoom_cut',
   'whip_pan',
@@ -68,15 +119,28 @@ export const RapidBeatItemSchema = z.object({
   text: z.string(),
   accentWord: z.string().default(''),
   surfaceMode: SurfaceModeSchema.default('dark'),
-  durationInFrames: z.number().int().min(20).default(36),
+  durationInFrames: z.number().int().min(20).default(33),
+});
+
+export const MontageClipSchema = z.object({
+  mediaType: z.enum(['none', 'video', 'image']).default('none'),
+  mediaFile: z.string().nullable().default(null),
+  caption: z.string().default(''),
+  accentWord: z.string().default(''),
+  durationInFrames: z.number().int().min(18).default(26),
 });
 
 export const TimelineSceneSchema = z.object({
   id: z.string(),
   type: SceneTypeSchema,
-  durationInFrames: z.number().int().min(24),
+  durationInFrames: z.number().int().min(22),
   surfaceMode: SurfaceModeSchema.default('dark'),
-  transitionType: TransitionTypeSchema.default('cut'),
+  layoutVariant: LayoutVariantSchema.default('centered_minimal'),
+  textAnimation: TextAnimationSchema.default('masked_rise'),
+  emphasisStyle: EmphasisStyleSchema.default('weight_contrast'),
+  splitPosition: z.enum(['left', 'right']).default('left'),
+  markerLabel: z.string().default(''),
+  transitionType: TransitionTypeSchema.default('hard_cut'),
   transitionDurationInFrames: z.number().int().min(0).max(24).default(0),
   cameraBoost: z.number().min(0.8).max(2.0).default(1.0),
   eyebrow: z.string().default(''),
@@ -101,6 +165,7 @@ export const TimelineSceneSchema = z.object({
   uiScreenshotFile: z.string().nullable().default(null),
   rapidBeats: z.array(RapidBeatItemSchema).default([]),
   bentoItems: z.array(BentoItemSchema).default([]),
+  montageClips: z.array(MontageClipSchema).default([]),
   metricValue: z.number().default(0),
   metricSuffix: z.string().default(''),
   metricLabel: z.string().default(''),
@@ -135,6 +200,9 @@ export const VideoTimelineSpecSchema = z.object({
   width: z.number().int().default(1920),
   height: z.number().int().default(1080),
   aspectRatio: z.enum(['16:9', '9:16', '1:1']).default('16:9'),
+  visualWorld: VisualWorldSchema.default('obsidian_cinema'),
+  storyArc: StoryArcSchema.default('manifesto_fast'),
+  pacingProfile: PacingProfileSchema.default('balanced_keynote'),
   playbookId: z.string().default('apple_dont_blink'),
   visualPreset: VisualPresetSchema.default('apple_obsidian'),
   productName: z.string(),
@@ -145,9 +213,9 @@ export const VideoTimelineSpecSchema = z.object({
   accentFontFamily: z.string().default(''),
   monoFontFamily: z.string().default(''),
   fontFaces: z.array(FontFaceSchema).default([]),
-  filmGrainOpacity: z.number().min(0).max(0.12).default(0.036),
+  filmGrainOpacity: z.number().min(0).max(0.12).default(0.032),
   audioMode: z.enum(['music_and_sfx_only', 'with_voiceover']).default('music_and_sfx_only'),
-  musicFile: z.string().default('music/apple_minimal_electronic.wav'),
+  musicFile: z.string().default('music/obsidian_minimal_tech.wav'),
   musicVolume: z.number().min(0).max(1).default(0.76),
   voiceoverFile: z.string().nullable().default(null),
   beatMap: BeatMapSchema.default({ bpm: 120, beatFrames: [], dropFrame: 240 }),
@@ -158,5 +226,8 @@ export const VideoTimelineSpecSchema = z.object({
 export type VideoTimelineSpec = z.infer<typeof VideoTimelineSpecSchema>;
 export type TimelineScene = z.infer<typeof TimelineSceneSchema>;
 export type VisualPresetId = z.infer<typeof VisualPresetSchema>;
+export type VisualWorldId = z.infer<typeof VisualWorldSchema>;
+export type TextAnimationType = z.infer<typeof TextAnimationSchema>;
+export type EmphasisStyle = z.infer<typeof EmphasisStyleSchema>;
 export type SurfaceMode = z.infer<typeof SurfaceModeSchema>;
 export type FontFaceItem = z.infer<typeof FontFaceSchema>;

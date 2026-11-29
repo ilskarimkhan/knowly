@@ -237,8 +237,94 @@ class ProductLaunchIntakeAndAudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(len(deck.ui_code_lines), 4)
         self.assertIn("Тесты", deck.ui_status_badge)
         blob = deck.model_dump_json().lower()
-        for banned in ("то как", "claude", "anthropic", "опишите задачу", "room", "bedroom"):
+        for banned in (
+            "то как",
+            "claude",
+            "anthropic",
+            "опишите задачу",
+            "room",
+            "bedroom",
+            "секрет раскрыт",
+            "новый уровень",
+            "клавиши в действии",
+            "мозг в облаке",
+        ):
             self.assertNotIn(banned, blob)
+
+    async def test_creative_matrix_anti_repeat_and_laplacian_sharpness(self) -> None:
+        from PIL import Image, ImageDraw, ImageFilter
+
+        from app.video_agent import broll_harvester, creative_matrix
+
+        brief = CreativeBrief(
+            product_name="Human",
+            one_line_pitch="Инструмент для быстрой разработки с чистым кодом и автотестами",
+            key_features=["Чистый код", "Автотесты сразу", "Контроль архитектуры"],
+            aspect_ratio="16:9",
+            duration_sec=25,
+            language="ru",
+        )
+        with tempfile.TemporaryDirectory() as tmp_d:
+            mem_path = Path(tmp_d) / "mem.json"
+            d1 = creative_matrix.choose_creative_direction(brief, memory_path=mem_path)
+            creative_matrix.record_generation_memory(
+                {
+                    "visual_world": d1.visual_world,
+                    "story_arc": d1.story_arc,
+                    "music_file": d1.music_file,
+                },
+                memory_path=mem_path,
+            )
+            d2 = creative_matrix.choose_creative_direction(brief, memory_path=mem_path)
+            self.assertNotEqual(d1.visual_world, d2.visual_world)
+            self.assertNotEqual(d1.story_arc, d2.story_arc)
+            self.assertNotEqual(d1.music_file, d2.music_file)
+
+            # Laplacian sharpness check distinguishes crisp text/edges from gaussian-blurred frame
+            im = Image.new("RGB", (640, 360), (20, 24, 30))
+            draw = ImageDraw.Draw(im)
+            for k in range(0, 640, 24):
+                draw.line([(k, 0), (k, 360)], fill=(230, 240, 255), width=2)
+            import io
+
+            buf_sharp = io.BytesIO()
+            im.save(buf_sharp, format="PNG")
+            buf_blur = io.BytesIO()
+            im.filter(ImageFilter.GaussianBlur(radius=8)).save(buf_blur, format="PNG")
+            self.assertGreater(
+                broll_harvester.compute_sharpness_laplacian(buf_sharp.getvalue()), 100.0
+            )
+            self.assertLess(broll_harvester.compute_sharpness_laplacian(buf_blur.getvalue()), 30.0)
+
+    def test_audit_flags_dangling_numeral_and_long_masked_word(self) -> None:
+        from app.video_agent.schemas import (
+            TimelineSceneSpec,
+            VideoTimelineSpec,
+            audit_spec_anti_slop,
+        )
+
+        spec = VideoTimelineSpec(
+            jobId="audit_bad",
+            productName="Human",
+            scenes=[
+                TimelineSceneSpec(
+                    id="s1",
+                    type="KineticHookScene",
+                    durationInFrames=60,
+                    headline="Безопасный код в один",
+                ),
+                TimelineSceneSpec(
+                    id="s2",
+                    type="MaskedTypeScene",
+                    durationInFrames=60,
+                    headline="ИНТЕЛЛЕКТУАЛЬНЫЙ КОД",
+                ),
+            ],
+        )
+        issues = audit_spec_anti_slop(spec)
+        joined = " | ".join(issues).lower()
+        self.assertIn("incomplete trailing word", joined)
+        self.assertIn("maskedtypescene", joined)
 
 
 if __name__ == "__main__":

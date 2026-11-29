@@ -1,8 +1,8 @@
 import React from 'react';
 import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
 import { CameraRig } from '../components/CameraRig';
-import { MaskedKineticText } from '../components/MaskedKineticText';
-import { VisualPresetTheme } from '../presets';
+import { KineticText } from '../components/KineticText';
+import { resolveSurfaceTheme, VisualPresetTheme } from '../presets';
 import { TimelineScene } from '../schema';
 
 interface SceneProps {
@@ -11,179 +11,164 @@ interface SceneProps {
   musicFile?: string;
 }
 
+/** Full-screen dynamic Before -> After curtain sweep (replaces flat two-card slide). */
 export const ContrastSplitScene: React.FC<SceneProps> = ({ scene, theme }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const isVertical = height > width;
+  const sceneDur = Math.max(30, scene.durationInFrames || 90);
 
-  // Clean whole-card spring entrance (NO clip-path cutting through letters!)
-  const afterProg = spring({
-    frame: Math.max(0, frame - 6),
+  const darkTheme = resolveSurfaceTheme(theme.id, 'dark', { visualWorld: theme.visualWorld });
+  const lightTheme = resolveSurfaceTheme(theme.id, 'light', { visualWorld: theme.visualWorld });
+
+  const wipeFrame = Math.max(18, Math.floor(sceneDur * 0.42));
+  const wipeProg = spring({
+    frame: Math.max(0, frame - wipeFrame),
     fps,
-    config: { damping: 16, stiffness: 155, mass: 0.8 },
+    config: { damping: 19, stiffness: 145, mass: 0.85 },
   });
-  const afterOpacity = interpolate(afterProg, [0, 1], [0, 1], {
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  });
-  const afterScale = interpolate(afterProg, [0, 1], [0.94, 1.0], {
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  });
-  const afterY = interpolate(afterProg, [0, 1], [24, 0], {
+  // Clean solid full-screen curtain sweeping up from 100% down to 0%
+  const afterTopPct = interpolate(wipeProg, [0, 1], [100, 0], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
 
   const beforeLines =
-    scene.beforeLines.length > 0 ? scene.beforeLines : ['Разрозненные заметки', 'Ручная рутина', 'Потерянный контекст'];
+    scene.beforeLines.length > 0 ? scene.beforeLines : ['Долгий разбор чужого кода', 'Ручная сборка шаблонного кода', 'Потерянный контекст проекта'];
   const afterLines =
-    scene.afterLines.length > 0 ? scene.afterLines : ['Чёткий контекст', 'Быстрая генерация', 'Готовый результат'];
+    scene.afterLines.length > 0 ? scene.afterLines : ['Чистый код без рутины', 'Понимает весь репозиторий', 'Тесты готовы сразу'];
 
   return (
-    <AbsoluteFill style={{ backgroundColor: theme.bg, overflow: 'hidden' }}>
-      <CameraRig startScale={1.0} endScale={1.045} cameraBoost={scene.cameraBoost ?? 1.0}>
+    <AbsoluteFill style={{ backgroundColor: darkTheme.bg, overflow: 'hidden' }}>
+      {/* PHASE 1: Full-screen cluttered dark 'Before' world */}
+      <CameraRig startScale={1.0} endScale={1.04} panY={5} cameraBoost={scene.cameraBoost ?? 1.0} durationInFrames={scene.durationInFrames}>
         <AbsoluteFill
           style={{
-            padding: `${isVertical ? 110 : 60}px ${isVertical ? 68 : 96}px`,
+            backgroundColor: darkTheme.bg,
+            padding: `${isVertical ? 120 : 84}px ${isVertical ? 72 : 136}px`,
             display: 'flex',
             flexDirection: 'column',
             justifyContent: 'center',
           }}
         >
-          <div style={{ marginBottom: 40 }}>
-            <MaskedKineticText
-              text={scene.headline}
-              accentWord={scene.accentWord}
-              theme={theme}
-              fontSize={isVertical ? 72 : 86}
-              lineHeight={1.16}
-              align="left"
-              staggerFrames={2}
-              startFrame={0}
-              instantFirstFrame={true}
-            />
-          </div>
-
           <div
             style={{
-              display: 'grid',
-              gridTemplateColumns: isVertical ? '1fr' : '1fr 1fr',
-              gap: isVertical ? 28 : 34,
-              width: '100%',
+              fontFamily: darkTheme.monoFont,
+              fontSize: 22,
+              letterSpacing: '0.18em',
+              color: '#EF4444',
+              textTransform: 'uppercase',
+              marginBottom: 24,
             }}
           >
-            {/* BEFORE panel */}
-            <div
-              style={{
-                backgroundColor: theme.surface,
-                border: `1px solid ${theme.hairline}`,
-                borderRadius: 24,
-                padding: isVertical ? 36 : 48,
-                minHeight: isVertical ? undefined : 420,
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'space-between',
-              }}
-            >
-              <div
-                style={{
-                  fontFamily: theme.monoFont,
-                  fontSize: 22,
-                  fontWeight: 600,
-                  color: theme.mutedText,
-                  letterSpacing: '0.12em',
-                  marginBottom: 28,
-                  textTransform: 'uppercase',
-                }}
-              >
-                {scene.beforeLabel || 'Раньше'}
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 22, flex: 1, justifyContent: 'center' }}>
-                {beforeLines.slice(0, 3).map((line, i) => (
-                  <div
-                    key={i}
-                    style={{
-                      fontFamily: theme.sansFont,
-                      fontSize: isVertical ? 28 : 29,
-                      color: theme.mutedText,
-                      paddingBottom: 18,
-                      borderBottom: `1px solid ${theme.hairline}`,
-                    }}
-                  >
-                    — {line}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* AFTER panel: whole-card spring entrance + staggered highlighted '+' lines */}
-            <div
-              style={{
-                opacity: afterOpacity,
-                transform: `scale(${afterScale.toFixed(4)}) translateY(${afterY.toFixed(1)}px)`,
-                backgroundColor: theme.surfaceElevated,
-                border: `2px solid ${theme.accent}`,
-                borderRadius: 24,
-                padding: isVertical ? 36 : 48,
-                minHeight: isVertical ? undefined : 420,
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'space-between',
-                boxShadow: theme.isDark ? '0 24px 64px rgba(0,0,0,0.45)' : '0 18px 46px rgba(17,18,22,0.08)',
-              }}
-            >
-              <div
-                style={{
-                  fontFamily: theme.monoFont,
-                  fontSize: 22,
-                  fontWeight: 700,
-                  color: theme.accent,
-                  letterSpacing: '0.12em',
-                  marginBottom: 28,
-                  textTransform: 'uppercase',
-                }}
-              >
-                {scene.afterLabel || 'Теперь'}
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 18, flex: 1, justifyContent: 'center' }}>
-                {afterLines.slice(0, 3).map((line, i) => {
-                  const rowProg = spring({
-                    frame: Math.max(0, frame - (14 + i * 7)),
-                    fps,
-                    config: { damping: 16, stiffness: 175, mass: 0.7 },
-                  });
-                  const rowY = interpolate(rowProg, [0, 1], [16, 0], {
-                    extrapolateLeft: 'clamp',
-                    extrapolateRight: 'clamp',
-                  });
-                  const glowActive = frame >= 18 + i * 7 && frame <= 38 + i * 7;
-                  return (
-                    <div
-                      key={i}
-                      style={{
-                        opacity: rowProg,
-                        transform: `translateY(${rowY.toFixed(1)}px)`,
-                        fontFamily: theme.sansFont,
-                        fontSize: isVertical ? 30 : 30,
-                        fontWeight: 600,
-                        color: theme.text,
-                        padding: '12px 16px',
-                        borderRadius: 12,
-                        backgroundColor: glowActive ? theme.accentSoft : 'transparent',
-                        borderBottom: `1px solid ${theme.hairline}`,
-                      }}
-                    >
-                      <span style={{ color: theme.accent, marginRight: 10 }}>+</span>
-                      {line}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+            {scene.beforeLabel || 'Раньше'}
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 28, maxWidth: isVertical ? 900 : 1200 }}>
+            {beforeLines.slice(0, 3).map((ln, idx) => {
+              const op = spring({ frame: Math.max(0, frame - idx * 4), fps, config: { damping: 18, stiffness: 180 } });
+              return (
+                <div
+                  key={idx}
+                  style={{
+                    opacity: op,
+                    fontFamily: darkTheme.displayFont,
+                    fontSize: isVertical ? 54 : 68,
+                    fontWeight: 600,
+                    color: darkTheme.mutedText,
+                    textDecoration: 'line-through',
+                    textDecorationColor: 'rgba(239,68,68,0.65)',
+                    lineHeight: 1.2,
+                  }}
+                >
+                  {ln}
+                </div>
+              );
+            })}
           </div>
         </AbsoluteFill>
       </CameraRig>
+
+      {/* PHASE 2: Clean opaque full-screen light curtain sweeping UP cleanly into the 'After' solution */}
+      <AbsoluteFill
+        style={{
+          backgroundColor: lightTheme.bg,
+          transform: `translateY(${afterTopPct.toFixed(2)}%)`,
+          borderTop: `3px solid ${lightTheme.accent}`,
+          overflow: 'hidden',
+        }}
+      >
+        <CameraRig startScale={1.0} endScale={1.045} panY={-5} cameraBoost={scene.cameraBoost ?? 1.0} durationInFrames={scene.durationInFrames}>
+          <AbsoluteFill
+            style={{
+              padding: `${isVertical ? 120 : 84}px ${isVertical ? 72 : 136}px`,
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'center',
+            }}
+          >
+            <div
+              style={{
+                fontFamily: lightTheme.monoFont,
+                fontSize: 22,
+                letterSpacing: '0.18em',
+                color: lightTheme.accent,
+                fontWeight: 700,
+                textTransform: 'uppercase',
+                marginBottom: 18,
+              }}
+            >
+              {scene.afterLabel || 'Теперь'}
+            </div>
+            <div style={{ marginBottom: 34 }}>
+              <KineticText
+                text={scene.headline}
+                accentWord={scene.accentWord}
+                theme={lightTheme}
+                fontSize={isVertical ? 68 : 82}
+                lineHeight={1.18}
+                align="left"
+                startFrame={wipeFrame}
+                textAnimation="beat_punch"
+                emphasisStyle="accent_color"
+              />
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 22, maxWidth: isVertical ? 900 : 1160 }}>
+              {afterLines.slice(0, 3).map((ln, idx) => {
+                const rowProg = spring({
+                  frame: Math.max(0, frame - (wipeFrame + 6 + idx * 5)),
+                  fps,
+                  config: { damping: 16, stiffness: 185 },
+                });
+                const rowX = interpolate(rowProg, [0, 1], [32, 0], {
+                  extrapolateLeft: 'clamp',
+                  extrapolateRight: 'clamp',
+                });
+                return (
+                  <div
+                    key={idx}
+                    style={{
+                      opacity: rowProg,
+                      transform: `translateX(${rowX.toFixed(1)}px)`,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 18,
+                      fontFamily: lightTheme.sansFont,
+                      fontSize: isVertical ? 34 : 38,
+                      fontWeight: 600,
+                      color: lightTheme.text,
+                      paddingBottom: 14,
+                      borderBottom: `1px solid ${lightTheme.hairline}`,
+                    }}
+                  >
+                    <span style={{ color: lightTheme.accent, fontWeight: 800 }}>+</span>
+                    <span>{ln}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </AbsoluteFill>
+        </CameraRig>
+      </AbsoluteFill>
     </AbsoluteFill>
   );
 };

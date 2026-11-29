@@ -33,7 +33,7 @@ export const FluidAuraScene: React.FC<SceneProps> = ({ scene, theme, musicFile }
         intensity={1.55}
       />
 
-      <CameraRig startScale={0.985} endScale={1.065} cameraBoost={scene.cameraBoost ?? 1.0}>
+      <CameraRig startScale={0.985} endScale={1.065} cameraBoost={scene.cameraBoost ?? 1.0} durationInFrames={scene.durationInFrames}>
         <AbsoluteFill
           style={{
             padding: `${isVertical ? 140 : 84}px ${isVertical || isSquare ? 72 : 150}px`,
@@ -69,11 +69,12 @@ export const FluidAuraScene: React.FC<SceneProps> = ({ scene, theme, musicFile }
             accentWord={scene.accentWord}
             theme={theme}
             fontSize={isVertical || isSquare ? 82 : 108}
-            lineHeight={1.16}
+            lineHeight={1.18}
             align="center"
             staggerFrames={2}
             startFrame={1}
-            blurDissolve={true}
+            textAnimation={scene.textAnimation}
+            emphasisStyle={scene.emphasisStyle}
             maxWidth={isVertical || isSquare ? 900 : 1420}
           />
 

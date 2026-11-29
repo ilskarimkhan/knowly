@@ -175,13 +175,13 @@ def mark_session_done(session_id: str) -> None:
 
 
 def _detect_preset(low: str, existing: VisualPresetId = "apple_obsidian") -> VisualPresetId:
-    if any(k in low for k in ("anthropic", "антропик", "editorial", "бумажн", "тёпл", "тепл")):
+    if any(k in low for k in ("anthropic", "антропик", "swiss editorial", "терракот")):
         return "anthropic_editorial"
-    if any(k in low for k in ("google", "гугл", "google_clean", "светл", "чист")):
+    if any(k in low for k in ("google clean", "google_clean", "clean studio", "stripe")):
         return "google_clean"
-    if any(k in low for k in ("linear", "линеар", "monochrome", "монохром")):
+    if any(k in low for k in ("linear", "линеар", "monochrome", "монохром", "precision_mono")):
         return "linear_monochrome"
-    if any(k in low for k in ("apple", "эппл", "obsidian", "обсидиан", "тёмн", "темн")):
+    if any(k in low for k in ("apple", "эппл", "obsidian", "обсидиан")):
         return "apple_obsidian"
     return existing
 
@@ -321,12 +321,20 @@ def _extract_brief_deterministic(
             if att and att not in brief.attachments:
                 brief.attachments.append(att)
 
+    from app.video_agent.creative_matrix import detect_explicit_visual_world
+
     brief.aspect_ratio = _detect_aspect(low, brief.aspect_ratio)
     brief.duration_sec = _extract_duration(low, brief.duration_sec)
     brief.visual_preset = _detect_preset(low, brief.visual_preset)
+    exp_world = detect_explicit_visual_world(low)
+    if exp_world:
+        brief.explicit_visual_world = exp_world
     brief.audio_mode = _detect_audio_mode(low, brief.audio_mode)
 
-    if "сразу рендери без вопросов" in low or "render without asking" in low:
+    if any(
+        phrase in low
+        for phrase in ("сразу рендери без вопросов", "без вопросов", "render without asking")
+    ):
         brief.skip_confirmation = True
 
     prod = _extract_product_name(message)

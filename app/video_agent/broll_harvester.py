@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import logging
 import os
 import shutil
@@ -13,6 +14,9 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
+from PIL import Image
+from scipy.ndimage import laplace
 
 from app import ffmpeg_engine
 from app.video_agent.audio_vault import VAULT_DIR, load_vault_index, save_vault_index
@@ -124,14 +128,32 @@ def _has_banned_tag(meta_text: str) -> bool:
     )
 
 
+def compute_sharpness_laplacian(image_bytes: bytes) -> float:
+    """Computes normalized 640px Laplacian variance to reject blurry/out-of-focus B-Roll shots."""
+    if not image_bytes:
+        return 0.0
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as im:
+            gray = im.convert("L")
+            w, h = gray.size
+            if w > 640:
+                new_h = max(1, int(round(h * 640.0 / w)))
+                gray = gray.resize((640, new_h), Image.Resampling.BILINEAR)
+            arr = np.asarray(gray, dtype=np.float64)
+        return round(float(laplace(arr).var()), 2)
+    except Exception:
+        return 0.0
+
+
 async def _vision_accepts_media(
     image_bytes: bytes,
     query: str,
     *,
     product_domain: str = "",
     scene_headline: str = "",
+    visual_world_mood: str = "",
 ) -> bool:
-    """Uses Gemini Flash Vision via FreeAIRouter to reject watermarked or off-topic visuals."""
+    """Uses Gemini Flash Vision via FreeAIRouter to reject blurry, watermarked or off-topic visuals."""
     if _is_offline() or not os.getenv("GEMINI_API_KEY", "").strip():
         return True
     if not image_bytes:
@@ -141,16 +163,18 @@ async def _vision_accepts_media(
 
         b64 = base64.b64encode(image_bytes).decode("ascii")
         router = FreeAIRouter()
-        domain_txt = product_domain or "software / AI productivity"
+        domain_txt = product_domain or "software productivity"
         head_txt = scene_headline or query
+        mood_txt = visual_world_mood or "clean modern high-contrast lighting"
         raw = await router.chat_or_code(
             prompt=(
-                f"Evaluate this candidate background visual for a Product Launch scene.\n"
-                f"Product domain: '{domain_txt}'.\n"
+                f"Evaluate this candidate B-Roll frame for a Product Launch scene.\n"
+                f"Product domain: '{domain_txt}'. Target look: '{mood_txt}'.\n"
                 f"Scene headline: '{head_txt}'. Search query: '{query}'.\n"
-                f'Отклони кадр ("approved": false, "ok": false), если на нём изображены бытовые/нерелевантные объекты '
-                f'(кровать, спальня, еда, животные, случайная мебель), не связанные с темой "{domain_txt}" и заголовком "{head_txt}", '
-                "или если есть водяные знаки / посторонний текст.\n"
+                "Strictly REJECT (approved: false, ok: false) if ANY holds:\n"
+                "1. Frame is blurry, out-of-focus, muddy, or murky dark grey;\n"
+                "2. Contains domestic/unrelated objects (bed, bedroom, food, pets, sofa, random living room);\n"
+                "3. Contains stock watermarks or ugly overlaid text.\n"
                 'Return strict JSON: {"approved": true|false, "ok": true|false, "reason": "short"}'
             ),
             system_prompt="You are a strict Visual Curator. Reply with compact single-line JSON only.",
@@ -175,7 +199,7 @@ def _extract_first_frame_jpeg(mp4_path: Path) -> bytes:
         jpg = Path(tmp.name)
     try:
         res = ffmpeg_engine.run_ffmpeg(
-            ["-ss", "1.0", "-i", str(mp4_path), "-frames:v", "1", "-q:v", "4", str(jpg)]
+            ["-ss", "1.5", "-i", str(mp4_path), "-frames:v", "1", "-q:v", "3", str(jpg)]
         )
         if res.returncode == 0 and jpg.exists():
             return jpg.read_bytes()
@@ -392,6 +416,7 @@ async def hunt_broll_for_query(
     exclude_files: set[str] | None = None,
     product_domain: str = "",
     scene_headline: str = "",
+    visual_world_mood: str = "",
 ) -> dict[str, str] | None:
     """Finds/downloads/trims B-Roll into assets_vault/broll and copies to remotion_studio/public/broll/."""
     clean_q = " ".join(str(query or "").strip().split())
@@ -463,14 +488,23 @@ async def hunt_broll_for_query(
                     if not _trim_and_normalize_video(raw_mp4, trimmed_vault_mp4, aspect_ratio):
                         continue
                     frame_jpg = _extract_first_frame_jpeg(trimmed_vault_mp4)
-                    if frame_jpg and not await _vision_accepts_media(
-                        frame_jpg,
-                        clean_q,
-                        product_domain=product_domain,
-                        scene_headline=scene_headline,
-                    ):
-                        trimmed_vault_mp4.unlink(missing_ok=True)
-                        continue
+                    if frame_jpg:
+                        sharpness = compute_sharpness_laplacian(frame_jpg)
+                        if sharpness < 55.0:
+                            _log.info(
+                                "Rejected blurry video %r (sharpness=%.1f)", clean_q, sharpness
+                            )
+                            trimmed_vault_mp4.unlink(missing_ok=True)
+                            continue
+                        if not await _vision_accepts_media(
+                            frame_jpg,
+                            clean_q,
+                            product_domain=product_domain,
+                            scene_headline=scene_headline,
+                            visual_world_mood=visual_world_mood,
+                        ):
+                            trimmed_vault_mp4.unlink(missing_ok=True)
+                            continue
                     dst = pub_broll / trimmed_vault_mp4.name
                     shutil.copy2(trimmed_vault_mp4, dst)
                     broll_index[q_hash] = {
@@ -550,11 +584,16 @@ async def hunt_broll_for_query(
                 resp = await client.get(cand["url"])
                 if resp.status_code != 200 or len(resp.content) < 15_000:
                     continue
+                sharpness = compute_sharpness_laplacian(resp.content)
+                if sharpness < 70.0:
+                    _log.info("Rejected blurry photo %r (sharpness=%.1f)", clean_q, sharpness)
+                    continue
                 if not await _vision_accepts_media(
                     resp.content,
                     clean_q,
                     product_domain=product_domain,
                     scene_headline=scene_headline,
+                    visual_world_mood=visual_world_mood,
                 ):
                     continue
                 ext = ".png" if cand["url"].lower().endswith(".png") else ".jpg"

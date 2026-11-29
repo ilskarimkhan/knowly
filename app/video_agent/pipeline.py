@@ -1,4 +1,4 @@
-"""app/video_agent/pipeline.py - Full end-to-end Product Launch Video orchestration."""
+"""app/video_agent/pipeline.py - End-to-end adaptive Product Launch Video orchestration."""
 
 from __future__ import annotations
 
@@ -9,9 +9,15 @@ from typing import Any
 
 from app import artifact_store, session_context
 from app.video_agent.audio_engine import analyze_beat_map, synthesize_voiceover_track
+from app.video_agent.audio_vault import VAULT_DIR, ensure_vault_music_catalog, load_vault_index
 from app.video_agent.copywriter import generate_launch_copy_deck, infer_product_domain
+from app.video_agent.creative_matrix import (
+    choose_creative_direction,
+    load_generation_memory,
+    record_generation_memory,
+)
 from app.video_agent.director import build_timeline_spec
-from app.video_agent.font_manager import ensure_font_pair_local, select_font_pair
+from app.video_agent.font_manager import ensure_font_pair_local
 from app.video_agent.intake import build_creative_plan
 from app.video_agent.media_harvester import harvest_media_bundle
 from app.video_agent.renderer import (
@@ -53,9 +59,10 @@ async def render_product_launch_video(
     user_id: str = "default_user",
     job_id: str = "",
     output_mp4: Path | None = None,
+    memory_path: Path | None = None,
     on_status: Any = None,
 ) -> tuple[RenderOutputReport, VideoTimelineSpec, bytes]:
-    """Orchestrates LockedSpec + Copywriter + Freesound Audio + Pixabay B-Roll + Motion/Vision QA + Remotion."""
+    """Orchestrates CreativeMatrix + Copywriter + Gemini Audio QA + Sharp B-Roll + Motion/Vision QA."""
     eff_job = job_id or f"launch_{uuid.uuid4().hex[:10]}"
     eff_plan = plan or build_creative_plan(brief)
     locked_spec = locked_spec_for_aspect(brief.aspect_ratio, fps=30, reason="pipeline_lock")
@@ -66,39 +73,62 @@ async def render_product_launch_video(
     work_dir = REMOTION_STUDIO_DIR / "out" / eff_job
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    await _notify(on_status, "✍️ Пишу чистый копирайт и подбираю кириллическую шрифтовую пару...")
+    # Read available approved music catalog + recent generation memory so we never clone!
+    vault_idx = load_vault_index(VAULT_DIR)
+    music_entries = dict(vault_idx.get("music") or {})
+    if len(music_entries) < 2:
+        music_entries = await ensure_vault_music_catalog(vault_dir=VAULT_DIR, fps=locked_spec.fps)
+
+    direction = choose_creative_direction(
+        brief,
+        available_music_entries=music_entries,
+        memory_path=memory_path,
+    )
+    history = load_generation_memory(memory_path)
+    last_music_list = (
+        [str(history[-1].get("music_file"))] if history and history[-1].get("music_file") else []
+    )
+
+    await _notify(
+        on_status,
+        f"🎨 Мир **{direction.visual_world}** · дуга **{direction.story_arc}** · шрифт `{direction.font_pair}`...",
+    )
     copy_deck = await generate_launch_copy_deck(brief)
-    font_pair_id = select_font_pair(brief)
-    font_families, font_faces = await ensure_font_pair_local(font_pair_id, fonts_dir)
+    font_families, font_faces = await ensure_font_pair_local(direction.font_pair, fonts_dir)
 
     product_domain = infer_product_domain(brief)
     broll_queries: list[str] = [
         copy_deck.broll_1_query,
         copy_deck.broll_2_query,
-        "abstract glowing data waves dark",
+        copy_deck.broll_3_query,
+        "modern glass reflection studio crisp",
     ]
     scene_headlines = {
         copy_deck.broll_1_query: copy_deck.broll_1_headline,
         copy_deck.broll_2_query: copy_deck.broll_2_headline,
-        "abstract glowing data waves dark": copy_deck.masked_type_word,
+        copy_deck.broll_3_query: copy_deck.masked_type_word,
     }
 
     await _notify(
         on_status,
-        "🎵 Загружаю ритмичную музыку / чистые SFX (Freesound) и HD B-Roll (Pixabay / Vision)...",
+        "🎵 Синхронизирую одобренную музыку / SFX и отбираю резкие HD B-Roll футажи...",
     )
     media_bundle = await harvest_media_bundle(
-        broll_queries[:3],
+        broll_queries[:4],
         public_dir=public_dir,
         aspect_ratio=locked_spec.aspect_ratio,
-        visual_preset=brief.visual_preset,
+        visual_preset=direction.preset_compat,
+        visual_world=direction.visual_world,
+        preferred_music_file=direction.music_file,
+        exclude_music_files=last_music_list,
+        visual_world_mood=str(direction.world_meta.get("mood_prompt") or ""),
         fps=locked_spec.fps,
         product_domain=product_domain,
         scene_headlines=scene_headlines,
     )
     audio_info = dict(media_bundle.get("audio") or {})
     sfx_catalog = dict(audio_info.get("sfx") or {})
-    music_rel = str(audio_info.get("music_file") or "music/apple_minimal_electronic.wav")
+    music_rel = str(audio_info.get("music_file") or direction.music_file)
     raw_bm = audio_info.get("beat_map")
     beat_map = (
         BeatMapSpec.model_validate(raw_bm)
@@ -131,7 +161,8 @@ async def render_product_launch_video(
         sfx_catalog=sfx_catalog,
         broll_map=broll_map,
         copy_deck=copy_deck,
-        font_pair_id=font_pair_id,
+        direction=direction,
+        font_pair_id=direction.font_pair,
         font_families=font_families,
         font_faces=font_faces,
         job_id=eff_job,
@@ -159,6 +190,19 @@ async def render_product_launch_video(
         entry_point=entry_point,
     )
     mp4_bytes = final_mp4.read_bytes()
+
+    # Record into generation_memory.json AFTER successful render
+    record_generation_memory(
+        {
+            "job_id": eff_job,
+            "visual_world": spec.visualWorld,
+            "story_arc": spec.storyArc,
+            "font_pair": spec.fontPairId,
+            "music_file": spec.musicFile,
+            "scene_sequence": [s.type for s in spec.scenes],
+        },
+        memory_path=memory_path,
+    )
 
     report = RenderOutputReport(
         job_id=eff_job,
@@ -192,8 +236,10 @@ async def render_product_launch_video(
             file_ext=".mp4",
             spec=spec.model_dump(mode="json"),
             metadata={
-                "pipeline": "remotion_product_launch_v3",
-                "playbook": spec.playbookId,
+                "pipeline": "remotion_product_launch_v4",
+                "visual_world": spec.visualWorld,
+                "story_arc": spec.storyArc,
+                "pacing_profile": spec.pacingProfile,
                 "preset": spec.visualPreset,
                 "font_pair": spec.fontPairId,
                 "aspect_ratio": spec.aspectRatio,
@@ -201,7 +247,7 @@ async def render_product_launch_video(
                 "width": report.width,
                 "height": report.height,
             },
-            summary=f"Product Launch видео ({spec.aspectRatio}, {report.duration_sec:.1f}с, шрифт {spec.fontPairId})",
+            summary=f"Product Launch видео ({spec.visualWorld} · {spec.storyArc}, {spec.aspectRatio}, {report.duration_sec:.1f}с)",
         )
         session_context.record_versioned_artifact(
             user_id=user_id,

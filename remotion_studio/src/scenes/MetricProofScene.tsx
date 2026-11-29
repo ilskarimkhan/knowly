@@ -31,7 +31,7 @@ export const MetricProofScene: React.FC<SceneProps> = ({ scene, theme }) => {
 
   return (
     <AbsoluteFill style={{ backgroundColor: theme.bg, overflow: 'hidden' }}>
-      <CameraRig startScale={1.0} endScale={1.045}>
+      <CameraRig startScale={1.0} endScale={1.045} durationInFrames={scene.durationInFrames}>
         <AbsoluteFill
           style={{
             padding: `${isVertical ? 140 : 90}px ${isVertical ? 80 : 160}px`,

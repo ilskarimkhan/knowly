@@ -26,11 +26,13 @@ export const BrollCutawayScene: React.FC<SceneProps> = ({ scene, theme, musicFil
   const isVertical = height > width;
   const padX = isVertical ? 84 : 140;
 
-  const mediaScale = interpolate(frame, [0, Math.max(1, durationInFrames - 1)], [1.03, 1.12], {
+  const sceneDur = Math.max(1, (scene.durationInFrames || durationInFrames) - 1);
+
+  const mediaScale = interpolate(frame, [0, sceneDur], [1.03, 1.12], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const mediaShift = interpolate(frame, [0, Math.max(1, durationInFrames - 1)], [0, -18], {
+  const mediaShift = interpolate(frame, [0, sceneDur], [0, -18], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
@@ -55,7 +57,7 @@ export const BrollCutawayScene: React.FC<SceneProps> = ({ scene, theme, musicFil
                 width: '100%',
                 height: '100%',
                 objectFit: 'cover',
-                filter: 'contrast(1.08) saturate(0.88) brightness(0.76)',
+                filter: 'contrast(1.06) saturate(1.04) brightness(0.84)',
               }}
             />
           ) : (
@@ -65,7 +67,7 @@ export const BrollCutawayScene: React.FC<SceneProps> = ({ scene, theme, musicFil
                 width: '100%',
                 height: '100%',
                 objectFit: 'cover',
-                filter: 'contrast(1.08) saturate(0.86) brightness(0.72)',
+                filter: 'contrast(1.06) saturate(1.04) brightness(0.82)',
               }}
             />
           )}
@@ -81,7 +83,12 @@ export const BrollCutawayScene: React.FC<SceneProps> = ({ scene, theme, musicFil
         <LiquidMeshShader theme={theme} variant="fluid_mesh" musicFile={musicFile} intensity={1.3} />
       )}
 
-      <CameraRig startScale={1.0} endScale={1.045} cameraBoost={scene.cameraBoost ?? 1.0}>
+      <CameraRig
+        startScale={1.0}
+        endScale={1.045}
+        cameraBoost={scene.cameraBoost ?? 1.0}
+        durationInFrames={scene.durationInFrames}
+      >
         <AbsoluteFill
           style={{
             padding: `${isVertical ? 140 : 96}px ${padX}px`,

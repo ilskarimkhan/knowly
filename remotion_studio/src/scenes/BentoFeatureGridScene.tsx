@@ -56,7 +56,7 @@ export const BentoFeatureGridScene: React.FC<SceneProps> = ({ scene, theme }) =>
 
   return (
     <AbsoluteFill style={{ backgroundColor: theme.bg, overflow: 'hidden' }}>
-      <CameraRig startScale={1.0} endScale={1.038}>
+      <CameraRig startScale={1.0} endScale={1.038} durationInFrames={scene.durationInFrames}>
         <AbsoluteFill
           style={{
             padding: `${isVertical ? 120 : 80}px ${isVertical ? 76 : 130}px`,

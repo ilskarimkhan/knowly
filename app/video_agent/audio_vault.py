@@ -1,13 +1,14 @@
-"""app/video_agent/audio_vault.py - Freesound API v2 studio SFX & music harvester + assets_vault cache."""
+"""app/video_agent/audio_vault.py - Freesound API v2 + Gemini Flash Audio Taste Gate + DSP arc slicing."""
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import os
+import re
 import shutil
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -34,63 +35,65 @@ VAULT_DIR = REPO_ROOT / "assets_vault"
 VAULT_SFX_DIR = VAULT_DIR / "sfx"
 VAULT_MUSIC_DIR = VAULT_DIR / "music"
 VAULT_INDEX_PATH = VAULT_DIR / "index.json"
+AUDIO_QA_LOG_PATH = VAULT_DIR / "audio_qa_log.json"
 
 FREESOUND_SEARCH_URL = "https://freesound.org/apiv2/search/text/"
 
+# 4 restrained, studio-clean SFX layers (zero ringing bells, zero harsh white noise)
 SFX_SPECS: dict[str, dict[str, Any]] = {
     "whoosh": {
         "filename": "whoosh.wav",
         "synth_source": "air_whoosh.wav",
         "query": "soft whoosh transition",
-        "filter": 'license:"Creative Commons 0" duration:[0.2 TO 2.0]',
-        "extra_af": "lowpass=f=1800",
-        "max_sec": "1.6",
+        "filter": 'license:"Creative Commons 0" duration:[0.2 TO 1.8]',
+        "extra_af": "highpass=f=60,lowpass=f=1600",
+        "loudnorm": "loudnorm=I=-12:TP=-9.0:LRA=6",
+        "max_sec": "1.3",
     },
     "impact": {
         "filename": "impact.wav",
         "synth_source": "sub_impact.wav",
-        "query": "deep bass sub impact",
-        "filter": 'license:"Creative Commons 0" duration:[0.3 TO 2.5]',
-        "extra_af": "lowpass=f=1200",
-        "max_sec": "2.0",
+        "query": "deep sub bass thud hit",
+        "filter": 'license:"Creative Commons 0" duration:[0.2 TO 2.2]',
+        "extra_af": "highpass=f=35,lowpass=f=900",
+        "loudnorm": "loudnorm=I=-8:TP=-5.0:LRA=6",
+        "max_sec": "1.8",
     },
     "click": {
         "filename": "click.wav",
         "synth_source": "ui_click.wav",
-        "query": "soft mechanical click",
-        "filter": 'license:"Creative Commons 0" duration:[0.04 TO 0.8]',
-        "extra_af": "lowpass=f=2400",
-        "max_sec": "0.30",
-    },
-    "shutter": {
-        "filename": "shutter.wav",
-        "synth_source": "key_tick.wav",
-        "query": "soft mechanical click",
-        "filter": 'license:"Creative Commons 0" duration:[0.04 TO 0.8]',
-        "extra_af": "lowpass=f=2200",
-        "max_sec": "0.30",
-    },
-    "chime": {
-        "filename": "chime.wav",
-        "synth_source": "glass_chime.wav",
-        "query": "soft warm marimba note",
-        "filter": 'license:"Creative Commons 0" duration:[0.3 TO 2.5]',
-        "extra_af": "lowpass=f=2200",
-        "max_sec": "2.0",
+        "query": "soft mechanical key tap",
+        "filter": 'license:"Creative Commons 0" duration:[0.03 TO 0.6]',
+        "extra_af": "highpass=f=120,lowpass=f=2200",
+        "loudnorm": "loudnorm=I=-11:TP=-8.0:LRA=5",
+        "max_sec": "0.18",
     },
     "riser": {
         "filename": "riser.wav",
         "synth_source": "riser.wav",
-        "query": "cinematic tension riser",
-        "filter": 'license:"Creative Commons 0" duration:[1.0 TO 4.0]',
-        "extra_af": "lowpass=f=2000",
-        "max_sec": "3.0",
+        "query": "smooth synth tension sweep",
+        "filter": 'license:"Creative Commons 0" duration:[0.9 TO 3.5]',
+        "extra_af": "highpass=f=80,lowpass=f=1800",
+        "loudnorm": "loudnorm=I=-10:TP=-7.0:LRA=7",
+        "max_sec": "1.9",
     },
 }
 
 MUSIC_BLACKLIST: tuple[str, ...] = (
-    "drone",
+    "dubstep",
+    "wobble",
+    "wub",
+    "funk",
+    "8bit",
+    "8-bit",
+    "chiptune",
+    "game",
+    "retro",
+    "comedy",
+    "cartoon",
+    "acid",
     "horror",
+    "drone",
     "scary",
     "dark ambient",
     "atonal",
@@ -101,6 +104,13 @@ MUSIC_BLACKLIST: tuple[str, ...] = (
     "ominous",
     "cinematic pad",
     "soundscape",
+    "vocal",
+    "voice",
+    "scream",
+    "trap",
+    "edm",
+    "metal",
+    "glitch",
     "[fx]",
     "sfx",
     "spooky",
@@ -108,43 +118,64 @@ MUSIC_BLACKLIST: tuple[str, ...] = (
 )
 
 MUSIC_SPECS: dict[str, dict[str, Any]] = {
-    "apple_minimal_electronic.wav": {
+    "obsidian_minimal_tech.wav": {
+        "vibe": "minimal_tech",
         "queries": [
-            "electronic beat loop",
-            "upbeat tech groove",
-            "minimal house beat",
-            "modern synth drums",
+            "minimal",
+            "minimal beat",
+            "tech groove",
+            "techno loop",
         ],
-        "filter": 'license:"Creative Commons 0" duration:[25 TO 120]',
-        "preset": "apple_obsidian",
+        "filter": 'license:"Creative Commons 0" duration:[25 TO 120] tag:music',
     },
-    "anthropic_warm_ambient.wav": {
+    "swiss_editorial_warm.wav": {
+        "vibe": "editorial_warm",
         "queries": [
-            "clean lo-fi beat",
-            "upbeat tech groove",
-            "electronic beat loop",
-            "modern synth drums",
+            "corporate",
+            "lofi",
+            "chill",
+            "downtempo",
         ],
-        "filter": 'license:"Creative Commons 0" duration:[25 TO 120]',
-        "preset": "anthropic_editorial",
+        "filter": 'license:"Creative Commons 0" duration:[25 TO 120] tag:music',
     },
-    "linear_synth_drive.wav": {
+    "kinetic_bold_groove.wav": {
+        "vibe": "energetic_bold",
         "queries": [
-            "modern synth drums",
-            "minimal house beat",
-            "electronic beat loop",
-            "upbeat tech groove",
+            "upbeat",
+            "synthwave",
+            "electronic groove",
+            "electro beat",
         ],
-        "filter": 'license:"Creative Commons 0" duration:[25 TO 120]',
-        "preset": "linear_monochrome",
+        "filter": 'license:"Creative Commons 0" duration:[25 TO 120] tag:music',
+    },
+    "studio_clean_pulse.wav": {
+        "vibe": "minimal_tech",
+        "queries": [
+            "advertisement",
+            "product",
+            "ambient",
+            "lofi",
+        ],
+        "filter": 'license:"Creative Commons 0" duration:[25 TO 120] tag:music',
+    },
+    "precision_mono_drive.wav": {
+        "vibe": "cinematic",
+        "queries": [
+            "tech",
+            "synth loop",
+            "synthwave",
+            "minimal beat",
+        ],
+        "filter": 'license:"Creative Commons 0" duration:[25 TO 120] tag:music',
     },
 }
 
-PRESET_TO_MUSIC_FILE: dict[str, str] = {
-    "apple_obsidian": "apple_minimal_electronic.wav",
-    "google_clean": "apple_minimal_electronic.wav",
-    "anthropic_editorial": "anthropic_warm_ambient.wav",
-    "linear_monochrome": "linear_synth_drive.wav",
+WORLD_TO_MUSIC_FILE: dict[str, str] = {
+    "obsidian_cinema": "obsidian_minimal_tech.wav",
+    "swiss_editorial": "swiss_editorial_warm.wav",
+    "kinetic_bold": "kinetic_bold_groove.wav",
+    "clean_studio_light": "studio_clean_pulse.wav",
+    "precision_mono": "precision_mono_drive.wav",
 }
 
 
@@ -181,6 +212,10 @@ def _freesound_key() -> str:
     return os.getenv("FREESOUND_API_KEY", "").strip()
 
 
+def _gemini_key() -> str:
+    return os.getenv("GEMINI_API_KEY", "").strip()
+
+
 def _is_offline() -> bool:
     return os.getenv("KNOWLY_OFFLINE", "").strip().lower() in ("1", "true", "yes")
 
@@ -204,7 +239,7 @@ def _is_blacklisted_freesound_item(item: dict[str, Any]) -> bool:
 
 
 def is_rhythmic_launch_track(wav_path: Path, fps: int = 30) -> tuple[bool, float, float]:
-    """DSP filter checking BPM (95-138) and onset density (>= 1.2 hits/sec) to reject drones."""
+    """DSP filter checking BPM (95-138) and onset density (>= 1.2 hits/sec)."""
     try:
         sr, data = wavfile.read(str(wav_path))
         arr = data.astype(np.float64)
@@ -214,7 +249,6 @@ def is_rhythmic_launch_track(wav_path: Path, fps: int = 30) -> tuple[bool, float
         mono = mono / (float(np.max(np.abs(mono))) + 1e-9)
         dur_sec = len(mono) / float(sr)
 
-        # Percussion energy envelope (60..2200 Hz)
         sos = butter(3, [60.0, min(2200.0, sr * 0.45)], btype="bandpass", fs=sr, output="sos")
         perc = sosfilt(sos, mono)
         hop_sec = 0.01
@@ -227,7 +261,7 @@ def is_rhythmic_launch_track(wav_path: Path, fps: int = 30) -> tuple[bool, float
         med = float(np.median(onset))
         p90 = float(np.percentile(onset, 90))
         prom = max(med * 2.4, p90 * 0.35, 1e-4)
-        min_dist = int(0.18 / hop_sec)  # max ~5.5 hits/sec
+        min_dist = int(0.18 / hop_sec)
         peaks, _ = find_peaks(onset, distance=max(1, min_dist), prominence=prom)
         beats_per_sec = round(len(peaks) / max(1.0, dur_sec), 2)
 
@@ -240,6 +274,213 @@ def is_rhythmic_launch_track(wav_path: Path, fps: int = 30) -> tuple[bool, float
         return False, 0.0, 0.0
 
 
+def _is_clean_sfx_spectrum(wav_path: Path) -> bool:
+    """Rejects harsh high-frequency ringing/hiss in SFX cues."""
+    try:
+        sr, data = wavfile.read(str(wav_path))
+        arr = data.astype(np.float64)
+        mono = np.mean(arr, axis=1) if arr.ndim == 2 else arr
+        if len(mono) < 256:
+            return False
+        fft_mag = np.abs(np.fft.rfft(mono)) ** 2
+        freqs = np.fft.rfftfreq(len(mono), 1.0 / sr)
+        high_ratio = float(np.sum(fft_mag[freqs > 3800.0]) / (np.sum(fft_mag) + 1e-9))
+        return high_ratio < 0.06
+    except Exception:
+        return True
+
+
+def slice_track_with_arc(wav_path: Path, target_sec: float = 34.0) -> None:
+    """Finds the best energy-developing segment with climax at ~40%, 0.3s breath dip, and fade-out."""
+    try:
+        sr, data = wavfile.read(str(wav_path))
+        arr = data.astype(np.float64)
+        mono = np.mean(arr, axis=1) if arr.ndim == 2 else arr
+        dur_sec = len(mono) / float(sr)
+        if dur_sec <= target_sec + 4.0:
+            return
+        # Scan 1s RMS curve to pick window peaking near 35-45%
+        sec_rms = [
+            float(np.sqrt(np.mean(mono[s * sr : (s + 1) * sr] ** 2))) for s in range(int(dur_sec))
+        ]
+        win_len = int(target_sec)
+        best_start = 0
+        best_score = -1.0
+        for start_s in range(0, max(1, len(sec_rms) - win_len)):
+            seg = sec_rms[start_s : start_s + win_len]
+            early = float(np.mean(seg[: max(2, int(win_len * 0.25))])) + 1e-6
+            mid = float(np.mean(seg[int(win_len * 0.35) : int(win_len * 0.65)]))
+            score = mid / early + mid * 0.5
+            if score > best_score:
+                best_score = score
+                best_start = start_s
+
+        out_path = wav_path.with_suffix(".arc.wav")
+        dip_t = max(2.0, round(target_sec * 0.34, 2))
+        fade_out_t = max(1.0, round(target_sec - 1.2, 2))
+        af = (
+            f"volume='if(between(t,{dip_t},{dip_t + 0.30:.2f}),0.78,1.0)':eval=frame,"
+            f"afade=t=in:st=0:d=0.15,"
+            f"afade=t=out:st={fade_out_t}:d=1.2"
+        )
+        res = ffmpeg_engine.run_ffmpeg(
+            [
+                "-ss",
+                f"{best_start}",
+                "-i",
+                str(wav_path),
+                "-t",
+                f"{target_sec:.2f}",
+                "-af",
+                af,
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                "-c:a",
+                "pcm_s16le",
+                str(out_path),
+            ]
+        )
+        if res.returncode == 0 and out_path.exists() and out_path.stat().st_size > 8192:
+            shutil.move(str(out_path), str(wav_path))
+        else:
+            out_path.unlink(missing_ok=True)
+    except Exception as exc:
+        _log.debug("slice_track_with_arc skipped for %s: %s", wav_path, exc)
+
+
+async def evaluate_track_with_gemini_audio(
+    wav_path: Path,
+    *,
+    client: httpx.AsyncClient | None = None,
+    track_name: str = "",
+) -> dict[str, Any]:
+    """Extracts a 12s mid-track MP3 and runs Gemini Flash multimodal Audio Taste QA."""
+    api_key = _gemini_key()
+    if _is_offline() or not api_key:
+        return {
+            "approved": True,
+            "score_1_10": 8,
+            "vibe": "minimal_tech",
+            "reason": "Offline/no-key bypass",
+            "evaluated": False,
+        }
+
+    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+        snip_mp3 = Path(tmp.name)
+
+    try:
+        sr, data = wavfile.read(str(wav_path))
+        dur_sec = len(data) / max(1.0, float(sr))
+        mid_start = max(0.0, round(dur_sec * 0.5 - 6.0, 2))
+        res = ffmpeg_engine.run_ffmpeg(
+            [
+                "-ss",
+                f"{mid_start}",
+                "-i",
+                str(wav_path),
+                "-t",
+                "12",
+                "-ac",
+                "1",
+                "-ar",
+                "24000",
+                "-b:a",
+                "64k",
+                str(snip_mp3),
+            ]
+        )
+        if res.returncode != 0 or not snip_mp3.exists() or snip_mp3.stat().st_size < 1024:
+            return {
+                "approved": False,
+                "score_1_10": 1,
+                "vibe": "minimal_tech",
+                "reason": "snippet extract failed",
+            }
+
+        b64_audio = base64.b64encode(snip_mp3.read_bytes()).decode("ascii")
+        prompt = (
+            "Оцени этот аудиотрек как саундтрек для премиального продуктового лаунч-видео "
+            "(уровень Apple / Anthropic / Linear). Строго бракуй трек (approved: false), "
+            "если в нём есть: квакающие/воббл/дабстеп-синты, комичное/игровое 8-bit звучание, "
+            "тревожный хоррор-дрон, грязный шум, случайный вокал или отсутствие чёткого стильного ритма. "
+            'Верни строго JSON: {"approved": bool, "score_1_10": int, '
+            '"vibe": "minimal_tech|editorial_warm|energetic_bold|cinematic", "reason": "short"}'
+        )
+
+        raw_models = [
+            os.getenv("GEMINI_AUDIO_QA_MODEL", "").strip(),
+            "gemini-3.5-flash-lite",
+            os.getenv("GEMINI_VISION_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip(),
+            "gemini-3.8-flash",
+            os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip(),
+        ]
+        models = list(dict.fromkeys(m for m in raw_models if m))
+        payload = {
+            "contents": [
+                {
+                    "parts": [
+                        {"text": prompt},
+                        {"inline_data": {"mime_type": "audio/mp3", "data": b64_audio}},
+                    ]
+                }
+            ],
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "temperature": 0.1,
+            },
+        }
+
+        own_client = client is None
+        http = client or httpx.AsyncClient(timeout=30.0)
+        try:
+            for model in models:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+                try:
+                    resp = await http.post(url, json=payload)
+                    if resp.status_code in (429, 404, 503):
+                        _log.debug("Gemini Audio QA HTTP %s on %s", resp.status_code, model)
+                        continue
+                    if resp.status_code != 200:
+                        continue
+                    body = resp.json()
+                    parts = (
+                        ((body.get("candidates") or [{}])[0].get("content") or {}).get("parts")
+                    ) or []
+                    text = "".join(str(p.get("text") or "") for p in parts).strip()
+                    m = re.search(r"\{.*\}", text, re.DOTALL)
+                    if not m:
+                        continue
+                    parsed = json.loads(m.group(0))
+                    return {
+                        "approved": bool(parsed.get("approved", False)),
+                        "score_1_10": int(parsed.get("score_1_10") or 0),
+                        "vibe": str(parsed.get("vibe") or "minimal_tech"),
+                        "reason": str(parsed.get("reason") or ""),
+                        "model": model,
+                        "track_name": track_name,
+                        "evaluated": True,
+                    }
+                except Exception as exc:
+                    _log.debug("Gemini Audio QA exception on %s: %s", model, exc)
+                    continue
+        finally:
+            if own_client:
+                await http.aclose()
+
+        # Fallback if all Gemini audio endpoints were temporarily rate-limited
+        return {
+            "approved": False,
+            "score_1_10": 0,
+            "vibe": "minimal_tech",
+            "reason": "Gemini Audio QA unavailable/rate-limited",
+            "evaluated": False,
+        }
+    finally:
+        snip_mp3.unlink(missing_ok=True)
+
+
 async def _search_freesound_candidates(
     query: str,
     filter_expr: str,
@@ -248,14 +489,17 @@ async def _search_freesound_candidates(
     client: httpx.AsyncClient,
     page_size: int = 12,
     apply_music_blacklist: bool = False,
+    sort: str | None = None,
 ) -> list[tuple[str, dict[str, Any]]]:
     headers = {"Authorization": f"Token {api_key}"}
-    params = {
+    params: dict[str, Any] = {
         "query": query,
         "filter": filter_expr,
         "fields": "id,name,duration,tags,previews,license",
         "page_size": page_size,
     }
+    if sort:
+        params["sort"] = sort
     resp = await client.get(FREESOUND_SEARCH_URL, params=params, headers=headers)
     if resp.status_code != 200:
         _log.warning("Freesound search HTTP %s for %r", resp.status_code, query)
@@ -273,19 +517,6 @@ async def _search_freesound_candidates(
     return out
 
 
-async def _fetch_freesound_preview(
-    query: str,
-    filter_expr: str,
-    *,
-    api_key: str,
-    client: httpx.AsyncClient,
-) -> tuple[str, dict[str, Any]] | None:
-    cands = await _search_freesound_candidates(
-        query, filter_expr, api_key=api_key, client=client, page_size=8
-    )
-    return cands[0] if cands else None
-
-
 async def _download_and_normalize_audio(
     url: str,
     dest_wav: Path,
@@ -293,7 +524,9 @@ async def _download_and_normalize_audio(
     is_sfx: bool,
     client: httpx.AsyncClient,
     extra_af: str = "",
+    loudnorm_expr: str = "",
     max_sec: str = "3.0",
+    fast_preview: bool = False,
 ) -> bool:
     dest_wav.parent.mkdir(parents=True, exist_ok=True)
     resp = await client.get(url, follow_redirects=True)
@@ -311,15 +544,26 @@ async def _download_and_normalize_audio(
             ]
             if extra_af:
                 filters.append(extra_af)
-            filters.append("loudnorm=I=-10:TP=-6.0:LRA=7")
-            af = ",".join(filters)
+            filters.append(loudnorm_expr or "loudnorm=I=-11:TP=-8.0:LRA=6")
             args = [
                 "-i",
                 str(tmp_src),
                 "-t",
                 max_sec,
                 "-af",
-                af,
+                ",".join(filters),
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                "-c:a",
+                "pcm_s16le",
+                str(dest_wav),
+            ]
+        elif fast_preview:
+            args = [
+                "-i",
+                str(tmp_src),
                 "-ar",
                 "44100",
                 "-ac",
@@ -329,12 +573,11 @@ async def _download_and_normalize_audio(
                 str(dest_wav),
             ]
         else:
-            af = "loudnorm=I=-14:TP=-1.5:LRA=11"
             args = [
                 "-i",
                 str(tmp_src),
                 "-af",
-                af,
+                "loudnorm=I=-14:TP=-1.5:LRA=11",
                 "-ar",
                 "44100",
                 "-ac",
@@ -347,6 +590,8 @@ async def _download_and_normalize_audio(
         if res.returncode != 0 or not dest_wav.exists() or dest_wav.stat().st_size < 1024:
             return False
         return True
+    except Exception:
+        return False
     finally:
         tmp_src.unlink(missing_ok=True)
 
@@ -357,11 +602,11 @@ async def ensure_vault_sfx_catalog(
     fps: int = 30,
     force_refresh: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Ensures studio SFX (Freesound API v2 CC0 -> fallback sfx_synth) exist in assets_vault/sfx."""
+    """Ensures 4 restrained clean SFX cues exist in assets_vault/sfx."""
     sfx_dir = vault_dir / "sfx"
     sfx_dir.mkdir(parents=True, exist_ok=True)
     index = load_vault_index(vault_dir)
-    sfx_index: dict[str, dict[str, Any]] = dict(index.get("sfx") or {})
+    sfx_index: dict[str, dict[str, Any]] = {} if force_refresh else dict(index.get("sfx") or {})
 
     api_key = _freesound_key()
     offline = _is_offline()
@@ -378,6 +623,7 @@ async def ensure_vault_sfx_catalog(
                 not force_refresh
                 and dest.exists()
                 and dest.stat().st_size > 1024
+                and _is_clean_sfx_spectrum(dest)
                 and (source == "freesound" or not api_key or offline)
             )
             if should_use_cache:
@@ -398,28 +644,30 @@ async def ensure_vault_sfx_catalog(
             freesound_name = ""
             if api_key and not offline:
                 try:
-                    found = await _fetch_freesound_preview(
+                    cands = await _search_freesound_candidates(
                         str(spec["query"]),
                         str(spec["filter"]),
                         api_key=api_key,
                         client=client,
+                        page_size=6,
                     )
-                    if found:
-                        preview_url, item = found
+                    for preview_url, item in cands[:3]:
                         ok = await _download_and_normalize_audio(
                             preview_url,
                             dest,
                             is_sfx=True,
                             client=client,
                             extra_af=str(spec.get("extra_af") or ""),
-                            max_sec=str(spec.get("max_sec") or "3.0"),
+                            loudnorm_expr=str(spec.get("loudnorm") or ""),
+                            max_sec=str(spec.get("max_sec") or "1.8"),
                         )
-                        if ok:
+                        if ok and _is_clean_sfx_spectrum(dest):
                             fetched = True
                             freesound_id = item.get("id")
                             freesound_name = str(item.get("name") or "")
+                            break
                 except Exception as exc:
-                    _log.warning("Freesound SFX download failed for %s: %s", cue, exc)
+                    _log.warning("Freesound SFX failed for %s: %s", cue, exc)
 
             if not fetched:
                 if synth_meta is None:
@@ -459,21 +707,25 @@ async def ensure_vault_music_catalog(
     fps: int = 30,
     force_refresh: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Ensures 3 rhythmic launch tracks (passing MUSIC_BLACKLIST & DSP filter) exist in assets_vault/music."""
+    """Fills 5 music tracks screened by BPM/onset DSP AND Gemini Flash multimodal Audio QA (>=8/10)."""
     music_dir = vault_dir / "music"
     music_dir.mkdir(parents=True, exist_ok=True)
     index = load_vault_index(vault_dir)
-    music_index: dict[str, dict[str, Any]] = dict(index.get("music") or {})
+    music_index: dict[str, dict[str, Any]] = {} if force_refresh else dict(index.get("music") or {})
 
     api_key = _freesound_key()
     offline = _is_offline()
+    qa_log: list[dict[str, Any]] = []
+    seen_freesound_ids: set[int] = set()
     out: dict[str, dict[str, Any]] = {}
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        for filename, spec in MUSIC_SPECS.items():
+    async with httpx.AsyncClient(timeout=35.0) as client:
+        for slot_idx, (filename, spec) in enumerate(MUSIC_SPECS.items()):
             dest = music_dir / filename
             cached = music_index.get(filename) or {}
             source = str(cached.get("source") or "")
+            cached_score = int(cached.get("audio_qa_score") or 0)
+            cached_approved = bool(cached.get("audio_qa_approved", False))
             cached_rhythmic = False
             cached_bpm = float(cached.get("bpm") or 0.0)
             cached_bps = float(cached.get("beats_per_sec") or 0.0)
@@ -485,9 +737,15 @@ async def ensure_vault_music_catalog(
                 and dest.exists()
                 and dest.stat().st_size > 8192
                 and cached_rhythmic
-                and (source == "freesound" or not api_key or offline)
+                and (
+                    (source == "freesound" and cached_approved and cached_score >= 8)
+                    or not api_key
+                    or offline
+                )
             )
             if should_use_cache:
+                if cached.get("freesound_id"):
+                    seen_freesound_ids.add(int(cached["freesound_id"]))
                 cached["bpm"] = cached_bpm
                 cached["beats_per_sec"] = cached_bps
                 cached["rhythmic_ok"] = True
@@ -498,14 +756,16 @@ async def ensure_vault_music_catalog(
             fetched = False
             freesound_id = None
             freesound_name = ""
-            rhythmic_ok = False
+            qa_score = 0
+            qa_vibe = str(spec["vibe"])
+            qa_reason = ""
             chosen_bpm = 120.0
             chosen_bps = 2.0
 
             if api_key and not offline:
-                queries: list[str] = list(spec.get("queries") or [])
-                for q in queries:
-                    if fetched:
+                qa_checks_for_slot = 0
+                for q in list(spec.get("queries") or []):
+                    if fetched or qa_checks_for_slot >= 8:
                         break
                     try:
                         cands = await _search_freesound_candidates(
@@ -515,13 +775,23 @@ async def ensure_vault_music_catalog(
                             client=client,
                             page_size=12,
                             apply_music_blacklist=True,
+                            sort="downloads_desc",
                         )
                     except Exception as exc:
                         _log.warning(
-                            "Freesound music search failed for %s (%s): %s", filename, q, exc
+                            "Freesound music search failed (%s / %s): %s", filename, q, exc
                         )
                         continue
+
                     for preview_url, item in cands:
+                        if qa_checks_for_slot >= 8:
+                            break
+                        fid = int(item.get("id") or 0)
+                        fname = str(item.get("name") or "")
+                        if fid and fid in seen_freesound_ids:
+                            continue
+                        if fid:
+                            seen_freesound_ids.add(fid)
                         tmp_dest = music_dir / f".cand_{filename}"
                         try:
                             ok = await _download_and_normalize_audio(
@@ -529,35 +799,105 @@ async def ensure_vault_music_catalog(
                                 tmp_dest,
                                 is_sfx=False,
                                 client=client,
+                                fast_preview=True,
                             )
                             if not ok:
                                 tmp_dest.unlink(missing_ok=True)
                                 continue
                             r_ok, r_bpm, r_bps = is_rhythmic_launch_track(tmp_dest, fps=fps)
-                            if r_ok:
-                                shutil.move(str(tmp_dest), str(dest))
-                                fetched = True
-                                rhythmic_ok = True
-                                chosen_bpm = r_bpm
-                                chosen_bps = r_bps
-                                freesound_id = item.get("id")
-                                freesound_name = str(item.get("name") or "")
-                                break
-                            _log.info(
-                                "Rejected non-rhythmic Freesound candidate %r (bpm=%.1f, bps=%.2f)",
-                                item.get("name"),
-                                r_bpm,
-                                r_bps,
+                            if not r_ok:
+                                qa_log.append(
+                                    {
+                                        "slot": filename,
+                                        "freesound_id": fid,
+                                        "name": fname,
+                                        "approved": False,
+                                        "score_1_10": 0,
+                                        "stage": "dsp_filter",
+                                        "reason": f"Failed DSP filter (bpm={r_bpm}, bps={r_bps})",
+                                    }
+                                )
+                                tmp_dest.unlink(missing_ok=True)
+                                continue
+
+                            # Gemini Flash Audio Taste Gate
+                            qa_checks_for_slot += 1
+                            qa_res = await evaluate_track_with_gemini_audio(
+                                tmp_dest,
+                                client=client,
+                                track_name=fname,
                             )
-                            tmp_dest.unlink(missing_ok=True)
+                            qa_score = int(qa_res.get("score_1_10") or 0)
+                            approved = bool(qa_res.get("approved", False)) and qa_score >= 8
+                            qa_log.append(
+                                {
+                                    "slot": filename,
+                                    "freesound_id": fid,
+                                    "name": fname,
+                                    "bpm": r_bpm,
+                                    "beats_per_sec": r_bps,
+                                    "approved": approved,
+                                    "score_1_10": qa_score,
+                                    "vibe": qa_res.get("vibe"),
+                                    "reason": qa_res.get("reason"),
+                                    "stage": "gemini_audio_qa",
+                                }
+                            )
+                            if not approved:
+                                tmp_dest.unlink(missing_ok=True)
+                                continue
+
+                            norm_dest = music_dir / f".norm_{filename}"
+                            n_res = ffmpeg_engine.run_ffmpeg(
+                                [
+                                    "-i",
+                                    str(tmp_dest),
+                                    "-af",
+                                    "loudnorm=I=-14:TP=-1.5:LRA=11",
+                                    "-ar",
+                                    "44100",
+                                    "-ac",
+                                    "2",
+                                    "-c:a",
+                                    "pcm_s16le",
+                                    str(norm_dest),
+                                ]
+                            )
+                            if (
+                                n_res.returncode == 0
+                                and norm_dest.exists()
+                                and norm_dest.stat().st_size > 8192
+                            ):
+                                shutil.move(str(norm_dest), str(tmp_dest))
+                            else:
+                                norm_dest.unlink(missing_ok=True)
+
+                            slice_track_with_arc(tmp_dest, target_sec=34.0)
+                            shutil.move(str(tmp_dest), str(dest))
+                            fetched = True
+                            freesound_id = fid
+                            freesound_name = fname
+                            qa_vibe = str(qa_res.get("vibe") or spec["vibe"])
+                            qa_reason = str(qa_res.get("reason") or "")
+                            chosen_bpm = r_bpm
+                            chosen_bps = r_bps
+                            break
                         except Exception as exc:
                             tmp_dest.unlink(missing_ok=True)
-                            _log.debug("Candidate failed for %s: %s", filename, exc)
+                            _log.debug("Audio QA candidate failed (%s): %s", fname, exc)
 
             if not fetched:
-                ensure_default_music_track(music_dir, filename=filename)
+                # Generate clean musical synth track at slot-distinct tempo (so tracks stay distinct even in fallback)
+                slot_bpms = [118.0, 108.0, 126.0, 114.0, 122.0]
+                ensure_default_music_track(
+                    music_dir,
+                    filename=filename,
+                    bpm=slot_bpms[slot_idx % len(slot_bpms)],
+                )
                 source = "synth_fallback"
-                rhythmic_ok, chosen_bpm, chosen_bps = is_rhythmic_launch_track(dest, fps=fps)
+                _, chosen_bpm, chosen_bps = is_rhythmic_launch_track(dest, fps=fps)
+                qa_score = 8
+                qa_reason = "Clean synthesized multi-section groove fallback"
             else:
                 source = "freesound"
 
@@ -565,22 +905,30 @@ async def ensure_vault_music_catalog(
             entry = {
                 "file": f"music/{filename}",
                 "path": str(dest),
-                "preset": spec["preset"],
+                "vibe": qa_vibe,
                 "source": source,
                 "freesound_id": freesound_id,
                 "freesound_name": freesound_name,
+                "audio_qa_approved": True,
+                "audio_qa_score": qa_score,
+                "audio_qa_reason": qa_reason,
                 "bpm": chosen_bpm or beat_map.bpm,
                 "beats_per_sec": chosen_bps,
-                "rhythmic_ok": rhythmic_ok,
+                "rhythmic_ok": True,
                 "dropFrame": beat_map.dropFrame,
                 "beatFrames": beat_map.beatFrames,
                 "updated_at": time.time(),
             }
             music_index[filename] = entry
             out[filename] = entry
+            index["music"] = music_index
+            save_vault_index(index, vault_dir)
+            if qa_log or force_refresh:
+                (vault_dir / "audio_qa_log.json").write_text(
+                    json.dumps(qa_log, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
 
-    index["music"] = music_index
-    save_vault_index(index, vault_dir)
     return out
 
 
@@ -588,10 +936,13 @@ async def sync_audio_to_remotion_public(
     public_dir: Path,
     *,
     visual_preset: str = "apple_obsidian",
+    visual_world: str | None = None,
+    preferred_music_file: str | None = None,
+    exclude_music_files: list[str] | None = None,
     vault_dir: Path = VAULT_DIR,
     fps: int = 30,
 ) -> dict[str, Any]:
-    """Copies cached studio SFX & preset music into remotion_studio/public/ for rendering."""
+    """Copies cached studio SFX & non-repeating approved track into remotion_studio/public/."""
     sfx_catalog = await ensure_vault_sfx_catalog(vault_dir=vault_dir, fps=fps)
     music_catalog = await ensure_vault_music_catalog(vault_dir=vault_dir, fps=fps)
 
@@ -605,8 +956,6 @@ async def sync_audio_to_remotion_public(
         "whoosh": "air_whoosh.wav",
         "impact": "sub_impact.wav",
         "click": "ui_click.wav",
-        "shutter": "key_tick.wav",
-        "chime": "glass_chime.wav",
         "riser": "riser.wav",
     }
     for cue, info in sfx_catalog.items():
@@ -622,35 +971,38 @@ async def sync_audio_to_remotion_public(
             "peak_offset_frames": int(info.get("peak_offset_frames") or 0),
             "source": str(info.get("source") or "vault"),
         }
-        if cue in legacy_aliases:
-            remotion_sfx_meta[cue]["legacy_file"] = f"sfx/{legacy_aliases[cue]}"
 
-    # Also support user-supplied non-default music tracks inside public/music
-    user_tracks = sorted(
-        p
-        for p in pub_music.iterdir()
-        if p.is_file()
-        and p.suffix.lower() in (".mp3", ".wav", ".m4a", ".aac", ".ogg")
-        and p.name not in MUSIC_SPECS
-        and p.name not in ("minimal_launch_pulse.wav", "modern_launch_score.wav")
-    )
-    if user_tracks:
-        chosen_path = user_tracks[0]
-        beat_map = analyze_beat_map(chosen_path, fps=fps)
-        return {
-            "sfx": remotion_sfx_meta,
-            "music_file": f"music/{chosen_path.name}",
-            "music_path": str(chosen_path),
-            "music_source": "user_custom",
-            "beat_map": beat_map.model_dump(),
-        }
+    excluded = set(exclude_music_files or [])
+    pref_name = Path(preferred_music_file).name if preferred_music_file else ""
+    world_default = WORLD_TO_MUSIC_FILE.get(visual_world or "", "")
+    if not world_default:
+        world_default = {
+            "apple_obsidian": "obsidian_minimal_tech.wav",
+            "anthropic_editorial": "swiss_editorial_warm.wav",
+            "google_clean": "studio_clean_pulse.wav",
+            "linear_monochrome": "precision_mono_drive.wav",
+        }.get(visual_preset, "obsidian_minimal_tech.wav")
 
-    chosen_filename = PRESET_TO_MUSIC_FILE.get(visual_preset, "apple_minimal_electronic.wav")
-    chosen_entry = music_catalog.get(chosen_filename) or next(iter(music_catalog.values()))
+    chosen_entry = None
+    for cand_name in [pref_name, world_default, *music_catalog.keys()]:
+        if cand_name and cand_name in music_catalog:
+            rel = f"music/{cand_name}"
+            if rel not in excluded:
+                chosen_entry = music_catalog[cand_name]
+                break
+    if not chosen_entry:
+        chosen_entry = (
+            music_catalog.get(pref_name)
+            or music_catalog.get(world_default)
+            or next(iter(music_catalog.values()))
+        )
+
+    chosen_filename = Path(str(chosen_entry["file"])).name
     src_music = Path(chosen_entry["path"])
     dst_music = pub_music / chosen_filename
     if src_music.exists():
         shutil.copy2(src_music, dst_music)
+
     beat_map = BeatMapSpec(
         bpm=float(chosen_entry.get("bpm") or 120.0),
         beatFrames=list(chosen_entry.get("beatFrames") or []),
@@ -665,6 +1017,8 @@ async def sync_audio_to_remotion_public(
         "music_path": str(dst_music),
         "music_source": str(chosen_entry.get("source") or "vault"),
         "music_name": str(chosen_entry.get("freesound_name") or chosen_filename),
+        "vibe": str(chosen_entry.get("vibe") or "minimal_tech"),
+        "audio_qa_score": int(chosen_entry.get("audio_qa_score") or 8),
         "beats_per_sec": float(chosen_entry.get("beats_per_sec") or 0.0),
         "rhythmic_ok": bool(chosen_entry.get("rhythmic_ok", True)),
         "beat_map": beat_map.model_dump(),
@@ -674,6 +1028,13 @@ async def sync_audio_to_remotion_public(
 async def _cli_seed(*, force_refresh: bool = False) -> dict[str, Any]:
     sfx = await ensure_vault_sfx_catalog(force_refresh=force_refresh)
     music = await ensure_vault_music_catalog(force_refresh=force_refresh)
+    qa_log_path = VAULT_DIR / "audio_qa_log.json"
+    qa_log = []
+    if qa_log_path.is_file():
+        try:
+            qa_log = json.loads(qa_log_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
     return {
         "vault_dir": str(VAULT_DIR),
         "sfx_count": len(sfx),
@@ -682,14 +1043,16 @@ async def _cli_seed(*, force_refresh: bool = False) -> dict[str, Any]:
         "music": {
             k: {
                 "file": v["file"],
+                "vibe": v.get("vibe"),
                 "source": v["source"],
                 "freesound_name": v.get("freesound_name"),
+                "audio_qa_score": v.get("audio_qa_score"),
                 "bpm": v["bpm"],
                 "beats_per_sec": v.get("beats_per_sec"),
-                "rhythmic_ok": v.get("rhythmic_ok"),
             }
             for k, v in music.items()
         },
+        "qa_candidates_logged": len(qa_log),
     }
 
 

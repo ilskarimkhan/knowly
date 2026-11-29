@@ -1,22 +1,25 @@
-"""app/video_agent/director.py - Playbook-driven 9-scene contrast arc, PacingEnforcer & beat sync."""
+"""app/video_agent/director.py - CreativeMatrix-driven dynamic VideoTimelineSpec builder."""
 
 from __future__ import annotations
 
-import json
 import logging
-from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
 
 from app.video_agent.audio_engine import snap_timeline_to_beats
 from app.video_agent.copywriter import LaunchCopyDeck, generate_launch_copy_deck
+from app.video_agent.creative_matrix import (
+    CreativeDirection,
+    choose_creative_direction,
+)
 from app.video_agent.schemas import (
     BeatMapSpec,
     CreativeBrief,
     CreativePlan,
     FontFaceSpec,
     FontPairId,
+    MontageClipSpec,
     RapidBeatItem,
     SurfaceMode,
     TimelineSceneSpec,
@@ -30,111 +33,6 @@ from app.video_agent.spec_lock import locked_spec_for_aspect
 load_dotenv()
 
 _log = logging.getLogger("knowly.video_agent.director")
-_PLAYBOOK_PATH = Path(__file__).resolve().with_name("director_playbook.json")
-
-
-def load_director_playbooks() -> dict[str, dict[str, Any]]:
-    try:
-        data = json.loads(_PLAYBOOK_PATH.read_text(encoding="utf-8"))
-        return dict(data.get("playbooks") or {})
-    except Exception:
-        return {}
-
-
-def select_playbook_for_brief(brief: CreativeBrief) -> dict[str, Any]:
-    playbooks = load_director_playbooks()
-    preset = brief.visual_preset
-    if preset == "anthropic_editorial":
-        return playbooks.get("anthropic_editorial_launch") or {
-            "id": "anthropic_editorial_launch",
-            "polarity_arc": [
-                "light",
-                "media",
-                "dark",
-                "light",
-                "dark",
-                "accent",
-                "media",
-                "light",
-                "dark",
-            ],
-        }
-    if preset == "linear_monochrome":
-        return playbooks.get("linear_release") or {
-            "id": "linear_release",
-            "polarity_arc": [
-                "dark",
-                "media",
-                "light",
-                "dark",
-                "dark",
-                "accent",
-                "media",
-                "light",
-                "dark",
-            ],
-        }
-    return playbooks.get("apple_dont_blink") or {
-        "id": "apple_dont_blink",
-        "polarity_arc": [
-            "light",
-            "media",
-            "dark",
-            "dark",
-            "dark",
-            "accent",
-            "media",
-            "light",
-            "dark",
-        ],
-    }
-
-
-def enforce_pacing_and_polarity(
-    spec: VideoTimelineSpec,
-    playbook: dict[str, Any] | None = None,
-) -> VideoTimelineSpec:
-    """PacingEnforcer: guarantees polarity alternation, snappy hook timing, and lively cameraBoost."""
-    pb = playbook or {}
-    arc: list[str] = list(pb.get("polarity_arc") or [])
-    hook_max_frames = int(round(float(pb.get("hook_max_sec") or 2.3) * spec.fps))
-
-    prev_mode: SurfaceMode | None = None
-    for idx, sc in enumerate(spec.scenes):
-        if (
-            idx == 0
-            and sc.type == "KineticHookScene"
-            and sc.durationInFrames > max(54, hook_max_frames)
-        ):
-            sc.durationInFrames = max(56, hook_max_frames)
-
-        desired = arc[idx] if idx < len(arc) else sc.surfaceMode
-        if sc.type == "BrollCutawayScene" and sc.mediaType != "none" and sc.mediaFile:
-            sc.surfaceMode = "media"
-        elif desired in ("light", "dark", "accent", "media"):
-            sc.surfaceMode = desired  # type: ignore[assignment]
-
-        # Break unintentional same-polarity stretches on adjacent non-media scenes
-        if (
-            prev_mode is not None
-            and sc.surfaceMode == prev_mode
-            and sc.surfaceMode != "media"
-            and sc.type not in ("UiMorphStageScene", "BrandLockupScene")
-        ):
-            sc.surfaceMode = "light" if prev_mode == "dark" else "dark"
-
-        if sc.transitionType in ("cut", "hard_cut", "zoom_cut") or idx == len(spec.scenes) - 1:
-            sc.transitionDurationInFrames = 0
-        elif (
-            sc.transitionType in ("whip_pan", "zoom_blur", "wipe")
-            and sc.transitionDurationInFrames <= 0
-        ):
-            sc.transitionDurationInFrames = 10
-
-        if sc.cameraBoost < 1.0:
-            sc.cameraBoost = 1.0
-        prev_mode = sc.surfaceMode
-    return spec
 
 
 def _pick_accent_word(headline: str, fallback: str = "") -> str:
@@ -159,10 +57,86 @@ def _resolve_broll(
             if val and val.get("mediaFile") not in used_files:
                 hit = val
                 break
+    if not hit:
+        for val in broll_map.values():
+            if val and val.get("mediaFile"):
+                hit = val
+                break
     if not hit or not hit.get("mediaFile"):
         return "none", None
     used_files.add(str(hit["mediaFile"]))
     return hit.get("mediaType", "none"), hit.get("mediaFile")
+
+
+def enforce_pacing_and_polarity(
+    spec: VideoTimelineSpec,
+    direction: CreativeDirection | dict[str, Any] | None = None,
+) -> VideoTimelineSpec:
+    """Enforces <=2 centered scenes, <=2 editorial_italic scenes, crisp cuts, and alternating polarity."""
+    if isinstance(direction, CreativeDirection):
+        hook_max_sec = float(direction.pacing_meta.get("hook_max_sec") or 2.2)
+    elif isinstance(direction, dict):
+        hook_max_sec = float(direction.get("hook_max_sec") or 2.2)
+    else:
+        hook_max_sec = 2.2
+    hook_max_frames = int(round(hook_max_sec * spec.fps))
+
+    centered_count = 0
+    italic_count = 0
+    prev_mode: SurfaceMode | None = None
+
+    for idx, sc in enumerate(spec.scenes):
+        if (
+            idx == 0
+            and sc.type == "KineticHookScene"
+            and sc.durationInFrames > max(48, hook_max_frames)
+        ):
+            sc.durationInFrames = max(48, hook_max_frames)
+
+        # Keep centered_minimal to max 2 scenes (typically hook & lockup)
+        if sc.layoutVariant == "centered_minimal":
+            centered_count += 1
+            if centered_count > 2:
+                sc.layoutVariant = "swiss_asymmetric"
+
+        # Limit editorial_italic emphasis to max 2 scenes
+        if sc.emphasisStyle == "editorial_italic":
+            italic_count += 1
+            if italic_count > 2:
+                sc.emphasisStyle = "weight_contrast" if idx % 2 == 0 else "accent_color"
+
+        if (
+            sc.type in ("BrollCutawayScene", "RapidBrollMontageScene")
+            and sc.mediaType != "none"
+            and sc.mediaFile
+        ):
+            sc.surfaceMode = "media"
+        elif (
+            prev_mode is not None
+            and sc.surfaceMode == prev_mode
+            and sc.surfaceMode != "media"
+            and sc.type not in ("UiMorphStageScene", "BrandLockupScene")
+        ):
+            sc.surfaceMode = "light" if prev_mode == "dark" else "dark"
+
+        # Crisp non-ghost transitions: hard_cut (0fr), whip_pan (6fr), shutter_wipe (8fr)
+        if sc.transitionType == "whip_pan":
+            sc.transitionDurationInFrames = 6
+        elif sc.transitionType == "shutter_wipe":
+            sc.transitionDurationInFrames = 8
+        elif sc.transitionType == "wipe":
+            sc.transitionDurationInFrames = 8
+        elif sc.transitionType in ("cut", "hard_cut", "zoom_cut") or idx == len(spec.scenes) - 1:
+            sc.transitionType = "hard_cut"
+            sc.transitionDurationInFrames = 0
+        else:
+            sc.transitionType = "hard_cut"
+            sc.transitionDurationInFrames = 0
+
+        if sc.cameraBoost < 1.0:
+            sc.cameraBoost = 1.0
+        prev_mode = sc.surfaceMode
+    return spec
 
 
 async def build_timeline_spec(
@@ -173,227 +147,334 @@ async def build_timeline_spec(
     sfx_catalog: dict[str, dict[str, Any]],
     broll_map: dict[str, dict[str, str] | None] | None = None,
     copy_deck: LaunchCopyDeck | None = None,
-    font_pair_id: FontPairId = "editorial_luxury",
+    direction: CreativeDirection | None = None,
+    font_pair_id: FontPairId | None = None,
     font_families: dict[str, str] | None = None,
     font_faces: list[FontFaceSpec] | None = None,
     job_id: str,
-    music_file: str,
+    music_file: str | None = None,
     voiceover_file: str | None = None,
     fps: int = 30,
 ) -> VideoTimelineSpec:
-    """Builds a 9-scene contrasting Launch VideoTimelineSpec snapped to musical beats."""
+    """Builds a unique, non-cloned VideoTimelineSpec driven by CreativeDirection & copy_deck."""
     _ = plan
     deck = copy_deck or await generate_launch_copy_deck(brief)
+    eff_dir = direction or choose_creative_direction(brief)
     eff_broll = broll_map or {}
 
     locked = locked_spec_for_aspect(brief.aspect_ratio, fps=fps, reason="director_lock")
-    playbook = select_playbook_for_brief(brief)
     prod = deck.product_name or brief.product_name or "Продукт"
 
     used_media: set[str] = set()
     m1_type, m1_file = _resolve_broll(eff_broll, deck.broll_1_query, used_files=used_media)
     m2_type, m2_file = _resolve_broll(eff_broll, deck.broll_2_query, used_files=used_media)
+    m3_type, m3_file = _resolve_broll(eff_broll, deck.broll_3_query, used_files=used_media)
 
-    broll_1_head = (
-        deck.broll_1_headline if len(deck.broll_1_headline.split()) >= 2 else "Меньше шума"
-    )
-    broll_2_head = (
-        deck.broll_2_headline if len(deck.broll_2_headline.split()) >= 2 else "Время для главного"
-    )
-    broll_2_acc = (
-        deck.broll_2_accent
-        if (deck.broll_2_accent and deck.broll_2_accent in broll_2_head)
-        else _pick_accent_word(broll_2_head)
-    )
+    all_media_items = [
+        (val["mediaType"], val["mediaFile"])
+        for val in eff_broll.values()
+        if isinstance(val, dict) and val.get("mediaFile")
+    ]
+    if not all_media_items and m1_file:
+        all_media_items = [(m1_type, m1_file)]
 
-    dur_scale = max(0.85, min(1.3, brief.duration_sec / 28.0))
-    beats = deck.rapid_beats[:4]
-    beat_modes = ("accent", "dark", "light", "accent")
+    total_frames_target = max(16 * fps, min(40 * fps, int(round(brief.duration_sec * fps))))
+    pacing_meta = eff_dir.pacing_meta
+    beat_item_fr = int(pacing_meta.get("beat_item_frames") or 33)
+    montage_clip_fr = int(pacing_meta.get("montage_clip_frames") or 26)
+
+    beats = deck.rapid_beats[:3]
+    beat_modes = ("accent", "dark", "light")
     rapid_items = [
         RapidBeatItem(
             text=rb.text,
             accentWord=rb.accent_word or _pick_accent_word(rb.text),
             surfaceMode=beat_modes[i % len(beat_modes)],  # type: ignore[arg-type]
-            durationInFrames=39,
+            durationInFrames=beat_item_fr,
         )
         for i, rb in enumerate(beats)
     ]
-    rapid_total = max(90, sum(rb.durationInFrames for rb in rapid_items))
 
-    scenes: list[TimelineSceneSpec] = [
-        # 1. Light Editorial Hook - immediate punch frame 0
-        TimelineSceneSpec(
-            id="s1_hook",
-            type="KineticHookScene",
-            durationInFrames=max(56, int(round(2.1 * fps * dur_scale))),
-            surfaceMode="light",
-            transitionType="whip_pan",
-            transitionDurationInFrames=10,
-            eyebrow=deck.hook_eyebrow,
-            headline=deck.hook_headline,
-            accentWord=deck.hook_accent_word or _pick_accent_word(deck.hook_headline),
-            subline=deck.hook_subline,
-        ),
-        # 2. Full-Bleed Real B-Roll (Pixabay / Wikimedia / Playwright)
-        TimelineSceneSpec(
-            id="s2_broll_1",
-            type="BrollCutawayScene",
-            durationInFrames=max(64, int(round(2.4 * fps * dur_scale))),
-            surfaceMode="media",
-            transitionType="zoom_blur",
-            transitionDurationInFrames=10,
-            eyebrow="",
-            headline=broll_1_head,
-            accentWord=deck.broll_1_accent
-            if (deck.broll_1_accent and deck.broll_1_accent in broll_1_head)
-            else _pick_accent_word(broll_1_head),
-            subline="",
-            mediaType=m1_type,  # type: ignore[arg-type]
-            mediaFile=m1_file,
-            brollFile=m1_file if m1_type == "video" else None,
-            brollQuery=deck.broll_1_query,
-            noiseVariant="fluid_mesh",
-        ),
-        # 3. Match-Cut Video/Photo-in-Text Zoom-Cut through giant display type
-        TimelineSceneSpec(
-            id="s3_masked_type",
-            type="MaskedTypeScene",
-            durationInFrames=max(60, int(round(2.2 * fps * dur_scale))),
-            surfaceMode="dark",
-            transitionType="zoom_cut",
-            transitionDurationInFrames=0,
-            eyebrow="",
-            headline=deck.masked_type_word,
-            accentWord="",
-            subline=deck.masked_type_subline,
-            mediaType=m2_type if m2_file else m1_type,  # type: ignore[arg-type]
-            mediaFile=m2_file or m1_file,
-            noiseVariant="fluid_mesh",
-        ),
-        # 4. Liquid Mesh Shader & 3D Grid Reveal
-        TimelineSceneSpec(
-            id="s4_fluid_reveal",
-            type="FluidAuraScene",
-            durationInFrames=max(68, int(round(2.5 * fps * dur_scale))),
-            surfaceMode="dark",
-            transitionType="hard_cut",
-            transitionDurationInFrames=0,
-            eyebrow=deck.reveal_eyebrow,
-            headline=deck.reveal_headline,
-            accentWord=deck.reveal_accent or prod.split()[0],
-            subline=deck.reveal_subline,
-            noiseVariant="fluid_mesh",
-        ),
-        # 5. Deep Obsidian 3D UI Showcase with Multi-Phase Camera Choreography
-        TimelineSceneSpec(
-            id="s5_ui_choreo",
-            type="UiMorphStageScene",
-            durationInFrames=max(132, int(round(4.6 * fps * dur_scale))),
-            surfaceMode="dark",
-            transitionType="wipe",
-            transitionDurationInFrames=10,
-            eyebrow="",
-            headline=deck.ui_headline,
-            accentWord=deck.ui_accent or _pick_accent_word(deck.ui_headline),
-            uiWorkspaceLabel=deck.ui_workspace_label,
-            uiActionLabel=deck.ui_action_label,
-            uiChartLabel=deck.ui_chart_label,
-            uiPrompt=deck.ui_prompt,
-            uiOutputTitle=deck.ui_output_title,
-            uiOutputMode=deck.ui_output_mode,
-            uiOutputBullets=deck.ui_output_bullets,
-            uiCodeLines=deck.ui_code_lines,
-            uiStatusBadge=deck.ui_status_badge,
-            uiChartValues=[34, 52, 68, 84, 96],
-            uiScreenshotFile=brief.attachments[0] if brief.attachments else None,
-        ),
-        # 6. Rapid Beat-Locked Full-Screen Kinetic Strikes (Accent -> Dark -> Light)
-        TimelineSceneSpec(
-            id="s6_rapid_beats",
-            type="RapidKineticBeatsScene",
-            durationInFrames=rapid_total,
-            surfaceMode="accent",
-            transitionType="hard_cut",
-            transitionDurationInFrames=0,
-            headline=rapid_items[0].text if rapid_items else prod,
-            rapidBeats=rapid_items,
-        ),
-        # 7. Second Editorial Visual Beat (Dark/Media contrast)
-        TimelineSceneSpec(
-            id="s7_broll_2",
-            type="BrollCutawayScene",
-            durationInFrames=max(62, int(round(2.3 * fps * dur_scale))),
-            surfaceMode="media",
-            transitionType="hard_cut",
-            transitionDurationInFrames=0,
-            headline=broll_2_head,
-            accentWord=broll_2_acc,
-            mediaType=m2_type,  # type: ignore[arg-type]
-            mediaFile=m2_file,
-            brollFile=m2_file if m2_type == "video" else None,
-            brollQuery=deck.broll_2_query,
-            noiseVariant="fluid_mesh",
-        ),
-        # 8. Crisp Light Contrast Split
-        TimelineSceneSpec(
-            id="s8_contrast",
-            type="ContrastSplitScene",
-            durationInFrames=max(78, int(round(2.8 * fps * dur_scale))),
-            surfaceMode="light",
-            transitionType="hard_cut",
-            transitionDurationInFrames=0,
-            headline=deck.contrast_headline,
-            accentWord=deck.contrast_accent or _pick_accent_word(deck.contrast_headline),
-            beforeLabel=deck.before_label,
-            beforeLines=deck.before_lines,
-            afterLabel=deck.after_label,
-            afterLines=deck.after_lines,
-        ),
-        # 9. Pure Oversized Typography Finale Lockup (zero placeholder icon!)
-        TimelineSceneSpec(
-            id="s9_lockup",
-            type="BrandLockupScene",
-            durationInFrames=max(96, int(round(3.3 * fps * dur_scale))),
-            surfaceMode="dark",
-            transitionType="hard_cut",
-            transitionDurationInFrames=0,
-            headline=tighten_headline(prod, 4),
-            accentWord="",
-            subline="",
-            logoFile=next((a for a in brief.attachments if "logo" in a.lower()), None),
-            ctaText=deck.cta_text,
-            ctaSubtext=deck.cta_subtext,
-            noiseVariant="fluid_mesh",
-        ),
-    ]
+    montage_clips: list[MontageClipSpec] = []
+    for m_idx in range(3):
+        cap = deck.montage_words[m_idx] if m_idx < len(deck.montage_words) else "СКОРОСТЬ"
+        if m_idx < len(all_media_items):
+            mt, mf = all_media_items[m_idx]
+        else:
+            mt, mf = m1_type, m1_file
+        montage_clips.append(
+            MontageClipSpec(
+                mediaType=mt,  # type: ignore[arg-type]
+                mediaFile=mf,
+                caption=cap,
+                accentWord=_pick_accent_word(cap),
+                durationInFrames=montage_clip_fr,
+            )
+        )
+
+    steps = list(eff_dir.arc_meta.get("steps") or [])
+    scenes: list[TimelineSceneSpec] = []
+    split_counter = 0
+
+    for idx, step in enumerate(steps):
+        sc_type = str(step["type"])
+        layout = str(step["layout"])
+        surface = str(step["surface"])
+        text_anim = str(step["text_anim"])
+        emphasis = str(step["emphasis"])
+        trans = str(step["transition"])
+        weight = float(step["weight"])
+        dur = max(26, int(round(total_frames_target * weight)))
+        slot = str(step.get("slot") or f"s{idx + 1}")
+        sc_id = f"s{idx + 1}_{slot}"
+
+        if sc_type == "KineticHookScene":
+            scenes.append(
+                TimelineSceneSpec(
+                    id=sc_id,
+                    type="KineticHookScene",
+                    durationInFrames=dur,
+                    surfaceMode=surface,  # type: ignore[arg-type]
+                    layoutVariant=layout,  # type: ignore[arg-type]
+                    textAnimation=text_anim,  # type: ignore[arg-type]
+                    emphasisStyle=emphasis,  # type: ignore[arg-type]
+                    transitionType=trans,  # type: ignore[arg-type]
+                    eyebrow=deck.hook_eyebrow,
+                    headline=deck.hook_headline,
+                    accentWord=deck.hook_accent_word or _pick_accent_word(deck.hook_headline),
+                    subline=deck.hook_subline,
+                )
+            )
+        elif sc_type == "RapidBrollMontageScene":
+            m_dur = sum(c.durationInFrames for c in montage_clips)
+            scenes.append(
+                TimelineSceneSpec(
+                    id=sc_id,
+                    type="RapidBrollMontageScene",
+                    durationInFrames=max(66, m_dur),
+                    surfaceMode="media",
+                    layoutVariant="full_bleed_montage",
+                    textAnimation=text_anim,  # type: ignore[arg-type]
+                    emphasisStyle=emphasis,  # type: ignore[arg-type]
+                    transitionType=trans,  # type: ignore[arg-type]
+                    headline=deck.broll_1_headline,
+                    accentWord=deck.broll_1_accent or _pick_accent_word(deck.broll_1_headline),
+                    mediaType=m1_type,  # type: ignore[arg-type]
+                    mediaFile=m1_file,
+                    montageClips=montage_clips,
+                )
+            )
+        elif sc_type == "SplitEditorialScene":
+            split_pos = "left" if split_counter % 2 == 0 else "right"
+            split_counter += 1
+            use_m2 = split_counter % 2 == 0 and m2_file
+            hl = deck.broll_2_headline if use_m2 else deck.broll_1_headline
+            sub = deck.reveal_subline if use_m2 else deck.hook_subline
+            scenes.append(
+                TimelineSceneSpec(
+                    id=sc_id,
+                    type="SplitEditorialScene",
+                    durationInFrames=max(48, dur),
+                    surfaceMode=surface,  # type: ignore[arg-type]
+                    layoutVariant="split_50_50",
+                    textAnimation=text_anim,  # type: ignore[arg-type]
+                    emphasisStyle=emphasis,  # type: ignore[arg-type]
+                    splitPosition=split_pos,  # type: ignore[arg-type]
+                    markerLabel=f"0{idx + 1} · {deck.reveal_eyebrow or 'ДЕТАЛИ'}",
+                    transitionType=trans,  # type: ignore[arg-type]
+                    headline=hl,
+                    accentWord=_pick_accent_word(hl),
+                    subline=sub,
+                    mediaType=m2_type if use_m2 else m1_type,  # type: ignore[arg-type]
+                    mediaFile=m2_file if use_m2 else m1_file,
+                )
+            )
+        elif sc_type == "FramedCinemaScene":
+            hl = deck.broll_2_headline or deck.broll_1_headline
+            scenes.append(
+                TimelineSceneSpec(
+                    id=sc_id,
+                    type="FramedCinemaScene",
+                    durationInFrames=max(48, dur),
+                    surfaceMode=surface,  # type: ignore[arg-type]
+                    layoutVariant="framed_cinema",
+                    textAnimation=text_anim,  # type: ignore[arg-type]
+                    emphasisStyle=emphasis,  # type: ignore[arg-type]
+                    markerLabel=f"{prod.upper()} · СТУДИЯ",
+                    transitionType=trans,  # type: ignore[arg-type]
+                    headline=hl,
+                    accentWord=_pick_accent_word(hl),
+                    subline=deck.masked_type_subline,
+                    mediaType=m3_type if m3_file else m2_type,  # type: ignore[arg-type]
+                    mediaFile=m3_file or m2_file or m1_file,
+                )
+            )
+        elif sc_type == "SwissAsymmetricScene":
+            hl = deck.reveal_headline
+            scenes.append(
+                TimelineSceneSpec(
+                    id=sc_id,
+                    type="SwissAsymmetricScene",
+                    durationInFrames=max(48, dur),
+                    surfaceMode=surface,  # type: ignore[arg-type]
+                    layoutVariant="swiss_asymmetric",
+                    textAnimation=text_anim,  # type: ignore[arg-type]
+                    emphasisStyle=emphasis,  # type: ignore[arg-type]
+                    markerLabel=f"{idx + 1:02d} / {deck.reveal_eyebrow or 'СИСТЕМА'}",
+                    transitionType=trans,  # type: ignore[arg-type]
+                    headline=hl,
+                    accentWord=deck.reveal_accent or _pick_accent_word(hl),
+                    subline=deck.reveal_subline,
+                )
+            )
+        elif sc_type == "MaskedTypeScene":
+            scenes.append(
+                TimelineSceneSpec(
+                    id=sc_id,
+                    type="MaskedTypeScene",
+                    durationInFrames=max(48, dur),
+                    surfaceMode="dark",
+                    layoutVariant="masked_word_zoom",
+                    textAnimation="beat_punch",
+                    emphasisStyle="clean_monochrome",
+                    transitionType="hard_cut",
+                    headline=deck.masked_type_word,
+                    subline=deck.masked_type_subline,
+                    mediaType=m2_type if m2_file else m1_type,  # type: ignore[arg-type]
+                    mediaFile=m2_file or m1_file,
+                    noiseVariant="fluid_mesh",
+                )
+            )
+        elif sc_type == "FluidAuraScene":
+            scenes.append(
+                TimelineSceneSpec(
+                    id=sc_id,
+                    type="FluidAuraScene",
+                    durationInFrames=max(40, dur),
+                    surfaceMode=surface,  # type: ignore[arg-type]
+                    layoutVariant="swiss_asymmetric",
+                    textAnimation=text_anim,  # type: ignore[arg-type]
+                    emphasisStyle=emphasis,  # type: ignore[arg-type]
+                    transitionType=trans,  # type: ignore[arg-type]
+                    eyebrow="",
+                    headline=deck.reveal_headline,
+                    accentWord=deck.reveal_accent or _pick_accent_word(deck.reveal_headline),
+                    subline=deck.reveal_subline,
+                    noiseVariant="grid_3d",
+                )
+            )
+        elif sc_type == "UiMorphStageScene":
+            scenes.append(
+                TimelineSceneSpec(
+                    id=sc_id,
+                    type="UiMorphStageScene",
+                    durationInFrames=max(110, dur),
+                    surfaceMode="dark",
+                    layoutVariant="ui_stage",
+                    textAnimation=text_anim,  # type: ignore[arg-type]
+                    emphasisStyle=emphasis,  # type: ignore[arg-type]
+                    transitionType=trans,  # type: ignore[arg-type]
+                    headline=deck.ui_headline,
+                    accentWord=deck.ui_accent or _pick_accent_word(deck.ui_headline),
+                    uiWorkspaceLabel=deck.ui_workspace_label,
+                    uiActionLabel=deck.ui_action_label,
+                    uiChartLabel=deck.ui_chart_label,
+                    uiPrompt=deck.ui_prompt,
+                    uiOutputTitle=deck.ui_output_title,
+                    uiOutputMode=deck.ui_output_mode,
+                    uiOutputBullets=deck.ui_output_bullets,
+                    uiCodeLines=deck.ui_code_lines,
+                    uiStatusBadge=deck.ui_status_badge,
+                    uiChartValues=[34, 52, 68, 84, 96],
+                    uiScreenshotFile=brief.attachments[0] if brief.attachments else None,
+                )
+            )
+        elif sc_type == "RapidKineticBeatsScene":
+            r_total = max(72, sum(rb.durationInFrames for rb in rapid_items))
+            scenes.append(
+                TimelineSceneSpec(
+                    id=sc_id,
+                    type="RapidKineticBeatsScene",
+                    durationInFrames=r_total,
+                    surfaceMode=surface,  # type: ignore[arg-type]
+                    layoutVariant="kinetic_grid",
+                    textAnimation=text_anim,  # type: ignore[arg-type]
+                    emphasisStyle=emphasis,  # type: ignore[arg-type]
+                    transitionType=trans,  # type: ignore[arg-type]
+                    headline=rapid_items[0].text if rapid_items else prod,
+                    rapidBeats=rapid_items,
+                )
+            )
+        elif sc_type == "ContrastSplitScene":
+            scenes.append(
+                TimelineSceneSpec(
+                    id=sc_id,
+                    type="ContrastSplitScene",
+                    durationInFrames=max(76, dur),
+                    surfaceMode="light",
+                    layoutVariant="full_curtain",
+                    textAnimation=text_anim,  # type: ignore[arg-type]
+                    emphasisStyle=emphasis,  # type: ignore[arg-type]
+                    transitionType="hard_cut",
+                    headline=deck.contrast_headline,
+                    accentWord=deck.contrast_accent or _pick_accent_word(deck.contrast_headline),
+                    beforeLabel=deck.before_label,
+                    beforeLines=deck.before_lines,
+                    afterLabel=deck.after_label,
+                    afterLines=deck.after_lines,
+                )
+            )
+        else:  # BrandLockupScene
+            scenes.append(
+                TimelineSceneSpec(
+                    id=sc_id,
+                    type="BrandLockupScene",
+                    durationInFrames=max(72, dur),
+                    surfaceMode="dark",
+                    layoutVariant="centered_minimal",
+                    textAnimation=text_anim,  # type: ignore[arg-type]
+                    emphasisStyle=emphasis,  # type: ignore[arg-type]
+                    transitionType="hard_cut",
+                    headline=tighten_headline(prod, 4),
+                    logoFile=next((a for a in brief.attachments if "logo" in a.lower()), None),
+                    ctaText=deck.cta_text,
+                    ctaSubtext=deck.cta_subtext,
+                    noiseVariant="fluid_mesh",
+                )
+            )
 
     fam = font_families or {}
+    eff_font_pair = font_pair_id or eff_dir.font_pair
+    eff_music = music_file or eff_dir.music_file
     spec = VideoTimelineSpec(
         jobId=job_id,
         fps=locked.fps,
         width=locked.width,
         height=locked.height,
         aspectRatio=locked.aspect_ratio,
-        playbookId=str(playbook.get("id") or "apple_dont_blink"),
-        visualPreset=brief.visual_preset,
+        visualWorld=eff_dir.visual_world,
+        storyArc=eff_dir.story_arc,
+        pacingProfile=eff_dir.pacing_profile,
+        playbookId=f"{eff_dir.visual_world}:{eff_dir.story_arc}",
+        visualPreset=eff_dir.preset_compat,
         productName=prod,
         language=brief.language,
-        fontPairId=font_pair_id,
+        fontPairId=eff_font_pair,
         displayFontFamily=fam.get("display_family", ""),
         bodyFontFamily=fam.get("body_family", ""),
         accentFontFamily=fam.get("accent_family", ""),
         monoFontFamily=fam.get("mono_family", ""),
         fontFaces=font_faces or [],
-        filmGrainOpacity=0.036,
+        filmGrainOpacity=0.032,
         audioMode=brief.audio_mode,
-        musicFile=music_file,
+        musicFile=eff_music,
         musicVolume=0.24 if voiceover_file else 0.76,
         voiceoverFile=voiceover_file,
         scenes=scenes,
     )
 
     validate_no_cliches_and_word_limits(spec)
-    enforce_pacing_and_polarity(spec, playbook)
+    enforce_pacing_and_polarity(spec, eff_dir)
     snapped = snap_timeline_to_beats(spec, beat_map, sfx_catalog)
     slop = audit_spec_anti_slop(snapped)
     if slop:

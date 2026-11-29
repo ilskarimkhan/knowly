@@ -37,7 +37,7 @@ export const KineticHookScene: React.FC<SceneProps> = ({ scene, theme }) => {
 
   return (
     <AbsoluteFill style={{ backgroundColor: theme.bg, overflow: 'hidden' }}>
-      <CameraRig startScale={1.0} endScale={1.06} cameraBoost={scene.cameraBoost ?? 1.0}>
+      <CameraRig startScale={1.0} endScale={1.06} cameraBoost={scene.cameraBoost ?? 1.0} durationInFrames={scene.durationInFrames}>
         <AbsoluteFill
           style={{
             padding: `${isVertical ? 140 : 88}px ${padX}px`,
@@ -70,11 +70,12 @@ export const KineticHookScene: React.FC<SceneProps> = ({ scene, theme }) => {
             accentWord={scene.accentWord}
             theme={theme}
             fontSize={headlineSize}
-            lineHeight={1.15}
+            lineHeight={1.18}
             align="center"
             staggerFrames={2}
             instantFirstFrame={true}
-            blurDissolve={true}
+            textAnimation={scene.textAnimation}
+            emphasisStyle={scene.emphasisStyle}
             maxWidth={isVertical ? 900 : 1480}
           />
 

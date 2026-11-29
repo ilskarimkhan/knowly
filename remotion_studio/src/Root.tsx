@@ -9,19 +9,22 @@ const DEFAULT_LANDSCAPE_PROPS: VideoTimelineSpec = {
   width: 1920,
   height: 1080,
   aspectRatio: '16:9',
-  playbookId: 'apple_dont_blink',
+  visualWorld: 'obsidian_cinema',
+  storyArc: 'manifesto_fast',
+  pacingProfile: 'balanced_keynote',
+  playbookId: 'obsidian_cinema:manifesto_fast',
   visualPreset: 'apple_obsidian',
   productName: 'Human',
   language: 'ru',
-  fontPairId: 'editorial_luxury',
+  fontPairId: 'apple_precision',
   displayFontFamily: '',
   bodyFontFamily: '',
   accentFontFamily: '',
   monoFontFamily: '',
   fontFaces: [],
-  filmGrainOpacity: 0.036,
+  filmGrainOpacity: 0.032,
   audioMode: 'music_and_sfx_only',
-  musicFile: 'music/apple_minimal_electronic.wav',
+  musicFile: 'music/obsidian_minimal_tech.wav',
   musicVolume: 0.76,
   voiceoverFile: null,
   beatMap: { bpm: 120, beatFrames: [], dropFrame: 240 },
@@ -31,13 +34,18 @@ const DEFAULT_LANDSCAPE_PROPS: VideoTimelineSpec = {
       type: 'KineticHookScene',
       durationInFrames: 60,
       surfaceMode: 'light',
+      layoutVariant: 'centered_minimal',
+      textAnimation: 'tracking_resolve',
+      emphasisStyle: 'weight_contrast',
+      splitPosition: 'left',
+      markerLabel: '',
       transitionType: 'hard_cut',
       transitionDurationInFrames: 0,
       cameraBoost: 1.0,
-      eyebrow: 'ПРЕМЬЕРА',
-      headline: 'Human меняет ритм работы',
-      accentWord: 'ритм',
-      subline: 'Ясность в каждом проекте и задаче',
+      eyebrow: '',
+      headline: 'Human ускоряет каждый релиз',
+      accentWord: 'релиз',
+      subline: 'Чистый код и автотесты без рутины',
       mediaType: 'none',
       mediaFile: null,
       brollFile: null,
@@ -56,6 +64,7 @@ const DEFAULT_LANDSCAPE_PROPS: VideoTimelineSpec = {
       uiScreenshotFile: null,
       rapidBeats: [],
       bentoItems: [],
+      montageClips: [],
       metricValue: 0,
       metricSuffix: '',
       metricLabel: '',
@@ -72,8 +81,13 @@ const DEFAULT_LANDSCAPE_PROPS: VideoTimelineSpec = {
     {
       id: 's9_lockup',
       type: 'BrandLockupScene',
-      durationInFrames: 96,
+      durationInFrames: 90,
       surfaceMode: 'dark',
+      layoutVariant: 'centered_minimal',
+      textAnimation: 'masked_rise',
+      emphasisStyle: 'clean_monochrome',
+      splitPosition: 'left',
+      markerLabel: '',
       transitionType: 'hard_cut',
       transitionDurationInFrames: 0,
       cameraBoost: 1.0,
@@ -99,6 +113,7 @@ const DEFAULT_LANDSCAPE_PROPS: VideoTimelineSpec = {
       uiScreenshotFile: null,
       rapidBeats: [],
       bentoItems: [],
+      montageClips: [],
       metricValue: 0,
       metricSuffix: '',
       metricLabel: '',
@@ -110,7 +125,7 @@ const DEFAULT_LANDSCAPE_PROPS: VideoTimelineSpec = {
       afterLines: [],
       logoFile: null,
       ctaText: 'Попробовать сейчас',
-      ctaSubtext: 'Доступно сегодня',
+      ctaSubtext: 'НАЧНИТЕ СЕГОДНЯ',
     },
   ],
   sfxEvents: [],
@@ -152,7 +167,7 @@ export const RemotionRoot: React.FC = () => {
       <Composition
         id="ProductLaunchLandscape"
         component={ProductLaunchVideo}
-        durationInFrames={156}
+        durationInFrames={150}
         fps={30}
         width={1920}
         height={1080}
@@ -163,7 +178,7 @@ export const RemotionRoot: React.FC = () => {
       <Composition
         id="ProductLaunchVertical"
         component={ProductLaunchVideo}
-        durationInFrames={156}
+        durationInFrames={150}
         fps={30}
         width={1080}
         height={1920}
@@ -174,7 +189,7 @@ export const RemotionRoot: React.FC = () => {
       <Composition
         id="ProductLaunchSquare"
         component={ProductLaunchVideo}
-        durationInFrames={156}
+        durationInFrames={150}
         fps={30}
         width={1080}
         height={1080}

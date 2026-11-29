@@ -36,7 +36,7 @@ export const BrandLockupScene: React.FC<SceneProps> = ({ scene, theme, musicFile
     <AbsoluteFill style={{ backgroundColor: theme.bg, overflow: 'hidden' }}>
       <FluidAuraCanvas theme={theme} variant="fluid_mesh" musicFile={musicFile} intensity={0.85} />
 
-      <CameraRig startScale={0.99} endScale={1.035}>
+      <CameraRig startScale={0.99} endScale={1.035} durationInFrames={scene.durationInFrames}>
         <AbsoluteFill
           style={{
             padding: `${isVertical ? 140 : 90}px ${isVertical ? 80 : 160}px`,
@@ -70,12 +70,13 @@ export const BrandLockupScene: React.FC<SceneProps> = ({ scene, theme, musicFile
             accentWord={scene.accentWord}
             theme={theme}
             fontSize={isVertical ? 124 : 156}
-            lineHeight={1.12}
+            lineHeight={1.18}
             align="center"
             staggerFrames={2}
             startFrame={0}
             instantFirstFrame={true}
-            blurDissolve={true}
+            textAnimation={scene.textAnimation}
+            emphasisStyle={scene.emphasisStyle}
           />
 
           {scene.ctaText ? (
