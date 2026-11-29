@@ -6,7 +6,7 @@ import re
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 VisualPresetId = Literal[
     "apple_obsidian",
@@ -150,7 +150,9 @@ class VerifiedMetric(BaseModel):
 
 
 class CreativeBrief(BaseModel):
+    subject_type: Literal["product", "concept_or_trend"] = "product"
     product_name: str = ""
+    topic_title: str = ""
     one_line_pitch: str = ""
     key_features: list[str] = Field(default_factory=list, max_length=4)
     verified_metrics: list[VerifiedMetric] = Field(default_factory=list)
@@ -159,12 +161,24 @@ class CreativeBrief(BaseModel):
     duration_sec: int = Field(default=26, ge=16, le=40)
     visual_preset: VisualPresetId = "apple_obsidian"
     explicit_visual_world: VisualWorldId | None = None
+    explicit_style_set: bool = False
+    explicit_audio_set: bool = False
     font_pair: FontPairId | None = None
     audio_mode: AudioMode = "music_and_sfx_only"
     language: str = "ru"
     skip_confirmation: bool = False
     attachments: list[str] = Field(default_factory=list)
     user_notes: list[str] = Field(default_factory=list)
+
+    @field_validator("product_name", "topic_title", mode="before")
+    @classmethod
+    def _clean_title_field(cls, value: Any) -> str:
+        raw = re.sub(r"\s+", " ", str(value or "")).strip(" .,:;\"'«»—-")
+        # Strip trailing numbered-list spillover tokens like "Anthropic 3" or "Vibe-coding 2."
+        raw = re.sub(r"(?:\s+\d+[.)]?)+$", "", raw).strip(" .,:;\"'«»—-")
+        if not raw or re.fullmatch(r"[\d\W_]+", raw):
+            return ""
+        return raw[:64]
 
 
 class PlanScenePreview(BaseModel):
@@ -197,6 +211,8 @@ class IntakeSession(BaseModel):
     plan: CreativePlan | None = None
     missing_fields: list[str] = Field(default_factory=list)
     questions: list[str] = Field(default_factory=list)
+    clarification_rounds: int = 0
+    messages: list[str] = Field(default_factory=list)
     history: list[dict[str, str]] = Field(default_factory=list)
     updated_at: float = 0.0
 

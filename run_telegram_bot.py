@@ -96,6 +96,8 @@ async def send_smart_message(
     chat_id: int,
     text: str,
     reply_markup: dict | None = None,
+    *,
+    already_html: bool = False,
 ):
     """Sends text message with rich Telegram HTML formatting, chunking >3800 chars safely and disabling huge link previews."""
     raw_chunks = _split_telegram_chunks(text, limit=3600)
@@ -103,7 +105,7 @@ async def send_smart_message(
 
     for idx, raw_chunk in enumerate(raw_chunks):
         is_last = idx == len(raw_chunks) - 1
-        html_text = format_telegram_html(raw_chunk)
+        html_text = raw_chunk if already_html else format_telegram_html(raw_chunk)
         payload: dict = {
             "chat_id": chat_id,
             "text": html_text,
@@ -121,7 +123,12 @@ async def send_smart_message(
                 chat_id,
                 res.get("description", res),
             )
-            payload["text"] = _math(raw_chunk)
+            plain = (
+                re.sub(r"</?(?:b|i|code|pre|u|s|a\b[^>]*)>", "", raw_chunk)
+                if already_html
+                else _math(raw_chunk)
+            )
+            payload["text"] = plain
             payload.pop("parse_mode", None)
             await tg_post(client, "sendMessage", json=payload)
 
@@ -194,11 +201,15 @@ async def send_smart_video(
     caption: str = "",
     width: int | None = None,
     height: int | None = None,
-    duration: int | None = None,
+    duration: int | float | None = None,
     reply_markup: dict | None = None,
+    *,
+    already_html: bool = False,
 ):
     """Sends MP4 video with streaming enabled, optional dimensions, HTML caption, and fallback."""
-    html_caption = format_telegram_html(caption)[:1024] if caption else ""
+    html_caption = (
+        (caption if already_html else format_telegram_html(caption))[:1024] if caption else ""
+    )
     data: dict[str, str] = {
         "chat_id": str(chat_id),
         "supports_streaming": "true",
@@ -561,6 +572,18 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
             )
             return
 
+        if text.startswith("/cancel"):
+            from app.video_agent.intake import clear_intake_session
+
+            clear_intake_session(user_id)
+            consume_pending_clarification(user_id)
+            await send_smart_message(
+                client,
+                chat_id,
+                "👌 Сессия сброшена. Можешь сразу написать новую идею или задачу!",
+            )
+            return
+
         if text.startswith(("/plugins", "/mcp")):
             from app.universal_plugins import global_plugin_registry
 
@@ -661,6 +684,7 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
             # Check if there is a raw file attachment (.mp4, .xlsx, .pptx, .pdf)
             if res.file_bytes and res.filename:
                 is_video = (res.format == "mp4") or res.filename.lower().endswith(".mp4")
+                is_html = bool((res.metadata or {}).get("parse_mode") == "HTML")
                 if is_video:
                     await tg_post(
                         client,
@@ -670,7 +694,7 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                     meta = res.metadata or {}
                     caption = res.text if (res.text and len(res.text) <= 900) else ""
                     if res.text and not caption:
-                        await send_smart_message(client, chat_id, res.text)
+                        await send_smart_message(client, chat_id, res.text, already_html=is_html)
                     await send_smart_video(
                         client,
                         chat_id,
@@ -681,12 +705,13 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                         height=meta.get("height"),
                         duration=meta.get("duration_sec"),
                         reply_markup=res.reply_markup,
+                        already_html=is_html,
                     )
                     return
 
                 # First send the textual explanation
                 if res.text:
-                    await send_smart_message(client, chat_id, res.text)
+                    await send_smart_message(client, chat_id, res.text, already_html=is_html)
                 await tg_post(
                     client,
                     "sendChatAction",
@@ -703,7 +728,10 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                 return
 
             # Otherwise send text response
-            await send_smart_message(client, chat_id, res.text, reply_markup=res.reply_markup)
+            is_html = bool((res.metadata or {}).get("parse_mode") == "HTML")
+            await send_smart_message(
+                client, chat_id, res.text, reply_markup=res.reply_markup, already_html=is_html
+            )
 
         except Exception as exc:
             logger.exception("Error processing request from %s: %s", user_id, exc)
@@ -966,11 +994,40 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                             )
                             return
 
-        if data == "clarify_cancel":
+        if data in ("clarify_cancel", "video_intake_cancel"):
+            from app.video_agent.intake import clear_intake_session
+
+            clear_intake_session(user_id)
             consume_pending_clarification(user_id)
             await send_smart_message(
                 client, chat_id, "👌 Хорошо, отменил. Напиши новый вопрос или тему."
             )
+            return
+
+        if data == "video_intake_approve":
+            await tg_post(
+                client, "sendChatAction", json={"chat_id": chat_id, "action": "upload_video"}
+            )
+            res = await process_user_request(text="да, запускай", user_id=user_id)
+            is_html = bool((res.metadata or {}).get("parse_mode") == "HTML")
+            if res.file_bytes and res.filename:
+                meta = res.metadata or {}
+                await send_smart_video(
+                    client,
+                    chat_id,
+                    res.file_bytes,
+                    filename=res.filename,
+                    caption=res.text or f"🎬 {res.filename}",
+                    width=meta.get("width"),
+                    height=meta.get("height"),
+                    duration=meta.get("duration_sec"),
+                    reply_markup=res.reply_markup,
+                    already_html=is_html,
+                )
+            elif res.text:
+                await send_smart_message(
+                    client, chat_id, res.text, reply_markup=res.reply_markup, already_html=is_html
+                )
             return
 
         if data.startswith(("k:cq:", "chat_quick:")):
@@ -1053,11 +1110,12 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                 )
             elif res.file_bytes and res.filename:
                 is_video = (res.format == "mp4") or res.filename.lower().endswith(".mp4")
+                is_html = bool((res.metadata or {}).get("parse_mode") == "HTML")
                 if is_video:
                     meta = res.metadata or {}
                     caption = res.text if (res.text and len(res.text) <= 900) else ""
                     if res.text and not caption:
-                        await send_smart_message(client, chat_id, res.text)
+                        await send_smart_message(client, chat_id, res.text, already_html=is_html)
                     await send_smart_video(
                         client,
                         chat_id,
@@ -1068,10 +1126,11 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                         height=meta.get("height"),
                         duration=meta.get("duration_sec"),
                         reply_markup=res.reply_markup,
+                        already_html=is_html,
                     )
                 else:
                     if res.text:
-                        await send_smart_message(client, chat_id, res.text)
+                        await send_smart_message(client, chat_id, res.text, already_html=is_html)
                     await send_smart_document(
                         client,
                         chat_id,
@@ -1081,7 +1140,10 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                         reply_markup=res.reply_markup,
                     )
             else:
-                await send_smart_message(client, chat_id, res.text, reply_markup=res.reply_markup)
+                is_html = bool((res.metadata or {}).get("parse_mode") == "HTML")
+                await send_smart_message(
+                    client, chat_id, res.text, reply_markup=res.reply_markup, already_html=is_html
+                )
             return
 
         if data.startswith("clarify_doc:"):

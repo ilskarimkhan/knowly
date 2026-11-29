@@ -38,6 +38,21 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Fix Video Intake Infinite Loop, Parser (`Vibe-coding`/`Anthropic\n3`) & Telegram HTML
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Ограничение уточнений (`clarification_rounds <= 1`) и авто-тезисы концепций (`app/video_agent/schemas.py`, `app/video_agent/intake.py`)**:
+    - В `IntakeSession` добавлены `clarification_rounds: int = 0` и `messages: list[str]`; в `CreativeBrief` добавлены `subject_type` (`"product" | "concept_or_trend"`), `topic_title`, `explicit_style_set`, `explicit_audio_set` и `@field_validator("product_name", "topic_title")` против `\n` и висячих цифр нумерации.
+    - Удалён сломанный fallback-regex заглавных латинских слов (резавший `Vibe-coding` в `Vibe` и склеивавший `Anthropic\n3`); бренды стилей (`Anthropic`, `Apple`, `Google`, `Linear`, `Raycast`, `Notion`) вырезаются из клауз `в стиле / стиль / style / like`; тема не перезатирается разговорным шумом (`"я тебе говорю жее"`), а при нетерпении или после 1-го раунда уточнений диалог гарантированно переходит в `AWAITING_PLAN_APPROVAL` с авто-синтезом 3–4 смысловых тезисов (`_synthesize_concept_theses`).
+  - **2. Умные вопросы, `/cancel` и чистый Telegram HTML (`intake.py`, `brain_orchestrator.py`, `run_telegram_bot.py`)**:
+    - Вопросы не переспрашивают уже указанные стиль и звук; текст обновлён на `"чистая музыка + студийные SFX в бит"`.
+    - Все ответы `intake.py` и `brain_orchestrator.py` переведены на единый Telegram HTML (`<b>`, `<i>`, `<code>` + `html.escape`, ноль сырых `**`); в `send_smart_message` / `send_smart_video` добавлен `already_html=True`. Добавлена команда `/cancel` и inline-кнопки `🚀 Запустить рендер` / `✖️ Отмена / заново`.
+  - **3. Верификация**:
+    - `ruff check app/ tests/ run_telegram_bot.py`: `All checks passed!`.
+    - `pytest` отсутствует в `.venv`; прогнан `unittest`: `tests.test_video_intake_bugfix` (`5/5 OK` повторно), а также полный регресс `38/38 OK` (`test_video_intake_bugfix`, `test_product_launch_video_agent`, `test_phase3_video_integration`, `test_telegram_format`, `test_brain_orchestrator`).
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен с исправленным intake-гейтом, чистым HTML и `/cancel` и готов к проверке в Telegram.
+
 ### `[Gemini]` — 99Sounds Vault Ingest, 2-Stage Preproduction Validators & Three.js `Continuous3DUiWorld`
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

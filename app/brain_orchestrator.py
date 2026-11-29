@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import html
 import logging
 import os
 import re
@@ -618,25 +619,44 @@ async def _process_user_request_inner(
                 ratio_tag = "9x16" if spec.aspectRatio == "9:16" else "16x9"
                 return OrchestratorResult(
                     text=(
-                        f"🎬 **Product Launch видео для {spec.productName} готово!**\n"
-                        f"• Формат: `{report.width}×{report.height}` (`{report.fps:.0f} fps`, `{report.vcodec}/{report.pix_fmt}`)\n"
-                        f"• Длительность: `{report.duration_sec:.1f}с` • QA итераций: `{report.qa_iterations}`"
+                        f"🎬 <b>Product Launch видео для «{html.escape(spec.productName)}» готово!</b>\n"
+                        f"• Формат: <code>{report.width}×{report.height}</code> "
+                        f"(<code>{report.fps:.0f} fps</code>, <code>{report.vcodec}/{report.pix_fmt}</code>)\n"
+                        f"• Длительность: <code>{report.duration_sec:.1f}с</code> • QA итераций: <code>{report.qa_iterations}</code>"
                     ),
                     file_bytes=mp4_bytes,
                     filename=f"{safe_prod}_Launch_{ratio_tag}.mp4",
                     format="mp4",
                     action_type="generate_video",
-                    metadata=report.model_dump(),
+                    metadata={**report.model_dump(), "parse_mode": "HTML"},
                 )
             if intake_res.state == IntakeSessionState.DONE:
                 return OrchestratorResult(
                     text=intake_res.reply_text,
                     action_type="clarify_cancelled",
+                    metadata={"parse_mode": "HTML"},
                 )
+            from app.telegram_ui import button, inline
+
+            kb = (
+                inline(
+                    [
+                        button("🚀 Запустить рендер", "video_intake_approve"),
+                        button("✖️ Отмена / заново", "video_intake_cancel"),
+                    ]
+                )
+                if intake_res.state == IntakeSessionState.AWAITING_PLAN_APPROVAL
+                else inline([button("✖️ Отмена / заново", "video_intake_cancel")])
+            )
             return OrchestratorResult(
                 text=intake_res.reply_text,
+                reply_markup=kb,
                 action_type="video_intake",
-                metadata={"state": intake_res.state.value, "session_id": intake_res.session_id},
+                metadata={
+                    "state": intake_res.state.value,
+                    "session_id": intake_res.session_id,
+                    "parse_mode": "HTML",
+                },
             )
 
     # 0.5 Pending Clarification Slot (single-turn topic follow-up)
@@ -1168,20 +1188,36 @@ async def _process_user_request_inner(
                 ratio_tag = "9x16" if spec.aspectRatio == "9:16" else "16x9"
                 return OrchestratorResult(
                     text=(
-                        f"🎬 **Product Launch видео для {spec.productName} готово!**\n"
-                        f"• Формат: `{report.width}×{report.height}` (`{report.fps:.0f} fps`, `{report.vcodec}/{report.pix_fmt}`)\n"
-                        f"• Длительность: `{report.duration_sec:.1f}с` • QA итераций: `{report.qa_iterations}`"
+                        f"🎬 <b>Product Launch видео для «{html.escape(spec.productName)}» готово!</b>\n"
+                        f"• Формат: <code>{report.width}×{report.height}</code> "
+                        f"(<code>{report.fps:.0f} fps</code>, <code>{report.vcodec}/{report.pix_fmt}</code>)\n"
+                        f"• Длительность: <code>{report.duration_sec:.1f}с</code> • QA итераций: <code>{report.qa_iterations}</code>"
                     ),
                     file_bytes=mp4_bytes,
                     filename=f"{safe_prod}_Launch_{ratio_tag}.mp4",
                     format="mp4",
                     action_type="generate_video",
-                    metadata=report.model_dump(),
+                    metadata={**report.model_dump(), "parse_mode": "HTML"},
                 )
+            kb = (
+                inline(
+                    [
+                        button("🚀 Запустить рендер", "video_intake_approve"),
+                        button("✖️ Отмена / заново", "video_intake_cancel"),
+                    ]
+                )
+                if intake_res.state == IntakeSessionState.AWAITING_PLAN_APPROVAL
+                else inline([button("✖️ Отмена / заново", "video_intake_cancel")])
+            )
             return OrchestratorResult(
                 text=intake_res.reply_text,
+                reply_markup=kb,
                 action_type="video_intake",
-                metadata={"state": intake_res.state.value, "session_id": intake_res.session_id},
+                metadata={
+                    "state": intake_res.state.value,
+                    "session_id": intake_res.session_id,
+                    "parse_mode": "HTML",
+                },
             )
 
         raw_vid_topic = str(attrs.get("topic") or "").strip()
