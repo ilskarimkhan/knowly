@@ -612,7 +612,13 @@ def render_bespoke_probe_sheet(
     for idx, sc in enumerate(manifest.storyboard.scenes, start=1):
         s_start = int(sc.start_frame)
         dur = max(18, int(sc.duration_frames))
-        f_entry = min(manifest.total_frames - 2, s_start + max(4, int(dur * 0.16)))
+        if sc.kinetic_primitive == "PunchLockupFinale":
+            gap_f = int((sc.kinetic_payload or {}).get("breath_gap_frames") or 9)
+            f_entry = min(manifest.total_frames - 2, s_start + max(4, gap_f + 2))
+        elif sc.kinetic_primitive in ("ZDepthSlamIn", "TrackingSnapResolve"):
+            f_entry = min(manifest.total_frames - 2, s_start + 3)
+        else:
+            f_entry = min(manifest.total_frames - 2, s_start + max(4, int(dur * 0.16)))
         f_peak = min(manifest.total_frames - 1, s_start + max(10, int(dur * 0.65)))
 
         p_entry = (work_dir / f"bespoke_s{idx:02d}_entry.png").resolve()
@@ -643,8 +649,9 @@ def render_bespoke_probe_sheet(
                 "static": is_static,
             }
         )
+        prim_tag = (sc.kinetic_primitive or sc.layout_archetype)[:16]
         cells.append((f"S{idx:02d} Entry [{sc.surface_mode}]", p_entry))
-        cells.append((f"S{idx:02d} Peak ({sc.layout_archetype[:14]})", p_peak))
+        cells.append((f"S{idx:02d} Peak ({prim_tag})", p_peak))
 
     sheet_path = (work_dir / "probe_sheet.png").resolve()
     _stitch_contact_sheet(cells, sheet_path, is_vertical=(manifest.aspect_ratio == "9:16"))
@@ -670,26 +677,36 @@ async def _evaluate_bespoke_probe_with_vision(
         b64 = base64.b64encode(sheet_png.read_bytes()).decode("ascii")
         headlines = [f"S{i + 1}: {s.headline}" for i, s in enumerate(manifest.storyboard.scenes)]
         prompt = (
-            "Inspect this Bespoke Product Launch `probe_sheet.png` (2 frames per scene: Entry and Peak).\n"
+            "Inspect this Kinetic Product Launch `probe_sheet.png` (2 frames per scene: Entry and Peak).\n"
             f"Topic: {manifest.storyboard.topic_summary}. Visual world: {manifest.storyboard.visual_world}.\n"
             f"Scenes: {headlines}.\n"
             "Strictly flag any issue:\n"
-            "1. Clipped, cut-off, unreadable, or overlapping text;\n"
-            "2. Blank/frozen/broken frames or missing B-Roll;\n"
-            "3. Poor contrast between text and video/background;\n"
-            "4. Generic/broken layout or non-target language leaks.\n"
+            "1. Clipped, cut-off, unreadable, glued-together (missing spaces), or overlapping text;\n"
+            "2. Blank/frozen/broken frames or stock video template artifacts (empty rounded rectangles, lower-thirds, title plates);\n"
+            "3. Poor contrast between dark accent ink and dark video/background;\n"
+            "4. Duplicate B-Roll footage across scenes or domain mismatch.\n"
             'Return compact single-line JSON: {"passed": true|false, "summary": "<=15 words", '
             '"issues": [{"scene_index": 1, "issue": "specific visual fix needed", "fix_action": "patch_tsx"}]}'
         )
         raw = ""
-        model = os.getenv("GEMINI_VISION_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+        model = (
+            os.getenv("GEMINI_VISION_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip()
+            or "gemini-3.5-flash-lite"
+        )
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
         payload = {
             "contents": [
                 {
                     "parts": [
                         {"text": prompt},
-                        {"inline_data": {"mime_type": "image/jpeg" if sheet_png.suffix.lower() in (".jpg", ".jpeg") else "image/png", "data": b64}},
+                        {
+                            "inline_data": {
+                                "mime_type": "image/jpeg"
+                                if sheet_png.suffix.lower() in (".jpg", ".jpeg")
+                                else "image/png",
+                                "data": b64,
+                            }
+                        },
                     ]
                 }
             ],
@@ -699,7 +716,9 @@ async def _evaluate_bespoke_probe_with_vision(
             resp = await client.post(url, json=payload)
             if resp.status_code == 200:
                 body = resp.json()
-                parts = (((body.get("candidates") or [{}])[0].get("content") or {}).get("parts")) or []
+                parts = (
+                    ((body.get("candidates") or [{}])[0].get("content") or {}).get("parts")
+                ) or []
                 raw = "".join(str(p.get("text") or "") for p in parts).strip()
         if not raw:
             return VisionQaReport(passed=True, summary="Vision QA direct pass (rate-limit bypass).")

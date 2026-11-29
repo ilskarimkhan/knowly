@@ -12,7 +12,7 @@ from app import artifact_store, session_context
 from app.video_agent.audio_engine import (
     analyze_beat_map,
     compute_bar_frames,
-    plan_bespoke_audio_mix,
+    plan_kinetic_audio_events,
 )
 from app.video_agent.audio_vault import (
     VAULT_DIR,
@@ -247,7 +247,7 @@ async def render_product_launch_video(
             job_id=eff_job,
             public_dir=public_dir,
             aspect_ratio=locked_spec.aspect_ratio,
-            topic_context=storyboard.topic_summary,
+            topic_context=f"{brief.product_name}: {brief.one_line_pitch or storyboard.topic_summary}",
             visual_mood=str(direction.world_meta.get("mood_prompt") or ""),
             vault_dir=VAULT_DIR,
         )
@@ -259,18 +259,14 @@ async def render_product_launch_video(
             else:
                 sc.broll_asset = None
                 sc.broll_mode = "none"
+                if sc.kinetic_primitive == "InlineObjectPop":
+                    sc.kinetic_payload["object_kind"] = "icon"
 
-    # Plan clean sparse peak-aligned SFX mix (50-60% of key cuts, tasteful volumes)
-    hero_idx = min(2, max(1, len(storyboard.scenes) // 2))
-    audio_cues = plan_bespoke_audio_mix(
-        [sc.start_frame for sc in storyboard.scenes],
-        [sc.duration_frames for sc in storyboard.scenes],
-        [sc.sfx_cue for sc in storyboard.scenes],
+    # Plan Audio-Text Event Locked SFX mix (every text beat/kick/pop synced to SFX peak frame)
+    audio_cues = plan_kinetic_audio_events(
+        storyboard,
         sfx_catalog,
         fps=locked_spec.fps,
-        hero_scene_index=hero_idx,
-        breath_gap_start_frame=storyboard.breath_gap_start_frame,
-        breath_gap_end_frame=storyboard.breath_gap_end_frame,
     )
 
     # STAGE 3: Bespoke TSX Scene Codegen + Static Linter + TypeScript Self-Heal
@@ -321,11 +317,24 @@ async def render_product_launch_video(
             "job_id": eff_job,
             "visual_world": storyboard.visual_world,
             "story_arc": storyboard.story_arc,
+            "kinetic_profile": storyboard.story_arc,
+            "opening_primitive": storyboard.scenes[0].kinetic_primitive
+            if storyboard.scenes
+            else "",
+            "finale_entry": (
+                str((storyboard.scenes[-1].kinetic_payload or {}).get("entry_style") or "")
+                if storyboard.scenes
+                else ""
+            ),
+            "total_text_beats": storyboard.total_text_beats,
+            "distinct_primitives": storyboard.distinct_primitives,
             "dramaturgy_thesis": storyboard.dramaturgy_thesis,
             "font_pair": storyboard.font_pair_id,
             "music_file": music_rel,
             "broll_files": [a.media_file for a in manifest.broll_assets],
-            "scene_sequence": [sc.layout_archetype for sc in storyboard.scenes],
+            "scene_sequence": [
+                sc.kinetic_primitive or sc.layout_archetype for sc in storyboard.scenes
+            ],
         },
         memory_path=memory_path,
     )

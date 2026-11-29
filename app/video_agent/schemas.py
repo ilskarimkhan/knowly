@@ -415,15 +415,34 @@ class BrollAssetSpec(BaseModel):
     sharpness_score: float = 0.0
 
 
+KineticPrimitiveType = Literal[
+    "StaccatoBeatFlash",
+    "SlotMachineWordRoll",
+    "WordKickSwap",
+    "ZDepthSlamIn",
+    "ZDepthFlyThrough",
+    "InlineObjectPop",
+    "KineticEchoStack",
+    "MaskedWipeInvert",
+    "TrackingSnapResolve",
+    "KineticBrollOverlay",
+    "PunchLockupFinale",
+]
+
+
 class FreeformScenePlan(BaseModel):
     id: str
     title: str = ""
     visual_concept: str = ""
     layout_archetype: str = "editorial_split"
+    kinetic_primitive: KineticPrimitiveType = "ZDepthSlamIn"
+    kinetic_payload: dict[str, Any] = Field(default_factory=dict)
+    text_beat_count: int = Field(default=1, ge=1, le=12)
+    sfx_events: list[dict[str, Any]] = Field(default_factory=list)
     surface_mode: SurfaceMode = "dark"
-    beat_count: int = Field(default=6, ge=2, le=16)
-    duration_sec: float = Field(default=3.0, ge=1.5, le=8.0)
-    duration_frames: int = Field(default=90, ge=36, le=300)
+    beat_count: int = Field(default=4, ge=2, le=16)
+    duration_sec: float = Field(default=2.2, ge=0.8, le=8.0)
+    duration_frames: int = Field(default=66, ge=20, le=300)
     start_frame: int = Field(default=0, ge=0)
     kicker: str = ""
     headline: str
@@ -452,8 +471,10 @@ class FreeformStoryboard(BaseModel):
     beat_frames: list[int] = Field(default_factory=list)
     bar_frames: list[int] = Field(default_factory=list)
     total_frames: int = 750
+    total_text_beats: int = 0
+    distinct_primitives: list[str] = Field(default_factory=list)
     breath_gap_start_frame: int = 0
-    breath_gap_end_frame: int = 8
+    breath_gap_end_frame: int = 9
     scenes: list[FreeformScenePlan] = Field(default_factory=list)
 
 
@@ -540,6 +561,20 @@ _DANGLING_PREPOSITIONS = {
     "всего",
     "этот",
     "этого",
+    "каждой",
+    "каждом",
+    "каждого",
+    "каждую",
+    "любой",
+    "любом",
+    "любого",
+    "нашем",
+    "вашем",
+    "твоём",
+    "своём",
+    "новом",
+    "чистом",
+    "первом",
 }
 
 

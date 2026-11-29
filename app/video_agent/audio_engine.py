@@ -589,3 +589,134 @@ async def synthesize_voiceover_track(
 
 def compute_beat_count(duration_sec: float, bpm: float) -> int:
     return max(1, int(math.floor(duration_sec * (bpm / 60.0))))
+
+
+def plan_kinetic_audio_events(
+    storyboard: Any,
+    sfx_catalog: dict[str, dict[str, Any]],
+    *,
+    fps: int = 30,
+) -> list[BespokeAudioCue]:
+    """Audio-Text Event Lock: schedules peak-aligned micro-SFX onto every kinetic text motion event."""
+    aliases = {
+        "soft_whoosh": ("soft_whoosh", "whoosh_soft", "whoosh"),
+        "clean_sub": ("clean_sub", "sub_impact", "impact"),
+        "ui_click": ("ui_click", "click", "ui_tap", "hit_punch", "pop"),
+        "ui_tap": ("ui_click", "click"),
+        "pop": ("ui_click", "click"),
+        "gentle_rise": ("gentle_rise", "riser"),
+    }
+    var_idx: dict[str, int] = {}
+
+    def _pick(kind: str) -> tuple[str, str, int, float] | None:
+        canonical = (
+            "ui_click"
+            if kind in ("ui_click", "ui_tap", "pop", "tick", "click")
+            else (
+                "clean_sub"
+                if kind in ("clean_sub", "sub_impact", "impact")
+                else ("gentle_rise" if kind in ("gentle_rise", "riser") else "soft_whoosh")
+            )
+        )
+        for key in aliases.get(kind, (canonical,)):
+            meta = sfx_catalog.get(key)
+            if not isinstance(meta, dict):
+                continue
+            vars_list = meta.get("variations")
+            if isinstance(vars_list, list) and vars_list:
+                idx = var_idx.get(canonical, 0) % len(vars_list)
+                var_idx[canonical] = idx + 1
+                item = vars_list[idx]
+                if isinstance(item, dict) and item.get("file"):
+                    return (
+                        canonical,
+                        str(item["file"]),
+                        int(item.get("peak_offset_frames") or 0),
+                        float(item.get("duration_sec") or 0.6),
+                    )
+            if meta.get("file"):
+                return (
+                    canonical,
+                    str(meta["file"]),
+                    int(meta.get("peak_offset_frames") or 0),
+                    float(meta.get("duration_sec") or 0.6),
+                )
+        return None
+
+    cues: list[BespokeAudioCue] = []
+    last_frame_by_kind: dict[str, int] = {}
+    scenes = list(getattr(storyboard, "scenes", []) or [])
+
+    for sc_idx, sc in enumerate(scenes):
+        sc_start = int(getattr(sc, "start_frame", 0) or 0)
+        sc_events = list(getattr(sc, "sfx_events", []) or [])
+        if not sc_events:
+            # Synthesize default text event based on kinetic_primitive
+            prim = str(getattr(sc, "kinetic_primitive", "") or "")
+            if prim in ("ZDepthSlamIn", "ZDepthFlyThrough"):
+                sc_events = [{"frame_offset": 0, "sfx_type": "clean_sub", "volume": 0.45}]
+            elif prim in ("WordKickSwap", "MaskedWipeInvert"):
+                sc_events = [
+                    {
+                        "frame_offset": max(12, int(sc.duration_frames * 0.45)),
+                        "sfx_type": "soft_whoosh",
+                        "volume": 0.25,
+                    }
+                ]
+            elif prim == "PunchLockupFinale":
+                gap_off = max(
+                    6, int(getattr(storyboard, "breath_gap_end_frame", sc_start + 9)) - sc_start
+                )
+                sc_events = [{"frame_offset": gap_off, "sfx_type": "clean_sub", "volume": 0.45}]
+            elif prim == "InlineObjectPop":
+                sc_events = [
+                    {
+                        "frame_offset": max(10, int(sc.duration_frames * 0.38)),
+                        "sfx_type": "ui_click",
+                        "volume": 0.35,
+                    }
+                ]
+
+        for ev_idx, ev in enumerate(sc_events):
+            if not isinstance(ev, dict):
+                continue
+            off = int(ev.get("frame_offset") or ev.get("frame") or 0)
+            raw_kind = str(ev.get("sfx_type") or "ui_click")
+            picked = _pick(raw_kind)
+            if not picked:
+                continue
+            canonical, file_rel, peak_off, dur_sec = picked
+            event_f = max(0, sc_start + off)
+            prev_f = last_frame_by_kind.get(canonical, -100)
+            if abs(event_f - prev_f) < 4:
+                continue
+            last_frame_by_kind[canonical] = event_f
+
+            from_f = max(0, event_f - peak_off)
+            dur_f = max(8, min(int(round(dur_sec * fps)) + 4, 60))
+            default_vol = (
+                0.45
+                if canonical == "clean_sub"
+                else (
+                    0.25
+                    if canonical == "soft_whoosh"
+                    else (0.30 if canonical == "gentle_rise" else 0.32)
+                )
+            )
+            vol = float(ev.get("volume") or default_vol)
+            vol = max(0.15, min(0.45, vol))
+
+            cues.append(
+                BespokeAudioCue(
+                    id=f"ksfx_{sc_idx}_{ev_idx}_{canonical}",
+                    cue_type=canonical,
+                    file=file_rel,
+                    event_frame=event_f,
+                    peak_offset_frames=peak_off,
+                    from_frame=from_f,
+                    duration_frames=dur_f,
+                    volume=vol,
+                )
+            )
+
+    return sorted(cues, key=lambda c: c.from_frame)

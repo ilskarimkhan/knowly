@@ -9,8 +9,6 @@ import re
 import subprocess
 from pathlib import Path
 
-from pydantic import BaseModel, Field
-
 from app.video_agent.schemas import (
     BespokeAudioCue,
     BespokeRenderManifest,
@@ -78,6 +76,21 @@ def _tsc_cmd() -> list[str]:
     return ["npx", "tsc", "--noEmit"]
 
 
+_KINETIC_PRIMITIVE_NAMES = (
+    "StaccatoBeatFlash",
+    "SlotMachineWordRoll",
+    "WordKickSwap",
+    "ZDepthSlamIn",
+    "ZDepthFlyThrough",
+    "InlineObjectPop",
+    "KineticEchoStack",
+    "MaskedWipeInvert",
+    "TrackingSnapResolve",
+    "KineticBrollOverlay",
+    "PunchLockupFinale",
+)
+
+
 def lint_generated_tsx(job_dir: Path) -> list[str]:
     """Static pre-compile regex linter banning non-deterministic/CSS/raw-media/3D-blob patterns."""
     issues: list[str] = []
@@ -92,9 +105,10 @@ def lint_generated_tsx(job_dir: Path) -> list[str]:
             tsx.name.startswith("Scene")
             and "useCurrentFrame" not in text
             and "useGsapTimeline" not in text
+            and not any(prim in text for prim in _KINETIC_PRIMITIVE_NAMES)
         ):
             issues.append(
-                f"{tsx.name}: missing frame-driven motion hook (useCurrentFrame/useGsapTimeline)"
+                f"{tsx.name}: missing frame-driven motion hook (useCurrentFrame/useGsapTimeline/kinetic)"
             )
         if tsx.name.startswith("Scene"):
             display_matches = re.findall(r"variant\s*[:=]\s*['\"](?:display|headline)['\"]", text)
@@ -102,6 +116,9 @@ def lint_generated_tsx(job_dir: Path) -> list[str]:
                 issues.append(
                     f"{tsx.name}: >1 display/headline variants break typographic hierarchy ({len(display_matches)})"
                 )
+            for broll_rel in re.findall(r"['\"](broll/[A-Za-z0-9_./-]+\.mp4)['\"]", text):
+                if not (REMOTION_STUDIO_DIR / "public" / broll_rel).is_file():
+                    issues.append(f"{tsx.name}: missing public B-Roll file `{broll_rel}`")
     return issues
 
 
@@ -142,6 +159,17 @@ def _surface_palette_expr(
     return dark_bg, dark_ink, "#94A3B8", accent, "dark"
 
 
+def _scene_bg_ink_accent(scene: FreeformScenePlan, palette: dict[str, str]) -> tuple[str, str, str]:
+    """Computes surface bg, ink, and accent respecting contrast polarity."""
+    bg, ink, _, accent, _ = _surface_palette_expr(scene.surface_mode, palette)
+    payload = scene.kinetic_payload or {}
+    if isinstance(payload.get("bg"), str) and str(payload["bg"]).startswith("#"):
+        bg = str(payload["bg"])
+    if isinstance(payload.get("ink"), str) and str(payload["ink"]).startswith("#"):
+        ink = str(payload["ink"])
+    return bg, ink, accent
+
+
 def _synthesize_bespoke_scene_tsx(
     scene: FreeformScenePlan,
     scene_index: int,
@@ -149,925 +177,365 @@ def _synthesize_bespoke_scene_tsx(
     *,
     music_file: str,
 ) -> str:
-    """Deterministic multi-archetype bespoke TSX generator using Studio Motion Kit + GSAP + Lucide + Paths."""
+    """Deterministic Kinetic Engine synthesizer mapping each storyboard act to Remotion kinetic primitives."""
     comp_name = f"Scene{scene_index + 1:02d}"
-    bg, ink, muted_ink, accent, amb_mode = _surface_palette_expr(
-        scene.surface_mode, storyboard.palette
-    )
+    bg, ink, accent = _scene_bg_ink_accent(scene, storyboard.palette)
+    payload = dict(scene.kinetic_payload or {})
+    prim = str(scene.kinetic_primitive or "").strip() or "TrackingSnapResolve"
     has_broll = bool(scene.broll_asset and scene.broll_asset.media_file)
-    broll_src = scene.broll_asset.media_file if scene.broll_asset else ""
-    broll_mode = scene.broll_mode if has_broll else "none"
+    broll_src = scene.broll_asset.media_file.replace("\\", "/") if scene.broll_asset else ""
 
-    hl_json = json.dumps(scene.headline, ensure_ascii=False)
-    acc_json = json.dumps(scene.accent_word, ensure_ascii=False)
-    sub_json = json.dumps(scene.subline, ensure_ascii=False)
-    kicker_json = json.dumps(scene.kicker, ensure_ascii=False)
-    bullets_json = json.dumps(scene.bullets[:3], ensure_ascii=False)
-    snippet_json = json.dumps(scene.ui_snippet[:5], ensure_ascii=False)
-    broll_json = json.dumps(broll_src, ensure_ascii=False)
-    music_json = json.dumps(music_file, ensure_ascii=False)
-    beats_json = json.dumps(
-        [
-            b - scene.start_frame
-            for b in storyboard.beat_frames
-            if scene.start_frame <= b <= scene.start_frame + scene.duration_frames
-        ]
-    )
+    # Guard: KineticBrollOverlay requires verified B-Roll; fallback to high-contrast kinetic drop if absent
+    if prim == "KineticBrollOverlay" and not has_broll:
+        prim = "ZDepthSlamIn"
 
-    # Pick distinctly different layout implementation based on archetype / broll_mode / scene index
-    if broll_mode == "full_bleed" and has_broll:
+    if prim == "StaccatoBeatFlash":
+        words = [str(w).strip() for w in (payload.get("words") or []) if str(w).strip()]
+        if not words:
+            words = [w for w in scene.headline.split() if w][:4] or ["БЫСТРЕЕ", "ЧИЩЕ", "ТОЧНЕЕ"]
+        offsets = [int(x) for x in (payload.get("beat_offsets") or [])]
         return f"""import React from 'react';
-import {{ AbsoluteFill, interpolate, useCurrentFrame }} from 'remotion';
-import {{
-  BespokeSceneProps,
-  CinematicBroll,
-  CleanStageCamera,
-  EditorialType,
-  useGsapTimeline,
-}} from '../../kit';
+import {{ BespokeSceneProps, StaccatoBeatFlash }} from '../../kit';
 
-const HEADLINE = {hl_json};
-const ACCENT_WORD = {acc_json};
-const SUBLINE = {sub_json};
-const BROLL_SRC = {broll_json};
+const WORDS: string[] = {json.dumps(words[:5], ensure_ascii=False)};
+const BEAT_OFFSETS: number[] = {json.dumps(offsets)};
 
 export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, fonts }}) => {{
-  const frame = useCurrentFrame();
-  const rootRef = useGsapTimeline((tl) => {{
-    tl.fromTo('.broll-bar', {{ scaleX: 0 }}, {{ scaleX: 1, duration: 0.45, ease: 'power3.out' }}, 0.05);
-    tl.fromTo('.broll-sub', {{ y: 18, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.45, ease: 'power2.out' }}, 0.18);
-  }}, []);
-
-  const lineShift = interpolate(frame, [0, durationInFrames], [0, -14], {{
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  }});
-
   return (
-    <AbsoluteFill ref={{rootRef}} style={{{{ backgroundColor: '#06070B', overflow: 'hidden' }}}}>
-      <CinematicBroll
-        src={{BROLL_SRC}}
-        mode="full_bleed"
-        sceneDurationFrames={{durationInFrames}}
-        zoomFrom={{1.0}}
-        zoomTo={{1.09}}
-        scrimOpacity={{0.58}}
-        scrimDirection="bottom"
-      />
-      <CleanStageCamera
-        durationFrames={{durationInFrames}}
-        phases={{[
-          {{ at: 0, x: -10, y: 14, scale: 0.98 }},
-          {{ at: 0.5, x: 0, y: 0, scale: 1.0 }},
-          {{ at: 1, x: 8, y: -10, scale: 1.02 }},
-        ]}}
-      >
-        <AbsoluteFill
-          style={{{{
-            padding: '72px 96px',
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'flex-end',
-            alignItems: 'flex-start',
-            transform: `translate3d(0, ${{lineShift.toFixed(1)}}px, 0)`,
-          }}}}
-        >
-          <div
-            className="broll-bar"
-            style={{{{
-              width: 84,
-              height: 4,
-              borderRadius: 2,
-              backgroundColor: {json.dumps(accent)},
-              marginBottom: 18,
-              transformOrigin: 'left center',
-            }}}}
-          />
-          <EditorialType
-            text={{HEADLINE}}
-            variant="display"
-            color="#FFFFFF"
-            accentWord={{ACCENT_WORD}}
-            accentColor={json.dumps(accent)}
-            fontFamily={{fonts.display}}
-            accentFontFamily={{fonts.accent}}
-            align="left"
-            maxWidthPx={{1340}}
-            animation="mask_rise"
-            durationFrames={{24}}
-          />
-          {{SUBLINE ? (
-            <div className="broll-sub">
-              <EditorialType
-                text={{SUBLINE}}
-                variant="subline"
-                color="rgba(248, 250, 252, 0.88)"
-                fontFamily={{fonts.body}}
-                align="left"
-                maxWidthPx={{1080}}
-                animation="word_spotlight"
-                delayFrames={{8}}
-                durationFrames={{20}}
-              />
-            </div>
-          ) : null}}
-        </AbsoluteFill>
-      </CleanStageCamera>
-    </AbsoluteFill>
+    <StaccatoBeatFlash
+      words={{WORDS}}
+      beatOffsets={{BEAT_OFFSETS}}
+      durationInFrames={{durationInFrames}}
+      brandAccent={json.dumps(accent)}
+      displayFont={{fonts.display}}
+      accentFont={{fonts.accent}}
+    />
   );
 }};
 """
 
-    if broll_mode == "split_frame" and has_broll:
-        split_side = "right" if scene_index % 2 == 0 else "left"
-        text_side_style = (
-            "left: 80, right: '52%'" if split_side == "right" else "left: '52%', right: 80"
-        )
+    if prim == "SlotMachineWordRoll":
+        anchor = str(
+            payload.get("anchor_word")
+            or (scene.headline.split()[0] if scene.headline else "Скорость")
+        ).strip()
+        roll_words = [str(w).strip() for w in (payload.get("roll_words") or []) if str(w).strip()]
+        if not roll_words:
+            roll_words = ["секундах", "деталях", "тишине", "форме"]
+        offsets = [int(x) for x in (payload.get("beat_offsets") or [])]
         return f"""import React from 'react';
-import {{ AbsoluteFill, interpolate, useCurrentFrame }} from 'remotion';
-import {{ Sparkles, CheckCircle2 }} from 'lucide-react';
-import {{
-  AmbientLightMesh,
-  BespokeSceneProps,
-  CinematicBroll,
-  CleanStageCamera,
-  EditorialType,
-  useGsapTimeline,
-}} from '../../kit';
+import {{ BespokeSceneProps, SlotMachineWordRoll }} from '../../kit';
 
-const HEADLINE = {hl_json};
-const ACCENT_WORD = {acc_json};
-const SUBLINE = {sub_json};
-const BULLETS: string[] = {bullets_json};
-const BROLL_SRC = {broll_json};
-const BEAT_FRAMES: number[] = {beats_json};
+const ANCHOR_WORD = {json.dumps(anchor, ensure_ascii=False)};
+const ROLL_WORDS: string[] = {json.dumps(roll_words[:5], ensure_ascii=False)};
+const BEAT_OFFSETS: number[] = {json.dumps(offsets)};
 
-export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, palette, fonts }}) => {{
-  const frame = useCurrentFrame();
-  const rootRef = useGsapTimeline((tl) => {{
-    tl.fromTo(
-      '.split-bullet',
-      {{ x: -24, opacity: 0 }},
-      {{ x: 0, opacity: 1, stagger: 0.12, duration: 0.4, ease: 'power3.out' }},
-      0.16
-    );
-  }}, []);
-
-  const panelSlide = interpolate(frame, [0, 18], [28, 0], {{
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  }});
-
+export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, fonts }}) => {{
   return (
-    <AbsoluteFill ref={{rootRef}} style={{{{ backgroundColor: {json.dumps(bg)}, overflow: 'hidden' }}}}>
-      <AmbientLightMesh
-        palette={{{{ ...palette, bg: {json.dumps(bg)}, ink: {json.dumps(ink)}, accent: {json.dumps(accent)} }}}}
-        mode={json.dumps(amb_mode)}
-        showGrid={{true}}
-        musicFile={music_json}
-        beatFrames={{BEAT_FRAMES}}
-        intensity={{0.8}}
-      />
-      <CinematicBroll
-        src={{BROLL_SRC}}
-        mode="split_frame"
-        splitSide={json.dumps(split_side)}
-        sceneDurationFrames={{durationInFrames}}
-        zoomFrom={{1.01}}
-        zoomTo={{1.08}}
-        scrimOpacity={{0.24}}
-        scrimDirection="radial"
-        borderRadius={{26}}
-      />
-      <CleanStageCamera
-        durationFrames={{durationInFrames}}
-        phases={{[
-          {{ at: 0, y: 12, scale: 0.985 }},
-          {{ at: 0.5, y: 0, scale: 1.0 }},
-          {{ at: 1, y: -8, scale: 1.02 }},
-        ]}}
-      >
-        <div
-          style={{{{
-            position: 'absolute',
-            top: 72,
-            bottom: 72,
-            {text_side_style},
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'center',
-            transform: `translate3d(0, ${{panelSlide.toFixed(1)}}px, 0)`,
-          }}}}
-        >
-          <div style={{{{ display: 'inline-flex', alignItems: 'center', gap: 10, marginBottom: 14, color: {json.dumps(accent)} }}}}>
-            <Sparkles size={{24}} strokeWidth={{2.2}} />
-          </div>
-          <EditorialType
-            text={{HEADLINE}}
-            variant="headline"
-            color={json.dumps(ink)}
-            accentWord={{ACCENT_WORD}}
-            accentColor={json.dumps(accent)}
-            fontFamily={{fonts.display}}
-            accentFontFamily={{fonts.accent}}
-            align="left"
-            maxWidthPx={{760}}
-            animation="focus_blur"
-            durationFrames={{22}}
-          />
-          {{SUBLINE ? (
-            <EditorialType
-              text={{SUBLINE}}
-              variant="subline"
-              color={json.dumps(muted_ink)}
-              fontFamily={{fonts.body}}
-              align="left"
-              maxWidthPx={{740}}
-              animation="mask_rise"
-              delayFrames={{6}}
-              durationFrames={{18}}
-            />
-          ) : null}}
-          <div style={{{{ display: 'flex', flexDirection: 'column', gap: 14, marginTop: 18 }}}}>
-            {{BULLETS.map((b, i) => (
-              <div
-                key={{i}}
-                className="split-bullet"
-                style={{{{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 12,
-                  padding: '14px 20px',
-                  borderRadius: 14,
-                  backgroundColor: {json.dumps("rgba(255,255,255,0.06)" if amb_mode == "dark" else "rgba(15,23,42,0.05)")},
-                  border: `1px solid {("rgba(255,255,255,0.12)" if amb_mode == "dark" else "rgba(15,23,42,0.1)")}`,
-                  fontFamily: fonts.body,
-                  fontSize: 28,
-                  fontWeight: 500,
-                  color: {json.dumps(ink)},
-                }}}}
-              >
-                <CheckCircle2 size={{22}} color={json.dumps(accent)} />
-                <span>{{b}}</span>
-              </div>
-            ))}}
-          </div>
-        </div>
-      </CleanStageCamera>
-    </AbsoluteFill>
+    <SlotMachineWordRoll
+      anchorWord={{ANCHOR_WORD}}
+      rollWords={{ROLL_WORDS}}
+      beatOffsets={{BEAT_OFFSETS}}
+      durationInFrames={{durationInFrames}}
+      bg={json.dumps(bg)}
+      ink={json.dumps(ink)}
+      accent={json.dumps(accent)}
+      displayFont={{fonts.display}}
+      accentFont={{fonts.accent}}
+    />
   );
 }};
 """
 
-    if broll_mode == "cinema_frame" and has_broll:
+    if prim == "WordKickSwap":
+        phrase_a = str(payload.get("phrase_a") or scene.subline or "Прошлое требует усилий").strip()
+        phrase_b = str(payload.get("phrase_b") or scene.headline).strip()
+        swap_frame = int(payload.get("swap_frame") or max(14, int(scene.duration_frames * 0.45)))
+        direction = str(payload.get("direction") or ("left" if scene_index % 2 == 0 else "up"))
+        if direction not in ("left", "up"):
+            direction = "left"
+        acc_a = str(payload.get("accent_word_a") or "").strip()
+        acc_b = str(payload.get("accent_word_b") or scene.accent_word or "").strip()
         return f"""import React from 'react';
-import {{ AbsoluteFill, interpolate, useCurrentFrame }} from 'remotion';
-import {{
-  AmbientLightMesh,
-  BespokeSceneProps,
-  CinematicBroll,
-  CleanStageCamera,
-  EditorialType,
-}} from '../../kit';
+import {{ BespokeSceneProps, WordKickSwap }} from '../../kit';
 
-const HEADLINE = {hl_json};
-const ACCENT_WORD = {acc_json};
-const SUBLINE = {sub_json};
-const BROLL_SRC = {broll_json};
+const PHRASE_A = {json.dumps(phrase_a, ensure_ascii=False)};
+const PHRASE_B = {json.dumps(phrase_b, ensure_ascii=False)};
+const ACCENT_A = {json.dumps(acc_a, ensure_ascii=False)};
+const ACCENT_B = {json.dumps(acc_b, ensure_ascii=False)};
 
-export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, palette, fonts }}) => {{
-  const frame = useCurrentFrame();
-  const rise = interpolate(frame, [0, 20], [22, 0], {{
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  }});
-
+export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, fonts }}) => {{
   return (
-    <AbsoluteFill style={{{{ backgroundColor: {json.dumps(bg)}, overflow: 'hidden' }}}}>
-      <AmbientLightMesh
-        palette={{{{ ...palette, bg: {json.dumps(bg)}, ink: {json.dumps(ink)}, accent: {json.dumps(accent)} }}}}
-        mode={json.dumps(amb_mode)}
-        musicFile={music_json}
-        intensity={{0.75}}
-      />
-      <CleanStageCamera
-        durationFrames={{durationInFrames}}
-        phases={{[
-          {{ at: 0, scale: 0.96, y: 10 }},
-          {{ at: 0.55, scale: 1.0, y: 0 }},
-          {{ at: 1, scale: 1.03, y: -6 }},
-        ]}}
-      >
-        <CinematicBroll
-          src={{BROLL_SRC}}
-          mode="cinema_frame"
-          sceneDurationFrames={{durationInFrames}}
-          zoomFrom={{1.0}}
-          zoomTo={{1.07}}
-          scrimOpacity={{0.52}}
-          scrimDirection="bottom"
-          borderRadius={{28}}
-        />
-        <AbsoluteFill
-          style={{{{
-            padding: '10% 11%',
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'flex-end',
-            transform: `translate3d(0, ${{rise.toFixed(1)}}px, 0)`,
-          }}}}
-        >
-          <EditorialType
-            text={{HEADLINE}}
-            variant="headline"
-            color="#FFFFFF"
-            accentWord={{ACCENT_WORD}}
-            accentColor={json.dumps(accent)}
-            fontFamily={{fonts.display}}
-            accentFontFamily={{fonts.accent}}
-            align="left"
-            maxWidthPx={{1180}}
-            animation="mask_rise"
-            durationFrames={{22}}
-          />
-          {{SUBLINE ? (
-            <EditorialType
-              text={{SUBLINE}}
-              variant="subline"
-              color="rgba(248, 250, 252, 0.88)"
-              fontFamily={{fonts.body}}
-              align="left"
-              maxWidthPx={{980}}
-              animation="focus_blur"
-              delayFrames={{7}}
-              durationFrames={{18}}
-            />
-          ) : null}}
-        </AbsoluteFill>
-      </CleanStageCamera>
-    </AbsoluteFill>
+    <WordKickSwap
+      phraseA={{PHRASE_A}}
+      phraseB={{PHRASE_B}}
+      swapFrame={{{swap_frame}}}
+      direction={json.dumps(direction)}
+      durationInFrames={{durationInFrames}}
+      bg={json.dumps(bg)}
+      ink={json.dumps(ink)}
+      accent={json.dumps(accent)}
+      accentWordA={{ACCENT_A || undefined}}
+      accentWordB={{ACCENT_B || undefined}}
+      displayFont={{fonts.display}}
+      accentFont={{fonts.accent}}
+    />
   );
 }};
 """
 
-    # Non-B-Roll scenes: switch across 3 completely different visual topologies
-    if "curve" in scene.layout_archetype or "svg" in scene.layout_archetype or scene_index % 3 == 1:
-        # Evolved SVG Bezier Trajectory + Interactive Feature Pills
+    if prim == "ZDepthFlyThrough":
         return f"""import React from 'react';
-import {{ evolvePath }} from '@remotion/paths';
-import {{ AbsoluteFill, Easing, interpolate, useCurrentFrame }} from 'remotion';
-import {{ Activity, ArrowUpRight, Layers }} from 'lucide-react';
-import {{
-  AmbientLightMesh,
-  BespokeSceneProps,
-  CleanStageCamera,
-  EditorialType,
-  useGsapTimeline,
-}} from '../../kit';
+import {{ BespokeSceneProps, ZDepthFlyThrough }} from '../../kit';
 
-const HEADLINE = {hl_json};
-const ACCENT_WORD = {acc_json};
-const SUBLINE = {sub_json};
-const BULLETS: string[] = {bullets_json};
-const SNIPPET: string[] = {snippet_json};
-const BEAT_FRAMES: number[] = {beats_json};
-const CURVE_PATH = 'M 60 320 C 260 310, 380 180, 560 190 C 740 200, 860 70, 1080 56';
+const HEADLINE = {json.dumps(scene.headline, ensure_ascii=False)};
+const ACCENT_WORD = {json.dumps(scene.accent_word, ensure_ascii=False)};
 
-export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, palette, fonts }}) => {{
-  const frame = useCurrentFrame();
-  const rootRef = useGsapTimeline((tl) => {{
-    tl.fromTo(
-      '.svg-card',
-      {{ y: 26, opacity: 0, scale: 0.96 }},
-      {{ y: 0, opacity: 1, scale: 1, stagger: 0.1, duration: 0.45, ease: 'power3.out' }},
-      0.15
-    );
-  }}, []);
-
-  const pathProg = interpolate(frame, [6, Math.max(24, durationInFrames * 0.72)], [0, 1], {{
-    easing: Easing.out(Easing.cubic),
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  }});
-  const evolved = evolvePath(pathProg, CURVE_PATH);
-  const icons = [Activity, Layers, ArrowUpRight];
-
+export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, fonts }}) => {{
   return (
-    <AbsoluteFill ref={{rootRef}} style={{{{ backgroundColor: {json.dumps(bg)}, overflow: 'hidden' }}}}>
-      <AmbientLightMesh
-        palette={{{{ ...palette, bg: {json.dumps(bg)}, ink: {json.dumps(ink)}, accent: {json.dumps(accent)} }}}}
-        mode={json.dumps(amb_mode)}
-        showGrid={{true}}
-        musicFile={music_json}
-        beatFrames={{BEAT_FRAMES}}
-      />
-      <CleanStageCamera
-        durationFrames={{durationInFrames}}
-        phases={{[
-          {{ at: 0, x: -12, y: 14, scale: 0.97 }},
-          {{ at: 0.5, x: 0, y: 0, scale: 1.0 }},
-          {{ at: 1, x: 10, y: -10, scale: 1.03 }},
-        ]}}
-      >
-        <AbsoluteFill style={{{{ padding: '68px 96px', justifyContent: 'space-between' }}}}>
-          <div>
-            <EditorialType
-              text={{HEADLINE}}
-              variant="headline"
-              color={json.dumps(ink)}
-              accentWord={{ACCENT_WORD}}
-              accentColor={json.dumps(accent)}
-              fontFamily={{fonts.display}}
-              accentFontFamily={{fonts.accent}}
-              align="left"
-              maxWidthPx={{1240}}
-              animation="opposing_split"
-              durationFrames={{22}}
-            />
-            {{SUBLINE ? (
-              <EditorialType
-                text={{SUBLINE}}
-                variant="subline"
-                color={json.dumps(muted_ink)}
-                fontFamily={{fonts.body}}
-                align="left"
-                maxWidthPx={{1080}}
-                animation="mask_rise"
-                delayFrames={{6}}
-              />
-            ) : null}}
-          </div>
-
-          <div style={{{{ display: 'grid', gridTemplateColumns: '1.15fr 0.85fr', gap: 36, alignItems: 'center' }}}}>
-            <div
-              style={{{{
-                borderRadius: 24,
-                padding: 28,
-                backgroundColor: {json.dumps("rgba(255,255,255,0.04)" if amb_mode == "dark" else "rgba(15,23,42,0.04)")},
-                border: `1px solid {("rgba(255,255,255,0.12)" if amb_mode == "dark" else "rgba(15,23,42,0.10)")}`,
-              }}}}
-            >
-              <svg viewBox="0 0 1140 360" style={{{{ width: '100%', height: 280 }}}}>
-                <path
-                  d={{CURVE_PATH}}
-                  fill="none"
-                  stroke={json.dumps("rgba(255,255,255,0.10)" if amb_mode == "dark" else "rgba(15,23,42,0.10)")}
-                  strokeWidth={{4}}
-                />
-                <path
-                  d={{CURVE_PATH}}
-                  fill="none"
-                  stroke={json.dumps(accent)}
-                  strokeWidth={{6}}
-                  strokeLinecap="round"
-                  strokeDasharray={{evolved.strokeDasharray}}
-                  strokeDashoffset={{evolved.strokeDashoffset}}
-                />
-              </svg>
-            </div>
-
-            <div style={{{{ display: 'flex', flexDirection: 'column', gap: 16 }}}}>
-              {{(BULLETS.length > 0 ? BULLETS : SNIPPET).slice(0, 3).map((item, idx) => {{
-                const IconComp = icons[idx % icons.length];
-                return (
-                  <div
-                    key={{idx}}
-                    className="svg-card"
-                    style={{{{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 14,
-                      padding: '18px 22px',
-                      borderRadius: 18,
-                      backgroundColor: {json.dumps("rgba(255,255,255,0.06)" if amb_mode == "dark" else "rgba(255,255,255,0.86)")},
-                      border: `1px solid {("rgba(255,255,255,0.14)" if amb_mode == "dark" else "rgba(15,23,42,0.10)")}`,
-                      fontFamily: SNIPPET.length > 0 && BULLETS.length === 0 ? fonts.mono : fonts.body,
-                      fontSize: SNIPPET.length > 0 && BULLETS.length === 0 ? 22 : 28,
-                      fontWeight: 600,
-                      color: {json.dumps(ink)},
-                    }}}}
-                  >
-                    <IconComp size={{24}} color={json.dumps(accent)} />
-                    <span>{{item}}</span>
-                  </div>
-                );
-              }})}}
-            </div>
-          </div>
-        </AbsoluteFill>
-      </CleanStageCamera>
-    </AbsoluteFill>
+    <ZDepthFlyThrough
+      headline={{HEADLINE}}
+      accentWord={{ACCENT_WORD || undefined}}
+      durationInFrames={{durationInFrames}}
+      bg={json.dumps(bg)}
+      ink={json.dumps(ink)}
+      accent={json.dumps(accent)}
+      displayFont={{fonts.display}}
+      accentFont={{fonts.accent}}
+    />
   );
 }};
 """
 
-    if len(scene.bullets) >= 2:
-        # Tactile Pillar Horizon Grid with Lucide icons
+    if prim == "InlineObjectPop":
+        left_text = str(
+            payload.get("left_text") or (scene.headline.split()[0] if scene.headline else "Форма")
+        ).strip()
+        right_text = str(
+            payload.get("right_text") or " ".join(scene.headline.split()[1:]) or "и ритм"
+        ).strip()
+        pop_frame = int(payload.get("pop_frame") or max(12, int(scene.duration_frames * 0.38)))
+        req_kind = str(payload.get("object_kind") or ("broll" if has_broll else "icon")).strip()
+        if req_kind == "broll" and not has_broll:
+            req_kind = "icon"
+        if req_kind not in ("icon", "badge", "broll"):
+            req_kind = "icon"
+        icon_name = str(payload.get("icon_name") or "sparkles").strip()
+        badge_text = str(payload.get("badge_text") or "").strip()
         return f"""import React from 'react';
-import {{ AbsoluteFill, interpolate, useCurrentFrame }} from 'remotion';
-import {{ Compass, Flame, Gauge, Zap }} from 'lucide-react';
-import {{
-  AmbientLightMesh,
-  BespokeSceneProps,
-  CleanStageCamera,
-  EditorialType,
-  useGsapTimeline,
-}} from '../../kit';
+import {{ BespokeSceneProps, InlineObjectPop }} from '../../kit';
 
-const HEADLINE = {hl_json};
-const ACCENT_WORD = {acc_json};
-const SUBLINE = {sub_json};
-const BULLETS: string[] = {bullets_json};
-const BEAT_FRAMES: number[] = {beats_json};
+const LEFT_TEXT = {json.dumps(left_text, ensure_ascii=False)};
+const RIGHT_TEXT = {json.dumps(right_text, ensure_ascii=False)};
+const BADGE_TEXT = {json.dumps(badge_text, ensure_ascii=False)};
+const BROLL_SRC = {json.dumps(broll_src, ensure_ascii=False)};
 
-export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, palette, fonts }}) => {{
-  const frame = useCurrentFrame();
-  const rootRef = useGsapTimeline((tl) => {{
-    tl.fromTo(
-      '.pillar-card',
-      {{ y: 34, opacity: 0 }},
-      {{ y: 0, opacity: 1, stagger: 0.11, duration: 0.44, ease: 'power3.out' }},
-      0.14
-    );
-  }}, []);
-
-  const drift = interpolate(frame, [0, durationInFrames], [0, -16], {{
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  }});
-  const icons = [Zap, Compass, Gauge, Flame];
-
+export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, fonts }}) => {{
   return (
-    <AbsoluteFill ref={{rootRef}} style={{{{ backgroundColor: {json.dumps(bg)}, overflow: 'hidden' }}}}>
-      <AmbientLightMesh
-        palette={{{{ ...palette, bg: {json.dumps(bg)}, ink: {json.dumps(ink)}, accent: {json.dumps(accent)} }}}}
-        mode={json.dumps(amb_mode)}
-        showGrid={{true}}
-        musicFile={music_json}
-        beatFrames={{BEAT_FRAMES}}
-      />
-      <CleanStageCamera
-        durationFrames={{durationInFrames}}
-        phases={{[
-          {{ at: 0, y: 14, scale: 0.97 }},
-          {{ at: 0.5, y: 0, scale: 1.0 }},
-          {{ at: 1, y: -10, scale: 1.025 }},
-        ]}}
-      >
-        <AbsoluteFill
-          style={{{{
-            padding: '76px 96px',
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'center',
-            gap: 28,
-            transform: `translate3d(0, ${{drift.toFixed(1)}}px, 0)`,
-          }}}}
-        >
-          <EditorialType
-            text={{HEADLINE}}
-            variant="headline"
-            color={json.dumps(ink)}
-            accentWord={{ACCENT_WORD}}
-            accentColor={json.dumps(accent)}
-            fontFamily={{fonts.display}}
-            accentFontFamily={{fonts.accent}}
-            align="left"
-            maxWidthPx={{1320}}
-            animation="mask_rise"
-          />
-          {{SUBLINE ? (
-            <EditorialType
-              text={{SUBLINE}}
-              variant="subline"
-              color={json.dumps(muted_ink)}
-              fontFamily={{fonts.body}}
-              align="left"
-              maxWidthPx={{1120}}
-              animation="word_spotlight"
-              delayFrames={{6}}
-            />
-          ) : null}}
-          <div
-            style={{{{
-              display: 'grid',
-              gridTemplateColumns: `repeat(${{Math.max(1, BULLETS.length)}}, minmax(0, 1fr))`,
-              gap: 24,
-              marginTop: 8,
-            }}}}
-          >
-            {{BULLETS.map((item, idx) => {{
-              const Icon = icons[idx % icons.length];
-              return (
-                <div
-                  key={{idx}}
-                  className="pillar-card"
-                  style={{{{
-                    padding: '32px 28px',
-                    borderRadius: 24,
-                    backgroundColor: {json.dumps("rgba(255,255,255,0.08)" if amb_mode == "dark" else "rgba(255,255,255,0.88)")},
-                    border: `1px solid {("rgba(255,255,255,0.16)" if amb_mode == "dark" else "rgba(15,23,42,0.10)")}`,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 18,
-                  }}}}
-                >
-                  <Icon size={{32}} color={json.dumps(accent)} />
-                  <div
-                    style={{{{
-                      fontFamily: fonts.body,
-                      fontSize: 32,
-                      fontWeight: 600,
-                      lineHeight: 1.25,
-                      color: {json.dumps(ink)},
-                    }}}}
-                  >
-                    {{item}}
-                  </div>
-                </div>
-              );
-            }})}}
-          </div>
-        </AbsoluteFill>
-      </CleanStageCamera>
-    </AbsoluteFill>
+    <InlineObjectPop
+      leftText={{LEFT_TEXT}}
+      rightText={{RIGHT_TEXT}}
+      popFrame={{{pop_frame}}}
+      objectKind={json.dumps(req_kind)}
+      iconName={json.dumps(icon_name)}
+      badgeText={{BADGE_TEXT || undefined}}
+      brollSrc={{BROLL_SRC || undefined}}
+      durationInFrames={{durationInFrames}}
+      bg={json.dumps(bg)}
+      ink={json.dumps(ink)}
+      accent={json.dumps(accent)}
+      displayFont={{fonts.display}}
+      bodyFont={{fonts.body}}
+    />
   );
 }};
 """
 
-    # Default Opener / Finale clean architectural typography scene
-    is_centered = scene_index == 0 or scene_index == len(storyboard.scenes) - 1
-    align_str = "center" if is_centered else "left"
-    effective_sub = scene.subline or (scene.bullets[0] if scene.bullets else "")
-    sub_json = json.dumps(effective_sub, ensure_ascii=False)
+    if prim == "KineticEchoStack":
+        lines = [str(x).strip() for x in (payload.get("lines") or []) if str(x).strip()]
+        if not lines:
+            lines = ["СКОРОСТЬ", "ТОЧНОСТЬ", "КОНТРОЛЬ", "СВОБОДА"]
+        offsets = [int(x) for x in (payload.get("beat_offsets") or [])]
+        return f"""import React from 'react';
+import {{ BespokeSceneProps, KineticEchoStack }} from '../../kit';
+
+const LINES: string[] = {json.dumps(lines[:5], ensure_ascii=False)};
+const BEAT_OFFSETS: number[] = {json.dumps(offsets)};
+
+export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, fonts }}) => {{
+  return (
+    <KineticEchoStack
+      lines={{LINES}}
+      beatOffsets={{BEAT_OFFSETS}}
+      durationInFrames={{durationInFrames}}
+      bg={json.dumps(bg)}
+      ink={json.dumps(ink)}
+      accent={json.dumps(accent)}
+      displayFont={{fonts.display}}
+    />
+  );
+}};
+"""
+
+    if prim == "MaskedWipeInvert":
+        dark_bg = storyboard.palette.get("bg", "#0B0D12")
+        light_bg = storyboard.palette.get("light_bg", "#F6F4EF")
+        light_ink = storyboard.palette.get("light_ink", "#111318")
+        phrase_a = str(payload.get("phrase_a") or scene.subline or "Сложный путь").strip()
+        phrase_b = str(payload.get("phrase_b") or scene.headline).strip()
+        wipe_frame = int(payload.get("wipe_frame") or max(14, int(scene.duration_frames * 0.46)))
+        direction = str(payload.get("direction") or "left")
+        if direction not in ("left", "right", "up"):
+            direction = "left"
+        bg_a = str(payload.get("bg_a") or light_bg)
+        ink_a = str(payload.get("ink_a") or light_ink)
+        bg_b = str(payload.get("bg_b") or dark_bg)
+        ink_b = str(payload.get("ink_b") or "#F8FAFC")
+        acc_a = str(payload.get("accent_word_a") or "").strip()
+        acc_b = str(payload.get("accent_word_b") or scene.accent_word or "").strip()
+        return f"""import React from 'react';
+import {{ BespokeSceneProps, MaskedWipeInvert }} from '../../kit';
+
+const PHRASE_A = {json.dumps(phrase_a, ensure_ascii=False)};
+const PHRASE_B = {json.dumps(phrase_b, ensure_ascii=False)};
+const ACCENT_A = {json.dumps(acc_a, ensure_ascii=False)};
+const ACCENT_B = {json.dumps(acc_b, ensure_ascii=False)};
+
+export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, fonts }}) => {{
+  return (
+    <MaskedWipeInvert
+      phraseA={{PHRASE_A}}
+      phraseB={{PHRASE_B}}
+      wipeFrame={{{wipe_frame}}}
+      direction={json.dumps(direction)}
+      durationInFrames={{durationInFrames}}
+      bgA={json.dumps(bg_a)}
+      inkA={json.dumps(ink_a)}
+      bgB={json.dumps(bg_b)}
+      inkB={json.dumps(ink_b)}
+      accent={json.dumps(accent)}
+      accentWordA={{ACCENT_A || undefined}}
+      accentWordB={{ACCENT_B || undefined}}
+      displayFont={{fonts.display}}
+      accentFont={{fonts.accent}}
+    />
+  );
+}};
+"""
+
+    if prim == "KineticBrollOverlay" and has_broll:
+        layout = str(payload.get("layout") or "giant_center")
+        if layout not in ("giant_center", "split_bands", "video_in_text"):
+            layout = "giant_center"
+        return f"""import React from 'react';
+import {{ BespokeSceneProps, KineticBrollOverlay }} from '../../kit';
+
+const BROLL_SRC = {json.dumps(broll_src, ensure_ascii=False)};
+const HEADLINE = {json.dumps(scene.headline, ensure_ascii=False)};
+const ACCENT_WORD = {json.dumps(scene.accent_word, ensure_ascii=False)};
+const SUBLINE = {json.dumps(scene.subline, ensure_ascii=False)};
+
+export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, fonts }}) => {{
+  return (
+    <KineticBrollOverlay
+      src={{BROLL_SRC}}
+      headline={{HEADLINE}}
+      accentWord={{ACCENT_WORD || undefined}}
+      subline={{SUBLINE || undefined}}
+      layout={json.dumps(layout)}
+      durationInFrames={{durationInFrames}}
+      accent={json.dumps(accent)}
+      displayFont={{fonts.display}}
+      bodyFont={{fonts.body}}
+      accentFont={{fonts.accent}}
+    />
+  );
+}};
+"""
+
+    if prim == "PunchLockupFinale":
+        brand_title = str(payload.get("brand_title") or scene.headline).strip()
+        cta_text = str(payload.get("cta_text") or scene.subline or "Запуск уже открыт").strip()
+        entry_style = str(payload.get("entry_style") or "slam")
+        if entry_style not in ("slam", "tracking"):
+            entry_style = "slam"
+        gap_f = int(payload.get("breath_gap_frames") or 9)
+        return f"""import React from 'react';
+import {{ BespokeSceneProps, PunchLockupFinale }} from '../../kit';
+
+const BRAND_TITLE = {json.dumps(brand_title, ensure_ascii=False)};
+const CTA_TEXT = {json.dumps(cta_text, ensure_ascii=False)};
+
+export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, fonts }}) => {{
+  return (
+    <PunchLockupFinale
+      brandTitle={{BRAND_TITLE}}
+      ctaText={{CTA_TEXT}}
+      entryStyle={json.dumps(entry_style)}
+      breathGapFrames={{{gap_f}}}
+      durationInFrames={{durationInFrames}}
+      bg={json.dumps(bg)}
+      ink={json.dumps(ink)}
+      accent={json.dumps(accent)}
+      displayFont={{fonts.display}}
+      bodyFont={{fonts.body}}
+      accentFont={{fonts.accent}}
+    />
+  );
+}};
+"""
+
+    if prim == "ZDepthSlamIn":
+        return f"""import React from 'react';
+import {{ BespokeSceneProps, ZDepthSlamIn }} from '../../kit';
+
+const HEADLINE = {json.dumps(scene.headline, ensure_ascii=False)};
+const SUBLINE = {json.dumps(scene.subline, ensure_ascii=False)};
+const ACCENT_WORD = {json.dumps(scene.accent_word, ensure_ascii=False)};
+
+export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, fonts }}) => {{
+  return (
+    <ZDepthSlamIn
+      headline={{HEADLINE}}
+      subline={{SUBLINE || undefined}}
+      accentWord={{ACCENT_WORD || undefined}}
+      durationInFrames={{durationInFrames}}
+      bg={json.dumps(bg)}
+      ink={json.dumps(ink)}
+      accent={json.dumps(accent)}
+      displayFont={{fonts.display}}
+      bodyFont={{fonts.body}}
+      accentFont={{fonts.accent}}
+    />
+  );
+}};
+"""
+
+    # TrackingSnapResolve & clean editorial default
     return f"""import React from 'react';
-import {{ AbsoluteFill, interpolate, useCurrentFrame }} from 'remotion';
-import {{
-  AmbientLightMesh,
-  BespokeSceneProps,
-  CleanStageCamera,
-  EditorialType,
-  useGsapTimeline,
-}} from '../../kit';
+import {{ BespokeSceneProps, TrackingSnapResolve }} from '../../kit';
 
-const KICKER = {kicker_json};
-const HEADLINE = {hl_json};
-const ACCENT_WORD = {acc_json};
-const SUBLINE = {sub_json};
-const BEAT_FRAMES: number[] = {beats_json};
+const HEADLINE = {json.dumps(scene.headline, ensure_ascii=False)};
+const SUBLINE = {json.dumps(scene.subline, ensure_ascii=False)};
+const ACCENT_WORD = {json.dumps(scene.accent_word, ensure_ascii=False)};
 
-export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, palette, fonts }}) => {{
-  const frame = useCurrentFrame();
-  const rootRef = useGsapTimeline((tl) => {{
-    tl.fromTo('.hero-rule', {{ scaleX: 0 }}, {{ scaleX: 1, duration: 0.5, ease: 'power3.out' }}, 0.04);
-  }}, []);
-
-  const zLift = interpolate(frame, [0, durationInFrames], [0.97, 1.04], {{
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  }});
-
+export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, fonts }}) => {{
   return (
-    <AbsoluteFill ref={{rootRef}} style={{{{ backgroundColor: {json.dumps(bg)}, overflow: 'hidden' }}}}>
-      <AmbientLightMesh
-        palette={{{{ ...palette, bg: {json.dumps(bg)}, ink: {json.dumps(ink)}, accent: {json.dumps(accent)} }}}}
-        mode={json.dumps(amb_mode)}
-        showGrid={{true}}
-        musicFile={music_json}
-        beatFrames={{BEAT_FRAMES}}
-        intensity={{0.95}}
-      />
-      <CleanStageCamera
-        durationFrames={{durationInFrames}}
-        phases={{[
-          {{ at: 0, scale: 0.96, y: 12 }},
-          {{ at: 0.5, scale: 1.0, y: 0 }},
-          {{ at: 1, scale: zLift, y: -6 }},
-        ]}}
-      >
-        <AbsoluteFill
-          style={{{{
-            padding: '88px 132px',
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'center',
-            alignItems: {json.dumps("center" if is_centered else "flex-start")},
-            textAlign: {json.dumps(align_str)},
-          }}}}
-        >
-          <div
-            className="hero-rule"
-            style={{{{
-              width: 112,
-              height: 3,
-              backgroundColor: {json.dumps(accent)},
-              marginBottom: 26,
-              transformOrigin: {json.dumps("center" if is_centered else "left")},
-            }}}}
-          />
-          {{KICKER ? (
-            <EditorialType
-              text={{KICKER}}
-              variant="kicker"
-              color={json.dumps(accent)}
-              fontFamily={{fonts.body}}
-              align={json.dumps(align_str)}
-              maxWidthPx={{900}}
-              animation="word_spotlight"
-            />
-          ) : null}}
-          <EditorialType
-            text={{HEADLINE}}
-            variant="display"
-            color={json.dumps(ink)}
-            accentWord={{ACCENT_WORD}}
-            accentColor={json.dumps(accent)}
-            fontFamily={{fonts.display}}
-            accentFontFamily={{fonts.accent}}
-            align={json.dumps(align_str)}
-            maxWidthPx={{1360}}
-            animation="mask_rise"
-            durationFrames={{24}}
-          />
-          {{SUBLINE ? (
-            <EditorialType
-              text={{SUBLINE}}
-              variant="subline"
-              color={json.dumps(muted_ink)}
-              fontFamily={{fonts.body}}
-              align={json.dumps(align_str)}
-              maxWidthPx={{1080}}
-              animation="focus_blur"
-              delayFrames={{7}}
-              durationFrames={{20}}
-            />
-          ) : null}}
-        </AbsoluteFill>
-      </CleanStageCamera>
-    </AbsoluteFill>
+    <TrackingSnapResolve
+      headline={{HEADLINE}}
+      subline={{SUBLINE || undefined}}
+      accentWord={{ACCENT_WORD || undefined}}
+      durationInFrames={{durationInFrames}}
+      bg={json.dumps(bg)}
+      ink={json.dumps(ink)}
+      accent={json.dumps(accent)}
+      displayFont={{fonts.display}}
+      bodyFont={{fonts.body}}
+      accentFont={{fonts.accent}}
+    />
   );
 }};
 """
-
-
-async def _llm_generate_scene_tsx(
-    scene: FreeformScenePlan,
-    scene_index: int,
-    storyboard: FreeformStoryboard,
-    *,
-    music_file: str,
-) -> str | None:
-    """Asks FreeAIRouter to craft bespoke, topic-specific TSX code using Studio Motion Kit."""
-    if os.getenv("KNOWLY_OFFLINE") == "1" or (
-        not os.getenv("GEMINI_API_KEY") and not os.getenv("GROQ_API_KEY")
-    ):
-        return None
-
-    comp_name = f"Scene{scene_index + 1:02d}"
-    bg, ink, muted_ink, accent, amb_mode = _surface_palette_expr(
-        scene.surface_mode, storyboard.palette
-    )
-    has_broll = bool(scene.broll_asset and scene.broll_asset.media_file)
-    broll_src = scene.broll_asset.media_file if scene.broll_asset else ""
-
-    kit_contract = f"""IMPORTS AVAILABLE (exact paths):
-- `import React from 'react';`
-- `import {{ AbsoluteFill, interpolate, spring, Easing, useCurrentFrame, useVideoConfig }} from 'remotion';`
-- `import {{ evolvePath }} from '@remotion/paths';`
-- `import {{ Sparkles, Zap, Compass, Layers, CheckCircle2, ArrowUpRight, Flame, Gauge, Coffee, Code2 }} from 'lucide-react';`
-- `import {{ AmbientLightMesh, BespokeSceneProps, CinematicBroll, CleanStageCamera, EditorialType, useGsapTimeline, beatProgress }} from '../../kit';`
-
-EXACT SIGNATURES:
-- `export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, beatFrames, palette, fonts }}) => {{ ... }}`
-- `const rootRef = useGsapTimeline((tl) => {{ tl.fromTo('.cls', {{ y: 20, opacity: 0 }}, {{ y: 0, opacity: 1, duration: 0.45, stagger: 0.1 }}, 0.1); }}, []);`
-- `<AmbientLightMesh palette={{{{ ...palette, bg: {json.dumps(bg)}, accent: {json.dumps(accent)}, ink: {json.dumps(ink)} }}}} mode={json.dumps(amb_mode)} showGrid={{true}} musicFile={json.dumps(music_file)} beatFrames={{beatFrames}} />`
-- `<EditorialType text={{...}} variant="display|headline" color={json.dumps(ink)} accentWord={{...}} accentColor={json.dumps(accent)} fontFamily={{fonts.display}} accentFontFamily={{fonts.accent}} align="left|center" maxWidthPx={{1200}} animation="mask_rise" />`
-- `<CinematicBroll src={json.dumps(broll_src)} mode={json.dumps(scene.broll_mode if has_broll else "full_bleed")} splitSide="right" sceneDurationFrames={{durationInFrames}} scrimOpacity={{0.56}} scrimDirection="bottom" borderRadius={{24}} />`
-- `<CleanStageCamera durationFrames={{durationInFrames}} phases={{[{{ at: 0, scale: 0.97, y: 12 }}, {{ at: 0.5, scale: 1.0, y: 0 }}, {{ at: 1, scale: 1.03, y: -8 }}]}}>...</CleanStageCamera>`"""
-
-    prompt = (
-        f"Write `{comp_name}.tsx` for scene #{scene_index + 1} of a bespoke Product Launch film.\n"
-        f"TOPIC: {storyboard.topic_summary}\n"
-        f"SCENE CONCEPT: {scene.visual_concept}\n"
-        f"LAYOUT ARCHETYPE: {scene.layout_archetype} | SURFACE: {scene.surface_mode} (bg={bg}, ink={ink}, accent={accent})\n"
-        f"COPY:\n"
-        f"- headline: {json.dumps(scene.headline, ensure_ascii=False)}\n"
-        f"- accentWord: {json.dumps(scene.accent_word, ensure_ascii=False)}\n"
-        f"- subline: {json.dumps(scene.subline, ensure_ascii=False)}\n"
-        f"- kicker: {json.dumps(scene.kicker, ensure_ascii=False)}\n"
-        f"- bullets: {json.dumps(scene.bullets, ensure_ascii=False)}\n"
-        f"- hasBroll: {has_broll}, brollSrc: {json.dumps(broll_src)}, brollMode: {scene.broll_mode}\n\n"
-        f"{kit_contract}\n\n"
-        "STRICT VISUAL & TS RULES:\n"
-        "1. NEVER redefine `useGsapTimeline` locally or write `as any` — import `useGsapTimeline` directly from `../../kit`.\n"
-        "2. TYPOGRAPHY HIERARCHY: Use `EditorialType` with `variant='display'` or `'headline'` ONLY ONCE for the main `headline`. NEVER render `bullets` with `EditorialType variant='display'|'headline'` — render bullets at 26–30px clean font inside sleek cards/rows.\n"
-        "3. If `hasBroll` is true, render `<CinematicBroll />` cleanly with high-contrast readable text.\n"
-        "4. NEVER use Math.random(), CSS @keyframes, CSS transition/animation, raw <img>/<video>, or Three.js. Output ONLY TSX code."
-    )
-    try:
-        from app.ai_router import FreeAIRouter
-
-        router = FreeAIRouter()
-        raw = await router.chat_or_code(
-            prompt=prompt,
-            system_prompt="You are a Principal Remotion + TypeScript Engineer. Output ONLY valid compiling TSX code.",
-            role="reasoning_code",
-            max_tokens=2600,
-        )
-        code = _sanitize_tsx_deterministic(_strip_code_fences(raw))
-        if f"export const {comp_name}" not in code or "from '../../kit'" not in code:
-            return None
-        return code
-    except Exception as exc:
-        _log.debug("LLM Scene TSX generation fell back on %s: %s", comp_name, exc)
-        return None
-
-
-class _GeneratedSceneEntry(BaseModel):
-    scene_index: int = Field(ge=1)
-    tsx_code: str
-
-
-class _GeneratedSceneBatch(BaseModel):
-    scenes: list[_GeneratedSceneEntry] = Field(default_factory=list)
-
-
-async def _llm_generate_scene_batch(
-    storyboard: FreeformStoryboard,
-    *,
-    music_file: str,
-) -> dict[int, str]:
-    """Generates bespoke TSX for non-trivial scenes in 1 batch LLM call to avoid 429 rate-limit bursts."""
-    if os.getenv("KNOWLY_OFFLINE") == "1" or (
-        not os.getenv("GEMINI_API_KEY") and not os.getenv("GROQ_API_KEY")
-    ):
-        return {}
-
-    scene_specs = []
-    for idx, sc in enumerate(storyboard.scenes, start=1):
-        bg, ink, muted_ink, accent, amb_mode = _surface_palette_expr(
-            sc.surface_mode, storyboard.palette
-        )
-        broll_src = sc.broll_asset.media_file if sc.broll_asset else ""
-        scene_specs.append(
-            {
-                "scene_index": idx,
-                "component_name": f"Scene{idx:02d}",
-                "layout_archetype": sc.layout_archetype,
-                "visual_concept": sc.visual_concept,
-                "surface_mode": sc.surface_mode,
-                "colors": {
-                    "bg": bg,
-                    "ink": ink,
-                    "muted": muted_ink,
-                    "accent": accent,
-                    "ambient_mode": amb_mode,
-                },
-                "kicker": sc.kicker,
-                "headline": sc.headline,
-                "accent_word": sc.accent_word,
-                "subline": sc.subline,
-                "bullets": sc.bullets[:3],
-                "has_broll": bool(broll_src),
-                "broll_src": broll_src,
-                "broll_mode": sc.broll_mode if broll_src else "none",
-            }
-        )
-
-    prompt = (
-        f"Generate bespoke React TSX files for up to 3 signature scenes of `{storyboard.topic_summary}` "
-        f"(specifically scene_index 1, 2, 3) using the Remotion Studio Motion Kit (`../../kit`).\n"
-        f"MUSIC FILE: {json.dumps(music_file)}\n"
-        f"SCENES SPEC:\n{json.dumps(scene_specs[:3], ensure_ascii=False, indent=2)}\n\n"
-        "STRICT CONTRACT:\n"
-        "- Imports: `import React from 'react';`, `import { AbsoluteFill, interpolate, useCurrentFrame } from 'remotion';`, "
-        "`import { evolvePath } from '@remotion/paths';`, `import { Sparkles, Zap, Compass, Layers, CheckCircle2, ArrowUpRight, Coffee } from 'lucide-react';`, "
-        "`import { AmbientLightMesh, BespokeSceneProps, CinematicBroll, CleanStageCamera, EditorialType, useGsapTimeline } from '../../kit';`\n"
-        "- Export `export const SceneXX: React.FC<BespokeSceneProps> = ({ durationInFrames, beatFrames, palette, fonts }) => { ... }`\n"
-        "- NEVER redefine `useGsapTimeline` locally! NEVER use `as any`! NEVER put `EditorialType variant='display'|'headline'` inside `.map()` for bullets (bullets MUST be 26–30px body font)! NEVER use Math.random, @keyframes, CSS transition, raw <img>/<video>, or Three.js!\n"
-        "- If `has_broll` is true, you MUST include `<CinematicBroll src={...} mode={...} sceneDurationFrames={durationInFrames} />`."
-    )
-    try:
-        from app.ai_router import FreeAIRouter
-
-        router = FreeAIRouter()
-        batch = await router.chat_structured(
-            _GeneratedSceneBatch,
-            prompt=prompt,
-            system_prompt="Principal Remotion Motion Designer & TypeScript Engineer. Output clean strictly-typed TSX scenes.",
-            role="reasoning_code",
-            max_tokens=5500,
-        )
-        out: dict[int, str] = {}
-        for item in batch.scenes:
-            code = _sanitize_tsx_deterministic(_strip_code_fences(item.tsx_code))
-            comp = f"Scene{item.scene_index:02d}"
-            if f"export const {comp}" in code and "from '../../kit'" in code:
-                out[item.scene_index] = code
-        return out
-    except Exception as exc:
-        _log.debug("Batch bespoke LLM scene generation fell back: %s", exc)
-        return {}
 
 
 def _build_composition_tsx(
@@ -1317,6 +785,11 @@ async def patch_scene_tsx(
     music_file: str,
 ) -> bool:
     """Patches a specific SceneXX.tsx based on Vision/Motion QA feedback and re-verifies lint + tsc."""
+    s_idx = scene_index_1_based - 1
+    if 0 <= s_idx < len(storyboard.scenes) and storyboard.scenes[s_idx].kinetic_primitive:
+        # Kinetic scenes map deterministically to kit/kinetic primitives; never let LLM mutate props/colors.
+        return False
+
     fname = f"Scene{scene_index_1_based:02d}.tsx"
     fpath = job_dir / fname
     if not fpath.is_file():
@@ -1334,6 +807,7 @@ async def patch_scene_tsx(
             prompt=(
                 f"Modify `{fname}` to fix this Visual/Motion QA issue: {issue_instruction}\n"
                 "Keep all studio motion kit imports and strict TypeScript types.\n"
+                "NEVER invent or alter BROLL_SRC file paths — keep all existing `broll/...` strings verbatim.\n"
                 f"Current file:\n```tsx\n{cur}\n```\nReturn ONLY updated TSX code."
             ),
             system_prompt="You are a Remotion Motion QA fixer. Output ONLY compiling TSX code.",
@@ -1341,6 +815,15 @@ async def patch_scene_tsx(
             max_tokens=2600,
         )
         patched = _sanitize_tsx_deterministic(_strip_code_fences(raw))
+        orig_brolls = set(re.findall(r"['\"](broll/[A-Za-z0-9_./-]+\.mp4)['\"]", cur))
+        new_brolls = set(re.findall(r"['\"](broll/[A-Za-z0-9_./-]+\.mp4)['\"]", patched))
+        if not new_brolls.issubset(orig_brolls):
+            _log.warning(
+                "Rejected LLM patch on %s attempting to invent B-Roll path %s",
+                fname,
+                new_brolls - orig_brolls,
+            )
+            return False
         if f"export const Scene{scene_index_1_based:02d}" in patched:
             fpath.write_text(patched, encoding="utf-8")
             lint_issues = lint_generated_tsx(job_dir)
@@ -1380,22 +863,13 @@ async def generate_bespoke_job_code(
     for old_tsx in job_dir.glob("Scene*.tsx"):
         old_tsx.unlink(missing_ok=True)
 
-    llm_batch = await _llm_generate_scene_batch(storyboard, music_file=music_file)
     broll_assets = []
     for idx, sc in enumerate(storyboard.scenes):
         if sc.broll_asset:
             broll_assets.append(sc.broll_asset)
-        llm_code = llm_batch.get(idx + 1)
-        if not llm_code and idx == 0:
-            llm_code = await _llm_generate_scene_tsx(sc, idx, storyboard, music_file=music_file)
-        code = llm_code or _synthesize_bespoke_scene_tsx(sc, idx, storyboard, music_file=music_file)
+        code = _synthesize_bespoke_scene_tsx(sc, idx, storyboard, music_file=music_file)
         scene_path = job_dir / f"Scene{idx + 1:02d}.tsx"
         scene_path.write_text(code, encoding="utf-8")
-
-        # Immediate per-scene lint check -> replace with clean synthesized TSX if LLM broke rules
-        if lint_generated_tsx(job_dir):
-            fb = _synthesize_bespoke_scene_tsx(sc, idx, storyboard, music_file=music_file)
-            scene_path.write_text(fb, encoding="utf-8")
 
     comp_tsx = _build_composition_tsx(
         storyboard, audio_cues, music_file, font_faces, font_families, fps=fps

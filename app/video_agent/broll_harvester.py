@@ -155,7 +155,7 @@ async def _vision_accepts_media(
     scene_headline: str = "",
     visual_world_mood: str = "",
 ) -> bool:
-    """Fast direct Gemini Flash Vision gate rejecting watermarks, severe blur, or off-topic rooms/pets."""
+    """Fast direct Gemini Flash Vision gate rejecting watermarks, template plates/boxes, or off-topic clips."""
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if _is_offline() or not api_key or not image_bytes:
         return True
@@ -163,14 +163,18 @@ async def _vision_accepts_media(
         b64 = base64.b64encode(image_bytes).decode("ascii")
         head_txt = scene_headline or query
         prompt = (
-            f"Evaluate this B-Roll frame for query '{query}' (scene: '{head_txt}', context: '{product_domain}').\n"
-            "REJECT (approved: false) ONLY if:\n"
-            "1. Unusable severe blur, completely black/blank frame, or visible stock watermark/logo;\n"
-            "2. Totally irrelevant junk (bedrooms, messy living room, pets, loud overlaid subtitles).\n"
-            "Cinematic shallow depth-of-field, dark/warm tones, hands, workspaces, architecture, coffee/gadgets matching the query are APPROVED.\n"
+            f"Evaluate this B-Roll frame for query '{query}' (scene: '{head_txt}', product_context: '{product_domain}').\n"
+            "REJECT (approved: false) if ANY of the following holds:\n"
+            "1. Unusable severe blur, completely black/white frame, or visible stock watermark/logo;\n"
+            "2. Stock video TEMPLATE graphics: embedded empty rectangular boxes, title plates, lower-thirds, motion-graphics card borders, placeholder frames, fake UI frames, or burnt-in overlaid text/subtitles (B-Roll MUST be clean raw full-bleed camera photography/footage);\n"
+            "3. Clear domain mismatch to product_context (e.g., audio recording studio/microphones/mixers when product is coffee/kitchenware or coding; bedrooms, messy living rooms, pets, random unrelated clip).\n"
+            "Clean raw full-bleed cinematography, shallow depth-of-field, hands, workspaces, hardware, coffee/pour/steam, or coding displays matching product_context are APPROVED.\n"
             'Return strict JSON: {"approved": true|false, "reason": "short"}'
         )
-        model = os.getenv("GEMINI_VISION_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+        model = (
+            os.getenv("GEMINI_VISION_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip()
+            or "gemini-3.5-flash-lite"
+        )
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
         payload = {
             "contents": [
@@ -486,6 +490,42 @@ async def _search_open_media_fallback(
     return out
 
 
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _domain_fallback_pool(topic_context: str) -> list[str]:
+    low = (topic_context or "").lower()
+    if any(
+        k in low for k in ("coffee", "espresso", "brew", "barista", "кофе", "кофевар", "эспрессо")
+    ):
+        return [
+            "espresso extraction crema close up",
+            "pouring hot coffee steam dark background",
+            "artisan ceramic coffee cup morning",
+            "barista pouring latte macro",
+        ]
+    if any(
+        k in low
+        for k in ("code", "vibe", "dev", "software", "ai", "terminal", "кодинг", "разработ", "иде")
+    ):
+        return [
+            "developer typing laptop dark room",
+            "programming monitor code screen",
+            "hands mechanical keyboard close up",
+            "modern minimalist dark workspace desk",
+        ]
+    return [
+        "sleek minimalist hardware close up",
+        "modern industrial design studio lighting",
+        "hands operating futuristic gadget close up",
+    ]
+
+
 async def hunt_broll_for_query(
     query: str,
     *,
@@ -493,6 +533,8 @@ async def hunt_broll_for_query(
     aspect_ratio: str = "16:9",
     vault_dir: Path = VAULT_DIR,
     exclude_files: set[str] | None = None,
+    exclude_urls: set[str] | None = None,
+    exclude_hashes: set[str] | None = None,
     product_domain: str = "",
     scene_headline: str = "",
     visual_world_mood: str = "",
@@ -504,6 +546,8 @@ async def hunt_broll_for_query(
         return None
 
     excluded = exclude_files if exclude_files is not None else set()
+    used_urls = exclude_urls if exclude_urls is not None else set()
+    used_hashes = exclude_hashes if exclude_hashes is not None else set()
     vault_broll = vault_dir / "broll"
     vault_broll.mkdir(parents=True, exist_ok=True)
     pub_broll = public_dir / "broll"
@@ -517,21 +561,30 @@ async def hunt_broll_for_query(
     if isinstance(cached, dict):
         c_path = Path(str(cached.get("path") or ""))
         c_type = str(cached.get("mediaType") or "video")
+        c_url = str(cached.get("source_url") or "")
         rel_name = f"broll/{c_path.name}"
         if (
             (not video_only or (c_type == "video" and c_path.suffix.lower() == ".mp4"))
             and c_path.exists()
             and c_path.stat().st_size > 10_000
             and rel_name not in excluded
+            and (not c_url or c_url not in used_urls)
         ):
-            dst = pub_broll / c_path.name
-            shutil.copy2(c_path, dst)
-            excluded.add(rel_name)
-            return {
-                "mediaType": c_type,
-                "mediaFile": rel_name,
-                "source": str(cached.get("source") or "vault"),
-            }
+            c_hash = str(cached.get("content_hash") or "") or _file_sha256(c_path)
+            if c_hash not in used_hashes:
+                dst = pub_broll / c_path.name
+                shutil.copy2(c_path, dst)
+                excluded.add(rel_name)
+                used_hashes.add(c_hash)
+                if c_url:
+                    used_urls.add(c_url)
+                return {
+                    "mediaType": c_type,
+                    "mediaFile": rel_name,
+                    "source": str(cached.get("source") or "vault"),
+                    "sourceUrl": c_url,
+                    "contentHash": c_hash,
+                }
 
     if _is_offline():
         return None
@@ -566,9 +619,12 @@ async def hunt_broll_for_query(
                     break
 
         # Download and Vision-verify video candidate first (prefer real motion video!)
-        for idx, cand in enumerate(video_candidates[:5]):
+        for idx, cand in enumerate(video_candidates[:6]):
             try:
-                resp = await client.get(cand["url"])
+                cand_url = str(cand.get("url") or "")
+                if not cand_url or cand_url in used_urls:
+                    continue
+                resp = await client.get(cand_url)
                 if (
                     resp.status_code != 200
                     or len(resp.content) < 40_000
@@ -577,8 +633,8 @@ async def hunt_broll_for_query(
                     continue
                 src_ext = (
                     ".webm"
-                    if ".webm" in cand["url"].lower()
-                    else (".ogv" if ".ogv" in cand["url"].lower() else ".mp4")
+                    if ".webm" in cand_url.lower()
+                    else (".ogv" if ".ogv" in cand_url.lower() else ".mp4")
                 )
                 with tempfile.NamedTemporaryFile(suffix=src_ext, delete=False) as tmp:
                     tmp.write(resp.content)
@@ -586,6 +642,11 @@ async def hunt_broll_for_query(
                 try:
                     trimmed_vault_mp4 = vault_broll / f"{q_hash}_{idx}.mp4"
                     if not _trim_and_normalize_video(raw_mp4, trimmed_vault_mp4, aspect_ratio):
+                        continue
+                    c_hash = _file_sha256(trimmed_vault_mp4)
+                    if c_hash in used_hashes:
+                        _log.info("Rejected duplicate hash B-Roll for %r", clean_q)
+                        trimmed_vault_mp4.unlink(missing_ok=True)
                         continue
                     motion_score = compute_video_motion_score(trimmed_vault_mp4)
                     if motion_score < 1.2:
@@ -616,11 +677,15 @@ async def hunt_broll_for_query(
                     shutil.copy2(trimmed_vault_mp4, dst)
                     rel_vid = f"broll/{dst.name}"
                     excluded.add(rel_vid)
+                    used_urls.add(cand_url)
+                    used_hashes.add(c_hash)
                     broll_index[q_hash] = {
                         "query": clean_q,
                         "aspect_ratio": aspect_ratio,
                         "mediaType": "video",
                         "path": str(trimmed_vault_mp4),
+                        "source_url": cand_url,
+                        "content_hash": c_hash,
                         "motion_score": motion_score,
                         "source": cand["source"],
                         "updated_at": time.time(),
@@ -631,6 +696,8 @@ async def hunt_broll_for_query(
                         "mediaType": "video",
                         "mediaFile": rel_vid,
                         "source": cand["source"],
+                        "sourceUrl": cand_url,
+                        "contentHash": c_hash,
                     }
                 finally:
                     raw_mp4.unlink(missing_ok=True)
@@ -647,13 +714,31 @@ async def hunt_broll_for_query(
                 raw_pw.unlink(missing_ok=True)
                 if not ok:
                     continue
+                c_hash = _file_sha256(trimmed_pw)
+                if c_hash in used_hashes:
+                    trimmed_pw.unlink(missing_ok=True)
+                    continue
+                frame_jpg = _extract_first_frame_jpeg(trimmed_pw)
+                if frame_jpg and not await _vision_accepts_media(
+                    frame_jpg,
+                    clean_q,
+                    product_domain=product_domain,
+                    scene_headline=scene_headline,
+                    visual_world_mood=visual_world_mood,
+                ):
+                    trimmed_pw.unlink(missing_ok=True)
+                    continue
                 dst = pub_broll / trimmed_pw.name
                 shutil.copy2(trimmed_pw, dst)
+                rel_pw = f"broll/{dst.name}"
+                excluded.add(rel_pw)
+                used_hashes.add(c_hash)
                 broll_index[q_hash] = {
                     "query": clean_q,
                     "aspect_ratio": aspect_ratio,
                     "mediaType": "video",
                     "path": str(trimmed_pw),
+                    "content_hash": c_hash,
                     "source": pw_item["source"],
                     "updated_at": time.time(),
                 }
@@ -661,8 +746,9 @@ async def hunt_broll_for_query(
                 save_vault_index(index, vault_dir)
                 return {
                     "mediaType": "video",
-                    "mediaFile": f"broll/{dst.name}",
+                    "mediaFile": rel_pw,
                     "source": pw_item["source"],
+                    "contentHash": c_hash,
                 }
         except Exception:
             pass
@@ -755,13 +841,16 @@ async def harvest_real_broll_for_job(
     visual_mood: str = "",
     vault_dir: Path = VAULT_DIR,
 ) -> dict[str, BrollAssetSpec]:
-    """Downloads real sharp .mp4 B-Roll clips per slot into public/broll/<job_id>/ without duplicates."""
+    """Downloads real sharp .mp4 B-Roll clips per slot into public/broll/<job_id>/ without URL or SHA-256 duplicates."""
     job_broll_dir = public_dir / "broll" / job_id
     job_broll_dir.mkdir(parents=True, exist_ok=True)
     exclude_files: set[str] = set()
     used_sources: set[str] = set()
+    used_urls: set[str] = set()
+    used_hashes: set[str] = set()
     out: dict[str, BrollAssetSpec] = {}
     w, h = _target_dims_for_aspect(aspect_ratio)
+    fallback_pool = _domain_fallback_pool(topic_context)
 
     for slot_idx, slot in enumerate(slots):
         slot_id = str(slot.get("slot_id") or f"slot_{len(out) + 1}")
@@ -770,12 +859,11 @@ async def harvest_real_broll_for_job(
         if not query:
             continue
 
-        fallback_pool = (
-            ["developer coding laptop", "hands typing keyboard", "modern creative office"]
-            if any(k in topic_context.lower() for k in ("code", "vibe", "софт", "разработ", "иде"))
-            else ["minimalist studio technology", "modern lifestyle close up", "morning sunlight desk"]
-        )
-        queries_to_try = [query, fallback_pool[slot_idx % len(fallback_pool)], fallback_pool[(slot_idx + 1) % len(fallback_pool)]]
+        queries_to_try = [
+            query,
+            fallback_pool[slot_idx % len(fallback_pool)],
+            fallback_pool[(slot_idx + 1) % len(fallback_pool)],
+        ]
 
         hit = None
         for q_try in queries_to_try:
@@ -785,6 +873,8 @@ async def harvest_real_broll_for_job(
                 aspect_ratio=aspect_ratio,
                 vault_dir=vault_dir,
                 exclude_files=exclude_files,
+                exclude_urls=used_urls,
+                exclude_hashes=used_hashes,
                 product_domain=topic_context,
                 scene_headline=headline,
                 visual_world_mood=visual_mood,
@@ -800,7 +890,13 @@ async def harvest_real_broll_for_job(
         src_path = public_dir / src_rel
         if not src_path.is_file() or src_rel in used_sources:
             continue
+        c_hash = str(hit.get("contentHash") or "") or _file_sha256(src_path)
+        if c_hash in used_hashes and hit.get("contentHash") != c_hash:
+            continue
         used_sources.add(src_rel)
+        used_hashes.add(c_hash)
+        if hit.get("sourceUrl"):
+            used_urls.add(str(hit["sourceUrl"]))
 
         dest_name = f"{slot_id}.mp4"
         dest_path = job_broll_dir / dest_name

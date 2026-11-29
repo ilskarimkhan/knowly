@@ -38,6 +38,25 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Kinetic Typography Engine (11 Primitives), Audio-Text Event Lock & B-Roll Anti-Template Dedup QA
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Кинетическая библиотека примитивов и WCAG-контраст (`remotion_studio/src/kit/`)**:
+    - Создан `color.ts` (`ensureReadableAccent`, автоматическое осветление тёмных акцентов до `>= 7.8:1` на тёмном фоне/B-Roll) и исправлен `EditorialType.tsx` (`columnGap: '0.32em'`, курсивные отступы без склейки слов).
+    - Реализованы **11** детерминированных кинетических примитивов в `remotion_studio/src/kit/kinetic/`: `StaccatoBeatFlash`, `SlotMachineWordRoll`, `WordKickSwap`, `ZDepthSlamIn`, `ZDepthFlyThrough`, `InlineObjectPop`, `KineticEchoStack`, `MaskedWipeInvert`, `TrackingSnapResolve`, `KineticBrollOverlay`, `PunchLockupFinale`.
+  - **2. Режиссура, Audio-Text Lock и детерминированный Codegen (`app/video_agent/`)**:
+    - `director.py` и `schemas.py`: заменена 5-сценовая схема на 8-актовую кинетическую хореографию (`apple_kinetic_burp` vs `openai_editorial_kinetic` с анти-повтором через `generation_memory`, `16` текстовых битов за `22–26s`, `7–8` уникальных примитивов, блок обрывов на `каждой`/`каждом`/`любой` в `_DANGLING_PREPOSITIONS`).
+    - `audio_engine.py`: реализован `plan_kinetic_audio_events` (`from = event_frame - peak_offset_frames` для каждого сдвига/удара/попа текста, `0.25–0.45`).
+    - `scene_coder.py`, `pipeline.py`, `renderer.py`: детерминированный синтез сцен из `../../kit`, запрет неконтролируемых LLM-патчей поверх кинетических сцен в `patch_scene_tsx`, проверка `broll/...mp4` в `lint_generated_tsx`, обновлены сэмплы `render_bespoke_probe_sheet` и fallback `InlineObjectPop -> icon`.
+  - **3. Анти-дубль и анти-шаблон B-Roll QA (`app/video_agent/broll_harvester.py`)**:
+    - Внедрена SHA-256 (`_file_sha256`) и `source_url` дедупликация в кэше и свежей загрузке, усилен Gemini Vision-гейт против стоковых прямоугольников/плашек и доменных несовпадений, заменены общие fallback-запросы на `_domain_fallback_pool`.
+  - **4. Верификация и экзамен из 2 контрастных роликов (`--concurrency=2`)**:
+    - `ruff check app/ tests/ run_telegram_bot.py`: `All checks passed!`; `npx tsc --noEmit`: `0`; `19/19` (`test_product_launch_video_agent`) + `35/35` (`test_video_intake_bugfix`, `test_product_launch_video_agent`, `test_phase3_video_integration`, `test_brain_orchestrator`): `OK`.
+    - `remotion_studio/out/kinetic_a_aether_brew.mp4` (`Aether Brew`, `obsidian_cinema` / `apple_kinetic_burp`, `24.170s`, `1920x1080`, `30.0 fps`, `h264`/`yuv420p`/`aac`, `4,302,665` байт, `16` текстовых битов, `7` примитивов, `17` SFX-кью, `3` уникальных `.mp4` кофе B-Roll, `Motion QA passed=True`).
+    - `remotion_studio/out/kinetic_b_vibecoding.mp4` (`Vibe-coding`, `swiss_editorial` / `openai_editorial_kinetic`, `23.080s`, `1920x1080`, `30.0 fps`, `h264`/`yuv420p`/`aac`, `3,760,766` байт, `16` текстовых битов, `8` примитивов, `16` SFX-кью, `2` уникальных `.mp4` coding B-Roll, `Motion QA passed=True`). Оба `probe_sheet.png` проверены визуально.
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен на новом Kinetic Typography движке и готов к проверке в Telegram.
+
 ### `[Gemini]` — Free-Form Director, Studio Motion Kit (GSAP + AmbientLightMesh + Real B-Roll), Bespoke TSX Codegen & Clean Audio Vault
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

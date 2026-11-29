@@ -1,4 +1,5 @@
 export { useGsapTimeline, seekGsapTimeline, beatProgress } from './useGsapTimeline';
+export { ensureReadableAccent, isDarkColor, contrastRatio } from './color';
 export { AmbientLightMesh } from './AmbientLightMesh';
 export type { AmbientLightMeshProps, PaletteTokens } from './AmbientLightMesh';
 export { EditorialType } from './EditorialType';
@@ -18,6 +19,7 @@ export {
   CLEAN_MASK_WIPE_FRAMES,
 } from './transitions';
 export type { CleanTransitionKind, SceneTransitionProps } from './transitions';
+export * from './kinetic';
 
 export interface BespokeFontFace {
   family: string;

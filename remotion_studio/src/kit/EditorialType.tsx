@@ -1,5 +1,6 @@
 import React from 'react';
 import { Easing, interpolate, useCurrentFrame, useVideoConfig } from 'remotion';
+import { ensureReadableAccent } from './color';
 
 export type EditorialVariant = 'display' | 'headline' | 'subline' | 'kicker' | 'stat';
 export type EditorialAnimation = 'mask_rise' | 'focus_blur' | 'word_spotlight' | 'opposing_split';
@@ -8,6 +9,7 @@ export interface EditorialTypeProps {
   text: string;
   variant?: EditorialVariant;
   color?: string;
+  bgColor?: string;
   accentWord?: string;
   accentColor?: string;
   fontFamily?: string;
@@ -57,6 +59,7 @@ export const EditorialType: React.FC<EditorialTypeProps> = ({
   text,
   variant = 'headline',
   color = '#FAFAFA',
+  bgColor,
   accentWord = '',
   accentColor = '#3B82F6',
   fontFamily,
@@ -77,12 +80,13 @@ export const EditorialType: React.FC<EditorialTypeProps> = ({
   const resolvedWeight = weight ?? (variant === 'subline' ? 400 : variant === 'kicker' ? 600 : 700);
   const words = String(text || '').trim().split(/\s+/).filter(Boolean);
   const accentClean = accentWord.trim().toLowerCase().replace(/[.,!?:;«»"']/g, '');
+  const resolvedAccentColor = bgColor ? ensureReadableAccent(accentColor, bgColor, 5.0) : accentColor;
 
   const tracking =
     variant === 'display' || variant === 'stat'
-      ? '-0.035em'
+      ? '-0.03em'
       : variant === 'headline'
-        ? '-0.025em'
+        ? '-0.02em'
         : variant === 'kicker'
           ? '0.06em'
           : '-0.01em';
@@ -109,8 +113,8 @@ export const EditorialType: React.FC<EditorialTypeProps> = ({
           flexWrap: 'wrap',
           justifyContent:
             align === 'center' ? 'center' : align === 'right' ? 'flex-end' : 'flex-start',
-          columnGap: '0.28em',
-          rowGap: '0.08em',
+          columnGap: '0.32em',
+          rowGap: '0.10em',
         }}
       >
         {words.map((word, idx) => {
@@ -168,10 +172,12 @@ export const EditorialType: React.FC<EditorialTypeProps> = ({
                 transform,
                 filter,
                 clipPath,
-                color: isAccent ? accentColor : color,
+                color: isAccent ? resolvedAccentColor : color,
                 fontFamily: isAccent && accentFontFamily ? accentFontFamily : undefined,
                 fontWeight: isAccent ? 700 : resolvedWeight === 700 && idx % 3 === 1 && !accentClean ? 300 : resolvedWeight,
                 fontStyle: isAccent && accentFontFamily ? 'italic' : undefined,
+                paddingLeft: isAccent && accentFontFamily ? '0.06em' : undefined,
+                paddingRight: isAccent && accentFontFamily ? '0.08em' : undefined,
               }}
             >
               {word}

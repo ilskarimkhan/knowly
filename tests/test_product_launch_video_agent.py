@@ -707,22 +707,43 @@ class ProductLaunchIntakeAndAudioTests(unittest.IsolatedAsyncioTestCase):
             b_coffee, beat_map=bm, bar_frames=bars, job_id="t_coffee"
         )
 
-        self.assertGreaterEqual(len(sb1.scenes), 5)
-        self.assertGreaterEqual(len(sb2.scenes), 5)
+        self.assertGreaterEqual(len(sb1.scenes), 7)
+        self.assertGreaterEqual(len(sb2.scenes), 7)
         self.assertNotEqual(
-            [s.layout_archetype for s in sb1.scenes],
-            [s.layout_archetype for s in sb2.scenes],
+            [s.kinetic_primitive for s in sb1.scenes],
+            [s.kinetic_primitive for s in sb2.scenes],
         )
         for sb in (sb1, sb2):
             total_s = sb.total_frames / 30.0
             self.assertGreaterEqual(total_s, 21.5)
-            self.assertLessEqual(total_s, 29.0)
+            self.assertLessEqual(total_s, 27.0)
+            self.assertGreaterEqual(sb.total_text_beats, 14)
+            self.assertGreaterEqual(len(sb.distinct_primitives), 6)
             broll_slots = [s for s in sb.scenes if s.broll_query and s.broll_mode != "none"]
             self.assertGreaterEqual(len(broll_slots), 2)
             self.assertLessEqual(len(broll_slots), 4)
             for sc in sb.scenes:
-                words = len(" ".join([sc.headline, sc.subline, *sc.bullets]).split())
-                self.assertGreaterEqual(sc.duration_sec + 0.05, words / 2.6 + 0.75)
+                self.assertGreaterEqual(sc.duration_sec, 1.4)
+                self.assertLessEqual(sc.duration_sec, 4.6)
+
+        # Anti-repeat: second run with memory of first must flip kinetic profile & opener
+        sb_repeat = await director.plan_freeform_storyboard(
+            b_coffee,
+            beat_map=bm,
+            bar_frames=bars,
+            memory_history=[
+                {
+                    "kinetic_profile": sb2.story_arc,
+                    "opening_primitive": sb2.scenes[0].kinetic_primitive,
+                }
+            ],
+            job_id="t_coffee_2",
+        )
+        self.assertNotEqual(sb_repeat.story_arc, sb2.story_arc)
+        self.assertNotEqual(
+            sb_repeat.scenes[0].kinetic_primitive,
+            sb2.scenes[0].kinetic_primitive,
+        )
 
         dirty_sb = FreeformStoryboard(
             job_id="t_dirty",
@@ -911,6 +932,112 @@ class ProductLaunchIntakeAndAudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(res), 1)
         self.assertEqual(res[0]["source"], "wikimedia_video")
         self.assertTrue(res[0]["url"].endswith(".webm"))
+
+    async def test_kinetic_audio_events_and_broll_hash_deduplication(self) -> None:
+        from app.video_agent import director
+        from app.video_agent.audio_engine import plan_kinetic_audio_events
+        from app.video_agent.audio_vault import save_vault_index
+        from app.video_agent.broll_harvester import hunt_broll_for_query
+        from app.video_agent.schemas import BeatMapSpec
+
+        bm = BeatMapSpec(bpm=120.0, beatFrames=list(range(0, 960, 15)), dropFrame=240)
+        b_coffee = CreativeBrief(
+            subject_type="product",
+            product_name="Aether Brew",
+            one_line_pitch="Умная кофеварка точного пролива",
+            aspect_ratio="16:9",
+            language="ru",
+        )
+        sb = await director.plan_freeform_storyboard(
+            b_coffee, beat_map=bm, bar_frames=list(range(0, 960, 60)), job_id="t_kin_sfx"
+        )
+        catalog = {
+            "soft_whoosh": {
+                "file": "sfx/launch_clean/soft_whoosh/soft_whoosh_01.wav",
+                "peak_offset_frames": 6,
+                "duration_sec": 0.5,
+            },
+            "clean_sub": {
+                "file": "sfx/launch_clean/clean_sub/clean_sub_01.wav",
+                "peak_offset_frames": 3,
+                "duration_sec": 0.4,
+            },
+            "ui_click": {
+                "file": "sfx/launch_clean/ui_click/ui_click_01.wav",
+                "peak_offset_frames": 1,
+                "duration_sec": 0.1,
+            },
+            "gentle_rise": {
+                "file": "sfx/launch_clean/gentle_rise/gentle_rise_01.wav",
+                "peak_offset_frames": 20,
+                "duration_sec": 1.0,
+            },
+        }
+        cues = plan_kinetic_audio_events(sb, catalog, fps=30)
+        self.assertGreaterEqual(len(cues), 12)
+        for c in cues:
+            self.assertEqual(c.from_frame, max(0, c.event_frame - c.peak_offset_frames))
+            self.assertLessEqual(c.volume, 0.45)
+
+        # Verify SHA-256 + URL deduplication rejects identical cached bytes under two different queries
+        with tempfile.TemporaryDirectory() as tmp_d:
+            root = Path(tmp_d)
+            v_dir = root / "vault"
+            p_dir = root / "public"
+            (v_dir / "broll").mkdir(parents=True)
+            p_dir.mkdir(parents=True)
+            dup_clip = v_dir / "broll" / "same_clip.mp4"
+            dup_clip.write_bytes(b"FAKE_MP4_BYTES_" * 1500)
+
+            from app.video_agent.broll_harvester import _file_sha256, _query_key
+
+            q1 = "coffee beans roast"
+            q2 = "espresso crema pour"
+            clip_hash = _file_sha256(dup_clip)
+            save_vault_index(
+                {
+                    "broll": {
+                        _query_key(q1, "16:9"): {
+                            "query": q1,
+                            "mediaType": "video",
+                            "path": str(dup_clip),
+                            "source_url": "https://cdn.example.com/same.mp4",
+                            "content_hash": clip_hash,
+                            "source": "pixabay_video",
+                        },
+                        _query_key(q2, "16:9"): {
+                            "query": q2,
+                            "mediaType": "video",
+                            "path": str(dup_clip),
+                            "source_url": "https://cdn.example.com/same.mp4",
+                            "content_hash": clip_hash,
+                            "source": "pixabay_video",
+                        },
+                    }
+                },
+                v_dir,
+            )
+            ex_files: set[str] = set()
+            ex_urls: set[str] = set()
+            ex_hashes: set[str] = set()
+            h1 = await hunt_broll_for_query(
+                q1,
+                public_dir=p_dir,
+                vault_dir=v_dir,
+                exclude_files=ex_files,
+                exclude_urls=ex_urls,
+                exclude_hashes=ex_hashes,
+            )
+            self.assertIsNotNone(h1)
+            h2 = await hunt_broll_for_query(
+                q2,
+                public_dir=p_dir,
+                vault_dir=v_dir,
+                exclude_files=ex_files,
+                exclude_urls=ex_urls,
+                exclude_hashes=ex_hashes,
+            )
+            self.assertIsNone(h2)
 
 
 if __name__ == "__main__":
