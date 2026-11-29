@@ -188,6 +188,13 @@ export const SfxEventSchema = z.object({
   peakOffsetFrames: z.number().int().min(0).default(0),
 });
 
+export const BreathGapSchema = z.object({
+  startFrame: z.number().int().min(0),
+  endFrame: z.number().int().min(1),
+  duckDb: z.number().min(-60).max(0).default(-30),
+  fadeFrames: z.number().int().min(1).max(12).default(4),
+});
+
 export const BeatMapSchema = z.object({
   bpm: z.number().default(120),
   beatFrames: z.array(z.number().int()).default([]),
@@ -203,6 +210,7 @@ export const VideoTimelineSpecSchema = z.object({
   visualWorld: VisualWorldSchema.default('obsidian_cinema'),
   storyArc: StoryArcSchema.default('manifesto_fast'),
   pacingProfile: PacingProfileSchema.default('balanced_keynote'),
+  referenceBlueprintId: z.string().default(''),
   playbookId: z.string().default('apple_dont_blink'),
   visualPreset: VisualPresetSchema.default('apple_obsidian'),
   productName: z.string(),
@@ -221,6 +229,7 @@ export const VideoTimelineSpecSchema = z.object({
   beatMap: BeatMapSchema.default({ bpm: 120, beatFrames: [], dropFrame: 240 }),
   scenes: z.array(TimelineSceneSchema).min(1),
   sfxEvents: z.array(SfxEventSchema).default([]),
+  breathGaps: z.array(BreathGapSchema).default([]),
 });
 
 export type VideoTimelineSpec = z.infer<typeof VideoTimelineSpecSchema>;

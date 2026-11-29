@@ -38,6 +38,23 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Reference DNA + Studio Audio Vault & Blueprint-Driven Breath Gaps
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Загрузчик и «рентген» эталонов (`references/`, `app/video_agent/reference_fetcher.py`, `reference_analyzer.py`)**:
+    - Добавлены `references/urls.txt` (опциональные пользовательские ссылки) + `reference_fetcher.py` (`yt-dlp`, фильтр `15–120s`, до `1080p mp4`, авто-склейка фрагментов `.f*.mp4 + .f*.m4a` через `ffmpeg`, fallback на `ytsearch5`). Скачаны все **8/8** эталонов в `references/raw/` (в `.gitignore`).
+    - Реализован `reference_analyzer.py`: точные склейки через `PySceneDetect` (`ContentDetector`), аудио-ДСП (`bpm`, `beat_times_sec`, `energy_curve`, `breath_gaps` паузы перед кульминацией) + мультимодальный разбор видео через `gemini-3.5-flash-lite` в `references/blueprints/*.json` (`8/8` разобрано) и автоотчёт `references/gap_report.md`.
+  - **2. Studio Audio Vault Builder (`app/video_agent/audio_vault_builder.py`, `audio_vault.py`, `audio_engine.py`)**:
+    - Собраны 6 чистых пулов SFX в `assets_vault/sfx/` (`ui_click` 6, `soft_whoosh` 5, `sub_impact` 5, `riser` 5, `chime` 5, `shutter` 5; Kenney CC0 + Freesound + zero-hiss fallback, `loudnorm` + `peak_offset_frames`) и авто-ротация вариаций в `snap_timeline_to_beats`.
+    - Добавлен авто-индексатор пользовательских `.mp3`/`.wav` в `assets_vault/music/` (`source="user_local"`, `loudnorm`, `BeatMapSpec`); в `MUSIC_BLACKLIST` добавлены `"battle"`, `"war"`, `"cinematic soundtrack"`. Все **5/5** слотов музыки прошли Freesound + Gemini Audio QA (`>= 8/10`).
+  - **3. Интеграция чертежей и пауз дыхания (`creative_matrix.py`, `director.py`, `pipeline.py`, `schemas.py`, `remotion_studio/src/ProductLaunchVideo.tsx`, `schema.ts`, `Root.tsx`)**:
+    - `choose_reference_blueprint` выбирает `ReferenceBlueprint` без повтора подряд (через `generation_memory.json`); `director.py` строит сцены по сетке эталона (разнообразя средние слоты) и планирует `BreathGapSpec` (`-30.0 dB` на ~`0.30s` перед раскрытием `UiMorphStageScene`), а `ProductLaunchVideo.tsx` плавно приглушает музыку на интервале `breathGaps`.
+  - **4. Верификация**:
+    - `tsc --noEmit`: `0`; `ruff format` & `ruff check app/ tests/ run_telegram_bot.py`: `All checks passed!`; `26/26` unittest (`test_product_launch_video_agent`, `test_phase3_video_integration`, `test_phase4_artifact_editor`, `test_brain_orchestrator`): `OK`.
+    - Живые прогоны: `reference_fetcher` (`8/8` MP4), `reference_analyzer` (`8/8` `gemini-3.5-flash-lite` blueprints + `gap_report.md`), `audio_vault_builder` (`6` SFX-пулов + `5/5` Freesound музыки `8–9/10`), dry-run на `apple_dont_blink` (`9` уникальных сцен, `breathGaps=[148..157fr, -30dB]`, `anti_slop=[]`).
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен с Reference DNA + Studio Audio Vault; приоритеты развития описаны в `references/gap_report.md`.
+
 ### `[Gemini]` — Video Studio v4 Anti-Template Architecture, Gemini Audio QA Vault & Remotion Scene Timing Fix
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

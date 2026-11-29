@@ -184,7 +184,29 @@ export const ProductLaunchVideo: React.FC<VideoTimelineSpec> = (spec) => {
               [1, 0.08],
               { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }
             );
-            return spec.musicVolume * fadeIn * fadeOut;
+            let breathMult = 1.0;
+            for (const gap of spec.breathGaps || []) {
+              const fade = Math.max(1, gap.fadeFrames || 4);
+              const duckGain = Math.pow(10, (gap.duckDb ?? -30) / 20);
+              const enterF = Math.max(0, gap.startFrame - fade);
+              const exitF = gap.endFrame + fade;
+              if (f >= enterF && f <= exitF) {
+                const mult =
+                  f < gap.startFrame
+                    ? interpolate(f, [enterF, gap.startFrame], [1, duckGain], {
+                        extrapolateLeft: 'clamp',
+                        extrapolateRight: 'clamp',
+                      })
+                    : f <= gap.endFrame
+                      ? duckGain
+                      : interpolate(f, [gap.endFrame, exitF], [duckGain, 1], {
+                          extrapolateLeft: 'clamp',
+                          extrapolateRight: 'clamp',
+                        });
+                breathMult = Math.min(breathMult, mult);
+              }
+            }
+            return spec.musicVolume * fadeIn * fadeOut * breathMult;
           }}
         />
       ) : null}

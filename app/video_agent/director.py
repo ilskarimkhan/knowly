@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
@@ -12,9 +13,11 @@ from app.video_agent.copywriter import LaunchCopyDeck, generate_launch_copy_deck
 from app.video_agent.creative_matrix import (
     CreativeDirection,
     choose_creative_direction,
+    choose_reference_blueprint,
 )
 from app.video_agent.schemas import (
     BeatMapSpec,
+    BreathGapSpec,
     CreativeBrief,
     CreativePlan,
     FontFaceSpec,
@@ -139,6 +142,217 @@ def enforce_pacing_and_polarity(
     return spec
 
 
+def _scene_starts_for_spec(spec: VideoTimelineSpec) -> list[int]:
+    starts: list[int] = []
+    cur = 0
+    n = len(spec.scenes)
+    for idx, sc in enumerate(spec.scenes):
+        starts.append(cur)
+        is_cut = sc.transitionType in ("cut", "hard_cut", "zoom_cut") or idx == n - 1
+        trans = 0 if is_cut else sc.transitionDurationInFrames
+        cur += max(1, sc.durationInFrames - trans)
+    return starts
+
+
+def _steps_from_reference_blueprint(
+    blueprint: Any,
+    fallback_steps: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Translates a ReferenceBlueprint's shot_map into 7-10 weighted Remotion steps."""
+    raw_shots = list(getattr(blueprint, "shot_map", []) or [])
+    if len(raw_shots) < 3:
+        return fallback_steps
+
+    layout_to_scene = {
+        "centered": ("KineticHookScene", "centered_minimal"),
+        "split_50_50": ("SplitEditorialScene", "split_50_50"),
+        "swiss_asymmetric": ("SwissAsymmetricScene", "swiss_asymmetric"),
+        "framed_cinema": ("FramedCinemaScene", "framed_cinema"),
+        "ui_zoom": ("UiMorphStageScene", "ui_stage"),
+        "giant_word_mask": ("MaskedTypeScene", "masked_word_zoom"),
+    }
+
+    # Collapse runs of consecutive fast b-roll shots into RapidBrollMontageScene buckets
+    merged: list[dict[str, Any]] = []
+    i = 0
+    while i < len(raw_shots):
+        sh = raw_shots[i]
+        pol = str(getattr(sh, "surface_polarity", "dark"))
+        dur = float(getattr(sh, "duration_sec", 1.5))
+        if pol == "broll" and dur < 1.8:
+            j = i + 1
+            grp_dur = dur
+            while j < len(raw_shots) and len(merged) < 12 and (j - i) < 3:
+                nxt = raw_shots[j]
+                if (
+                    str(getattr(nxt, "surface_polarity", "")) == "broll"
+                    and float(getattr(nxt, "duration_sec", 2.0)) < 1.8
+                ):
+                    grp_dur += float(getattr(nxt, "duration_sec", 1.2))
+                    j += 1
+                else:
+                    break
+            if j - i >= 2:
+                merged.append(
+                    {
+                        "slot": f"montage_{i}",
+                        "type": "RapidBrollMontageScene",
+                        "layout": "full_bleed_montage",
+                        "surface": "media",
+                        "text_anim": str(getattr(sh, "text_animation", "beat_punch")),
+                        "emphasis": "clean_monochrome",
+                        "transition": "hard_cut",
+                        "raw_dur": grp_dur,
+                        "breath_before": bool(getattr(sh, "has_breath_gap_before", False)),
+                    }
+                )
+                i = j
+                continue
+
+        sc_type, layout_var = layout_to_scene.get(
+            str(getattr(sh, "layout_variant", "split_50_50")),
+            ("SplitEditorialScene", "split_50_50"),
+        )
+        trans_raw = str(getattr(sh, "transition_out", "hard_cut"))
+        trans = "hard_cut" if trans_raw == "zoom_through" else trans_raw
+        merged.append(
+            {
+                "slot": f"shot_{i + 1}",
+                "type": sc_type,
+                "layout": layout_var,
+                "surface": "media" if pol == "broll" else pol,
+                "text_anim": str(getattr(sh, "text_animation", "masked_rise")),
+                "emphasis": "weight_contrast" if i % 2 == 0 else "accent_color",
+                "transition": trans,
+                "raw_dur": max(0.8, dur),
+                "breath_before": bool(getattr(sh, "has_breath_gap_before", False))
+                or str(getattr(sh, "sfx_cue", "")) == "silence_drop",
+            }
+        )
+        i += 1
+
+    # Reduce cleanly to at most 8 intermediate steps (leaving slot 0 hook & last lockup)
+    if len(merged) > 9:
+        sample_idx = [0]
+        inner_count = 7
+        span = len(merged) - 2
+        for k in range(1, inner_count + 1):
+            pick = 1 + min(span - 1, int(round((k - 0.5) * span / inner_count)))
+            if pick not in sample_idx and pick < len(merged) - 1:
+                sample_idx.append(pick)
+        sample_idx.append(len(merged) - 1)
+        merged = [merged[idx_m] for idx_m in sample_idx]
+
+    # Enforce Hook opening, Hero UiMorphStageScene, and BrandLockupScene finale
+    merged[0]["slot"] = "hook"
+    if merged[0]["type"] not in ("KineticHookScene", "SwissAsymmetricScene"):
+        merged[0]["type"] = "KineticHookScene"
+        merged[0]["layout"] = "centered_minimal"
+    if len(merged) >= 2:
+        merged[-1]["slot"] = "lockup"
+        merged[-1]["type"] = "BrandLockupScene"
+        merged[-1]["layout"] = "centered_minimal"
+        merged[-1]["surface"] = "dark"
+        merged[-1]["transition"] = "hard_cut"
+
+    has_ui = any(s["type"] == "UiMorphStageScene" for s in merged)
+    if not has_ui and len(merged) >= 4:
+        mid_candidates = [k for k in range(1, len(merged) - 1)]
+        best_mid = max(mid_candidates, key=lambda k: float(merged[k]["raw_dur"]))
+        merged[best_mid]["slot"] = "ui_demo"
+        merged[best_mid]["type"] = "UiMorphStageScene"
+        merged[best_mid]["layout"] = "ui_stage"
+        merged[best_mid]["surface"] = "dark"
+        merged[best_mid]["raw_dur"] = max(4.2, float(merged[best_mid]["raw_dur"]))
+
+    # Ensure at least one RapidKineticBeatsScene or ContrastSplitScene contrast punch if missing
+    if len(merged) >= 6 and not any(
+        s["type"] in ("RapidKineticBeatsScene", "ContrastSplitScene") for s in merged
+    ):
+        target_k = len(merged) - 2
+        if merged[target_k]["type"] == "UiMorphStageScene" and target_k > 1:
+            target_k -= 1
+        merged[target_k]["slot"] = "rapid_beats"
+        merged[target_k]["type"] = "RapidKineticBeatsScene"
+        merged[target_k]["layout"] = "kinetic_grid"
+        merged[target_k]["surface"] = "accent"
+
+    # Replace any intermediate centered KineticHookScene clones with varied non-centered scenes
+    alt_mid_types = [
+        ("SwissAsymmetricScene", "swiss_asymmetric"),
+        ("SplitEditorialScene", "split_50_50"),
+        ("ContrastSplitScene", "full_curtain"),
+        ("FluidAuraScene", "swiss_asymmetric"),
+    ]
+    alt_idx = 0
+    for k in range(1, max(1, len(merged) - 1)):
+        if merged[k]["type"] == "KineticHookScene":
+            t_name, l_name = alt_mid_types[alt_idx % len(alt_mid_types)]
+            alt_idx += 1
+            merged[k]["type"] = t_name
+            merged[k]["layout"] = l_name
+
+    # Prevent duplicate MaskedTypeScene
+    seen_masked = False
+    for step in merged:
+        if step["type"] == "MaskedTypeScene":
+            if seen_masked:
+                step["type"] = "FramedCinemaScene"
+                step["layout"] = "framed_cinema"
+            else:
+                seen_masked = True
+
+    total_raw = sum(max(0.8, float(s["raw_dur"])) for s in merged) or 1.0
+    for step in merged:
+        step["weight"] = round(max(0.06, float(step["raw_dur"]) / total_raw), 4)
+    return merged
+
+
+def _schedule_breath_gaps_for_spec(spec: VideoTimelineSpec, blueprint: Any | None) -> None:
+    """Places 0.25-0.35s -30dB breath gaps before the hero UI reveal or blueprint silence_drop."""
+    if blueprint is None and not getattr(spec, "referenceBlueprintId", ""):
+        return
+    starts = _scene_starts_for_spec(spec)
+    gaps: list[BreathGapSpec] = []
+    gap_frames = max(7, min(11, int(round(0.30 * spec.fps))))  # 0.30s = 9fr at 30fps
+
+    # Anchor before Hero UiMorphStageScene when >= 24 frames into timeline
+    for idx, sc in enumerate(spec.scenes):
+        if sc.type == "UiMorphStageScene" and starts[idx] >= 24:
+            st = max(12, starts[idx] - gap_frames)
+            en = starts[idx]
+            if en > st:
+                gaps.append(BreathGapSpec(startFrame=st, endFrame=en, duckDb=-30.0, fadeFrames=3))
+                break
+
+    # Also honor extra blueprint breath_gap if separated cleanly from the hero UI gap
+    if blueprint is not None:
+        bp_gaps = list(getattr(blueprint, "breath_gaps", []) or [])
+        bp_dur = max(1.0, float(getattr(blueprint, "duration_sec", 0.0) or 25.0))
+        total_frames = max(60, sum(s.durationInFrames for s in spec.scenes))
+        for bg in bp_gaps[:1]:
+            rel = float(getattr(bg, "end_sec", 0.0)) / bp_dur
+            cand_end = int(round(rel * total_frames))
+            if 36 <= cand_end <= total_frames - 45:
+                if not any(abs(g.endFrame - cand_end) < 45 for g in gaps):
+                    # Align to nearest scene cut if within 12 frames
+                    nearest_cut = min(
+                        starts[1:], key=lambda sf: abs(sf - cand_end), default=cand_end
+                    )
+                    if abs(nearest_cut - cand_end) <= 12:
+                        cand_end = nearest_cut
+                    gaps.append(
+                        BreathGapSpec(
+                            startFrame=max(12, cand_end - gap_frames),
+                            endFrame=cand_end,
+                            duckDb=-30.0,
+                            fadeFrames=3,
+                        )
+                    )
+
+    spec.breathGaps = sorted(gaps, key=lambda g: g.startFrame)[:2]
+
+
 async def build_timeline_spec(
     brief: CreativeBrief,
     plan: CreativePlan | None = None,
@@ -148,6 +362,10 @@ async def build_timeline_spec(
     broll_map: dict[str, dict[str, str] | None] | None = None,
     copy_deck: LaunchCopyDeck | None = None,
     direction: CreativeDirection | None = None,
+    reference_blueprint: Any | None = None,
+    use_reference_blueprint: bool = True,
+    blueprints_dir: Path | None = None,
+    memory_path: Path | None = None,
     font_pair_id: FontPairId | None = None,
     font_families: dict[str, str] | None = None,
     font_faces: list[FontFaceSpec] | None = None,
@@ -156,10 +374,18 @@ async def build_timeline_spec(
     voiceover_file: str | None = None,
     fps: int = 30,
 ) -> VideoTimelineSpec:
-    """Builds a unique, non-cloned VideoTimelineSpec driven by CreativeDirection & copy_deck."""
+    """Builds a unique, non-cloned VideoTimelineSpec driven by CreativeDirection & ReferenceBlueprint."""
     _ = plan
     deck = copy_deck or await generate_launch_copy_deck(brief)
-    eff_dir = direction or choose_creative_direction(brief)
+    eff_dir = direction or choose_creative_direction(brief, memory_path=memory_path)
+    eff_bp = reference_blueprint
+    if eff_bp is None and use_reference_blueprint:
+        eff_bp = choose_reference_blueprint(
+            brief,
+            eff_dir,
+            blueprints_dir=blueprints_dir,
+            memory_path=memory_path,
+        )
     eff_broll = broll_map or {}
 
     locked = locked_spec_for_aspect(brief.aspect_ratio, fps=fps, reason="director_lock")
@@ -212,7 +438,10 @@ async def build_timeline_spec(
             )
         )
 
-    steps = list(eff_dir.arc_meta.get("steps") or [])
+    if eff_bp is not None and getattr(eff_bp, "shot_map", None):
+        steps = _steps_from_reference_blueprint(eff_bp, list(eff_dir.arc_meta.get("steps") or []))
+    else:
+        steps = list(eff_dir.arc_meta.get("steps") or [])
     scenes: list[TimelineSceneSpec] = []
     split_counter = 0
 
@@ -446,6 +675,7 @@ async def build_timeline_spec(
     fam = font_families or {}
     eff_font_pair = font_pair_id or eff_dir.font_pair
     eff_music = music_file or eff_dir.music_file
+    bp_slug = str(getattr(eff_bp, "slug", "") or "")
     spec = VideoTimelineSpec(
         jobId=job_id,
         fps=locked.fps,
@@ -455,7 +685,8 @@ async def build_timeline_spec(
         visualWorld=eff_dir.visual_world,
         storyArc=eff_dir.story_arc,
         pacingProfile=eff_dir.pacing_profile,
-        playbookId=f"{eff_dir.visual_world}:{eff_dir.story_arc}",
+        referenceBlueprintId=bp_slug,
+        playbookId=f"ref:{bp_slug}" if bp_slug else f"{eff_dir.visual_world}:{eff_dir.story_arc}",
         visualPreset=eff_dir.preset_compat,
         productName=prod,
         language=brief.language,
@@ -475,7 +706,9 @@ async def build_timeline_spec(
 
     validate_no_cliches_and_word_limits(spec)
     enforce_pacing_and_polarity(spec, eff_dir)
+    _schedule_breath_gaps_for_spec(spec, eff_bp)
     snapped = snap_timeline_to_beats(spec, beat_map, sfx_catalog)
+    _schedule_breath_gaps_for_spec(snapped, eff_bp)
     slop = audit_spec_anti_slop(snapped)
     if slop:
         _log.warning("Anti-slop audit flagged issues after copywriting: %s", slop)

@@ -115,6 +115,9 @@ MUSIC_BLACKLIST: tuple[str, ...] = (
     "sfx",
     "spooky",
     "ghost",
+    "battle",
+    "war",
+    "cinematic soundtrack",
 )
 
 MUSIC_SPECS: dict[str, dict[str, Any]] = {
@@ -151,10 +154,11 @@ MUSIC_SPECS: dict[str, dict[str, Any]] = {
     "studio_clean_pulse.wav": {
         "vibe": "minimal_tech",
         "queries": [
-            "advertisement",
-            "product",
             "ambient",
-            "lofi",
+            "minimal",
+            "chill",
+            "piano",
+            "electronic",
         ],
         "filter": 'license:"Creative Commons 0" duration:[25 TO 120] tag:music',
     },
@@ -715,9 +719,28 @@ async def ensure_vault_music_catalog(
 
     api_key = _freesound_key()
     offline = _is_offline()
+    qa_log_path = vault_dir / "audio_qa_log.json"
     qa_log: list[dict[str, Any]] = []
-    seen_freesound_ids: set[int] = set()
+    if not force_refresh and qa_log_path.is_file():
+        try:
+            loaded_log = json.loads(qa_log_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_log, list):
+                qa_log = loaded_log
+        except Exception:
+            pass
+    seen_freesound_ids: set[int] = {
+        int(v["freesound_id"])
+        for v in music_index.values()
+        if isinstance(v, dict) and v.get("freesound_id")
+    }
     out: dict[str, dict[str, Any]] = {}
+    for k, v in music_index.items():
+        if (
+            isinstance(v, dict)
+            and v.get("source") == "user_local"
+            and Path(str(v.get("path") or "")).is_file()
+        ):
+            out[k] = v
 
     async with httpx.AsyncClient(timeout=35.0) as client:
         for slot_idx, (filename, spec) in enumerate(MUSIC_SPECS.items()):
@@ -738,7 +761,8 @@ async def ensure_vault_music_catalog(
                 and dest.stat().st_size > 8192
                 and cached_rhythmic
                 and (
-                    (source == "freesound" and cached_approved and cached_score >= 8)
+                    source == "user_local"
+                    or (source == "freesound" and cached_approved and cached_score >= 8)
                     or not api_key
                     or offline
                 )
@@ -945,6 +969,8 @@ async def sync_audio_to_remotion_public(
     """Copies cached studio SFX & non-repeating approved track into remotion_studio/public/."""
     sfx_catalog = await ensure_vault_sfx_catalog(vault_dir=vault_dir, fps=fps)
     music_catalog = await ensure_vault_music_catalog(vault_dir=vault_dir, fps=fps)
+    vault_idx = load_vault_index(vault_dir)
+    sfx_pools_raw = vault_idx.get("sfx_pools") or {}
 
     pub_sfx = public_dir / "sfx"
     pub_music = public_dir / "music"
@@ -958,6 +984,37 @@ async def sync_audio_to_remotion_public(
         "click": "ui_click.wav",
         "riser": "riser.wav",
     }
+    pool_map_to_cue = {
+        "soft_whoosh": ("whoosh",),
+        "sub_impact": ("impact",),
+        "ui_click": ("click",),
+        "riser": ("riser",),
+        "chime": ("chime",),
+        "shutter": ("shutter",),
+    }
+    copied_variations: dict[str, list[dict[str, Any]]] = {}
+    for pool_cat, pool_items in sfx_pools_raw.items():
+        if not isinstance(pool_items, list):
+            continue
+        var_list: list[dict[str, Any]] = []
+        for item in pool_items:
+            if not isinstance(item, dict):
+                continue
+            src_v = Path(str(item.get("path") or ""))
+            if src_v.is_file():
+                shutil.copy2(src_v, pub_sfx / src_v.name)
+                var_list.append(
+                    {
+                        "file": f"sfx/{src_v.name}",
+                        "peak_offset_frames": int(item.get("peak_offset_frames") or 0),
+                        "source": str(item.get("source") or "vault"),
+                    }
+                )
+        if var_list:
+            copied_variations[pool_cat] = var_list
+            for alias_cue in pool_map_to_cue.get(pool_cat, (pool_cat,)):
+                copied_variations[alias_cue] = var_list
+
     for cue, info in sfx_catalog.items():
         src = Path(info["path"])
         canonical_name = Path(info["file"]).name
@@ -970,7 +1027,21 @@ async def sync_audio_to_remotion_public(
             "file": f"sfx/{canonical_name}",
             "peak_offset_frames": int(info.get("peak_offset_frames") or 0),
             "source": str(info.get("source") or "vault"),
+            "variations": copied_variations.get(cue, []),
         }
+    for extra_cue in ("chime", "shutter"):
+        if (
+            extra_cue not in remotion_sfx_meta
+            and extra_cue in copied_variations
+            and copied_variations[extra_cue]
+        ):
+            first_v = copied_variations[extra_cue][0]
+            remotion_sfx_meta[extra_cue] = {
+                "file": first_v["file"],
+                "peak_offset_frames": int(first_v.get("peak_offset_frames") or 0),
+                "source": str(first_v.get("source") or "vault"),
+                "variations": copied_variations[extra_cue],
+            }
 
     excluded = set(exclude_music_files or [])
     pref_name = Path(preferred_music_file).name if preferred_music_file else ""

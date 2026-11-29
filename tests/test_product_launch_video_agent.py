@@ -326,6 +326,157 @@ class ProductLaunchIntakeAndAudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("incomplete trailing word", joined)
         self.assertIn("maskedtypescene", joined)
 
+    async def test_reference_blueprint_selection_anti_repeat_and_breath_gap_timeline(self) -> None:
+        from app.video_agent import creative_matrix, director, reference_analyzer
+        from app.video_agent.schemas import BeatMapSpec
+
+        brief = CreativeBrief(
+            product_name="Human",
+            one_line_pitch="Инструмент для быстрой разработки с чистым кодом и автотестами",
+            key_features=["Чистый код", "Автотесты сразу", "Быстрый деплой"],
+            aspect_ratio="16:9",
+            duration_sec=24,
+            language="ru",
+        )
+        with tempfile.TemporaryDirectory() as tmp_d:
+            bp_dir = Path(tmp_d) / "blueprints"
+            bp_dir.mkdir(parents=True)
+            mem_path = Path(tmp_d) / "mem.json"
+
+            shots_1 = [
+                reference_analyzer.ReferenceShotSpec(
+                    index=0,
+                    start_sec=0.0,
+                    end_sec=2.0,
+                    duration_sec=2.0,
+                    surface_polarity="dark",
+                    layout_variant="centered",
+                ),
+                reference_analyzer.ReferenceShotSpec(
+                    index=1,
+                    start_sec=2.0,
+                    end_sec=3.2,
+                    duration_sec=1.2,
+                    surface_polarity="broll",
+                    layout_variant="framed_cinema",
+                ),
+                reference_analyzer.ReferenceShotSpec(
+                    index=2,
+                    start_sec=3.2,
+                    end_sec=4.4,
+                    duration_sec=1.2,
+                    surface_polarity="broll",
+                    layout_variant="framed_cinema",
+                ),
+                reference_analyzer.ReferenceShotSpec(
+                    index=3,
+                    start_sec=4.4,
+                    end_sec=6.2,
+                    duration_sec=1.8,
+                    surface_polarity="light",
+                    layout_variant="giant_word_mask",
+                ),
+                reference_analyzer.ReferenceShotSpec(
+                    index=4,
+                    start_sec=6.2,
+                    end_sec=11.0,
+                    duration_sec=4.8,
+                    surface_polarity="dark",
+                    layout_variant="ui_zoom",
+                    sfx_cue="silence_drop",
+                    has_breath_gap_before=True,
+                ),
+                reference_analyzer.ReferenceShotSpec(
+                    index=5,
+                    start_sec=11.0,
+                    end_sec=14.0,
+                    duration_sec=3.0,
+                    surface_polarity="light",
+                    layout_variant="split_50_50",
+                ),
+                reference_analyzer.ReferenceShotSpec(
+                    index=6,
+                    start_sec=14.0,
+                    end_sec=17.5,
+                    duration_sec=3.5,
+                    surface_polarity="dark",
+                    layout_variant="swiss_asymmetric",
+                ),
+                reference_analyzer.ReferenceShotSpec(
+                    index=7,
+                    start_sec=17.5,
+                    end_sec=22.0,
+                    duration_sec=4.5,
+                    surface_polarity="dark",
+                    layout_variant="centered",
+                ),
+            ]
+            bp1 = reference_analyzer.ReferenceBlueprint(
+                slug="linear_agents",
+                duration_sec=22.0,
+                style_archetype="dark_ui_hero",
+                breath_gaps=[
+                    reference_analyzer.BreathGapEvent(
+                        start_sec=5.9, end_sec=6.2, duration_sec=0.3, pre_peak_ratio=1.6
+                    )
+                ],
+                shot_map=shots_1,
+            )
+            bp2 = bp1.model_copy(
+                update={"slug": "apple_dont_blink", "style_archetype": "ultra_fast_kinetic"}
+            )
+            (bp_dir / "linear_agents.json").write_text(
+                bp1.model_dump_json(indent=2), encoding="utf-8"
+            )
+            (bp_dir / "apple_dont_blink.json").write_text(
+                bp2.model_dump_json(indent=2), encoding="utf-8"
+            )
+
+            d1 = creative_matrix.choose_creative_direction(brief, memory_path=mem_path)
+            sel1 = creative_matrix.choose_reference_blueprint(
+                brief, d1, blueprints_dir=bp_dir, memory_path=mem_path
+            )
+            self.assertIsNotNone(sel1)
+            creative_matrix.record_generation_memory(
+                {"reference_blueprint_id": sel1.slug}, memory_path=mem_path
+            )
+            sel2 = creative_matrix.choose_reference_blueprint(
+                brief, d1, blueprints_dir=bp_dir, memory_path=mem_path
+            )
+            self.assertIsNotNone(sel2)
+            self.assertNotEqual(sel1.slug, sel2.slug)
+
+            spec = await director.build_timeline_spec(
+                brief,
+                beat_map=BeatMapSpec(bpm=120.0, beatFrames=list(range(0, 900, 15)), dropFrame=180),
+                sfx_catalog={},
+                reference_blueprint=sel1,
+                job_id="test_bp_breath",
+            )
+            self.assertEqual(spec.referenceBlueprintId, sel1.slug)
+            self.assertGreaterEqual(len(spec.breathGaps), 1)
+            self.assertEqual(spec.breathGaps[0].duckDb, -30.0)
+
+    def test_audio_vault_builder_user_local_music_and_sfx_pools(self) -> None:
+        from app.video_agent import audio_vault_builder
+        from app.video_agent.sfx_synth import ensure_default_music_track
+
+        with tempfile.TemporaryDirectory() as tmp_d:
+            v_dir = Path(tmp_d) / "assets_vault"
+            m_dir = v_dir / "music"
+            m_dir.mkdir(parents=True)
+            user_wav = ensure_default_music_track(
+                m_dir, filename="my_custom_brand_track.wav", bpm=118.0
+            )
+            self.assertTrue(user_wav.is_file())
+
+            indexed = audio_vault_builder.index_user_local_music(vault_dir=v_dir, fps=30)
+            self.assertIn("my_custom_brand_track.wav", indexed)
+            entry = indexed["my_custom_brand_track.wav"]
+            self.assertEqual(entry["source"], "user_local")
+            self.assertEqual(entry["audio_qa_score"], 10)
+            self.assertGreater(len(entry["beatFrames"]), 8)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -294,6 +294,13 @@ class SfxEventSpec(BaseModel):
     peakOffsetFrames: int = Field(default=0, ge=0)
 
 
+class BreathGapSpec(BaseModel):
+    startFrame: int = Field(ge=0)
+    endFrame: int = Field(ge=1)
+    duckDb: float = Field(default=-30.0, ge=-60.0, le=0.0)
+    fadeFrames: int = Field(default=4, ge=1, le=12)
+
+
 class VideoTimelineSpec(BaseModel):
     jobId: str
     fps: int = Field(default=30, ge=24, le=60)
@@ -303,6 +310,7 @@ class VideoTimelineSpec(BaseModel):
     visualWorld: VisualWorldId = "obsidian_cinema"
     storyArc: StoryArcId = "manifesto_fast"
     pacingProfile: PacingProfileId = "balanced_keynote"
+    referenceBlueprintId: str = ""
     playbookId: str = "apple_dont_blink"
     visualPreset: VisualPresetId = "apple_obsidian"
     productName: str
@@ -321,6 +329,7 @@ class VideoTimelineSpec(BaseModel):
     beatMap: BeatMapSpec = Field(default_factory=BeatMapSpec)
     scenes: list[TimelineSceneSpec]
     sfxEvents: list[SfxEventSpec] = Field(default_factory=list)
+    breathGaps: list[BreathGapSpec] = Field(default_factory=list)
 
 
 class QaIssue(BaseModel):

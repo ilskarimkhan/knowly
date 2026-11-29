@@ -12,6 +12,7 @@ const DEFAULT_LANDSCAPE_PROPS: VideoTimelineSpec = {
   visualWorld: 'obsidian_cinema',
   storyArc: 'manifesto_fast',
   pacingProfile: 'balanced_keynote',
+  referenceBlueprintId: '',
   playbookId: 'obsidian_cinema:manifesto_fast',
   visualPreset: 'apple_obsidian',
   productName: 'Human',
@@ -129,6 +130,7 @@ const DEFAULT_LANDSCAPE_PROPS: VideoTimelineSpec = {
     },
   ],
   sfxEvents: [],
+  breathGaps: [],
 };
 
 const DEFAULT_VERTICAL_PROPS: VideoTimelineSpec = {

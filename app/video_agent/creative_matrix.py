@@ -666,3 +666,79 @@ def choose_creative_direction(
         arc_meta=STORY_ARCS[chosen_arc],
         pacing_meta=PACING_PROFILES[pacing_id],
     )
+
+
+DEFAULT_BLUEPRINTS_DIR = Path(__file__).resolve().parents[2] / "references" / "blueprints"
+
+
+def load_reference_blueprints(blueprints_dir: Path | None = None) -> list[Any]:
+    """Loads validated ReferenceBlueprint objects from references/blueprints/*.json."""
+    from app.video_agent.reference_analyzer import ReferenceBlueprint
+
+    folder = blueprints_dir or DEFAULT_BLUEPRINTS_DIR
+    if not folder.is_dir():
+        return []
+    out: list[ReferenceBlueprint] = []
+    for p in sorted(folder.glob("*.json")):
+        try:
+            bp = ReferenceBlueprint.model_validate_json(p.read_text(encoding="utf-8"))
+            if bp.shot_map:
+                out.append(bp)
+        except Exception:
+            continue
+    return out
+
+
+_ARCHETYPE_WORLD_AFFINITY: dict[str, tuple[str, ...]] = {
+    "dark_ui_hero": ("obsidian_cinema", "precision_mono"),
+    "ultra_fast_kinetic": ("kinetic_bold", "obsidian_cinema"),
+    "glassy_motion": ("clean_studio_light", "obsidian_cinema"),
+    "hybrid_broll": ("swiss_editorial", "clean_studio_light", "precision_mono"),
+}
+
+
+def choose_reference_blueprint(
+    brief: CreativeBrief,
+    direction: CreativeDirection,
+    *,
+    blueprints: list[Any] | None = None,
+    blueprints_dir: Path | None = None,
+    memory_path: Path | None = None,
+) -> Any | None:
+    """Selects a matching ReferenceBlueprint while never repeating the previous reference run."""
+    pool = blueprints if blueprints is not None else load_reference_blueprints(blueprints_dir)
+    if not pool:
+        return None
+
+    history = load_generation_memory(memory_path)
+    last_bp = str(history[-1].get("reference_blueprint_id") or "") if history else ""
+    recent_bps = [str(h.get("reference_blueprint_id") or "") for h in history[-2:]]
+
+    if len(pool) > 1:
+        non_last = [bp for bp in pool if bp.slug != last_bp]
+        if non_last:
+            pool = non_last
+        fresh = [bp for bp in pool if bp.slug not in recent_bps]
+        if fresh:
+            pool = fresh
+
+    def _score(bp: Any) -> float:
+        sc = 0.0
+        preferred_worlds = _ARCHETYPE_WORLD_AFFINITY.get(str(bp.style_archetype), ())
+        if direction.visual_world in preferred_worlds:
+            sc += 3.0 if preferred_worlds[0] == direction.visual_world else 1.5
+        if direction.pacing_profile == "hyper" and bp.style_archetype == "ultra_fast_kinetic":
+            sc += 2.0
+        if getattr(bp, "breath_gaps", None):
+            sc += 0.8
+        if any(s.layout_variant == "ui_zoom" for s in getattr(bp, "shot_map", [])):
+            sc += 0.5
+        if (
+            getattr(brief, "explicit_visual_world", None)
+            and direction.visual_world in preferred_worlds
+        ):
+            sc += 1.0
+        return sc
+
+    ranked = sorted(pool, key=lambda b: (-_score(b), b.slug))
+    return ranked[0] if ranked else None

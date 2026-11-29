@@ -1,0 +1,8 @@
+# Reference Product Launch Videos for Knowly Reference DNA
+# Добавьте прямые ссылки (YouTube / Vimeo / Loom / MP4) с новой строки.
+# Поддерживается формат:
+#   https://www.youtube.com/watch?v=...
+#   custom_slug | https://www.youtube.com/watch?v=...
+#
+# По умолчанию reference_fetcher также использует стартовый набор ytsearch1-запросов
+# (Linear, Apple Don't Blink, Notion Calendar, Framer, Raycast, Stripe, Cursor, Anthropic).

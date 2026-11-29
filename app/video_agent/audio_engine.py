@@ -219,15 +219,19 @@ def snap_timeline_to_beats(
         trans = 0 if is_cut else scene.transitionDurationInFrames
         cur += max(1, scene.durationInFrames - trans)
 
-    # 3. Build 4 restrained studio SFX layers (impact, whoosh, click, riser - ZERO ringing bells!)
+    # 3. Build studio SFX layers (impact, whoosh, click, riser, chime, shutter - rotating pool variations)
     sfx_events: list[SfxEventSpec] = []
     cue_aliases = {
         "sub_impact": ("impact", "sub_impact"),
-        "air_whoosh": ("whoosh", "air_whoosh"),
+        "air_whoosh": ("whoosh", "air_whoosh", "soft_whoosh"),
+        "soft_whoosh": ("whoosh", "air_whoosh", "soft_whoosh"),
         "ui_click": ("click", "ui_click"),
         "key_tick": ("click", "ui_click"),
         "riser": ("riser",),
+        "chime": ("chime", "glass_chime"),
+        "shutter": ("shutter", "click", "ui_click"),
     }
+    var_counters: dict[str, int] = {}
 
     def _lookup_sfx(name: str) -> dict[str, Any] | None:
         for alias in cue_aliases.get(name, (name,)):
@@ -239,12 +243,21 @@ def snap_timeline_to_beats(
         meta = _lookup_sfx(name)
         if not meta:
             return
+        variations = meta.get("variations")
+        chosen_file = str(meta["file"])
         peak_off = int(meta.get("peak_offset_frames", 0))
+        if isinstance(variations, list) and variations:
+            idx_v = var_counters.get(name, 0) % len(variations)
+            var_counters[name] = idx_v + 1
+            v_item = variations[idx_v]
+            if isinstance(v_item, dict) and v_item.get("file"):
+                chosen_file = str(v_item["file"])
+                peak_off = int(v_item.get("peak_offset_frames", peak_off))
         start_f = max(0, int(target_hit_frame) - peak_off)
         sfx_events.append(
             SfxEventSpec(
                 id=f"{name}_{len(sfx_events)}_{target_hit_frame}",
-                file=str(meta["file"]),
+                file=chosen_file,
                 startFrame=start_f,
                 volume=volume,
                 peakOffsetFrames=peak_off,
@@ -295,6 +308,9 @@ def snap_timeline_to_beats(
             step_f = max(4, int(round(0.28 * fps)))
             for c_idx in range(n_cards):
                 _add_sfx("ui_click", sc_start + int(0.25 * fps) + c_idx * step_f, 0.32)
+
+    for gap in spec.breathGaps:
+        _add_sfx("sub_impact", gap.endFrame, 0.78)
 
     spec.sfxEvents = sorted(sfx_events, key=lambda e: e.startFrame)
     return spec
