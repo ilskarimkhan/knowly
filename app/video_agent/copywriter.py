@@ -692,9 +692,9 @@ async def generate_launch_copy_deck(brief: CreativeBrief) -> LaunchCopyDeck:
         return _sanitize_deck(fallback, brief)
 
     try:
-        from app.ai_router import FreeAIRouter
+        from app.ai_router import get_ai_router
 
-        router = FreeAIRouter()
+        router = get_ai_router()
         prompt = (
             f"Product Name: {brief.product_name}\n"
             f"Inferred Domain: {domain}\n"

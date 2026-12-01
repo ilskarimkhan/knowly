@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import io
 import logging
@@ -155,12 +154,15 @@ async def _vision_accepts_media(
     scene_headline: str = "",
     visual_world_mood: str = "",
 ) -> bool:
-    """Fast direct Gemini Flash Vision gate rejecting watermarks, template plates/boxes, or off-topic clips."""
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if _is_offline() or not api_key or not image_bytes:
+    """Vision QA gate via FreeAIRouter rejecting watermarks, template plates/boxes, or off-topic clips."""
+    has_vision_key = bool(
+        os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("OPENROUTER_API_KEY", "").strip()
+    )
+    if _is_offline() or not has_vision_key or not image_bytes:
         return True
     try:
-        b64 = base64.b64encode(image_bytes).decode("ascii")
+        from app.ai_router import get_ai_router
+
         head_txt = scene_headline or query
         prompt = (
             f"Evaluate this B-Roll frame for query '{query}' (scene: '{head_txt}', product_context: '{product_domain}').\n"
@@ -171,30 +173,21 @@ async def _vision_accepts_media(
             "Clean raw full-bleed cinematography, shallow depth-of-field, hands, workspaces, hardware, coffee/pour/steam, or coding displays matching product_context are APPROVED.\n"
             'Return strict JSON: {"approved": true|false, "reason": "short"}'
         )
-        model = (
-            os.getenv("GEMINI_VISION_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip()
-            or "gemini-3.5-flash-lite"
+        parsed, meta = await get_ai_router().vision_json(
+            image_bytes,
+            prompt,
+            mime_type="image/jpeg",
+            timeout_sec=12.0,
         )
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-        payload = {
-            "contents": [
-                {
-                    "parts": [
-                        {"text": prompt},
-                        {"inline_data": {"mime_type": "image/jpeg", "data": b64}},
-                    ]
-                }
-            ],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
-        }
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(url, json=payload)
-            if resp.status_code != 200:
-                return True
-            body = resp.json()
-            parts = (((body.get("candidates") or [{}])[0].get("content") or {}).get("parts")) or []
-            text = "".join(str(p.get("text") or "") for p in parts).lower()
-            return '"approved": false' not in text and '"approved":false' not in text
+        if meta.get("skipped") or parsed is None:
+            _log.warning(
+                "B-Roll Vision QA skipped (%s); falling back to motion/sharpness gates",
+                meta.get("reason", "unavailable"),
+            )
+            return True
+        if "approved" in parsed:
+            return bool(parsed.get("approved"))
+        return True
     except Exception:
         return True
 

@@ -38,6 +38,22 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — AI Router Resilience: Shared Cooldowns, Model Registry, Vision/STT/TTS Fallbacks & Structured Auto-Repair
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Централизованный реестр моделей (`app/ai_models.py`)**:
+    - Вынесены все дефолты и ENV-настройки моделей (`VALID_ROLES`, Gemini primary/vision/audio, Groq LLM/STT, Cerebras, OpenRouter text/vision, Ollama) в единую точку `app/ai_models.py`.
+  - **2. Отказоустойчивый `FreeAIRouter` (`app/ai_router.py`)**:
+    - Внедрён общий межинстансный `cooldown` на уровне модуля (`reset_shared_cooldowns()` для изоляции тестов, сохранение изоляции при `MockTransport`), парсинг заголовка `Retry-After`, экспоненциальный backoff (`45s -> 90s -> 180s`), длинный lock `900s` на `401/402/403` и сортировка полностью охлаждённых провайдеров по ближайшему времени освобождения; cooldown добавлен и в `chat_with_tools`.
+    - Исправлена роль `"creative"` в `roles`, восстановлен чистый базовый каскад без дублирования `Vision Fallback`, добавлен резервный `OpenRouter (Vision Fallback)` для роли `"vision"`, loop-safe переиспользуемый `httpx.AsyncClient` пул (`WeakKeyDictionary`), явный `image_mime` в `chat_or_code`/`chat_plain`, а также `vision_json(...)`.
+    - В `chat_structured` приоритезированы провайдеры с `supports_json_schema=True` и добавлен 1-шаговый JSON auto-repair для non-schema провайдеров; добавлен учёт токенов/латентности в `_usage_log` + `get_usage_summary()`.
+    - В `speech_to_text` добавлен fallback на Google Gemini Audio при `429`/сбое `Groq Whisper`; в `text_to_speech` — чанкинг длинных текстов и динамический таймаут `12–60s`.
+  - **3. Интеграция (`app/video_agent/*`, `app/ai.py`) и тесты (`tests/test_ai_router.py`)**:
+    - `broll_harvester.py` и `renderer.py` переведены на `get_ai_router().vision_json(...)`; `audio_vault.py` использует `get_gemini_audio_models()` и пишет `429` в общий cooldown; `director.py`, `intake.py`, `copywriter.py`, `scene_coder.py` переведены на `get_ai_router()`; в `ai.py` при `429` передаётся `role="reasoning_code"`.
+    - Проверка: `ruff check app/ tests/ run_telegram_bot.py` (`All checks passed!`), `unittest` по `tests.test_ai_router` (10/10), `tests.test_ai_router_live_models`, `tests.test_ai_liveness`, `tests.test_agentic_engine`, `tests.test_video_intake_bugfix`, `tests.test_product_launch_video_agent`, `tests.test_phase3_video_integration`, `tests.test_brain_orchestrator` → **65/65 OK** (в расширенном общем прогоне `tests.test_context_and_memory` и `tests.test_adaptive_intelligence` имели по 1 предсуществующему падению вне зоны роутера).
+- **Что делать дальше / Важный контекст**:
+  - При добавлении новых ИИ-модулей всегда использовать `get_ai_router()` и `app/ai_models.py` вместо прямых `FreeAIRouter()` и захардкоженных REST-запросов. Бот `@knowlytesting_bot` запущен на обновлённом роутере.
+
 ### `[Gemini]` — Kinetic Typography Engine (11 Primitives), Audio-Text Event Lock & B-Roll Anti-Template Dedup QA
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

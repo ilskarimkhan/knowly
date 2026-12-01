@@ -1894,9 +1894,9 @@ async def plan_freeform_storyboard(
         os.getenv("GEMINI_API_KEY") or os.getenv("GROQ_API_KEY")
     ):
         try:
-            from app.ai_router import FreeAIRouter
+            from app.ai_router import get_ai_router
 
-            router = FreeAIRouter()
+            router = get_ai_router()
             prompt = (
                 f"Create punchy kinetic launch typography copy for:\n"
                 f"- Subject type: {brief.subject_type}\n"

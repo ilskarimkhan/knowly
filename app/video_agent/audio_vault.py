@@ -355,13 +355,9 @@ def slice_track_with_arc(wav_path: Path, target_sec: float = 34.0) -> None:
 
 
 def _gemini_audio_models() -> list[str]:
-    raw_models = [
-        os.getenv("GEMINI_AUDIO_QA_MODEL", "").strip(),
-        "gemini-3.5-flash-lite",
-        os.getenv("GEMINI_VISION_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip(),
-        "gemini-2.5-flash",
-    ]
-    return list(dict.fromkeys(m for m in raw_models if m))
+    from app.ai_models import get_gemini_audio_models
+
+    return get_gemini_audio_models()
 
 
 async def _call_gemini_audio_json(
@@ -370,10 +366,12 @@ async def _call_gemini_audio_json(
     *,
     client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any] | None:
-    """Calls Gemini Flash audio QA with 429/503 exponential backoff."""
+    """Calls Gemini Flash audio QA with 429/503 exponential backoff and shared cooldown updates."""
     api_key = _gemini_key()
     if _is_offline() or not api_key:
         return None
+    from app.ai_router import _parse_retry_after, get_ai_router
+
     b64_audio = base64.b64encode(mp3_bytes).decode("ascii")
     payload = {
         "contents": [
@@ -391,13 +389,24 @@ async def _call_gemini_audio_json(
     }
     own_client = client is None
     http = client or httpx.AsyncClient(timeout=30.0)
+    router = get_ai_router()
     try:
         for model in _gemini_audio_models():
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
             for attempt in range(3):
                 try:
                     resp = await http.post(url, json=payload)
-                    if resp.status_code in (429, 503):
+                    if resp.status_code == 429:
+                        router.mark_provider_cooldown(
+                            f"Google AI Studio:{model}",
+                            status_code=429,
+                            retry_after_sec=_parse_retry_after(resp),
+                        )
+                        if attempt < 2:
+                            await asyncio.sleep(1.5 * (2**attempt))
+                            continue
+                        break
+                    if resp.status_code == 503:
                         if attempt < 2:
                             await asyncio.sleep(1.5 * (2**attempt))
                             continue

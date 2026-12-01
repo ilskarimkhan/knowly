@@ -734,9 +734,9 @@ async def compile_and_self_heal_tsc(
             healed = False
             if attempt < max_attempts and os.getenv("KNOWLY_OFFLINE") != "1":
                 try:
-                    from app.ai_router import FreeAIRouter
+                    from app.ai_router import get_ai_router
 
-                    router = FreeAIRouter()
+                    router = get_ai_router()
                     current_src = fpath.read_text(encoding="utf-8")
                     raw = await router.chat_or_code(
                         prompt=(
@@ -800,9 +800,9 @@ async def patch_scene_tsx(
         return False
 
     try:
-        from app.ai_router import FreeAIRouter
+        from app.ai_router import get_ai_router
 
-        router = FreeAIRouter()
+        router = get_ai_router()
         raw = await router.chat_or_code(
             prompt=(
                 f"Modify `{fname}` to fix this Visual/Motion QA issue: {issue_instruction}\n"

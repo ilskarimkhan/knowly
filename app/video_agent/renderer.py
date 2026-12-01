@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import os
@@ -394,14 +393,14 @@ async def _evaluate_probe_with_vision(
     sheet_png: Path,
     spec: VideoTimelineSpec,
 ) -> VisionQaReport:
-    if os.getenv("KNOWLY_OFFLINE") == "1" or not os.getenv("GEMINI_API_KEY"):
+    has_vision_key = bool(os.getenv("GEMINI_API_KEY") or os.getenv("OPENROUTER_API_KEY"))
+    if os.getenv("KNOWLY_OFFLINE") == "1" or not has_vision_key:
         return VisionQaReport(passed=True, summary="Vision QA skipped (offline/no key).")
 
     try:
-        from app.ai_router import FreeAIRouter
+        from app.ai_router import get_ai_router
 
-        b64 = base64.b64encode(sheet_png.read_bytes()).decode("ascii")
-        router = FreeAIRouter()
+        mime = "image/jpeg" if sheet_png.suffix.lower() in (".jpg", ".jpeg") else "image/png"
         prompt = (
             "Inspect this Product Launch probe_sheet.png contact sheet (up to 12 frames across a launch video).\n"
             "Check strictly for:\n"
@@ -413,24 +412,17 @@ async def _evaluate_probe_with_vision(
             'Return strict single-line JSON (summary <= 15 words): {"passed": true|false, "summary": "...", '
             '"issues": [{"scene_index": 1, "issue": "...", "fix_action": "shorten_text", "shorter_headline": "..."}]}'
         )
-        raw = await router.chat_or_code(
-            prompt=prompt,
+        data, meta = await get_ai_router().vision_json(
+            sheet_png.read_bytes(),
+            prompt,
+            mime_type=mime,
             system_prompt="You are a meticulous Motion Design & Apple Keynote QA Director. Output single-line compact JSON only, no markdown fences.",
-            role="vision",
-            image_b64=b64,
-            json_mode=True,
             max_tokens=4096,
+            timeout_sec=25.0,
         )
-        clean_json = raw.strip()
-        if "```json" in clean_json:
-            clean_json = clean_json.split("```json", 1)[1].split("```", 1)[0].strip()
-        elif "```" in clean_json:
-            clean_json = clean_json.split("```", 1)[1].split("```", 1)[0].strip()
-        first_brace = clean_json.find("{")
-        last_brace = clean_json.rfind("}")
-        if first_brace != -1 and last_brace > first_brace:
-            clean_json = clean_json[first_brace : last_brace + 1]
-        data = json.loads(clean_json, strict=False)
+        if data is None:
+            reason = str(meta.get("reason") or "unavailable")[:60]
+            return VisionQaReport(passed=True, summary=f"Vision QA skipped ({reason}).")
         return VisionQaReport.model_validate(data)
     except Exception as exc:
         _log.warning("Vision QA request failed, proceeding safely: %s", exc)
@@ -667,14 +659,16 @@ async def _evaluate_bespoke_probe_with_vision(
     sheet_png: Path,
     manifest: BespokeRenderManifest,
 ) -> VisionQaReport:
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if os.getenv("KNOWLY_OFFLINE") == "1" or not api_key:
+    has_vision_key = bool(
+        os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("OPENROUTER_API_KEY", "").strip()
+    )
+    if os.getenv("KNOWLY_OFFLINE") == "1" or not has_vision_key:
         return VisionQaReport(passed=True, summary="Vision QA skipped (offline/no key).")
 
     try:
-        import httpx
+        from app.ai_router import get_ai_router
 
-        b64 = base64.b64encode(sheet_png.read_bytes()).decode("ascii")
+        mime = "image/jpeg" if sheet_png.suffix.lower() in (".jpg", ".jpeg") else "image/png"
         headlines = [f"S{i + 1}: {s.headline}" for i, s in enumerate(manifest.storyboard.scenes)]
         prompt = (
             "Inspect this Kinetic Product Launch `probe_sheet.png` (2 frames per scene: Entry and Peak).\n"
@@ -688,50 +682,16 @@ async def _evaluate_bespoke_probe_with_vision(
             'Return compact single-line JSON: {"passed": true|false, "summary": "<=15 words", '
             '"issues": [{"scene_index": 1, "issue": "specific visual fix needed", "fix_action": "patch_tsx"}]}'
         )
-        raw = ""
-        model = (
-            os.getenv("GEMINI_VISION_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip()
-            or "gemini-3.5-flash-lite"
+        data, meta = await get_ai_router().vision_json(
+            sheet_png.read_bytes(),
+            prompt,
+            mime_type=mime,
+            max_tokens=1536,
+            timeout_sec=22.0,
         )
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-        payload = {
-            "contents": [
-                {
-                    "parts": [
-                        {"text": prompt},
-                        {
-                            "inline_data": {
-                                "mime_type": "image/jpeg"
-                                if sheet_png.suffix.lower() in (".jpg", ".jpeg")
-                                else "image/png",
-                                "data": b64,
-                            }
-                        },
-                    ]
-                }
-            ],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
-        }
-        async with httpx.AsyncClient(timeout=18.0) as client:
-            resp = await client.post(url, json=payload)
-            if resp.status_code == 200:
-                body = resp.json()
-                parts = (
-                    ((body.get("candidates") or [{}])[0].get("content") or {}).get("parts")
-                ) or []
-                raw = "".join(str(p.get("text") or "") for p in parts).strip()
-        if not raw:
-            return VisionQaReport(passed=True, summary="Vision QA direct pass (rate-limit bypass).")
-        clean_json = raw.strip()
-        if "```json" in clean_json:
-            clean_json = clean_json.split("```json", 1)[1].split("```", 1)[0].strip()
-        elif "```" in clean_json:
-            clean_json = clean_json.split("```", 1)[1].split("```", 1)[0].strip()
-        fb = clean_json.find("{")
-        lb = clean_json.rfind("}")
-        if fb != -1 and lb > fb:
-            clean_json = clean_json[fb : lb + 1]
-        data = json.loads(clean_json, strict=False)
+        if data is None:
+            reason = str(meta.get("reason") or "unavailable")[:60]
+            return VisionQaReport(passed=True, summary=f"Vision QA skipped ({reason}).")
         return VisionQaReport.model_validate(data)
     except Exception as exc:
         _log.warning("Bespoke Vision QA fallback pass: %s", exc)

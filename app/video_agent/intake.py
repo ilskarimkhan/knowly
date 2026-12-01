@@ -872,9 +872,9 @@ async def _llm_enrich_brief(
     ):
         return brief
     try:
-        from app.ai_router import FreeAIRouter
+        from app.ai_router import get_ai_router
 
-        router = FreeAIRouter()
+        router = get_ai_router()
         att_txt = f"\nAttachments: {attachments}" if attachments else ""
         history_block = "\n".join(f"- {m}" for m in (full_messages or [message])[-6:])
         llm_brief = await router.chat_structured(
