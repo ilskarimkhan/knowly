@@ -256,12 +256,20 @@ async def _search_pixabay_videos(
             continue
         videos = hit.get("videos") or {}
         chosen = None
-        for tier in ("large", "medium", "small"):
-            v = videos.get(tier)
-            if isinstance(v, dict) and str(v.get("url") or "").startswith("https://"):
-                if int(v.get("width") or 0) >= 720:
-                    chosen = v
-                    break
+        v_med = videos.get("medium")
+        if isinstance(v_med, dict) and str(v_med.get("url") or "").startswith("https://"):
+            if max(int(v_med.get("width") or 0), int(v_med.get("height") or 0)) >= 960:
+                chosen = v_med
+        if chosen is None:
+            for tier in ("large", "small"):
+                v = videos.get(tier)
+                if isinstance(v, dict) and str(v.get("url") or "").startswith("https://"):
+                    if max(int(v.get("width") or 0), int(v.get("height") or 0)) >= 720:
+                        size_bytes = int(v.get("size") or 0)
+                        if tier == "large" and size_bytes > 20 * 1024 * 1024:
+                            continue
+                        chosen = v
+                        break
         if not chosen:
             continue
         w = int(chosen.get("width") or 0)
@@ -615,7 +623,7 @@ async def hunt_broll_for_query(
                     break
 
         # Download and Vision-verify video candidate first (prefer real motion video!)
-        for idx, cand in enumerate(video_candidates[:6]):
+        for idx, cand in enumerate(video_candidates[:4]):
             try:
                 cand_url = str(cand.get("url") or "")
                 if not cand_url or cand_url in used_urls:
@@ -624,7 +632,7 @@ async def hunt_broll_for_query(
                 if (
                     resp.status_code != 200
                     or len(resp.content) < 40_000
-                    or len(resp.content) > 38 * 1024 * 1024
+                    or len(resp.content) > 22 * 1024 * 1024
                 ):
                     continue
                 src_ext = (
@@ -637,21 +645,28 @@ async def hunt_broll_for_query(
                     raw_mp4 = Path(tmp.name)
                 try:
                     trimmed_vault_mp4 = vault_broll / f"{q_hash}_{idx}.mp4"
-                    if not _trim_and_normalize_video(raw_mp4, trimmed_vault_mp4, aspect_ratio):
+                    ok_trim = await asyncio.to_thread(
+                        _trim_and_normalize_video, raw_mp4, trimmed_vault_mp4, aspect_ratio
+                    )
+                    if not ok_trim:
                         continue
                     c_hash = _file_sha256(trimmed_vault_mp4)
                     if c_hash in used_hashes:
                         _log.info("Rejected duplicate hash B-Roll for %r", clean_q)
                         trimmed_vault_mp4.unlink(missing_ok=True)
                         continue
-                    motion_score = compute_video_motion_score(trimmed_vault_mp4)
+                    motion_score = await asyncio.to_thread(
+                        compute_video_motion_score, trimmed_vault_mp4
+                    )
                     if motion_score < 1.2:
                         _log.info(
                             "Rejected near-static B-Roll %r (motion=%.2f)", clean_q, motion_score
                         )
                         trimmed_vault_mp4.unlink(missing_ok=True)
                         continue
-                    frame_jpg = _extract_first_frame_jpeg(trimmed_vault_mp4)
+                    frame_jpg = await asyncio.to_thread(
+                        _extract_first_frame_jpeg, trimmed_vault_mp4
+                    )
                     if frame_jpg:
                         with Image.open(io.BytesIO(frame_jpg)) as luma_im:
                             mean_luma = float(
@@ -716,7 +731,9 @@ async def hunt_broll_for_query(
             for idx, pw_item in enumerate(pw_clips):
                 raw_pw = Path(pw_item["path"])
                 trimmed_pw = vault_broll / f"{q_hash}_pw_{idx}.mp4"
-                ok = _trim_and_normalize_video(raw_pw, trimmed_pw, aspect_ratio)
+                ok = await asyncio.to_thread(
+                    _trim_and_normalize_video, raw_pw, trimmed_pw, aspect_ratio
+                )
                 raw_pw.unlink(missing_ok=True)
                 if not ok:
                     continue
@@ -724,7 +741,7 @@ async def hunt_broll_for_query(
                 if c_hash in used_hashes:
                     trimmed_pw.unlink(missing_ok=True)
                     continue
-                frame_jpg = _extract_first_frame_jpeg(trimmed_pw)
+                frame_jpg = await asyncio.to_thread(_extract_first_frame_jpeg, trimmed_pw)
                 if frame_jpg:
                     with Image.open(io.BytesIO(frame_jpg)) as luma_im:
                         mean_luma = float(

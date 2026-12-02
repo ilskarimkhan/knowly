@@ -1303,6 +1303,148 @@ class ProductLaunchIntakeAndAudioTests(unittest.IsolatedAsyncioTestCase):
                     ignore_errors=True,
                 )
 
+    async def test_pixabay_prefers_medium_over_oversized_large(self) -> None:
+        from unittest.mock import AsyncMock, MagicMock
+
+        from app.video_agent.broll_harvester import _search_pixabay_videos
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "hits": [
+                {
+                    "tags": "audio studio recording",
+                    "videos": {
+                        "large": {
+                            "url": "https://cdn.pixabay.com/huge_4k.mp4",
+                            "width": 3840,
+                            "height": 2160,
+                            "size": 32_000_000,
+                        },
+                        "medium": {
+                            "url": "https://cdn.pixabay.com/clean_hd.mp4",
+                            "width": 1280,
+                            "height": 720,
+                            "size": 4_000_000,
+                        },
+                    },
+                },
+                {
+                    "tags": "podcast mixer",
+                    "videos": {
+                        "large": {
+                            "url": "https://cdn.pixabay.com/oversized_only.mp4",
+                            "width": 3840,
+                            "height": 2160,
+                            "size": 28_000_000,
+                        },
+                        "medium": {
+                            "url": "https://cdn.pixabay.com/too_small.mp4",
+                            "width": 640,
+                            "height": 360,
+                            "size": 800_000,
+                        },
+                        "small": {
+                            "url": "https://cdn.pixabay.com/vertical_small.mp4",
+                            "width": 720,
+                            "height": 1280,
+                            "size": 1_800_000,
+                        },
+                    },
+                },
+            ]
+        }
+        mock_client = MagicMock()
+        mock_client.get = AsyncMock(return_value=mock_resp)
+        cands = await _search_pixabay_videos(
+            "podcast studio", api_key="k", aspect_ratio="9:16", client=mock_client
+        )
+        urls = [c["url"] for c in cands]
+        self.assertIn("https://cdn.pixabay.com/clean_hd.mp4", urls)
+        self.assertIn("https://cdn.pixabay.com/vertical_small.mp4", urls)
+        self.assertNotIn("https://cdn.pixabay.com/oversized_only.mp4", urls)
+
+    async def test_scene_patch_parser_last_render_db_and_orchestrator_post_edit_gate(self) -> None:
+        from unittest.mock import AsyncMock, patch
+
+        from app.video_agent import pipeline
+        from app.video_agent.schemas import RenderOutputReport
+
+        p_hl = intake.parse_video_scene_patch_request(
+            'замени текст в 4-й сцене на "Точный звук"', max_scenes=8
+        )
+        self.assertIsNotNone(p_hl)
+        self.assertEqual(p_hl.scene_index, 4)
+        self.assertEqual(p_hl.new_headline, "Точный звук")
+
+        p_bg = intake.parse_video_scene_patch_request(
+            "поменяй фон в 3 сцене на studio microphone close up", max_scenes=8
+        )
+        self.assertIsNotNone(p_bg)
+        self.assertEqual(p_bg.scene_index, 3)
+        self.assertEqual(p_bg.new_broll_query, "studio microphone close up")
+
+        p_sub = intake.parse_video_scene_patch_request(
+            "измени подзаголовок в 2-й сцене на Проверено в студии", max_scenes=8
+        )
+        self.assertIsNotNone(p_sub)
+        self.assertEqual(p_sub.scene_index, 2)
+        self.assertEqual(p_sub.new_subline, "Проверено в студии")
+
+        self.assertIsNone(intake.parse_video_scene_patch_request("сцена 99: тест", max_scenes=8))
+        self.assertIsNone(intake.parse_video_scene_patch_request("привет как дела", max_scenes=8))
+
+        with tempfile.TemporaryDirectory() as tmp_d:
+            m_path = Path(tmp_d) / "test.manifest.json"
+            m_path.write_text("{}", encoding="utf-8")
+            uid = "u_post_edit_test"
+            intake.save_last_rendered_video(
+                uid,
+                manifest_path=str(m_path),
+                product_name="Lumen Audio",
+                aspect_ratio="9:16",
+                scenes=[
+                    {"index": 1, "headline": "Старт", "subline": "", "primitive": "ZDepthSlamIn"},
+                    {
+                        "index": 2,
+                        "headline": "99.8%",
+                        "subline": "Чистота",
+                        "primitive": "MetricCounterPunch",
+                    },
+                ],
+            )
+            loaded = intake.get_last_rendered_video(uid)
+            self.assertIsNotNone(loaded)
+            menu_html = intake.format_rendered_scenes_menu(loaded)
+            self.assertIn("Lumen Audio", menu_html)
+            self.assertIn("<b>2.</b> 99.8%", menu_html)
+
+            fake_rep = RenderOutputReport(
+                job_id="patched_1",
+                mp4_path=str(Path(tmp_d) / "out.mp4"),
+                props_path=str(m_path),
+                duration_sec=24.0,
+                width=1080,
+                height=1920,
+                fps=30.0,
+                vcodec="h264",
+                pix_fmt="yuv420p",
+                has_audio=True,
+                acodec="aac",
+                file_size_bytes=12,
+                qa_iterations=1,
+            )
+            fake_patch = AsyncMock(return_value=(fake_rep, b"PATCHED_MP4_BYTES"))
+            with patch.object(pipeline, "patch_rendered_video_scene", fake_patch):
+                res = await brain_orchestrator.process_user_request(
+                    text='замени текст во 2-й сцене на "Чистый студийный звук"',
+                    user_id=uid,
+                )
+            fake_patch.assert_awaited_once()
+            self.assertEqual(res.file_bytes, b"PATCHED_MP4_BYTES")
+            self.assertIn("Сцена #2", res.text)
+            self.assertIn("video_edit_scenes", str(res.reply_markup))
+
 
 if __name__ == "__main__":
     unittest.main()

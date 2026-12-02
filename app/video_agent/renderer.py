@@ -648,6 +648,24 @@ def _render_stills_batch(
         job_file.unlink(missing_ok=True)
 
 
+_SHORT_PRIMITIVE_LABELS: dict[str, str] = {
+    "ZDepthSlamIn": "Slam",
+    "MetricCounterPunch": "Metric",
+    "KineticBrollOverlay": "B-Roll",
+    "WordKickSwap": "KickSwap",
+    "SlotMachineWordRoll": "SlotRoll",
+    "InlineObjectPop": "InlinePop",
+    "PunchLockupFinale": "Finale",
+    "LogoLockupFinale": "LogoFinale",
+    "ProductFrameTilt": "ProductUI",
+    "StaccatoBeatFlash": "Staccato",
+    "ZDepthFlyThrough": "FlyThru",
+    "KineticEchoStack": "EchoStack",
+    "MaskedWipeInvert": "WipeInvert",
+    "TrackingSnapResolve": "Tracking",
+}
+
+
 def render_bespoke_probe_sheet(
     manifest: BespokeRenderManifest,
     work_dir: Path,
@@ -712,7 +730,8 @@ def render_bespoke_probe_sheet(
                 "static": is_static,
             }
         )
-        prim_tag = (sc.kinetic_primitive or sc.layout_archetype)[:16]
+        raw_prim = str(sc.kinetic_primitive or sc.layout_archetype or "")
+        prim_tag = _SHORT_PRIMITIVE_LABELS.get(raw_prim, raw_prim[:12])
         cells.append((f"S{idx:02d} Entry [{sc.surface_mode}]", p_entry))
         cells.append((f"S{idx:02d} Peak ({prim_tag})", p_peak))
 
@@ -745,11 +764,14 @@ async def _evaluate_bespoke_probe_with_vision(
             "Inspect this Kinetic Product Launch `probe_sheet.png` (2 frames per scene: Entry and Peak).\n"
             f"Topic: {manifest.storyboard.topic_summary}. Visual world: {manifest.storyboard.visual_world}.\n"
             f"Scenes: {headlines}.\n"
-            "Strictly flag any issue:\n"
-            "1. Clipped, cut-off, unreadable, glued-together (missing spaces), or overlapping text;\n"
-            "2. Blank/frozen/broken frames or stock video template artifacts (empty rounded rectangles, lower-thirds, title plates);\n"
-            "3. Poor contrast between dark accent ink and dark video/background;\n"
-            "4. Duplicate B-Roll footage across scenes or domain mismatch.\n"
+            "IMPORTANT RULES FOR EVALUATION:\n"
+            "- IGNORE the small dark metadata header bar above each cell (e.g. 'S01 Entry [dark]', 'S02 Peak (Metric)').\n"
+            "- Do NOT flag intentional Entry-frame kinetic animation states as bugs (e.g. motion blur during slam-in, mid-count numbers like '12.0%' on Entry before '99.8%' on Peak, or pre-pop Entry frames before the badge appears).\n"
+            "Set passed=false ONLY for genuine blocking visual defects INSIDE the rendered video frames:\n"
+            "1. Cut-off, clipped-off-screen, unreadable, glued-together (missing spaces), or overlapping text on Peak frames;\n"
+            "2. Pitch-black/blank/frozen Peak frames or stock video template artifacts (empty rounded rectangles, lower-thirds, title plates, watermarks);\n"
+            "3. Unreadable low contrast between typography/accent ink and background/video;\n"
+            "4. Duplicate B-Roll footage or severe domain mismatch.\n"
             'Return compact single-line JSON: {"passed": true|false, "summary": "<=15 words", '
             '"issues": [{"scene_index": 1, "issue": "specific visual fix needed", "fix_action": "patch_tsx"}]}'
         )
@@ -794,6 +816,13 @@ async def run_bespoke_vision_qa_loop(
             manifest, work_dir, entry_point=current_entry
         )
         last_vision = await _evaluate_bespoke_probe_with_vision(sheet_path, manifest)
+        _log.info(
+            "Bespoke Vision QA iter=%d passed=%s issues=%d summary=%r",
+            it,
+            last_vision.passed,
+            len(last_vision.issues),
+            last_vision.summary,
+        )
 
         patch_targets: dict[int, tuple[str, str]] = {}
         for s_idx in last_motion.get("static_scenes") or []:

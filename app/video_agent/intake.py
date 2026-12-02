@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 import logging
 import os
 import re
@@ -10,6 +11,7 @@ import time
 from typing import Any
 
 from dotenv import load_dotenv
+from pydantic import BaseModel
 
 from app.video_agent.schemas import (
     PRESET_META,
@@ -31,6 +33,7 @@ load_dotenv()
 _log = logging.getLogger("knowly.video_agent.intake")
 
 _SESSION_CACHE: dict[str, IntakeSession] = {}
+_LAST_RENDER_CACHE: dict[str, dict[str, Any]] = {}
 
 VIDEO_INTAKE_PROMPT = """Ты ведущий продюсер Product Launch и Editorial видео (уровень Apple, Anthropic, Linear).
 Проанализируй ВСЮ историю сообщений пользователя и список вложений.
@@ -282,6 +285,190 @@ def mark_session_done(session_id: str) -> None:
     if sess:
         sess.state = IntakeSessionState.DONE
         _save_session(sess)
+
+
+def _ensure_last_render_table(conn: Any) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS video_last_renders(
+          user_id TEXT PRIMARY KEY,
+          payload_json TEXT NOT NULL,
+          updated_at DOUBLE PRECISION NOT NULL
+        )
+        """
+    )
+
+
+def save_last_rendered_video(
+    user_id: str,
+    *,
+    manifest_path: str,
+    product_name: str,
+    aspect_ratio: str,
+    scenes: list[dict[str, Any]],
+) -> None:
+    payload = {
+        "user_id": user_id,
+        "manifest_path": str(manifest_path),
+        "product_name": str(product_name or "Product"),
+        "aspect_ratio": str(aspect_ratio or "16:9"),
+        "scenes": list(scenes or []),
+        "updated_at": time.time(),
+    }
+    _LAST_RENDER_CACHE[user_id] = payload
+    try:
+        from app.db import db
+
+        with db(write=True) as c:
+            _ensure_last_render_table(c)
+            c.execute(
+                "INSERT INTO video_last_renders (user_id, payload_json, updated_at) "
+                "VALUES (?, ?, ?) "
+                "ON CONFLICT(user_id) DO UPDATE SET payload_json=excluded.payload_json, "
+                "updated_at=excluded.updated_at",
+                (user_id, json.dumps(payload, ensure_ascii=False), payload["updated_at"]),
+            )
+    except Exception as exc:
+        _log.debug("Last render DB save fallback (%s): %s", user_id, exc)
+
+
+def get_last_rendered_video(user_id: str) -> dict[str, Any] | None:
+    if user_id in _LAST_RENDER_CACHE:
+        return _LAST_RENDER_CACHE[user_id]
+    try:
+        from app.db import db
+
+        with db(write=False) as c:
+            _ensure_last_render_table(c)
+            row = c.execute(
+                "SELECT payload_json FROM video_last_renders WHERE user_id=?",
+                (user_id,),
+            ).fetchone()
+            if row and row[0]:
+                data = json.loads(row[0])
+                if isinstance(data, dict):
+                    _LAST_RENDER_CACHE[user_id] = data
+                    return data
+    except Exception:
+        pass
+    return None
+
+
+def clear_last_rendered_video(user_id: str) -> None:
+    _LAST_RENDER_CACHE.pop(user_id, None)
+    try:
+        from app.db import db
+
+        with db(write=True) as c:
+            _ensure_last_render_table(c)
+            c.execute("DELETE FROM video_last_renders WHERE user_id=?", (user_id,))
+    except Exception:
+        pass
+
+
+class ScenePatchRequest(BaseModel):
+    scene_index: int
+    new_headline: str | None = None
+    new_subline: str | None = None
+    new_broll_query: str | None = None
+
+
+_SCENE_NUM_PATTERNS = (
+    re.compile(r"(?:сцен[аеуы]?|кадр[аеу]?|слайд[аеу]?|scene|shot)\s*#?\s*(\d{1,2})", re.I),
+    re.compile(
+        r"(\d{1,2})\s*-?\s*(?:й|я|ю|е|ой|ая|ую|ое|th|rd|nd|st)?\s*(?:сцен[аеуы]?|кадр[аеу]?|слайд[аеу]?|scene|shot)",
+        re.I,
+    ),
+)
+_EDIT_CUE_RE = re.compile(
+    r"(?:поменя|замен|измен|исправ|перепиш|обнов|постав|сделай|убер|change|replace|edit|update|rewrite|swap|set)",
+    re.I,
+)
+_EXPLICIT_COLON_SCENE_RE = re.compile(
+    r"^\s*(?:сцена|кадр|слайд|scene|shot)?\s*#?\s*(\d{1,2})\s*:\s*(.+)$",
+    re.I,
+)
+
+
+def parse_video_scene_patch_request(text: str, *, max_scenes: int = 12) -> ScenePatchRequest | None:
+    """Parses single-scene post-edit requests like 'замени текст в 4-й сцене на ...'."""
+    clean = " ".join(str(text or "").strip().split())
+    if not clean:
+        return None
+
+    scene_idx: int | None = None
+    explicit_colon = _EXPLICIT_COLON_SCENE_RE.match(clean)
+    for pat in _SCENE_NUM_PATTERNS:
+        m = pat.search(clean)
+        if m:
+            scene_idx = int(m.group(1))
+            break
+    if scene_idx is None and explicit_colon:
+        scene_idx = int(explicit_colon.group(1))
+
+    if scene_idx is None or scene_idx < 1 or scene_idx > max_scenes:
+        return None
+
+    has_cue = bool(_EDIT_CUE_RE.search(clean)) or bool(explicit_colon)
+    if not has_cue:
+        return None
+
+    value = ""
+    instruction_head = clean
+    quote_matches = list(re.finditer(r"[«\"']([^«»\"']{2,140})[»\"']", clean))
+    if quote_matches:
+        last_q = quote_matches[-1]
+        value = last_q.group(1).strip()
+        instruction_head = clean[: last_q.start()].strip()
+    else:
+        split_m = re.search(
+            r"(?:\bна\b|\bto\b|\bв\b\s+вид[еа]|:)\s+(.+)$",
+            clean,
+            flags=re.I,
+        )
+        if explicit_colon and not _EDIT_CUE_RE.search(clean.split(":", 1)[0]):
+            value = explicit_colon.group(2).strip()
+            instruction_head = clean.split(":", 1)[0]
+        elif split_m:
+            # Find the last 'на <val>' / 'to <val>' / ': <val>' that appears AFTER edit cue/scene mention
+            parts = list(re.finditer(r"(?:\bна\b|\bto\b|:)\s+", clean, flags=re.I))
+            if parts:
+                last_sep = parts[-1]
+                value = clean[last_sep.end() :].strip()
+                instruction_head = clean[: last_sep.start()].strip()
+
+    value = re.sub(r"^[«\"'`]+|[»\"'`]+$", "", value).strip()
+    if len(value) < 2:
+        return None
+
+    head_low = instruction_head.lower()
+    if re.search(
+        r"b-?roll|фон\w*|видео\w*|футаж\w*|ролик\w*|картинк\w*|background|footage|clip", head_low
+    ):
+        return ScenePatchRequest(scene_index=scene_idx, new_broll_query=value)
+    if re.search(r"подзаголов\w*|subline|описан\w*|нижн\w*|мелк\w*|subtitle", head_low):
+        return ScenePatchRequest(scene_index=scene_idx, new_subline=value)
+    return ScenePatchRequest(scene_index=scene_idx, new_headline=value)
+
+
+def format_rendered_scenes_menu(last_render: dict[str, Any]) -> str:
+    product = html.escape(str(last_render.get("product_name") or "Product"))
+    aspect = html.escape(str(last_render.get("aspect_ratio") or "16:9"))
+    scenes = list(last_render.get("scenes") or [])
+    lines = [f"✏️ <b>Редактор сцен — «{product}»</b> (<code>{aspect}</code>)\n"]
+    for idx, sc in enumerate(scenes, start=1):
+        hl = html.escape(str(sc.get("headline") or sc.get("title") or f"Сцена {idx}"))
+        sub = str(sc.get("subline") or "").strip()
+        prim = html.escape(str(sc.get("primitive") or ""))
+        sub_part = f" — <i>{html.escape(sub)}</i>" if sub else ""
+        prim_part = f" <code>[{prim}]</code>" if prim else ""
+        lines.append(f"<b>{idx}.</b> {hl}{sub_part}{prim_part}")
+    lines.append(
+        "\nНапиши, что поменять (пересоберу только эту сцену без потери музыки и темпа):\n"
+        '• <code>замени текст в 2-й сцене на "Точный звук за 1 клик"</code>\n'
+        "• <code>поменяй фон в 3-й сцене на studio microphone close up</code>"
+    )
+    return "\n".join(lines)
 
 
 def _detect_preset(
@@ -990,7 +1177,21 @@ async def process_intake_message(
 
     if clean_msg:
         session.messages.append(clean_msg)
-    session.history.append({"role": "user", "text": clean_msg})
+        session.history.append({"role": "user", "text": clean_msg})
+    elif attachments:
+        merged_atts = list(dict.fromkeys([*(session.brief.attachments or []), *attachments]))
+        session.brief.attachments = merged_atts
+        if session.plan is not None:
+            session.plan = build_creative_plan(session.brief)
+        _save_session(session)
+        return IntakeTurnResult(
+            session_id=session_id,
+            state=session.state,
+            reply_text="📎 Медиафайл добавлен в видео-проект.",
+            brief=session.brief,
+            plan=session.plan,
+            should_render=False,
+        )
 
     # If awaiting plan approval and user confirms -> RENDERING!
     if session.state == IntakeSessionState.AWAITING_PLAN_APPROVAL and (
@@ -1085,3 +1286,4 @@ async def process_intake_message(
 
 def reset_all_intake_sessions_for_tests() -> None:
     _SESSION_CACHE.clear()
+    _LAST_RENDER_CACHE.clear()

@@ -14,8 +14,10 @@ import html
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -46,6 +48,7 @@ from app.session_context import (
     get_active_visual,
     get_session_summary_for_llm,
     get_socratic_state,
+    get_user_session,
     record_visual_artifact,
     reset_socratic_state,
 )
@@ -77,6 +80,121 @@ class OrchestratorResult:
             "action_type": self.action_type,
             "metadata": self.metadata,
         }
+
+
+_VIDEO_ATTACHMENT_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".mp4", ".mov", ".webm"}
+
+
+def _collect_recent_video_attachments(user_id: str, max_age_sec: float = 1800.0) -> list[str]:
+    """Returns recently uploaded local image/video paths for the user's video brief."""
+    try:
+        sess = get_user_session(user_id)
+        now = time.time()
+        found: list[str] = []
+        for ref in reversed(getattr(sess, "uploaded_files", []) or []):
+            p_str = str(getattr(ref, "path", "") or "").strip()
+            if not p_str:
+                continue
+            p = Path(p_str)
+            if p.suffix.lower() not in _VIDEO_ATTACHMENT_EXTS:
+                continue
+            ts = float(getattr(ref, "uploaded_at", 0.0) or 0.0)
+            if ts and (now - ts) > max_age_sec:
+                continue
+            if p.is_file() and p_str not in found:
+                found.append(p_str)
+                if len(found) >= 4:
+                    break
+        return found
+    except Exception:
+        return []
+
+
+def _build_launch_video_result(
+    user_id: str,
+    report: Any,
+    spec: Any,
+    mp4_bytes: bytes,
+    *,
+    edited_scene_index: int | None = None,
+) -> OrchestratorResult:
+    """Saves last rendered video metadata/manifest for quick scene edits and formats Telegram reply."""
+    from app.telegram_ui import button, inline
+    from app.video_agent.intake import save_last_rendered_video
+
+    prod_name = str(getattr(spec, "productName", "") or "Product")
+    aspect_ratio = str(getattr(spec, "aspectRatio", "") or "16:9")
+    scenes_summary: list[dict[str, Any]] = []
+
+    props_str = str(getattr(report, "props_path", "") or "").strip()
+    if props_str and Path(props_str).is_file():
+        try:
+            from app.video_agent.schemas import BespokeRenderManifest
+
+            mf = BespokeRenderManifest.model_validate_json(
+                Path(props_str).read_text(encoding="utf-8")
+            )
+            prod_name = mf.storyboard.topic_summary.split("—")[0].strip() or prod_name
+            if getattr(spec, "productName", ""):
+                prod_name = str(spec.productName)
+            aspect_ratio = mf.aspect_ratio or aspect_ratio
+            scenes_summary = [
+                {
+                    "index": idx + 1,
+                    "title": sc.title,
+                    "headline": sc.headline,
+                    "subline": sc.subline,
+                    "primitive": sc.kinetic_primitive,
+                }
+                for idx, sc in enumerate(mf.storyboard.scenes)
+            ]
+        except Exception:
+            pass
+
+    if not scenes_summary:
+        for idx, sc in enumerate(getattr(spec, "scenes", []) or []):
+            scenes_summary.append(
+                {
+                    "index": idx + 1,
+                    "title": str(getattr(sc, "id", "") or f"Сцена {idx + 1}"),
+                    "headline": str(getattr(sc, "headline", "") or ""),
+                    "subline": str(getattr(sc, "subline", "") or ""),
+                    "primitive": str(getattr(sc, "type", "") or ""),
+                }
+            )
+
+    if props_str:
+        save_last_rendered_video(
+            user_id,
+            manifest_path=props_str,
+            product_name=prod_name,
+            aspect_ratio=aspect_ratio,
+            scenes=scenes_summary,
+        )
+
+    safe_prod = re.sub(r"[^A-Za-z0-9_-]+", "_", prod_name).strip("_") or "Product"
+    ratio_tag = "9x16" if aspect_ratio == "9:16" else ("1x1" if aspect_ratio == "1:1" else "16x9")
+    title_line = (
+        f"✏️ <b>Сцена #{edited_scene_index} для «{html.escape(prod_name)}» обновлена!</b>"
+        if edited_scene_index is not None
+        else f"🎬 <b>Product Launch видео для «{html.escape(prod_name)}» готово!</b>"
+    )
+    caption = (
+        f"{title_line}\n"
+        f"• Формат: <code>{report.width}×{report.height}</code> "
+        f"(<code>{report.fps:.0f} fps</code>, <code>{report.vcodec}/{report.pix_fmt}</code>)\n"
+        f"• Длительность: <code>{report.duration_sec:.1f}с</code> • QA итераций: <code>{report.qa_iterations}</code>"
+    )
+    kb = inline([button("✏️ Править сцену", "video_edit_scenes")])
+    return OrchestratorResult(
+        text=caption,
+        reply_markup=kb,
+        file_bytes=mp4_bytes,
+        filename=f"{safe_prod}_Launch_{ratio_tag}.mp4",
+        format="mp4",
+        action_type="generate_video",
+        metadata={**report.model_dump(), "parse_mode": "HTML"},
+    )
 
 
 def _active_visual_to_dict(user_id: str) -> dict[str, Any] | None:
@@ -601,7 +719,10 @@ async def _process_user_request_inner(
         from app.video_agent.schemas import IntakeSessionState
 
         if has_active_intake_session(user_id):
-            intake_res = await process_intake_message(user_id, clean_text)
+            recent_atts = _collect_recent_video_attachments(user_id)
+            intake_res = await process_intake_message(
+                user_id, clean_text, attachments=recent_atts or None
+            )
             if intake_res.should_render:
                 from app.video_agent.pipeline import render_product_launch_video
 
@@ -612,24 +733,7 @@ async def _process_user_request_inner(
                     on_status=on_status,
                 )
                 mark_session_done(user_id)
-                safe_prod = (
-                    re.sub(r"[^A-Za-z0-9_-]+", "_", spec.productName or "Product").strip("_")
-                    or "Product"
-                )
-                ratio_tag = "9x16" if spec.aspectRatio == "9:16" else "16x9"
-                return OrchestratorResult(
-                    text=(
-                        f"🎬 <b>Product Launch видео для «{html.escape(spec.productName)}» готово!</b>\n"
-                        f"• Формат: <code>{report.width}×{report.height}</code> "
-                        f"(<code>{report.fps:.0f} fps</code>, <code>{report.vcodec}/{report.pix_fmt}</code>)\n"
-                        f"• Длительность: <code>{report.duration_sec:.1f}с</code> • QA итераций: <code>{report.qa_iterations}</code>"
-                    ),
-                    file_bytes=mp4_bytes,
-                    filename=f"{safe_prod}_Launch_{ratio_tag}.mp4",
-                    format="mp4",
-                    action_type="generate_video",
-                    metadata={**report.model_dump(), "parse_mode": "HTML"},
-                )
+                return _build_launch_video_result(user_id, report, spec, mp4_bytes)
             if intake_res.state == IntakeSessionState.DONE:
                 return OrchestratorResult(
                     text=intake_res.reply_text,
@@ -658,6 +762,44 @@ async def _process_user_request_inner(
                     "parse_mode": "HTML",
                 },
             )
+
+    # 0.45 Single-Scene Post-Edit on last rendered launch video
+    if preclassified is None:
+        from app.video_agent.intake import (
+            get_last_rendered_video,
+            parse_video_scene_patch_request,
+        )
+
+        last_render = get_last_rendered_video(user_id)
+        manifest_str = str((last_render or {}).get("manifest_path") or "")
+        if last_render and manifest_str and Path(manifest_str).is_file():
+            max_sc = max(1, len(last_render.get("scenes") or []) or 12)
+            patch_req = parse_video_scene_patch_request(clean_text, max_scenes=max_sc)
+            if patch_req is not None:
+                from app.video_agent.pipeline import patch_rendered_video_scene
+                from app.video_agent.schemas import VideoTimelineSpec
+
+                rep, mp4_bytes = await patch_rendered_video_scene(
+                    Path(manifest_str),
+                    patch_req.scene_index,
+                    new_headline=patch_req.new_headline,
+                    new_subline=patch_req.new_subline,
+                    new_broll_query=patch_req.new_broll_query,
+                    on_status=on_status,
+                )
+                dummy_spec = VideoTimelineSpec(
+                    jobId=rep.job_id,
+                    productName=str(last_render.get("product_name") or "Product"),
+                    aspectRatio=str(last_render.get("aspect_ratio") or "16:9"),
+                    scenes=[],
+                )
+                return _build_launch_video_result(
+                    user_id,
+                    rep,
+                    dummy_spec,
+                    mp4_bytes,
+                    edited_scene_index=patch_req.scene_index,
+                )
 
     # 0.5 Pending Clarification Slot (single-turn topic follow-up)
     if preclassified is None:
@@ -1170,7 +1312,10 @@ async def _process_user_request_inner(
         if attrs.get("style") == "launch_video":
             from app.video_agent.intake import mark_session_done, process_intake_message
 
-            intake_res = await process_intake_message(user_id, clean_text)
+            recent_atts = _collect_recent_video_attachments(user_id)
+            intake_res = await process_intake_message(
+                user_id, clean_text, attachments=recent_atts or None
+            )
             if intake_res.should_render:
                 from app.video_agent.pipeline import render_product_launch_video
 
@@ -1181,24 +1326,7 @@ async def _process_user_request_inner(
                     on_status=on_status,
                 )
                 mark_session_done(user_id)
-                safe_prod = (
-                    re.sub(r"[^A-Za-z0-9_-]+", "_", spec.productName or "Product").strip("_")
-                    or "Product"
-                )
-                ratio_tag = "9x16" if spec.aspectRatio == "9:16" else "16x9"
-                return OrchestratorResult(
-                    text=(
-                        f"🎬 <b>Product Launch видео для «{html.escape(spec.productName)}» готово!</b>\n"
-                        f"• Формат: <code>{report.width}×{report.height}</code> "
-                        f"(<code>{report.fps:.0f} fps</code>, <code>{report.vcodec}/{report.pix_fmt}</code>)\n"
-                        f"• Длительность: <code>{report.duration_sec:.1f}с</code> • QA итераций: <code>{report.qa_iterations}</code>"
-                    ),
-                    file_bytes=mp4_bytes,
-                    filename=f"{safe_prod}_Launch_{ratio_tag}.mp4",
-                    format="mp4",
-                    action_type="generate_video",
-                    metadata={**report.model_dump(), "parse_mode": "HTML"},
-                )
+                return _build_launch_video_result(user_id, report, spec, mp4_bytes)
             kb = (
                 inline(
                     [

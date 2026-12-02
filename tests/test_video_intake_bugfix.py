@@ -174,6 +174,128 @@ class VideoIntakeBugfixTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(msg_payload["parse_mode"], "HTML")
             self.assertEqual(msg_payload["text"], "<b>Vibe-coding</b> &amp; тесты")
 
+    async def test_telegram_active_intake_attachment_and_live_approve_and_edit_scenes_callback(
+        self,
+    ) -> None:
+        from types import SimpleNamespace
+
+        import run_telegram_bot as tg_bot
+
+        uid = "888777"
+        await intake.process_intake_message(uid, "Сделай launch video про Knowly Studio")
+        self.assertTrue(intake.has_active_intake_session(uid))
+
+        with tempfile.TemporaryDirectory() as tmp_d:
+            img_path = Path(tmp_d) / "logo.png"
+            img_path.write_bytes(b"\x89PNG\r\n\x1a\n")
+            sent: list[dict] = []
+
+            async def _fake_tg_post(client, method: str, **kwargs):
+                sent.append({"method": method, **kwargs})
+                if method == "sendMessage":
+                    return {"ok": True, "result": {"message_id": 77}}
+                return {"ok": True}
+
+            async def _fake_ingest(client, msg, user_id, update_id):
+                session_context.record_uploaded_file(
+                    user_id,
+                    filename="logo.png",
+                    path=str(img_path),
+                    ext="png",
+                )
+                return "logo.png", ""
+
+            async def _fake_process(text: str, user_id: str, on_status=None, **_kw):
+                if on_status:
+                    await on_status("🎬 Stage 1 · Режиссёр проектирует сценарий...")
+                return SimpleNamespace(
+                    text="🎬 <b>Готово!</b>",
+                    file_bytes=b"MP4_BYTES",
+                    filename="Knowly.mp4",
+                    reply_markup={
+                        "inline_keyboard": [
+                            [{"text": "✏️ Править сцену", "callback_data": "video_edit_scenes"}]
+                        ]
+                    },
+                    metadata={
+                        "parse_mode": "HTML",
+                        "width": 1080,
+                        "height": 1920,
+                        "duration_sec": 24.0,
+                    },
+                )
+
+            with (
+                patch.object(tg_bot, "tg_post", side_effect=_fake_tg_post),
+                patch.object(tg_bot, "_ingest_telegram_file", side_effect=_fake_ingest),
+                patch.object(tg_bot, "send_smart_video", new=AsyncMock()) as mock_send_vid,
+                patch.object(tg_bot, "process_user_request", side_effect=_fake_process),
+            ):
+                # 1. Upload logo photo without caption during active video intake
+                await tg_bot.handle_update(
+                    AsyncMock(),
+                    {
+                        "update_id": 10,
+                        "message": {
+                            "chat": {"id": 888777},
+                            "from": {"first_name": "Creator"},
+                            "photo": [{"file_id": "f1", "file_size": 100}],
+                        },
+                    },
+                )
+                sess = intake.get_intake_session(uid)
+                self.assertIn(str(img_path), sess.brief.attachments)
+                self.assertTrue(any("video_intake_approve" in str(m) for m in sent))
+
+                # 2. Press video_intake_approve -> sends live status, edits it, deletes it, sends video
+                await tg_bot.handle_update(
+                    AsyncMock(),
+                    {
+                        "update_id": 11,
+                        "callback_query": {
+                            "id": "cb_approve",
+                            "from": {"id": 888777},
+                            "message": {"chat": {"id": 888777}},
+                            "data": "video_intake_approve",
+                        },
+                    },
+                )
+                methods = [m["method"] for m in sent]
+                self.assertIn("editMessageText", methods)
+                self.assertIn("deleteMessage", methods)
+                mock_send_vid.assert_awaited_once()
+
+                # 3. Press video_edit_scenes -> sends HTML scenes list
+                intake.save_last_rendered_video(
+                    uid,
+                    manifest_path=str(Path(tmp_d) / "m.json"),
+                    product_name="Knowly Studio",
+                    aspect_ratio="9:16",
+                    scenes=[
+                        {
+                            "index": 1,
+                            "headline": "Учись быстрее",
+                            "subline": "",
+                            "primitive": "ZDepthSlamIn",
+                        }
+                    ],
+                )
+                await tg_bot.handle_update(
+                    AsyncMock(),
+                    {
+                        "update_id": 12,
+                        "callback_query": {
+                            "id": "cb_edit",
+                            "from": {"id": 888777},
+                            "message": {"chat": {"id": 888777}},
+                            "data": "video_edit_scenes",
+                        },
+                    },
+                )
+                last_msg = [m for m in sent if m["method"] == "sendMessage"][-1]["json"]
+                self.assertIn("Редактор сцен", last_msg["text"])
+                self.assertIn("Учись быстрее", last_msg["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

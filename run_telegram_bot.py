@@ -1,6 +1,7 @@
 """run_telegram_bot.py - Direct long-polling runner for Knowly Agent testing in Telegram."""
 
 import asyncio
+import html
 import json
 import logging
 import os
@@ -24,6 +25,7 @@ from app.brain_orchestrator import apply_staged_proposal, process_user_request  
 from app.db import db  # noqa: E402
 from app.session_context import (  # noqa: E402
     consume_pending_clarification,
+    get_user_session,
     record_conversation_turn,
     record_uploaded_file,
 )
@@ -258,6 +260,7 @@ async def _ingest_telegram_file(
     """Downloads an uploaded document or photo from Telegram, extracts preview text, and records in session memory."""
     doc = msg.get("document")
     photos = msg.get("photo")
+    video = msg.get("video")
     if doc:
         file_id = doc.get("file_id", "")
         raw_name = str(doc.get("file_name") or f"document_{update_id}.bin")
@@ -267,6 +270,10 @@ async def _ingest_telegram_file(
         file_id = best.get("file_id", "")
         raw_name = f"photo_{update_id}.jpg"
         file_size = int(best.get("file_size") or 0)
+    elif video:
+        file_id = video.get("file_id", "")
+        raw_name = str(video.get("file_name") or f"video_{update_id}.mp4")
+        file_size = int(video.get("file_size") or 0)
     else:
         return None, ""
 
@@ -378,7 +385,7 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                 logger.exception("Voice STT error: %s", exc)
                 await send_smart_message(client, chat_id, f"⚠️ Ошибка транскрибации речи: {exc}")
                 return
-        elif "document" in msg or "photo" in msg:
+        elif "document" in msg or "photo" in msg or "video" in msg:
             try:
                 await tg_post(
                     client, "sendChatAction", json={"chat_id": chat_id, "action": "typing"}
@@ -399,6 +406,41 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
 
             text = (msg.get("caption") or "").strip()
             if not text:
+                from app.video_agent.intake import (
+                    has_active_intake_session,
+                    process_intake_message,
+                )
+
+                sess_uploads = get_user_session(user_id).uploaded_files or []
+                last_up = sess_uploads[-1] if sess_uploads else None
+                media_exts = {"png", "jpg", "jpeg", "webp", "svg", "mp4", "mov", "webm"}
+                if (
+                    has_active_intake_session(user_id)
+                    and last_up is not None
+                    and str(last_up.ext or "").lower() in media_exts
+                    and last_up.path
+                ):
+                    await process_intake_message(user_id, "", attachments=[last_up.path])
+                    from app.telegram_ui import button, inline
+
+                    kb_vid = inline(
+                        [
+                            button("🚀 Запустить рендер", "video_intake_approve"),
+                            button("✖️ Отмена / заново", "video_intake_cancel"),
+                        ]
+                    )
+                    await send_smart_message(
+                        client,
+                        chat_id,
+                        (
+                            f"📎 Медиафайл «<b>{html.escape(uploaded_name)}</b>» добавлен в ваш видео-проект! "
+                            "Можете отправить ещё файлы или нажать «🚀 Запустить рендер»."
+                        ),
+                        reply_markup=kb_vid,
+                        already_html=True,
+                    )
+                    return
+
                 record_conversation_turn(user_id, "user", f"[Загружен файл: {uploaded_name}]")
                 snippet = f"\n\nФрагмент текста: _{preview_txt[:220]}..._" if preview_txt else ""
                 reply_txt = (
@@ -1008,7 +1050,62 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
             await tg_post(
                 client, "sendChatAction", json={"chat_id": chat_id, "action": "upload_video"}
             )
-            res = await process_user_request(text="да, запускай", user_id=user_id)
+            st_msg_id = None
+            last_st_text = ""
+            last_st_ts = 0.0
+            try:
+                st_resp = await tg_post(
+                    client,
+                    "sendMessage",
+                    json={
+                        "chat_id": chat_id,
+                        "text": "🤖 <b>Knowly:</b>\n⏳ <i>Запускаю генерацию Product Launch видео...</i>",
+                        "parse_mode": "HTML",
+                    },
+                )
+                if isinstance(st_resp, dict) and st_resp.get("ok"):
+                    st_msg_id = st_resp.get("result", {}).get("message_id")
+            except Exception:
+                pass
+
+            async def _on_approve_status(status_text: str) -> None:
+                nonlocal last_st_text, last_st_ts
+                if not st_msg_id or not status_text:
+                    return
+                now = time.monotonic()
+                if status_text == last_st_text or (now - last_st_ts < 1.2):
+                    return
+                last_st_text = status_text
+                last_st_ts = now
+                try:
+                    await tg_post(
+                        client,
+                        "editMessageText",
+                        json={
+                            "chat_id": chat_id,
+                            "message_id": st_msg_id,
+                            "text": f"🤖 <b>Knowly:</b>\n⏳ <i>{html.escape(status_text)}</i>",
+                            "parse_mode": "HTML",
+                        },
+                    )
+                except Exception:
+                    pass
+
+            try:
+                res = await process_user_request(
+                    text="да, запускай", user_id=user_id, on_status=_on_approve_status
+                )
+            finally:
+                if st_msg_id:
+                    try:
+                        await tg_post(
+                            client,
+                            "deleteMessage",
+                            json={"chat_id": chat_id, "message_id": st_msg_id},
+                        )
+                    except Exception:
+                        pass
+
             is_html = bool((res.metadata or {}).get("parse_mode") == "HTML")
             if res.file_bytes and res.filename:
                 meta = res.metadata or {}
@@ -1027,6 +1124,25 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
             elif res.text:
                 await send_smart_message(
                     client, chat_id, res.text, reply_markup=res.reply_markup, already_html=is_html
+                )
+            return
+
+        if data == "video_edit_scenes":
+            from app.video_agent.intake import format_rendered_scenes_menu, get_last_rendered_video
+
+            last_render = get_last_rendered_video(user_id)
+            if last_render and last_render.get("scenes"):
+                await send_smart_message(
+                    client,
+                    chat_id,
+                    format_rendered_scenes_menu(last_render),
+                    already_html=True,
+                )
+            else:
+                await send_smart_message(
+                    client,
+                    chat_id,
+                    "🎬 Не нашёл недавно сгенерированный ролик для правки. Напиши идею — и сделаю новый!",
                 )
             return
 

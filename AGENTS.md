@@ -38,6 +38,22 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Video Engine v6.1 + Telegram UX: Scene Post-Edit, Live Progress, Media Attachments, Fast B-Roll & Vision QA Calibration
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Пост-редактирование сцен из Telegram и оркестратора (`app/video_agent/intake.py`, `app/brain_orchestrator.py`, `run_telegram_bot.py`)**:
+    - В `intake.py` добавлена SQLite-таблица `video_last_renders` (`save_last_rendered_video`, `get_last_rendered_video`, `clear_last_rendered_video`), детерминированный парсер `parse_video_scene_patch_request` (поддержка RU/EN команд по номеру сцены для заголовка, подзаголовка или B-Roll) и HTML-меню `format_rendered_scenes_menu`.
+    - В `brain_orchestrator.py` добавлен **Gate 0.45** (перехват правок сцен с вызовом `patch_rendered_video_scene`), проброс недавних медиафайлов пользователя (`_collect_recent_video_attachments`), и единый хелпер `_build_launch_video_result` с сохранением последнего рендера и кнопкой `✏️ Править сцену` (`video_edit_scenes`).
+    - В `run_telegram_bot.py` добавлена загрузка `video` в `_ingest_telegram_file`, авто-прикрепление фото/видео в активную видео-сессию (с кнопками `🚀 Запустить рендер` / `✖️ Отмена`), живой статус-прогресс по кнопке `video_intake_approve` и обработчик кнопки `video_edit_scenes`.
+  - **2. Ускорение Stage 2 B-Roll и калибровка Vision QA (`app/video_agent/broll_harvester.py`, `app/video_agent/renderer.py`)**:
+    - `_search_pixabay_videos` сначала выбирает тир `"medium"` (`max(width, height) >= 960`), отбрасывая тяжёлые `>20MB` `large`-ролики; перебор сокращён до 4 кандидатов (`<=22MB`), а тяжёлые FFmpeg/PIL-вызовы вынесены в `asyncio.to_thread(...)` без блокировки event loop.
+    - В `renderer.py` заголовки ячеек `probe_sheet.png` переведены на короткую таблицу `_SHORT_PRIMITIVE_LABELS` (`Slam`, `Metric`, `B-Roll`, `KickSwap`, `SlotRoll`, `InlinePop`, `Finale`, `LogoFinale`, `ProductUI` и др.), а промпт `_evaluate_bespoke_probe_with_vision` откалиброван так, чтобы не браковать плашки заголовков и нормальный entry-motion.
+  - **3. Верификация и live smoke-тест**:
+    - `ruff check app/ tests/ run_telegram_bot.py` (`All checks passed!`), `npx tsc --noEmit` (`0`), `unittest` (`tests.test_ai_router`, `tests.test_video_intake_bugfix`, `tests.test_product_launch_video_agent`, `tests.test_phase3_video_integration`, `tests.test_brain_orchestrator`) → **52/52 OK** (`112.598s`).
+    - Live smoke-тест `patch_rendered_video_scene(..., 1, new_headline="Чистый студийный звук")`: `remotion_studio/out/v61_patched_smoke.mp4` (`1080x1920`, `30.0 fps`, `24.704s`, `4,651,970` байт), `batch_stills.mjs` — `16` кадров за `34255ms`, `Motion QA` `passed=True`, калиброванный `Vision QA` `passed=True` (`issues=[]`, `qa_iterations=1`), `remotion_studio/out/v61_patched_probe_sheet.png` проверен визуально.
+- **Что делать дальше / Важный контекст**:
+  - Пользователи в Telegram могут отправлять фото/лого/видео без подписи в активном диалоге, видеть живой прогресс по кнопке `🚀 Запустить рендер`, нажимать `✏️ Править сцену` и править отдельные сцены текстом (`замени текст в N-й сцене на ...`). `@knowlytesting_bot` запущен на `v6.1`.
+
 ### `[Gemini]` — Video Engine v6: Batch Stills HTTP Server, 9:16 Adaptation, 3 Product Primitives, 4 Profiles & Deterministic QA Fixer
 
 - Ветка `feat/adaptive-canva-latex-presentations`:
