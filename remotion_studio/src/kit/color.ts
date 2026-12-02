@@ -103,6 +103,20 @@ export function ensureReadableAccent(
 ): string {
   if (!bgHex) return accentHex;
   const bgDark = isDarkColor(bgHex);
+  // Near-white accent passed into mid-bright accent surface (e.g. #C85A2B):
+  // use crisp warm highlight or pure white instead of falling into tinted pink/blue.
+  if (relativeLuminance(accentHex) >= 0.85) {
+    const [rBg, gBg, bBg] = parseHexRgb(bgHex);
+    const [, sBg] = rgbToHsl(rBg, gBg, bBg);
+    const lumBg = relativeLuminance(bgHex);
+    if (sBg >= 0.40 && lumBg >= 0.08 && lumBg <= 0.45) {
+      return '#FEF08A';
+    }
+    if (contrastRatio('#FFFFFF', bgHex) >= contrastRatio('#09090B', bgHex)) {
+      return contrastRatio('#FEF08A', bgHex) >= 3.2 ? '#FEF08A' : '#FFFFFF';
+    }
+    return '#09090B';
+  }
   const effectiveMin = bgDark ? Math.max(minRatio, 7.8) : minRatio;
   if (contrastRatio(accentHex, bgHex) >= effectiveMin) {
     return accentHex;

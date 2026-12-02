@@ -206,9 +206,14 @@ def _scene_probe_frames(spec: VideoTimelineSpec) -> list[tuple[int, str, int]]:
 
 def _image_mean_diff(img_a: Path, img_b: Path) -> float:
     with Image.open(img_a) as im_a, Image.open(img_b) as im_b:
-        arr_a = np.asarray(im_a.convert("L").resize((240, 135)), dtype=np.float32)
-        arr_b = np.asarray(im_b.convert("L").resize((240, 135)), dtype=np.float32)
-    return float(np.mean(np.abs(arr_a - arr_b)))
+        arr_a = np.asarray(im_a.convert("L").resize((180, 180)), dtype=np.float32)
+        arr_b = np.asarray(im_b.convert("L").resize((180, 180)), dtype=np.float32)
+    full_diff = float(np.mean(np.abs(arr_a - arr_b)))
+    # Central 60% width x 50% height region catches portrait WordKickSwap / SlotMachine motion
+    center_diff = float(np.mean(np.abs(arr_a[45:135, 36:144] - arr_b[45:135, 36:144])))
+    # Tight central typography strip (60% width x ~24% height) catches bold short phrases
+    tight_center_diff = float(np.mean(np.abs(arr_a[68:112, 36:144] - arr_b[68:112, 36:144])))
+    return max(full_diff, center_diff, tight_center_diff)
 
 
 def run_motion_qa(
@@ -575,7 +580,7 @@ def bundle_bespoke_entry(entry_rel: str, bundle_dir: Path) -> str:
         if bundle_dir.exists():
             shutil.rmtree(bundle_dir, ignore_errors=True)
         _run_remotion_cmd(
-            ["bundle", entry_rel, str(bundle_dir.resolve())],
+            ["bundle", entry_rel, f"--out-dir={bundle_dir.resolve()}"],
             timeout=180.0,
         )
         if (bundle_dir / "index.html").is_file():
@@ -585,6 +590,62 @@ def bundle_bespoke_entry(entry_rel: str, bundle_dir: Path) -> str:
             "Bespoke pre-bundle failed (%s), falling back to %s: %s", bundle_dir, entry_rel, exc
         )
     return entry_rel
+
+
+def _render_stills_batch(
+    serve_url: str,
+    comp_id: str,
+    jobs: list[tuple[int, Path]],
+    *,
+    timeout: float = 240.0,
+) -> bool:
+    """Renders multiple stills inside a single Chromium instance via scripts/batch_stills.mjs."""
+    batch_script = REMOTION_STUDIO_DIR / "scripts" / "batch_stills.mjs"
+    if not jobs or not batch_script.is_file():
+        return False
+    serve_path = Path(serve_url)
+    if not serve_path.is_dir() or not (serve_path / "index.html").is_file():
+        return False
+
+    job_file = jobs[0][1].parent / "_batch_stills_job.json"
+    try:
+        payload = {
+            "serveUrl": str(serve_path.resolve()),
+            "compositionId": comp_id,
+            "frames": [{"frame": int(frm), "output": str(out_p.resolve())} for frm, out_p in jobs],
+        }
+        job_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        proc = subprocess.run(
+            ["node", str(batch_script.resolve()), str(job_file.resolve())],
+            cwd=str(REMOTION_STUDIO_DIR),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        if proc.returncode != 0:
+            _log.warning(
+                "batch_stills.mjs returned %d, falling back to sequential stills: %s",
+                proc.returncode,
+                (proc.stderr or proc.stdout or "")[-400:],
+            )
+            return False
+        if all(out_p.is_file() and out_p.stat().st_size > 0 for _, out_p in jobs):
+            tail_line = (
+                (proc.stdout or "").strip().splitlines()[-1]
+                if (proc.stdout or "").strip()
+                else f"{len(jobs)} frames"
+            )
+            _log.info("Batch stills succeeded: %s", tail_line)
+            return True
+        return False
+    except Exception as exc:
+        _log.warning("batch_stills.mjs failed, falling back to sequential stills: %s", exc)
+        return False
+    finally:
+        job_file.unlink(missing_ok=True)
 
 
 def render_bespoke_probe_sheet(
@@ -600,14 +661,16 @@ def render_bespoke_probe_sheet(
     cells: list[tuple[str, Path]] = []
     checked: list[dict[str, Any]] = []
     static_scenes: list[int] = []
+    frame_pairs: list[tuple[int, Any, int, Path, int, Path]] = []
+    batch_jobs: list[tuple[int, Path]] = []
 
     for idx, sc in enumerate(manifest.storyboard.scenes, start=1):
         s_start = int(sc.start_frame)
         dur = max(18, int(sc.duration_frames))
-        if sc.kinetic_primitive == "PunchLockupFinale":
+        if sc.kinetic_primitive in ("PunchLockupFinale", "LogoLockupFinale"):
             gap_f = int((sc.kinetic_payload or {}).get("breath_gap_frames") or 9)
             f_entry = min(manifest.total_frames - 2, s_start + max(4, gap_f + 2))
-        elif sc.kinetic_primitive in ("ZDepthSlamIn", "TrackingSnapResolve"):
+        elif sc.kinetic_primitive in ("ZDepthSlamIn", "TrackingSnapResolve", "MetricCounterPunch"):
             f_entry = min(manifest.total_frames - 2, s_start + 3)
         else:
             f_entry = min(manifest.total_frames - 2, s_start + max(4, int(dur * 0.16)))
@@ -615,7 +678,14 @@ def render_bespoke_probe_sheet(
 
         p_entry = (work_dir / f"bespoke_s{idx:02d}_entry.png").resolve()
         p_peak = (work_dir / f"bespoke_s{idx:02d}_peak.png").resolve()
-        for frm, out_p in ((f_entry, p_entry), (f_peak, p_peak)):
+        frame_pairs.append((idx, sc, f_entry, p_entry, f_peak, p_peak))
+        batch_jobs.append((f_entry, p_entry))
+        batch_jobs.append((f_peak, p_peak))
+
+    batch_ok = _render_stills_batch(entry_point, comp_id, batch_jobs)
+    if not batch_ok:
+        _log.warning("Falling back to sequential remotion still for %d frames", len(batch_jobs))
+        for frm, out_p in batch_jobs:
             _run_remotion_cmd(
                 [
                     "still",
@@ -628,6 +698,7 @@ def render_bespoke_probe_sheet(
                 timeout=180.0,
             )
 
+    for idx, sc, _fe, p_entry, _fp, p_peak in frame_pairs:
         delta = _image_mean_diff(p_entry, p_peak)
         is_static = delta < min_delta
         if is_static:
@@ -724,31 +795,100 @@ async def run_bespoke_vision_qa_loop(
         )
         last_vision = await _evaluate_bespoke_probe_with_vision(sheet_path, manifest)
 
-        patch_targets: dict[int, str] = {}
+        patch_targets: dict[int, tuple[str, str]] = {}
         for s_idx in last_motion.get("static_scenes") or []:
             patch_targets[int(s_idx)] = (
-                "Motion QA detected near-static frames between Entry and Peak. "
-                "Increase CleanStageCamera scale/translate range and GSAP stagger animation delta."
+                "Motion QA detected near-static frames between Entry and Peak.",
+                "",
             )
         if not last_vision.passed:
             for issue in last_vision.issues:
                 s_idx = int(issue.scene_index)
                 if 1 <= s_idx <= len(manifest.storyboard.scenes):
-                    prev = patch_targets.get(s_idx, "")
-                    patch_targets[s_idx] = (prev + " " + issue.issue).strip()
+                    prev_txt, prev_short = patch_targets.get(s_idx, ("", ""))
+                    patch_targets[s_idx] = (
+                        (prev_txt + " " + issue.issue).strip(),
+                        prev_short or str(issue.shorter_headline or "").strip(),
+                    )
 
         if not patch_targets or it >= max_iterations:
             break
 
         any_patched = False
-        for s_idx, instr in patch_targets.items():
-            ok = await scene_coder.patch_scene_tsx(
-                job_dir,
-                s_idx,
-                instr,
-                manifest.storyboard,
-                music_file=manifest.music_file,
-            )
+        for s_idx, (instr, shorter_hl) in patch_targets.items():
+            sc_obj = manifest.storyboard.scenes[s_idx - 1]
+            if sc_obj.kinetic_primitive:
+                rep_broll = None
+                low_instr = instr.lower()
+                if (
+                    sc_obj.broll_query
+                    and sc_obj.broll_asset is not None
+                    and os.getenv("KNOWLY_OFFLINE") != "1"
+                    and any(
+                        k in low_instr
+                        for k in (
+                            "template",
+                            "mismatch",
+                            "irrelevant",
+                            "broken frame",
+                            "шаблон",
+                            "не в тему",
+                        )
+                    )
+                ):
+                    try:
+                        from app.video_agent.broll_harvester import (
+                            _domain_fallback_pool,
+                            hunt_broll_for_query,
+                        )
+                        from app.video_agent.schemas import BrollAssetSpec
+
+                        pub_dir = REMOTION_STUDIO_DIR / "public"
+                        used_files = {a.media_file for a in manifest.broll_assets if a.media_file}
+                        used_files.add(sc_obj.broll_asset.media_file)
+                        alt_q = _domain_fallback_pool(manifest.storyboard.topic_summary)[s_idx % 2]
+                        hit = await hunt_broll_for_query(
+                            alt_q,
+                            public_dir=pub_dir,
+                            aspect_ratio=manifest.aspect_ratio,
+                            exclude_files=used_files,
+                            product_domain=manifest.storyboard.topic_summary,
+                            scene_headline=sc_obj.headline,
+                            video_only=True,
+                        )
+                        if hit and hit.get("mediaFile"):
+                            job_broll_rel = f"broll/{manifest.job_id}/slot_{s_idx:02d}_fix.mp4"
+                            dst = pub_dir / job_broll_rel
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(pub_dir / hit["mediaFile"], dst)
+                            rep_broll = BrollAssetSpec(
+                                slot_id=f"slot_{s_idx:02d}",
+                                query=alt_q,
+                                media_file=job_broll_rel,
+                                width=manifest.width,
+                                height=manifest.height,
+                                source=str(hit.get("source") or "pixabay_video"),
+                            )
+                    except Exception:
+                        rep_broll = None
+
+                ok = await scene_coder.apply_deterministic_kinetic_qa_fix(
+                    job_dir,
+                    s_idx,
+                    instr,
+                    manifest.storyboard,
+                    shorter_headline=shorter_hl,
+                    music_file=manifest.music_file,
+                    replacement_broll=rep_broll,
+                )
+            else:
+                ok = await scene_coder.patch_scene_tsx(
+                    job_dir,
+                    s_idx,
+                    instr,
+                    manifest.storyboard,
+                    music_file=manifest.music_file,
+                )
             if ok:
                 any_patched = True
         if not any_patched:

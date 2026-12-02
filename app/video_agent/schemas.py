@@ -427,6 +427,9 @@ KineticPrimitiveType = Literal[
     "TrackingSnapResolve",
     "KineticBrollOverlay",
     "PunchLockupFinale",
+    "MetricCounterPunch",
+    "ProductFrameTilt",
+    "LogoLockupFinale",
 ]
 
 
@@ -505,6 +508,11 @@ class BespokeRenderManifest(BaseModel):
     storyboard: FreeformStoryboard
     audio_cues: list[BespokeAudioCue] = Field(default_factory=list)
     broll_assets: list[BrollAssetSpec] = Field(default_factory=list)
+    voiceover_file: str = ""
+    voiceover_duration_sec: float = 0.0
+    user_logo_file: str = ""
+    user_ui_media_file: str = ""
+    user_ui_media_kind: Literal["image", "video", ""] = ""
     tsc_attempts: int = 1
     lint_warnings: list[str] = Field(default_factory=list)
 

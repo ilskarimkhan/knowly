@@ -29,7 +29,9 @@ export const TrackingSnapResolve: React.FC<TrackingSnapResolveProps> = ({
   accentFont,
 }) => {
   const frame = useCurrentFrame();
-  const { width } = useVideoConfig();
+  const { width, height } = useVideoConfig();
+  const isPortrait = height > width;
+  const baseDim = isPortrait ? Math.round(width * 1.12) : width;
 
   const readableAccent = ensureReadableAccent(accent, bg, 5.0);
   const enterEnd = Math.min(14, Math.floor(durationInFrames * 0.35));
@@ -82,7 +84,7 @@ export const TrackingSnapResolve: React.FC<TrackingSnapResolveProps> = ({
 
   const words = String(headline || '').trim().split(/\s+/).filter(Boolean);
   const accClean = (accentWord || '').trim().toLowerCase().replace(/[.,!?:;«»"']/g, '');
-  const fontSize = Math.max(58, Math.min(104, Math.round(width * 0.054)));
+  const fontSize = Math.max(52, Math.min(104, Math.round(baseDim * 0.054)));
 
   return (
     <AbsoluteFill
@@ -92,7 +94,7 @@ export const TrackingSnapResolve: React.FC<TrackingSnapResolveProps> = ({
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '0 110px',
+        padding: isPortrait ? '0 52px' : '0 110px',
         overflow: 'hidden',
       }}
     >

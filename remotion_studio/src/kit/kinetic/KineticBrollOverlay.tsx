@@ -16,6 +16,7 @@ export interface KineticBrollOverlayProps {
   accentWord?: string;
   subline?: string;
   layout?: 'giant_center' | 'split_bands' | 'video_in_text';
+  scrimOpacity?: number;
   durationInFrames: number;
   accent: string;
   displayFont: string;
@@ -30,6 +31,7 @@ export const KineticBrollOverlay: React.FC<KineticBrollOverlayProps> = ({
   accentWord,
   subline,
   layout = 'giant_center',
+  scrimOpacity = 0.58,
   durationInFrames,
   accent,
   displayFont,
@@ -37,7 +39,9 @@ export const KineticBrollOverlay: React.FC<KineticBrollOverlayProps> = ({
   accentFont,
 }) => {
   const frame = useCurrentFrame();
-  const { width } = useVideoConfig();
+  const { width, height } = useVideoConfig();
+  const isPortrait = height > width;
+  const baseDim = isPortrait ? Math.round(width * 1.1) : width;
 
   const cleanSrc = String(src || '').replace(/\\/g, '/').replace(/^\/+/, '');
   const safeAccent = ensureReadableAccent(accent, '#050507', 5.2);
@@ -59,7 +63,8 @@ export const KineticBrollOverlay: React.FC<KineticBrollOverlayProps> = ({
 
   const words = String(headline || '').trim().split(/\s+/).filter(Boolean);
   const accClean = (accentWord || '').trim().toLowerCase().replace(/[.,!?:;«»"']/g, '');
-  const fontSize = Math.max(64, Math.min(118, Math.round(width * 0.058)));
+  const fontSize = Math.max(54, Math.min(118, Math.round(baseDim * 0.056)));
+  const effScrim = Math.max(0.35, Math.min(0.85, scrimOpacity));
 
   return (
     <AbsoluteFill style={{ backgroundColor: '#050507', overflow: 'hidden' }}>
@@ -83,8 +88,8 @@ export const KineticBrollOverlay: React.FC<KineticBrollOverlayProps> = ({
         style={{
           background:
             layout === 'split_bands'
-              ? 'linear-gradient(90deg, rgba(5,5,7,0.72) 0%, rgba(5,5,7,0.52) 50%, rgba(5,5,7,0.72) 100%)'
-              : 'radial-gradient(circle at 50% 50%, rgba(5,5,7,0.44) 0%, rgba(5,5,7,0.68) 100%)',
+              ? `linear-gradient(90deg, rgba(5,5,7,${Math.min(0.9, effScrim + 0.14).toFixed(2)}) 0%, rgba(5,5,7,${effScrim.toFixed(2)}) 50%, rgba(5,5,7,${Math.min(0.9, effScrim + 0.14).toFixed(2)}) 100%)`
+              : `radial-gradient(circle at 50% 50%, rgba(5,5,7,${Math.max(0.38, effScrim - 0.12).toFixed(2)}) 0%, rgba(5,5,7,${Math.min(0.9, effScrim + 0.1).toFixed(2)}) 100%)`,
         }}
       />
 
@@ -94,7 +99,7 @@ export const KineticBrollOverlay: React.FC<KineticBrollOverlayProps> = ({
             display: 'flex',
             flexDirection: 'column',
             justifyContent: 'space-between',
-            padding: '72px 96px',
+            padding: isPortrait ? '72px 52px' : '72px 96px',
             opacity: enterProg,
           }}
         >
@@ -179,7 +184,7 @@ export const KineticBrollOverlay: React.FC<KineticBrollOverlayProps> = ({
             flexDirection: 'column',
             alignItems: 'center',
             justifyContent: 'center',
-            padding: '0 110px',
+            padding: isPortrait ? '0 52px' : '0 110px',
             opacity: enterProg,
           }}
         >

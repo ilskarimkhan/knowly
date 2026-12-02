@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import logging
@@ -82,15 +83,16 @@ def _trim_and_normalize_video(
                     "-c:v",
                     "libx264",
                     "-preset",
-                    "veryfast",
+                    "ultrafast",
                     "-crf",
-                    "20",
+                    "22",
                     "-pix_fmt",
                     "yuv420p",
                     "-movflags",
                     "+faststart",
                     str(dest_mp4),
-                ]
+                ],
+                timeout=35.0,
             )
             if res.returncode == 0 and dest_mp4.exists() and dest_mp4.stat().st_size > 20_000:
                 return True
@@ -532,6 +534,7 @@ async def hunt_broll_for_query(
     scene_headline: str = "",
     visual_world_mood: str = "",
     video_only: bool = True,
+    prefetched_candidates: list[dict[str, Any]] | None = None,
 ) -> dict[str, str] | None:
     """Finds/downloads/trims B-Roll into assets_vault/broll and copies to remotion_studio/public/broll/."""
     clean_q = " ".join(str(query or "").strip().split())
@@ -586,10 +589,10 @@ async def hunt_broll_for_query(
     async with httpx.AsyncClient(
         timeout=25.0, follow_redirects=True, headers=_HTTP_HEADERS
     ) as client:
-        video_candidates: list[dict[str, Any]] = []
+        video_candidates: list[dict[str, Any]] = list(prefetched_candidates or [])
         image_candidates: list[dict[str, Any]] = []
 
-        if api_key:
+        if api_key and not video_candidates:
             for q_try in _expand_video_query_variants(clean_q):
                 try:
                     found = await _search_pixabay_videos(
@@ -650,6 +653,16 @@ async def hunt_broll_for_query(
                         continue
                     frame_jpg = _extract_first_frame_jpeg(trimmed_vault_mp4)
                     if frame_jpg:
+                        with Image.open(io.BytesIO(frame_jpg)) as luma_im:
+                            mean_luma = float(
+                                np.mean(np.asarray(luma_im.convert("L"), dtype=np.float32))
+                            )
+                        if mean_luma < 14.0:
+                            _log.info(
+                                "Rejected pitch-black video %r (luma=%.1f)", clean_q, mean_luma
+                            )
+                            trimmed_vault_mp4.unlink(missing_ok=True)
+                            continue
                         sharpness = compute_sharpness_laplacian(frame_jpg)
                         if sharpness < 18.0:
                             _log.info(
@@ -712,6 +725,17 @@ async def hunt_broll_for_query(
                     trimmed_pw.unlink(missing_ok=True)
                     continue
                 frame_jpg = _extract_first_frame_jpeg(trimmed_pw)
+                if frame_jpg:
+                    with Image.open(io.BytesIO(frame_jpg)) as luma_im:
+                        mean_luma = float(
+                            np.mean(np.asarray(luma_im.convert("L"), dtype=np.float32))
+                        )
+                    if mean_luma < 14.0:
+                        _log.info(
+                            "Rejected pitch-black PW video %r (luma=%.1f)", clean_q, mean_luma
+                        )
+                        trimmed_pw.unlink(missing_ok=True)
+                        continue
                 if frame_jpg and not await _vision_accepts_media(
                     frame_jpg,
                     clean_q,
@@ -845,6 +869,49 @@ async def harvest_real_broll_for_job(
     w, h = _target_dims_for_aspect(aspect_ratio)
     fallback_pool = _domain_fallback_pool(topic_context)
 
+    prefetched_by_query: dict[str, list[dict[str, Any]]] = {}
+    api_key = _pixabay_key()
+    if slots and not _is_offline() and api_key:
+        unique_queries: list[str] = []
+        for slot in slots:
+            clean_slot_q = " ".join(str(slot.get("query") or "").strip().split())
+            if clean_slot_q and clean_slot_q not in unique_queries:
+                unique_queries.append(clean_slot_q)
+        if unique_queries:
+            try:
+                async with httpx.AsyncClient(
+                    timeout=20.0, follow_redirects=True, headers=_HTTP_HEADERS
+                ) as prefetch_client:
+
+                    async def _fetch_slot_candidates(q: str) -> tuple[str, list[dict[str, Any]]]:
+                        cands: list[dict[str, Any]] = []
+                        for q_try in _expand_video_query_variants(q)[:2]:
+                            try:
+                                found = await _search_pixabay_videos(
+                                    q_try,
+                                    api_key=api_key,
+                                    aspect_ratio=aspect_ratio,
+                                    client=prefetch_client,
+                                )
+                                cands.extend(found)
+                                if len(cands) >= 4:
+                                    break
+                            except Exception as exc:
+                                _log.debug("Prefetch Pixabay query %r failed: %s", q_try, exc)
+                        return q, cands
+
+                    prefetch_results = await asyncio.gather(
+                        *[_fetch_slot_candidates(q) for q in unique_queries],
+                        return_exceptions=True,
+                    )
+                    for item in prefetch_results:
+                        if isinstance(item, tuple):
+                            q_key, cands = item
+                            if cands:
+                                prefetched_by_query[q_key] = cands
+            except Exception as exc:
+                _log.debug("Parallel Pixabay prefetch skipped: %s", exc)
+
     for slot_idx, slot in enumerate(slots):
         slot_id = str(slot.get("slot_id") or f"slot_{len(out) + 1}")
         query = " ".join(str(slot.get("query") or "").strip().split())
@@ -872,6 +939,7 @@ async def harvest_real_broll_for_job(
                 scene_headline=headline,
                 visual_world_mood=visual_mood,
                 video_only=True,
+                prefetched_candidates=prefetched_by_query.get(q_try),
             )
             if hit and hit.get("mediaType") == "video" and hit.get("mediaFile"):
                 query = q_try

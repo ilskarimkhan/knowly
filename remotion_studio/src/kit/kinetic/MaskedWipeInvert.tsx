@@ -81,9 +81,11 @@ export const MaskedWipeInvert: React.FC<MaskedWipeInvertProps> = ({
   accentFont,
 }) => {
   const frame = useCurrentFrame();
-  const { width } = useVideoConfig();
+  const { width, height } = useVideoConfig();
+  const isPortrait = height > width;
+  const baseDim = isPortrait ? Math.round(width * 1.12) : width;
 
-  const fontSize = Math.max(58, Math.min(100, Math.round(width * 0.053)));
+  const fontSize = Math.max(52, Math.min(100, Math.round(baseDim * 0.053)));
   const wipeDur = 8;
   const wipeProg = interpolate(frame, [wipeFrame, wipeFrame + wipeDur], [0, 1], {
     easing: Easing.inOut(Easing.cubic),
@@ -120,7 +122,7 @@ export const MaskedWipeInvert: React.FC<MaskedWipeInvertProps> = ({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          padding: '0 110px',
+          padding: isPortrait ? '0 52px' : '0 110px',
         }}
       >
         <div
@@ -147,7 +149,7 @@ export const MaskedWipeInvert: React.FC<MaskedWipeInvertProps> = ({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            padding: '0 110px',
+            padding: isPortrait ? '0 52px' : '0 110px',
           }}
         >
           <div

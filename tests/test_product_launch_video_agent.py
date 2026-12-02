@@ -1039,6 +1039,270 @@ class ProductLaunchIntakeAndAudioTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertIsNone(h2)
 
+    async def test_four_kinetic_profiles_verified_metrics_and_user_media(self) -> None:
+        from app.video_agent import director
+        from app.video_agent.intake import build_creative_plan
+        from app.video_agent.schemas import BeatMapSpec
+
+        bm = BeatMapSpec(bpm=120.0, beatFrames=list(range(0, 960, 15)), dropFrame=240)
+        bars = list(range(0, 960, 60))
+
+        brief_metrics = CreativeBrief(
+            subject_type="product",
+            product_name="Knowly Engine",
+            one_line_pitch="Платформа автоматического обучения",
+            verified_metrics=[
+                {"value": "99.8", "suffix": "%", "label": "точности"},
+                {"value": "14", "suffix": " мс", "label": "отклик"},
+            ],
+            key_features=["Адаптивные планы", "Живая проверка"],
+            aspect_ratio="9:16",
+            language="ru",
+        )
+        sb_metrics = await director.plan_freeform_storyboard(
+            brief_metrics,
+            beat_map=bm,
+            bar_frames=bars,
+            approved_plan=build_creative_plan(brief_metrics),
+            memory_history=[
+                {"kinetic_profile": "apple_kinetic_burp"},
+                {"kinetic_profile": "openai_editorial_kinetic"},
+            ],
+            job_id="t_v6_metrics",
+        )
+        self.assertEqual(sb_metrics.story_arc, "metric_impact_launch")
+        self.assertIn("MetricCounterPunch", [s.kinetic_primitive for s in sb_metrics.scenes])
+
+        brief_ui = CreativeBrief(
+            subject_type="product",
+            product_name="Knowly Studio",
+            one_line_pitch="Интерфейс генерации уроков",
+            aspect_ratio="16:9",
+            language="ru",
+        )
+        sb_ui = await director.plan_freeform_storyboard(
+            brief_ui,
+            beat_map=bm,
+            bar_frames=bars,
+            user_logo_file="user_media/test/logo.png",
+            user_ui_media_file="user_media/test/ui_demo.png",
+            user_ui_media_kind="image",
+            memory_history=[
+                {"kinetic_profile": "apple_kinetic_burp"},
+                {"kinetic_profile": "metric_impact_launch"},
+            ],
+            job_id="t_v6_ui",
+        )
+        self.assertEqual(sb_ui.story_arc, "showcase_velocity_cut")
+        self.assertIn("ProductFrameTilt", [s.kinetic_primitive for s in sb_ui.scenes])
+        self.assertEqual(sb_ui.scenes[-1].kinetic_primitive, "LogoLockupFinale")
+
+    async def test_deterministic_kinetic_qa_fixer_repairs_clipping_and_contrast(self) -> None:
+        from app.video_agent import director, scene_coder
+        from app.video_agent.schemas import BeatMapSpec
+
+        bm = BeatMapSpec(bpm=120.0, beatFrames=list(range(0, 960, 15)), dropFrame=240)
+        brief = CreativeBrief(
+            subject_type="product",
+            product_name="Veloce",
+            one_line_pitch="Редактор презентаций нового поколения",
+            aspect_ratio="16:9",
+            language="ru",
+        )
+        job_id = "t_v6_qa_fix"
+        sb = await director.plan_freeform_storyboard(
+            brief, beat_map=bm, bar_frames=list(range(0, 960, 60)), job_id=job_id
+        )
+        # Ensure we have an accent scene and a long-headline scene to test fixes on
+        sb.scenes[0].headline = "Очень длинный заголовок который может обрезаться"
+        sb.scenes[1].surface_mode = "accent"
+
+        manifest = await scene_coder.generate_bespoke_job_code(
+            sb,
+            [],
+            "music/obsidian_minimal_tech.wav",
+            [],
+            {"display": "Manrope", "body": "Inter", "accent": "Manrope"},
+            width=1920,
+            height=1080,
+            fps=30,
+            aspect_ratio="16:9",
+        )
+        job_dir = Path(manifest.generated_dir)
+        try:
+            ok1 = await scene_coder.apply_deterministic_kinetic_qa_fix(
+                job_dir,
+                1,
+                "Headline text clipped near frame boundary",
+                sb,
+                music_file="music/obsidian_minimal_tech.wav",
+                shorter_headline="Точный ритм монтажа",
+            )
+            self.assertTrue(ok1)
+            self.assertLessEqual(len(sb.scenes[0].headline.split()), 4)
+
+            ok2 = await scene_coder.apply_deterministic_kinetic_qa_fix(
+                job_dir,
+                2,
+                "Low contrast unreadable dark ink on accent surface",
+                sb,
+                music_file="music/obsidian_minimal_tech.wav",
+            )
+            self.assertTrue(ok2)
+            self.assertEqual(sb.scenes[1].surface_mode, "dark")
+            self.assertEqual(scene_coder.lint_generated_tsx(job_dir), [])
+        finally:
+            import shutil
+
+            shutil.rmtree(job_dir, ignore_errors=True)
+
+    async def test_portrait_9x16_and_voiceover_ducking_codegen_tsc(self) -> None:
+        from app.video_agent import director, scene_coder
+        from app.video_agent.schemas import BeatMapSpec
+
+        bm = BeatMapSpec(bpm=120.0, beatFrames=list(range(0, 960, 15)), dropFrame=240)
+        brief = CreativeBrief(
+            subject_type="product",
+            product_name="Pulse AI",
+            one_line_pitch="Голосовой тренажёр для учёбы",
+            verified_metrics=[{"value": "3", "suffix": "x", "label": "быстрее"}],
+            aspect_ratio="9:16",
+            language="ru",
+        )
+        job_id = "t_v6_portrait_vo"
+        sb = await director.plan_freeform_storyboard(
+            brief,
+            beat_map=bm,
+            bar_frames=list(range(0, 960, 60)),
+            user_logo_file="user_media/test/logo.png",
+            user_ui_media_file="user_media/test/ui.png",
+            user_ui_media_kind="image",
+            job_id=job_id,
+        )
+        manifest = await scene_coder.generate_bespoke_job_code(
+            sb,
+            [],
+            "music/obsidian_minimal_tech.wav",
+            [],
+            {"display": "Manrope", "body": "Inter", "accent": "Manrope"},
+            width=1080,
+            height=1920,
+            fps=30,
+            aspect_ratio="9:16",
+            voiceover_file="voiceover/test_vo.wav",
+            voiceover_duration_sec=14.2,
+            user_logo_file="user_media/test/logo.png",
+            user_ui_media_file="user_media/test/ui.png",
+            user_ui_media_kind="image",
+        )
+        job_dir = Path(manifest.generated_dir)
+        try:
+            self.assertEqual(manifest.width, 1080)
+            self.assertEqual(manifest.height, 1920)
+            self.assertEqual(manifest.voiceover_file, "voiceover/test_vo.wav")
+            self.assertEqual(scene_coder.lint_generated_tsx(job_dir), [])
+            comp_src = (job_dir / "Composition.tsx").read_text(encoding="utf-8")
+            self.assertIn("HAS_VOICEOVER = true", comp_src)
+            self.assertIn("voDuck", comp_src)
+            self.assertIn("0.28", comp_src)
+            self.assertIn("voiceover/test_vo.wav", comp_src)
+        finally:
+            import shutil
+
+            shutil.rmtree(job_dir, ignore_errors=True)
+
+    async def test_patch_rendered_video_scene_single_scene_update(self) -> None:
+        from unittest.mock import AsyncMock, patch
+
+        from app.video_agent import director, pipeline, scene_coder
+        from app.video_agent.schemas import BeatMapSpec, VisionQaReport
+
+        bm = BeatMapSpec(bpm=120.0, beatFrames=list(range(0, 960, 15)), dropFrame=240)
+        brief = CreativeBrief(
+            subject_type="product",
+            product_name="Nova",
+            one_line_pitch="Ассистент для студентов",
+            aspect_ratio="16:9",
+            language="ru",
+        )
+        job_id = "t_v6_patch_scene"
+        sb = await director.plan_freeform_storyboard(
+            brief, beat_map=bm, bar_frames=list(range(0, 960, 60)), job_id=job_id
+        )
+        manifest = await scene_coder.generate_bespoke_job_code(
+            sb,
+            [],
+            "music/obsidian_minimal_tech.wav",
+            [],
+            {"display": "Manrope", "body": "Inter", "accent": "Manrope"},
+            width=1920,
+            height=1080,
+            fps=30,
+            aspect_ratio="16:9",
+        )
+        job_dir = Path(manifest.generated_dir)
+        with tempfile.TemporaryDirectory() as tmp_d:
+            tmp_path = Path(tmp_d)
+            m_path = tmp_path / f"{job_id}.manifest.json"
+            m_path.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+            out_mp4 = tmp_path / "patched.mp4"
+
+            def _fake_render(_manifest, target_mp4: Path, **_kw):
+                target_mp4.write_bytes(b"FAKE_PATCHED_MP4")
+                return {
+                    "duration_sec": 22.5,
+                    "width": 1920,
+                    "height": 1080,
+                    "fps": 30.0,
+                    "vcodec": "h264",
+                    "pix_fmt": "yuv420p",
+                    "has_audio": True,
+                    "acodec": "aac",
+                }
+
+            fake_qa = AsyncMock(
+                return_value=(
+                    tmp_path / "sheet.png",
+                    VisionQaReport(passed=True, summary="ok"),
+                    {"passed": True},
+                    1,
+                    tmp_path / "entry.js",
+                )
+            )
+            fake_sync = AsyncMock(return_value={"sfx": {}, "music_file": manifest.music_file})
+
+            try:
+                with (
+                    patch.object(pipeline, "sync_audio_to_remotion_public", fake_sync),
+                    patch.object(
+                        pipeline, "bundle_bespoke_entry", return_value=tmp_path / "entry.js"
+                    ),
+                    patch.object(pipeline, "run_bespoke_vision_qa_loop", fake_qa),
+                    patch.object(pipeline, "render_bespoke_final_mp4", side_effect=_fake_render),
+                ):
+                    rep, mp4_bytes = await pipeline.patch_rendered_video_scene(
+                        m_path,
+                        2,
+                        new_headline="Новый точный ритм",
+                        new_subline="Проверено в деле",
+                        output_mp4=out_mp4,
+                    )
+                self.assertEqual(mp4_bytes, b"FAKE_PATCHED_MP4")
+                self.assertEqual(rep.width, 1920)
+                updated = pipeline.BespokeRenderManifest.model_validate_json(
+                    m_path.read_text(encoding="utf-8")
+                )
+                self.assertEqual(updated.storyboard.scenes[1].headline, "Новый точный ритм")
+                self.assertEqual(updated.storyboard.scenes[1].subline, "Проверено в деле")
+            finally:
+                import shutil
+
+                shutil.rmtree(job_dir, ignore_errors=True)
+                shutil.rmtree(
+                    pipeline.REMOTION_STUDIO_DIR / "out" / f"{job_id}_patch",
+                    ignore_errors=True,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

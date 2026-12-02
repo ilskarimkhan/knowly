@@ -20,7 +20,9 @@ export const StaccatoBeatFlash: React.FC<StaccatoBeatFlashProps> = ({
   displayFont,
 }) => {
   const frame = useCurrentFrame();
-  const { width } = useVideoConfig();
+  const { width, height } = useVideoConfig();
+  const isPortrait = height > width;
+  const baseDim = isPortrait ? Math.round(width * 1.12) : width;
 
   const items = words.length > 0 ? words : ['БЫСТРЕЕ', 'ЧИЩЕ', 'ТОЧНЕЕ'];
   const cuts = beatOffsets.length >= items.length
@@ -52,8 +54,8 @@ export const StaccatoBeatFlash: React.FC<StaccatoBeatFlashProps> = ({
 
   const wordTokens = currentText.trim().split(/\s+/).filter(Boolean);
   const longest = wordTokens.reduce((m, w) => Math.max(m, w.length), 1);
-  const maxPx = Math.min(168, Math.round((width * 0.82) / Math.max(4, longest * 0.62)));
-  const fontSize = Math.max(68, maxPx);
+  const maxPx = Math.min(168, Math.round((baseDim * 0.8) / Math.max(4, longest * 0.62)));
+  const fontSize = Math.max(58, maxPx);
 
   return (
     <AbsoluteFill
@@ -62,7 +64,7 @@ export const StaccatoBeatFlash: React.FC<StaccatoBeatFlashProps> = ({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '0 88px',
+        padding: isPortrait ? '0 52px' : '0 88px',
         overflow: 'hidden',
       }}
     >

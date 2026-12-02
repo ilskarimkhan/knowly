@@ -12,9 +12,11 @@ from pathlib import Path
 from app.video_agent.schemas import (
     BespokeAudioCue,
     BespokeRenderManifest,
+    BrollAssetSpec,
     FontFaceSpec,
     FreeformScenePlan,
     FreeformStoryboard,
+    tighten_headline,
 )
 
 _log = logging.getLogger("knowly.video_agent.scene_coder")
@@ -88,6 +90,9 @@ _KINETIC_PRIMITIVE_NAMES = (
     "TrackingSnapResolve",
     "KineticBrollOverlay",
     "PunchLockupFinale",
+    "MetricCounterPunch",
+    "ProductFrameTilt",
+    "LogoLockupFinale",
 )
 
 
@@ -427,6 +432,7 @@ export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, fo
         layout = str(payload.get("layout") or "giant_center")
         if layout not in ("giant_center", "split_bands", "video_in_text"):
             layout = "giant_center"
+        scrim_op = float(payload.get("scrim_opacity") or 0.58)
         return f"""import React from 'react';
 import {{ BespokeSceneProps, KineticBrollOverlay }} from '../../kit';
 
@@ -443,7 +449,109 @@ export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, fo
       accentWord={{ACCENT_WORD || undefined}}
       subline={{SUBLINE || undefined}}
       layout={json.dumps(layout)}
+      scrimOpacity={{{scrim_op:.2f}}}
       durationInFrames={{durationInFrames}}
+      accent={json.dumps(accent)}
+      displayFont={{fonts.display}}
+      bodyFont={{fonts.body}}
+      accentFont={{fonts.accent}}
+    />
+  );
+}};
+"""
+
+    if prim == "MetricCounterPunch":
+        m_val = str(payload.get("value") or "99").strip()
+        m_suf = str(payload.get("suffix") or "").strip()
+        m_lbl = str(payload.get("label") or scene.headline).strip()
+        return f"""import React from 'react';
+import {{ BespokeSceneProps, MetricCounterPunch }} from '../../kit';
+
+const METRIC_VALUE = {json.dumps(m_val, ensure_ascii=False)};
+const METRIC_SUFFIX = {json.dumps(m_suf, ensure_ascii=False)};
+const METRIC_LABEL = {json.dumps(m_lbl, ensure_ascii=False)};
+const SUBLINE = {json.dumps(scene.subline, ensure_ascii=False)};
+
+export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, fonts }}) => {{
+  return (
+    <MetricCounterPunch
+      value={{METRIC_VALUE}}
+      suffix={{METRIC_SUFFIX || undefined}}
+      label={{METRIC_LABEL}}
+      subline={{SUBLINE || undefined}}
+      durationInFrames={{durationInFrames}}
+      bg={json.dumps(bg)}
+      ink={json.dumps(ink)}
+      accent={json.dumps(accent)}
+      displayFont={{fonts.display}}
+      bodyFont={{fonts.body}}
+    />
+  );
+}};
+"""
+
+    if prim == "ProductFrameTilt":
+        m_src = str(payload.get("media_src") or "").replace("\\", "/").strip()
+        m_kind = str(payload.get("media_kind") or "image").strip()
+        if m_kind not in ("image", "video"):
+            m_kind = "image"
+        cap_pill = str(payload.get("caption_pill") or "").strip()
+        return f"""import React from 'react';
+import {{ BespokeSceneProps, ProductFrameTilt }} from '../../kit';
+
+const MEDIA_SRC = {json.dumps(m_src, ensure_ascii=False)};
+const HEADLINE = {json.dumps(scene.headline, ensure_ascii=False)};
+const SUBLINE = {json.dumps(scene.subline, ensure_ascii=False)};
+const ACCENT_WORD = {json.dumps(scene.accent_word, ensure_ascii=False)};
+const CAPTION_PILL = {json.dumps(cap_pill, ensure_ascii=False)};
+
+export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, fonts }}) => {{
+  return (
+    <ProductFrameTilt
+      mediaSrc={{MEDIA_SRC || undefined}}
+      mediaKind={json.dumps(m_kind)}
+      headline={{HEADLINE}}
+      subline={{SUBLINE || undefined}}
+      accentWord={{ACCENT_WORD || undefined}}
+      captionPill={{CAPTION_PILL || undefined}}
+      durationInFrames={{durationInFrames}}
+      bg={json.dumps(bg)}
+      ink={json.dumps(ink)}
+      accent={json.dumps(accent)}
+      displayFont={{fonts.display}}
+      bodyFont={{fonts.body}}
+      accentFont={{fonts.accent}}
+    />
+  );
+}};
+"""
+
+    if prim == "LogoLockupFinale":
+        brand_title = str(payload.get("brand_title") or scene.headline).strip()
+        cta_text = str(payload.get("cta_text") or scene.subline or "Запуск уже открыт").strip()
+        logo_src = str(payload.get("logo_src") or "").replace("\\", "/").strip()
+        entry_style = str(payload.get("entry_style") or "tracking")
+        if entry_style not in ("slam", "tracking"):
+            entry_style = "tracking"
+        gap_f = int(payload.get("breath_gap_frames") or 9)
+        return f"""import React from 'react';
+import {{ BespokeSceneProps, LogoLockupFinale }} from '../../kit';
+
+const BRAND_TITLE = {json.dumps(brand_title, ensure_ascii=False)};
+const CTA_TEXT = {json.dumps(cta_text, ensure_ascii=False)};
+const LOGO_SRC = {json.dumps(logo_src, ensure_ascii=False)};
+
+export const {comp_name}: React.FC<BespokeSceneProps> = ({{ durationInFrames, fonts }}) => {{
+  return (
+    <LogoLockupFinale
+      brandTitle={{BRAND_TITLE}}
+      ctaText={{CTA_TEXT}}
+      logoSrc={{LOGO_SRC || undefined}}
+      entryStyle={json.dumps(entry_style)}
+      breathGapFrames={{{gap_f}}}
+      durationInFrames={{durationInFrames}}
+      bg={json.dumps(bg)}
+      ink={json.dumps(ink)}
       accent={json.dumps(accent)}
       displayFont={{fonts.display}}
       bodyFont={{fonts.body}}
@@ -546,6 +654,8 @@ def _build_composition_tsx(
     font_families: dict[str, str],
     *,
     fps: int = 30,
+    voiceover_file: str = "",
+    voiceover_duration_sec: float = 0.0,
 ) -> str:
     imports = "\n".join(
         f"import {{ Scene{i + 1:02d} }} from './Scene{i + 1:02d}';"
@@ -603,6 +713,19 @@ def _build_composition_tsx(
     gap_start = storyboard.breath_gap_start_frame
     gap_end = storyboard.breath_gap_end_frame
     total_f = storyboard.total_frames
+    clean_vo = str(voiceover_file or "").replace("\\", "/").strip()
+    vo_end_frame = (
+        min(total_f, max(30, int(round(voiceover_duration_sec * fps)) + 8))
+        if (clean_vo and voiceover_duration_sec > 0.1)
+        else total_f
+    )
+    vo_seq_block = (
+        f"""      <Sequence from={{8}} durationInFrames={{{max(24, total_f - 8)}}}>
+        <Audio src={{staticFile({json.dumps(clean_vo)})}} volume={{0.95}} />
+      </Sequence>"""
+        if clean_vo
+        else ""
+    )
 
     return f"""import React from 'react';
 import {{ AbsoluteFill, Audio, Sequence, interpolate, staticFile }} from 'remotion';
@@ -624,6 +747,8 @@ const FADE_IN_FRAMES = {fade_in_f};
 const FADE_OUT_FRAMES = {fade_out_f};
 const BREATH_START = {gap_start};
 const BREATH_END = {gap_end};
+const HAS_VOICEOVER = {json.dumps(bool(clean_vo))};
+const VOICEOVER_END = {vo_end_frame};
 
 export const BespokeComposition: React.FC = () => {{
   const fontCss = {font_css_template};
@@ -647,13 +772,23 @@ export const BespokeComposition: React.FC = () => {{
         {{ extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }}
       );
     }}
-    return base * inEnv * outEnv * gapMult;
+    let voDuck = 1.0;
+    if (HAS_VOICEOVER && f >= 6 && f <= VOICEOVER_END + 10) {{
+      voDuck = interpolate(
+        f,
+        [6, 12, VOICEOVER_END, VOICEOVER_END + 10],
+        [1.0, 0.28, 0.28, 1.0],
+        {{ extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }}
+      );
+    }}
+    return base * inEnv * outEnv * gapMult * voDuck;
   }};
 
   return (
     <AbsoluteFill style={{{{ backgroundColor: PALETTE.bg }}}}>
       <style>{{fontCss}}</style>
       <Audio src={{staticFile(MUSIC_FILE)}} startFrom={{{music_start_frame}}} volume={{musicVolume}} />
+{vo_seq_block}
 {chr(10).join(sfx_blocks)}
 {chr(10).join(scene_blocks)}
     </AbsoluteFill>
@@ -845,6 +980,94 @@ async def patch_scene_tsx(
     return False
 
 
+def cleanup_stale_generated_dirs(keep_job_id: str = "", max_age_hours: float = 2.0) -> int:
+    """Removes old src/generated/<job> dirs so broken leftover files never break tsc --noEmit."""
+    import shutil
+    import time
+
+    if not GENERATED_ROOT_DIR.is_dir():
+        return 0
+    cutoff = time.time() - max(0.05, max_age_hours) * 3600.0
+    removed = 0
+    for child in GENERATED_ROOT_DIR.iterdir():
+        if not child.is_dir():
+            continue
+        if keep_job_id and child.name == keep_job_id:
+            continue
+        try:
+            if child.stat().st_mtime < cutoff:
+                shutil.rmtree(child, ignore_errors=True)
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+async def apply_deterministic_kinetic_qa_fix(
+    job_dir: Path,
+    scene_index_1_based: int,
+    issue_text: str,
+    storyboard: FreeformStoryboard,
+    *,
+    shorter_headline: str = "",
+    music_file: str = "",
+    replacement_broll: BrollAssetSpec | None = None,
+) -> bool:
+    """Deterministically repairs clipped copy, low contrast, or B-Roll on a storyboard scene & re-synthesizes TSX."""
+    s_idx = scene_index_1_based - 1
+    if not (0 <= s_idx < len(storyboard.scenes)):
+        return False
+
+    sc = storyboard.scenes[s_idx]
+    low = str(issue_text or "").lower()
+    changed = False
+
+    if replacement_broll is not None:
+        sc.broll_asset = replacement_broll
+        if not sc.broll_mode or sc.broll_mode == "none":
+            sc.broll_mode = "full_bleed"
+        changed = True
+
+    if shorter_headline and shorter_headline.strip():
+        sc.headline = tighten_headline(shorter_headline.strip(), max_words=4)
+        changed = True
+    elif any(
+        k in low for k in ("clip", "cut", "trunc", "long", "overlap", "обреза", "длин", "перекры")
+    ):
+        if len(sc.headline.split()) > 3:
+            sc.headline = tighten_headline(sc.headline, max_words=3)
+            changed = True
+        if sc.subline and len(sc.subline.split()) > 4:
+            sc.subline = tighten_headline(sc.subline, max_words=4)
+            changed = True
+
+    if any(
+        k in low
+        for k in ("contrast", "unreadable", "dim", "dark ink", "контраст", "нечита", "темн")
+    ):
+        if sc.kinetic_primitive == "KineticBrollOverlay":
+            sc.kinetic_payload["scrim_opacity"] = 0.74
+            changed = True
+        elif sc.surface_mode == "accent":
+            sc.surface_mode = "dark"
+            sc.kinetic_payload.pop("bg", None)
+            sc.kinetic_payload.pop("ink", None)
+            changed = True
+
+    if not changed:
+        return False
+
+    fpath = job_dir / f"Scene{scene_index_1_based:02d}.tsx"
+    code = _synthesize_bespoke_scene_tsx(sc, s_idx, storyboard, music_file=music_file)
+    fpath.write_text(code, encoding="utf-8")
+    if lint_generated_tsx(job_dir):
+        return False
+    ok, _, _ = await compile_and_self_heal_tsc(
+        job_dir, storyboard, music_file=music_file, max_attempts=2
+    )
+    return ok
+
+
 async def generate_bespoke_job_code(
     storyboard: FreeformStoryboard,
     audio_cues: list[BespokeAudioCue],
@@ -856,8 +1079,14 @@ async def generate_bespoke_job_code(
     height: int = 1080,
     fps: int = 30,
     aspect_ratio: str = "16:9",
+    voiceover_file: str = "",
+    voiceover_duration_sec: float = 0.0,
+    user_logo_file: str = "",
+    user_ui_media_file: str = "",
+    user_ui_media_kind: str = "",
 ) -> BespokeRenderManifest:
     """Stage 3: generates bespoke Scene01..SceneNN.tsx + Composition.tsx + index.ts and heals TS."""
+    cleanup_stale_generated_dirs(keep_job_id=storyboard.job_id)
     job_dir = GENERATED_ROOT_DIR / storyboard.job_id
     job_dir.mkdir(parents=True, exist_ok=True)
     for old_tsx in job_dir.glob("Scene*.tsx"):
@@ -872,7 +1101,14 @@ async def generate_bespoke_job_code(
         scene_path.write_text(code, encoding="utf-8")
 
     comp_tsx = _build_composition_tsx(
-        storyboard, audio_cues, music_file, font_faces, font_families, fps=fps
+        storyboard,
+        audio_cues,
+        music_file,
+        font_faces,
+        font_families,
+        fps=fps,
+        voiceover_file=voiceover_file,
+        voiceover_duration_sec=voiceover_duration_sec,
     )
     (job_dir / "Composition.tsx").write_text(comp_tsx, encoding="utf-8")
     index_ts = _build_index_ts(storyboard, width=width, height=height, fps=fps)
@@ -902,6 +1138,11 @@ async def generate_bespoke_job_code(
         storyboard=storyboard,
         audio_cues=audio_cues,
         broll_assets=broll_assets,
+        voiceover_file=voiceover_file,
+        voiceover_duration_sec=voiceover_duration_sec,
+        user_logo_file=user_logo_file,
+        user_ui_media_file=user_ui_media_file,
+        user_ui_media_kind=user_ui_media_kind,  # type: ignore[arg-type]
         tsc_attempts=tsc_attempts,
         lint_warnings=lint_warnings,
     )

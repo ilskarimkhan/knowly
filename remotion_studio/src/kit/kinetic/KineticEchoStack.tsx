@@ -24,6 +24,8 @@ export const KineticEchoStack: React.FC<KineticEchoStackProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { width, height } = useVideoConfig();
+  const isPortrait = height > width;
+  const baseDim = isPortrait ? Math.round(width * 1.15) : width;
 
   const list = (lines.length > 0 ? lines : ['СКОРОСТЬ', 'ТОЧНОСТЬ', 'КОНТРОЛЬ', 'СВОБОДА']).slice(0, 5);
   const cuts =
@@ -38,9 +40,9 @@ export const KineticEchoStack: React.FC<KineticEchoStackProps> = ({
 
   const readableAccent = ensureReadableAccent(accent, bg, 5.0);
   const longest = list.reduce((m, s) => Math.max(m, s.length), 1);
-  const byWidth = Math.round((width * 0.84) / Math.max(6, longest * 0.62));
+  const byWidth = Math.round((baseDim * 0.8) / Math.max(6, longest * 0.62));
   const byHeight = Math.round((height * 0.72) / (list.length * 1.18));
-  const fontSize = Math.max(54, Math.min(138, Math.min(byWidth, byHeight)));
+  const fontSize = Math.max(52, Math.min(138, Math.min(byWidth, byHeight)));
 
   const slideDrift = interpolate(frame, [0, durationInFrames], [10, -14], {
     extrapolateLeft: 'clamp',
@@ -55,7 +57,7 @@ export const KineticEchoStack: React.FC<KineticEchoStackProps> = ({
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '44px 80px',
+        padding: isPortrait ? '48px 44px' : '44px 80px',
         overflow: 'hidden',
       }}
     >

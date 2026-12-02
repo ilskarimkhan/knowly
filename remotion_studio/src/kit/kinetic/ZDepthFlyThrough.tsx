@@ -25,7 +25,9 @@ export const ZDepthFlyThrough: React.FC<ZDepthFlyThroughProps> = ({
   accentFont,
 }) => {
   const frame = useCurrentFrame();
-  const { width } = useVideoConfig();
+  const { width, height } = useVideoConfig();
+  const isPortrait = height > width;
+  const baseDim = isPortrait ? Math.round(width * 1.12) : width;
 
   const readableAccent = ensureReadableAccent(accent, bg, 5.0);
   const flyStart = Math.max(18, Math.floor(durationInFrames * 0.74));
@@ -57,7 +59,7 @@ export const ZDepthFlyThrough: React.FC<ZDepthFlyThroughProps> = ({
   const opacity = enterOp * exitOp;
   const words = String(headline || '').trim().split(/\s+/).filter(Boolean);
   const accClean = (accentWord || '').trim().toLowerCase().replace(/[.,!?:;«»"']/g, '');
-  const fontSize = Math.max(62, Math.min(110, Math.round(width * 0.056)));
+  const fontSize = Math.max(56, Math.min(110, Math.round(baseDim * 0.055)));
 
   return (
     <AbsoluteFill
@@ -66,7 +68,7 @@ export const ZDepthFlyThrough: React.FC<ZDepthFlyThroughProps> = ({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '0 110px',
+        padding: isPortrait ? '0 52px' : '0 110px',
         overflow: 'hidden',
       }}
     >

@@ -63,7 +63,9 @@ export const InlineObjectPop: React.FC<InlineObjectPopProps> = ({
   bodyFont,
 }) => {
   const frame = useCurrentFrame();
-  const { fps, width } = useVideoConfig();
+  const { fps, width, height } = useVideoConfig();
+  const isPortrait = height > width;
+  const baseDim = isPortrait ? Math.round(width * 1.1) : width;
 
   const readableAccent = ensureReadableAccent(accent, bg, 4.5);
   const pillTextInk = ensureReadableAccent('#FFFFFF', accent, 4.5);
@@ -78,7 +80,7 @@ export const InlineObjectPop: React.FC<InlineObjectPopProps> = ({
     config: { damping: 12, stiffness: 240, mass: 0.65 },
   });
 
-  const fontSize = Math.max(64, Math.min(108, Math.round(width * 0.056)));
+  const fontSize = Math.max(54, Math.min(108, Math.round(baseDim * 0.054)));
   const pillTargetHeight = Math.round(fontSize * 1.08);
   const pillTargetWidth =
     objectKind === 'broll'
@@ -86,7 +88,8 @@ export const InlineObjectPop: React.FC<InlineObjectPopProps> = ({
       : objectKind === 'badge'
         ? Math.round(fontSize * 2.4)
         : Math.round(fontSize * 1.18);
-  const pillW = Math.max(0, popProg * pillTargetWidth);
+  const pillW = isPortrait ? pillTargetWidth : Math.max(0, popProg * pillTargetWidth);
+  const pillH = isPortrait ? Math.max(0, popProg * pillTargetHeight) : pillTargetHeight;
   const pillScale = interpolate(popProg, [0, 0.8, 1], [0.2, 1.08, 1.0], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
@@ -112,7 +115,7 @@ export const InlineObjectPop: React.FC<InlineObjectPopProps> = ({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '0 80px',
+        padding: isPortrait ? '0 48px' : '0 80px',
         overflow: 'hidden',
       }}
     >
@@ -121,11 +124,12 @@ export const InlineObjectPop: React.FC<InlineObjectPopProps> = ({
           opacity: enterOp,
           transform: `scale(${pushScale.toFixed(4)})`,
           display: 'flex',
+          flexDirection: isPortrait ? 'column' : 'row',
           flexWrap: 'wrap',
           alignItems: 'center',
           justifyContent: 'center',
           columnGap: '0.32em',
-          rowGap: '0.24em',
+          rowGap: isPortrait ? '0.34em' : '0.24em',
           fontFamily: displayFont,
           fontSize,
           fontWeight: 700,
@@ -140,7 +144,7 @@ export const InlineObjectPop: React.FC<InlineObjectPopProps> = ({
         <div
           style={{
             width: pillW,
-            height: pillTargetHeight,
+            height: pillH,
             overflow: 'hidden',
             display: 'inline-flex',
             alignItems: 'center',

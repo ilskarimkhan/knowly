@@ -27,7 +27,9 @@ export const SlotMachineWordRoll: React.FC<SlotMachineWordRollProps> = ({
   accentFont,
 }) => {
   const frame = useCurrentFrame();
-  const { fps, width } = useVideoConfig();
+  const { fps, width, height } = useVideoConfig();
+  const isPortrait = height > width;
+  const baseDim = isPortrait ? Math.round(width * 1.05) : width;
 
   const list = rollWords.length > 0 ? rollWords : ['быстрее', 'чище', 'точнее'];
   const cuts =
@@ -54,8 +56,8 @@ export const SlotMachineWordRoll: React.FC<SlotMachineWordRollProps> = ({
     ...list.map((w) => w.length)
   );
   const fontSize = Math.max(
-    72,
-    Math.min(118, Math.round((width * 0.84) / Math.max(8, (anchorWord.length + maxWordLen) * 0.38)))
+    54,
+    Math.min(118, Math.round((baseDim * 0.84) / Math.max(8, (anchorWord.length + maxWordLen) * 0.38)))
   );
   const lineH = Math.round(fontSize * 1.24);
 
@@ -84,17 +86,19 @@ export const SlotMachineWordRoll: React.FC<SlotMachineWordRollProps> = ({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '0 88px',
+        padding: isPortrait ? '0 48px' : '0 88px',
         overflow: 'hidden',
       }}
     >
       <div
         style={{
           display: 'flex',
+          flexDirection: isPortrait ? 'column' : 'row',
           flexWrap: 'wrap',
           alignItems: 'center',
           justifyContent: 'center',
           columnGap: '0.32em',
+          rowGap: isPortrait ? '0.18em' : '0.10em',
           transform: `scale(${subtlePush.toFixed(4)})`,
           fontFamily: displayFont,
           fontSize,
@@ -114,6 +118,7 @@ export const SlotMachineWordRoll: React.FC<SlotMachineWordRollProps> = ({
             overflow: 'hidden',
             display: 'inline-flex',
             alignItems: 'center',
+            justifyContent: isPortrait ? 'center' : 'flex-start',
             padding: '0 0.14em',
             borderBottom: `3px solid ${readableAccent}44`,
           }}

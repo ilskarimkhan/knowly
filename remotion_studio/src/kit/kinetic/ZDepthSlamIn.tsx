@@ -29,7 +29,9 @@ export const ZDepthSlamIn: React.FC<ZDepthSlamInProps> = ({
   accentFont,
 }) => {
   const frame = useCurrentFrame();
-  const { width } = useVideoConfig();
+  const { width, height } = useVideoConfig();
+  const isPortrait = height > width;
+  const baseDim = isPortrait ? Math.round(width * 1.12) : width;
 
   const readableAccent = ensureReadableAccent(accent, bg, 5.0);
   const slamProg = interpolate(frame, [0, 7], [0, 1], {
@@ -38,11 +40,12 @@ export const ZDepthSlamIn: React.FC<ZDepthSlamInProps> = ({
     extrapolateRight: 'clamp',
   });
 
-  const holdDrift = interpolate(frame, [7, durationInFrames], [1.0, 1.06], {
+  const holdDrift = interpolate(frame, [7, durationInFrames], [1.0, 1.05], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const scale = frame < 7 ? interpolate(slamProg, [0, 1], [3.4, 1.0]) : holdDrift;
+  const slamStartScale = isPortrait ? 1.24 : 3.4;
+  const scale = frame < 7 ? interpolate(slamProg, [0, 1], [slamStartScale, 1.0]) : holdDrift;
   const blurPx = interpolate(slamProg, [0, 1], [18, 0], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
@@ -68,7 +71,9 @@ export const ZDepthSlamIn: React.FC<ZDepthSlamInProps> = ({
 
   const words = String(headline || '').trim().split(/\s+/).filter(Boolean);
   const accClean = (accentWord || '').trim().toLowerCase().replace(/[.,!?:;«»"']/g, '');
-  const fontSize = Math.max(60, Math.min(116, Math.round(width * 0.058)));
+  const fontSize = isPortrait
+    ? Math.max(48, Math.min(82, Math.round(width * 0.076)))
+    : Math.max(56, Math.min(116, Math.round(baseDim * 0.056)));
 
   return (
     <AbsoluteFill
@@ -78,7 +83,7 @@ export const ZDepthSlamIn: React.FC<ZDepthSlamInProps> = ({
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '0 120px',
+        padding: isPortrait ? '0 52px' : '0 120px',
         overflow: 'hidden',
       }}
     >
@@ -94,6 +99,9 @@ export const ZDepthSlamIn: React.FC<ZDepthSlamInProps> = ({
           letterSpacing: '-0.035em',
           lineHeight: 1.14,
           padding: '18px 0',
+          maxWidth: isPortrait ? '88%' : '90%',
+          wordBreak: 'normal',
+          overflowWrap: 'break-word',
         }}
       >
         <div

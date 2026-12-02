@@ -1211,7 +1211,34 @@ class _LlmKineticDeck(BaseModel):
     broll_2_headline: str
     broll_2_subline: str = ""
     broll_3_query: str
+    metric_value: str = ""
+    metric_suffix: str = ""
+    metric_label: str = ""
     cta_text: str
+
+
+def _extract_metric_triplet(
+    brief: CreativeBrief, *, is_coffee: bool, domain: str
+) -> tuple[str, str, str]:
+    if brief.verified_metrics:
+        vm = brief.verified_metrics[0]
+        return (
+            str(vm.value or "99").strip(),
+            str(vm.suffix or "").strip(),
+            tighten_headline(str(vm.label or "Подтверждённая точность"), 5),
+        )
+    joined_feats = " · ".join(brief.key_features or [])
+    m = re.search(r"(\d+(?:[.,]\d+)?)\s*(%|°C|°|x|×|мс|ms|сек|s|мин)?", joined_feats, re.IGNORECASE)
+    if m:
+        val = m.group(1)
+        suf = m.group(2) or ""
+        lbl = tighten_headline(re.sub(r"\s+", " ", joined_feats.split("·")[0]), 5)
+        return val, suf, lbl
+    if is_coffee:
+        return "0.2", "°C", "Точность термоконтроля воды"
+    if domain == "ai_coding" or brief.subject_type == "concept_or_trend":
+        return "10", "×", "Быстрее от идеи до живого релиза"
+    return "99", "%", "Чистый результат без рутины"
 
 
 def _default_kinetic_deck(brief: CreativeBrief) -> _LlmKineticDeck:
@@ -1221,6 +1248,7 @@ def _default_kinetic_deck(brief: CreativeBrief) -> _LlmKineticDeck:
     is_coffee = any(
         k in f"{prod} {pitch}".lower() for k in ("кофе", "brew", "coffee", "espresso", "обжар")
     )
+    m_val, m_suf, m_lbl = _extract_metric_triplet(brief, is_coffee=is_coffee, domain=domain)
 
     if is_coffee:
         return _LlmKineticDeck(
@@ -1249,6 +1277,9 @@ def _default_kinetic_deck(brief: CreativeBrief) -> _LlmKineticDeck:
             broll_2_headline="Бесшумный утренний цикл",
             broll_2_subline="Без лишних движений и шума",
             broll_3_query="roasted coffee beans falling macro",
+            metric_value=m_val,
+            metric_suffix=m_suf,
+            metric_label=m_lbl,
             cta_text=brief.cta_text or "Открыть предзаказ",
         )
 
@@ -1279,6 +1310,9 @@ def _default_kinetic_deck(brief: CreativeBrief) -> _LlmKineticDeck:
             broll_2_headline="Вкус важнее шаблонного кода",
             broll_2_subline="Человек задаёт архитектуру и ритм",
             broll_3_query="hands mechanical keyboard typing macro",
+            metric_value=m_val,
+            metric_suffix=m_suf,
+            metric_label=m_lbl,
             cta_text=brief.cta_text or "Собирай смелее",
         )
 
@@ -1308,6 +1342,9 @@ def _default_kinetic_deck(brief: CreativeBrief) -> _LlmKineticDeck:
         broll_2_headline="Время снова под контролем",
         broll_2_subline="Инструмент подстраивается под тебя",
         broll_3_query="modern clean office workspace motion",
+        metric_value=m_val,
+        metric_suffix=m_suf,
+        metric_label=m_lbl,
         cta_text=brief.cta_text or "Попробовать сейчас",
     )
 
@@ -1316,22 +1353,63 @@ def _choose_kinetic_profile(
     brief: CreativeBrief,
     visual_world: str,
     memory_history: list[dict[str, Any]] | None,
+    *,
+    has_user_media: bool = False,
 ) -> str:
-    """Chooses contrasting kinetic choreography avoiding back-to-back opener/finale repetition."""
-    last_profile = str((memory_history or [{}])[-1].get("kinetic_profile") or "")
+    """Chooses from 4 distinct kinetic choreographies avoiding the last 2 profiles."""
+    recent_profiles = [
+        str(entry.get("kinetic_profile") or "") for entry in (memory_history or [])[-2:] if entry
+    ]
+    last_profile = recent_profiles[-1] if recent_profiles else ""
     last_open = str((memory_history or [{}])[-1].get("opening_primitive") or "")
 
-    if (
+    has_numeric_metric = bool(brief.verified_metrics) or any(
+        re.search(r"\d", f) for f in (brief.key_features or [])
+    )
+
+    if has_user_media:
+        ranked = [
+            "showcase_velocity_cut",
+            "metric_impact_launch",
+            "apple_kinetic_burp",
+            "openai_editorial_kinetic",
+        ]
+    elif has_numeric_metric and brief.subject_type != "concept_or_trend":
+        ranked = [
+            "metric_impact_launch",
+            "apple_kinetic_burp",
+            "showcase_velocity_cut",
+            "openai_editorial_kinetic",
+        ]
+    elif (
         visual_world in ("swiss_editorial", "clean_studio_light", "precision_mono")
         or brief.subject_type == "concept_or_trend"
     ):
-        pref = "openai_editorial_kinetic"
+        ranked = [
+            "openai_editorial_kinetic",
+            "metric_impact_launch",
+            "showcase_velocity_cut",
+            "apple_kinetic_burp",
+        ]
     else:
-        pref = "apple_kinetic_burp"
+        ranked = [
+            "apple_kinetic_burp",
+            "showcase_velocity_cut",
+            "metric_impact_launch",
+            "openai_editorial_kinetic",
+        ]
 
-    if pref == last_profile or (last_open == "StaccatoBeatFlash" and pref == "apple_kinetic_burp"):
-        return "openai_editorial_kinetic" if pref == "apple_kinetic_burp" else "apple_kinetic_burp"
-    return pref
+    for cand in ranked:
+        if cand in recent_profiles:
+            continue
+        if last_open == "StaccatoBeatFlash" and cand == "apple_kinetic_burp":
+            continue
+        return cand
+
+    for cand in ranked:
+        if cand != last_profile:
+            return cand
+    return ranked[0]
 
 
 def _build_kinetic_scenes_from_deck(
@@ -1341,6 +1419,9 @@ def _build_kinetic_scenes_from_deck(
     profile: str,
     visual_world: str,
     palette: dict[str, str],
+    user_logo_file: str = "",
+    user_ui_media_file: str = "",
+    user_ui_media_kind: str = "",
 ) -> list[FreeformScenePlan]:
     """Assembles 8 multi-beat kinetic acts (15-20 total text beats, >= 6 distinct primitives)."""
     prod = (brief.topic_title or brief.product_name or "Продукт").strip()
@@ -1494,149 +1575,445 @@ def _build_kinetic_scenes_from_deck(
         ]
 
     # Style B: OpenAI Kinetic / Anthropic Editorial clean typography + deep transitions (8 distinct primitives, ~17 beats)
-    return [
-        FreeformScenePlan(
-            id="act_01_tracking",
-            title="Чистый фокус",
-            visual_concept="Wide blurred entry snapping tightly into crisp editorial typography",
-            layout_archetype="kinetic_tracking_resolve",
-            kinetic_primitive="TrackingSnapResolve",
-            kinetic_payload={},
-            text_beat_count=1,
-            surface_mode="light",
-            beat_count=4,
-            headline=tighten_headline(deck.tracking_headline, 5),
-            accent_word=_pick_accent_word(deck.tracking_headline),
-            subline=tighten_headline(deck.tracking_subline, 7),
-            transition_in="hard_cut",
-        ),
-        FreeformScenePlan(
-            id="act_02_echo_stack",
-            title="Каскад смыслов",
-            visual_concept="4 massive stacked outline-to-fill lines stepping down every beat",
-            layout_archetype="kinetic_echo_stack",
-            kinetic_primitive="KineticEchoStack",
-            kinetic_payload={"lines": deck.echo_lines[:4]},
-            text_beat_count=len(deck.echo_lines[:4]),
-            surface_mode="dark",
-            beat_count=6,
-            headline=deck.echo_lines[0],
-            transition_in="hard_cut",
-        ),
-        FreeformScenePlan(
-            id="act_03_wipe_invert",
-            title="Смена полярности шторкой",
-            visual_concept="8-frame clip-path curtain simultaneously wiping phrase and inverting polarity",
-            layout_archetype="kinetic_wipe_invert",
-            kinetic_primitive="MaskedWipeInvert",
-            kinetic_payload={
-                "phrase_a": deck.wipe_phrase_a,
-                "phrase_b": deck.wipe_phrase_b,
-                "accent_word_a": _pick_accent_word(deck.wipe_phrase_a),
-                "accent_word_b": _pick_accent_word(deck.wipe_phrase_b),
-                "bg_a": light_bg,
-                "ink_a": light_ink,
-                "bg_b": dark_bg,
-                "ink_b": dark_ink,
-                "direction": "left",
-            },
-            text_beat_count=2,
-            surface_mode="light",
-            beat_count=6,
-            headline=deck.wipe_phrase_b,
-            accent_word=_pick_accent_word(deck.wipe_phrase_b),
-            transition_in="hard_cut",
-        ),
-        FreeformScenePlan(
-            id="act_04_broll_center",
-            title="Живой мир",
-            visual_concept="Sharp editorial B-Roll footage with bold centered kinetic overlay",
-            layout_archetype="kinetic_broll_center",
-            kinetic_primitive="KineticBrollOverlay",
-            kinetic_payload={"layout": "giant_center"},
-            text_beat_count=1,
-            surface_mode="media",
-            beat_count=6,
-            headline=tighten_headline(deck.broll_1_headline, 5),
-            accent_word=_pick_accent_word(deck.broll_1_headline),
-            subline=tighten_headline(deck.broll_1_subline, 7),
-            broll_query=deck.broll_1_query,
-            broll_mode="full_bleed",
-            transition_in="whip_cut",
-        ),
-        FreeformScenePlan(
-            id="act_05_slam",
-            title="Масштабный тезис",
-            visual_concept="Heavy Z-depth slam drop with 4-frame micro camera shake",
-            layout_archetype="kinetic_z_slam",
-            kinetic_primitive="ZDepthSlamIn",
-            kinetic_payload={},
-            text_beat_count=1,
-            surface_mode="accent",
-            beat_count=4,
-            headline=tighten_headline(deck.slam_headline, 4),
-            accent_word=_pick_accent_word(deck.slam_headline),
-            subline=tighten_headline(deck.slam_subline, 7),
-            transition_in="hard_cut",
-        ),
-        FreeformScenePlan(
-            id="act_06_slot_roll",
-            title="Ритмичный перебор",
-            visual_concept="Stationary anchor paired with 4 beat-synced vertical word rolls",
-            layout_archetype="kinetic_slot_roll",
-            kinetic_primitive="SlotMachineWordRoll",
-            kinetic_payload={
-                "anchor_word": deck.slot_anchor,
-                "roll_words": deck.slot_rolls[:4],
-            },
-            text_beat_count=len(deck.slot_rolls[:4]),
-            surface_mode="light",
-            beat_count=6,
-            headline=f"{deck.slot_anchor} {deck.slot_rolls[0]}",
-            transition_in="clean_mask_wipe",
-        ),
-        FreeformScenePlan(
-            id="act_07_inline_broll",
-            title="Вставка B-Roll в строку",
-            visual_concept="Editorial phrase splits apart revealing glowing inline capsule with live B-Roll",
-            layout_archetype="kinetic_inline_pop",
-            kinetic_primitive="InlineObjectPop",
-            kinetic_payload={
-                "left_text": deck.inline_left,
-                "right_text": deck.inline_right,
-                "object_kind": "broll",
-                "icon_name": deck.inline_icon,
-                "badge_text": deck.inline_badge,
-            },
-            text_beat_count=2,
-            surface_mode="dark",
-            beat_count=6,
-            headline=f"{deck.inline_left} {deck.inline_right}",
-            broll_query=deck.broll_2_query,
-            broll_mode="split_frame",
-            transition_in="hard_cut",
-        ),
-        FreeformScenePlan(
-            id="act_08_lockup",
-            title="Редакционный финал",
-            visual_concept="0.3s breath_gap followed by crisp TrackingSnapResolve brand lockup",
-            layout_archetype="kinetic_lockup_tracking",
-            kinetic_primitive="PunchLockupFinale",
-            kinetic_payload={
-                "brand_title": tighten_headline(prod, 4),
-                "cta_text": tighten_headline(deck.cta_text, 4),
-                "entry_style": "tracking",
-                "bg": light_bg if visual_world == "swiss_editorial" else dark_bg,
-                "ink": light_ink if visual_world == "swiss_editorial" else dark_ink,
-            },
-            text_beat_count=1,
-            surface_mode="light" if visual_world == "swiss_editorial" else "dark",
-            beat_count=6,
-            headline=tighten_headline(prod, 4),
-            subline=tighten_headline(deck.cta_text, 4),
-            transition_in="hard_cut",
-        ),
-    ]
+    if profile == "openai_editorial_kinetic":
+        return [
+            FreeformScenePlan(
+                id="act_01_tracking",
+                title="Чистый фокус",
+                visual_concept="Wide blurred entry snapping tightly into crisp editorial typography",
+                layout_archetype="kinetic_tracking_resolve",
+                kinetic_primitive="TrackingSnapResolve",
+                kinetic_payload={},
+                text_beat_count=1,
+                surface_mode="light",
+                beat_count=4,
+                headline=tighten_headline(deck.tracking_headline, 5),
+                accent_word=_pick_accent_word(deck.tracking_headline),
+                subline=tighten_headline(deck.tracking_subline, 7),
+                transition_in="hard_cut",
+            ),
+            FreeformScenePlan(
+                id="act_02_echo_stack",
+                title="Каскад смыслов",
+                visual_concept="4 massive stacked outline-to-fill lines stepping down every beat",
+                layout_archetype="kinetic_echo_stack",
+                kinetic_primitive="KineticEchoStack",
+                kinetic_payload={"lines": deck.echo_lines[:4]},
+                text_beat_count=len(deck.echo_lines[:4]),
+                surface_mode="dark",
+                beat_count=6,
+                headline=deck.echo_lines[0],
+                transition_in="hard_cut",
+            ),
+            FreeformScenePlan(
+                id="act_03_wipe_invert",
+                title="Смена полярности шторкой",
+                visual_concept="8-frame clip-path curtain simultaneously wiping phrase and inverting polarity",
+                layout_archetype="kinetic_wipe_invert",
+                kinetic_primitive="MaskedWipeInvert",
+                kinetic_payload={
+                    "phrase_a": deck.wipe_phrase_a,
+                    "phrase_b": deck.wipe_phrase_b,
+                    "accent_word_a": _pick_accent_word(deck.wipe_phrase_a),
+                    "accent_word_b": _pick_accent_word(deck.wipe_phrase_b),
+                    "bg_a": light_bg,
+                    "ink_a": light_ink,
+                    "bg_b": dark_bg,
+                    "ink_b": dark_ink,
+                    "direction": "left",
+                },
+                text_beat_count=2,
+                surface_mode="light",
+                beat_count=6,
+                headline=deck.wipe_phrase_b,
+                accent_word=_pick_accent_word(deck.wipe_phrase_b),
+                transition_in="hard_cut",
+            ),
+            FreeformScenePlan(
+                id="act_04_broll_center",
+                title="Живой мир",
+                visual_concept="Sharp editorial B-Roll footage with bold centered kinetic overlay",
+                layout_archetype="kinetic_broll_center",
+                kinetic_primitive="KineticBrollOverlay",
+                kinetic_payload={"layout": "giant_center"},
+                text_beat_count=1,
+                surface_mode="media",
+                beat_count=6,
+                headline=tighten_headline(deck.broll_1_headline, 5),
+                accent_word=_pick_accent_word(deck.broll_1_headline),
+                subline=tighten_headline(deck.broll_1_subline, 7),
+                broll_query=deck.broll_1_query,
+                broll_mode="full_bleed",
+                transition_in="whip_cut",
+            ),
+            FreeformScenePlan(
+                id="act_05_slam",
+                title="Масштабный тезис",
+                visual_concept="Heavy Z-depth slam drop with 4-frame micro camera shake",
+                layout_archetype="kinetic_z_slam",
+                kinetic_primitive="ZDepthSlamIn",
+                kinetic_payload={},
+                text_beat_count=1,
+                surface_mode="accent",
+                beat_count=4,
+                headline=tighten_headline(deck.slam_headline, 4),
+                accent_word=_pick_accent_word(deck.slam_headline),
+                subline=tighten_headline(deck.slam_subline, 7),
+                transition_in="hard_cut",
+            ),
+            FreeformScenePlan(
+                id="act_06_slot_roll",
+                title="Ритмичный перебор",
+                visual_concept="Stationary anchor paired with 4 beat-synced vertical word rolls",
+                layout_archetype="kinetic_slot_roll",
+                kinetic_primitive="SlotMachineWordRoll",
+                kinetic_payload={
+                    "anchor_word": deck.slot_anchor,
+                    "roll_words": deck.slot_rolls[:4],
+                },
+                text_beat_count=len(deck.slot_rolls[:4]),
+                surface_mode="light",
+                beat_count=6,
+                headline=f"{deck.slot_anchor} {deck.slot_rolls[0]}",
+                transition_in="clean_mask_wipe",
+            ),
+            FreeformScenePlan(
+                id="act_07_inline_broll",
+                title="Вставка B-Roll в строку",
+                visual_concept="Editorial phrase splits apart revealing glowing inline capsule with live B-Roll",
+                layout_archetype="kinetic_inline_pop",
+                kinetic_primitive="InlineObjectPop",
+                kinetic_payload={
+                    "left_text": deck.inline_left,
+                    "right_text": deck.inline_right,
+                    "object_kind": "broll",
+                    "icon_name": deck.inline_icon,
+                    "badge_text": deck.inline_badge,
+                },
+                text_beat_count=2,
+                surface_mode="dark",
+                beat_count=6,
+                headline=f"{deck.inline_left} {deck.inline_right}",
+                broll_query=deck.broll_2_query,
+                broll_mode="split_frame",
+                transition_in="hard_cut",
+            ),
+            FreeformScenePlan(
+                id="act_08_lockup",
+                title="Редакционный финал",
+                visual_concept="0.3s breath_gap followed by crisp TrackingSnapResolve brand lockup",
+                layout_archetype="kinetic_lockup_tracking",
+                kinetic_primitive="PunchLockupFinale",
+                kinetic_payload={
+                    "brand_title": tighten_headline(prod, 4),
+                    "cta_text": tighten_headline(deck.cta_text, 4),
+                    "entry_style": "tracking",
+                    "bg": light_bg if visual_world == "swiss_editorial" else dark_bg,
+                    "ink": light_ink if visual_world == "swiss_editorial" else dark_ink,
+                },
+                text_beat_count=1,
+                surface_mode="light" if visual_world == "swiss_editorial" else "dark",
+                beat_count=6,
+                headline=tighten_headline(prod, 4),
+                subline=tighten_headline(deck.cta_text, 4),
+                transition_in="hard_cut",
+            ),
+        ]
+    if profile == "metric_impact_launch":
+        return [
+            FreeformScenePlan(
+                id="act_01_slam_hook",
+                title="Ударный вход",
+                visual_concept="Immediate Z-depth headline slam drop locking viewer focus",
+                layout_archetype="kinetic_z_slam",
+                kinetic_primitive="ZDepthSlamIn",
+                kinetic_payload={},
+                text_beat_count=1,
+                surface_mode="dark",
+                beat_count=4,
+                headline=tighten_headline(deck.slam_headline, 5),
+                accent_word=_pick_accent_word(deck.slam_headline),
+                subline=tighten_headline(deck.slam_subline, 7),
+                transition_in="hard_cut",
+            ),
+            FreeformScenePlan(
+                id="act_02_metric_punch",
+                title="Цифра доказательства",
+                visual_concept="Animated spring metric counter proving real performance",
+                layout_archetype="kinetic_metric_counter",
+                kinetic_primitive="MetricCounterPunch",
+                kinetic_payload={
+                    "value": deck.metric_value or "99",
+                    "suffix": deck.metric_suffix,
+                    "label": tighten_headline(deck.metric_label, 5),
+                },
+                text_beat_count=2,
+                surface_mode="light",
+                beat_count=5,
+                headline=f"{deck.metric_value}{deck.metric_suffix} {deck.metric_label}".strip(),
+                subline=tighten_headline(deck.tracking_subline, 6),
+                transition_in="hard_cut",
+            ),
+            FreeformScenePlan(
+                id="act_03_broll_proof",
+                title="Живой контекст",
+                visual_concept="Full-bleed real B-Roll with crisp centered headline",
+                layout_archetype="kinetic_broll_center",
+                kinetic_primitive="KineticBrollOverlay",
+                kinetic_payload={"layout": "giant_center"},
+                text_beat_count=1,
+                surface_mode="media",
+                beat_count=6,
+                headline=tighten_headline(deck.broll_1_headline, 5),
+                accent_word=_pick_accent_word(deck.broll_1_headline),
+                subline=tighten_headline(deck.broll_1_subline, 7),
+                broll_query=deck.broll_1_query,
+                broll_mode="full_bleed",
+                transition_in="hard_cut",
+            ),
+            FreeformScenePlan(
+                id="act_04_kick_swap",
+                title="Смена парадигмы",
+                visual_concept="Physical Phrase B collision kicking Phrase A out",
+                layout_archetype="kinetic_word_kick",
+                kinetic_primitive="WordKickSwap",
+                kinetic_payload={
+                    "phrase_a": deck.kick_phrase_a,
+                    "phrase_b": deck.kick_phrase_b,
+                    "accent_word_a": _pick_accent_word(deck.kick_phrase_a),
+                    "accent_word_b": _pick_accent_word(deck.kick_phrase_b),
+                    "direction": "up",
+                },
+                text_beat_count=2,
+                surface_mode="accent",
+                beat_count=6,
+                headline=deck.kick_phrase_b,
+                accent_word=_pick_accent_word(deck.kick_phrase_b),
+                transition_in="hard_cut",
+            ),
+            FreeformScenePlan(
+                id="act_05_slot_roll",
+                title="Ритм преимуществ",
+                visual_concept="Vertical beat-synced slot roll across 4 proof words",
+                layout_archetype="kinetic_slot_roll",
+                kinetic_primitive="SlotMachineWordRoll",
+                kinetic_payload={
+                    "anchor_word": deck.slot_anchor,
+                    "roll_words": deck.slot_rolls[:4],
+                },
+                text_beat_count=len(deck.slot_rolls[:4]),
+                surface_mode="light",
+                beat_count=6,
+                headline=f"{deck.slot_anchor} {deck.slot_rolls[0]}",
+                transition_in="whip_cut",
+            ),
+            FreeformScenePlan(
+                id="act_06_broll_second",
+                title="Второй живой план",
+                visual_concept="Split architectural bands over second unique B-Roll",
+                layout_archetype="kinetic_broll_bands",
+                kinetic_primitive="KineticBrollOverlay",
+                kinetic_payload={"layout": "split_bands"},
+                text_beat_count=1,
+                surface_mode="media",
+                beat_count=6,
+                headline=tighten_headline(deck.broll_2_headline, 5),
+                accent_word=_pick_accent_word(deck.broll_2_headline),
+                subline=tighten_headline(deck.broll_2_subline, 7),
+                broll_query=deck.broll_2_query,
+                broll_mode="full_bleed",
+                transition_in="clean_mask_wipe",
+            ),
+            FreeformScenePlan(
+                id="act_07_inline_pop",
+                title="Точная капсула",
+                visual_concept="Inline live B-Roll / icon capsule reveal inside headline",
+                layout_archetype="kinetic_inline_pop",
+                kinetic_primitive="InlineObjectPop",
+                kinetic_payload={
+                    "left_text": deck.inline_left,
+                    "right_text": deck.inline_right,
+                    "object_kind": "broll",
+                    "icon_name": deck.inline_icon,
+                    "badge_text": deck.inline_badge,
+                },
+                text_beat_count=2,
+                surface_mode="dark",
+                beat_count=6,
+                headline=f"{deck.inline_left} {deck.inline_right}",
+                broll_query=deck.broll_3_query,
+                broll_mode="split_frame",
+                transition_in="hard_cut",
+            ),
+            FreeformScenePlan(
+                id="act_08_lockup",
+                title="Бренд-финал",
+                visual_concept="0.3s breath_gap into crisp brand lockup",
+                layout_archetype="kinetic_lockup_slam",
+                kinetic_primitive="PunchLockupFinale",
+                kinetic_payload={
+                    "brand_title": tighten_headline(prod, 4),
+                    "cta_text": tighten_headline(deck.cta_text, 4),
+                    "entry_style": "slam",
+                    "bg": dark_bg,
+                    "ink": dark_ink,
+                },
+                text_beat_count=1,
+                surface_mode="dark",
+                beat_count=6,
+                headline=tighten_headline(prod, 4),
+                subline=tighten_headline(deck.cta_text, 4),
+                transition_in="hard_cut",
+            ),
+        ]
+
+    if profile == "showcase_velocity_cut":
+        return [
+            FreeformScenePlan(
+                id="act_01_wipe_open",
+                title="Контрастная шторка",
+                visual_concept="Fast 8-frame curtain wipe inverting light to dark",
+                layout_archetype="kinetic_wipe_invert",
+                kinetic_primitive="MaskedWipeInvert",
+                kinetic_payload={
+                    "phrase_a": deck.wipe_phrase_a,
+                    "phrase_b": deck.wipe_phrase_b,
+                    "accent_word_a": _pick_accent_word(deck.wipe_phrase_a),
+                    "accent_word_b": _pick_accent_word(deck.wipe_phrase_b),
+                    "bg_a": light_bg,
+                    "ink_a": light_ink,
+                    "bg_b": dark_bg,
+                    "ink_b": dark_ink,
+                    "direction": "up",
+                },
+                text_beat_count=2,
+                surface_mode="light",
+                beat_count=6,
+                headline=deck.wipe_phrase_b,
+                accent_word=_pick_accent_word(deck.wipe_phrase_b),
+                transition_in="hard_cut",
+            ),
+            FreeformScenePlan(
+                id="act_02_product_frame",
+                title="Демонстрация продукта",
+                visual_concept="Perspective 3D device showcase with user UI media or interactive frame",
+                layout_archetype="kinetic_product_tilt",
+                kinetic_primitive="ProductFrameTilt",
+                kinetic_payload={
+                    "media_src": user_ui_media_file,
+                    "media_kind": user_ui_media_kind or "image",
+                    "caption_pill": tighten_headline(prod, 2),
+                },
+                text_beat_count=1,
+                surface_mode="dark",
+                beat_count=6,
+                headline=tighten_headline(deck.tracking_headline, 5),
+                accent_word=_pick_accent_word(deck.tracking_headline),
+                subline=tighten_headline(deck.tracking_subline, 7),
+                transition_in="hard_cut",
+            ),
+            FreeformScenePlan(
+                id="act_03_staccato",
+                title="Импульс ключевых слов",
+                visual_concept="4 ultra-fast staccato polarity cuts",
+                layout_archetype="kinetic_staccato",
+                kinetic_primitive="StaccatoBeatFlash",
+                kinetic_payload={"words": deck.staccato_words[:4]},
+                text_beat_count=len(deck.staccato_words[:4]),
+                surface_mode="dark",
+                beat_count=4,
+                headline=" ".join(deck.staccato_words[:4]),
+                transition_in="hard_cut",
+            ),
+            FreeformScenePlan(
+                id="act_04_broll_center",
+                title="Реальный мир",
+                visual_concept="Sharp B-Roll with centered kinetic display type",
+                layout_archetype="kinetic_broll_center",
+                kinetic_primitive="KineticBrollOverlay",
+                kinetic_payload={"layout": "giant_center"},
+                text_beat_count=1,
+                surface_mode="media",
+                beat_count=6,
+                headline=tighten_headline(deck.broll_1_headline, 5),
+                accent_word=_pick_accent_word(deck.broll_1_headline),
+                subline=tighten_headline(deck.broll_1_subline, 7),
+                broll_query=deck.broll_1_query,
+                broll_mode="full_bleed",
+                transition_in="whip_cut",
+            ),
+            FreeformScenePlan(
+                id="act_05_echo_stack",
+                title="Каскад приоритетов",
+                visual_concept="4 stacked outline-to-solid cascade lines",
+                layout_archetype="kinetic_echo_stack",
+                kinetic_primitive="KineticEchoStack",
+                kinetic_payload={"lines": deck.echo_lines[:4]},
+                text_beat_count=len(deck.echo_lines[:4]),
+                surface_mode="dark",
+                beat_count=6,
+                headline=deck.echo_lines[0],
+                transition_in="hard_cut",
+            ),
+            FreeformScenePlan(
+                id="act_06_inline_broll",
+                title="Вставка B-Roll в строку",
+                visual_concept="Inline live capsule revealing second B-Roll video",
+                layout_archetype="kinetic_inline_pop",
+                kinetic_primitive="InlineObjectPop",
+                kinetic_payload={
+                    "left_text": deck.inline_left,
+                    "right_text": deck.inline_right,
+                    "object_kind": "broll",
+                    "icon_name": deck.inline_icon,
+                    "badge_text": deck.inline_badge,
+                },
+                text_beat_count=2,
+                surface_mode="light",
+                beat_count=6,
+                headline=f"{deck.inline_left} {deck.inline_right}",
+                broll_query=deck.broll_2_query,
+                broll_mode="split_frame",
+                transition_in="clean_mask_wipe",
+            ),
+            FreeformScenePlan(
+                id="act_07_fly_through",
+                title="Ускорение к финалу",
+                visual_concept="Z-depth camera launch into brand finale",
+                layout_archetype="kinetic_fly_through",
+                kinetic_primitive="ZDepthFlyThrough",
+                kinetic_payload={},
+                text_beat_count=1,
+                surface_mode="accent",
+                beat_count=4,
+                headline=tighten_headline(deck.fly_headline, 4),
+                accent_word=_pick_accent_word(deck.fly_headline),
+                transition_in="hard_cut",
+            ),
+            FreeformScenePlan(
+                id="act_08_logo_finale",
+                title="Логотип-финал",
+                visual_concept="0.3s breath_gap into user brand logo & CTA lockup",
+                layout_archetype="kinetic_lockup_logo",
+                kinetic_primitive="LogoLockupFinale",
+                kinetic_payload={
+                    "brand_title": tighten_headline(prod, 4),
+                    "cta_text": tighten_headline(deck.cta_text, 4),
+                    "logo_src": user_logo_file,
+                    "entry_style": "tracking",
+                    "bg": light_bg if visual_world == "swiss_editorial" else dark_bg,
+                    "ink": light_ink if visual_world == "swiss_editorial" else dark_ink,
+                },
+                text_beat_count=1,
+                surface_mode="light" if visual_world == "swiss_editorial" else "dark",
+                beat_count=6,
+                headline=tighten_headline(prod, 4),
+                subline=tighten_headline(deck.cta_text, 4),
+                transition_in="hard_cut",
+            ),
+        ]
+
+    # Style B: OpenAI Kinetic / Anthropic Editorial clean typography + deep transitions (8 distinct primitives, ~17 beats)
 
 
 def _hydrate_kinetic_timing_and_sfx(
@@ -1660,7 +2037,8 @@ def _hydrate_kinetic_timing_and_sfx(
     for sc in sb.scenes:
         if (
             sc.text_beat_count == 1
-            and sc.kinetic_primitive not in ("KineticBrollOverlay", "PunchLockupFinale")
+            and sc.kinetic_primitive
+            not in ("KineticBrollOverlay", "PunchLockupFinale", "LogoLockupFinale")
             and sc.beat_count > max_single_b
         ):
             sc.beat_count = max_single_b
@@ -1685,7 +2063,8 @@ def _hydrate_kinetic_timing_and_sfx(
                 9
                 if (
                     s.text_beat_count >= 2
-                    or s.kinetic_primitive in ("KineticBrollOverlay", "PunchLockupFinale")
+                    or s.kinetic_primitive
+                    in ("KineticBrollOverlay", "PunchLockupFinale", "LogoLockupFinale")
                 )
                 else max_single_b
             )
@@ -1734,11 +2113,11 @@ def _hydrate_kinetic_timing_and_sfx(
     last = sb.scenes[-1]
     sb.total_frames = last.start_frame + last.duration_frames
 
-    # Breath gap = 0.30s (9 frames) right inside the start of PunchLockupFinale
+    # Breath gap = 0.30s (9 frames) right inside the start of finale lockup
     gap_frames = max(8, int(round(0.30 * fps)))
     sb.breath_gap_start_frame = last.start_frame
     sb.breath_gap_end_frame = last.start_frame + gap_frames
-    if last.kinetic_primitive == "PunchLockupFinale":
+    if last.kinetic_primitive in ("PunchLockupFinale", "LogoLockupFinale"):
         last.kinetic_payload["breath_gap_frames"] = gap_frames
 
     # Hydrate exact local beat_offsets + Audio-Text Event Lock sfx_events[] per act
@@ -1795,7 +2174,20 @@ def _hydrate_kinetic_timing_and_sfx(
         elif prim == "TrackingSnapResolve":
             sc.text_beat_count = 1
             events.append({"frame_offset": 2, "sfx_type": "clean_sub", "volume": 0.40})
-        elif prim == "PunchLockupFinale":
+        elif prim == "MetricCounterPunch":
+            sc.text_beat_count = 2
+            events.append({"frame_offset": 0, "sfx_type": "clean_sub", "volume": 0.42})
+            events.append(
+                {
+                    "frame_offset": min(dur - 4, max(10, int(dur * 0.42))),
+                    "sfx_type": "ui_click",
+                    "volume": 0.34,
+                }
+            )
+        elif prim == "ProductFrameTilt":
+            sc.text_beat_count = 1
+            events.append({"frame_offset": 0, "sfx_type": "soft_whoosh", "volume": 0.28})
+        elif prim in ("PunchLockupFinale", "LogoLockupFinale"):
             sc.text_beat_count = 1
             events.append({"frame_offset": gap_frames, "sfx_type": "clean_sub", "volume": 0.45})
 
@@ -1866,6 +2258,11 @@ def validate_kinetic_deck(deck: _LlmKineticDeck, brief: CreativeBrief) -> _LlmKi
     deck.broll_2_subline = (
         _clean(deck.broll_2_subline, fb.broll_2_subline, 7) if deck.broll_2_subline else ""
     )
+    deck.metric_value = str(deck.metric_value or fb.metric_value or "99").strip()[:12]
+    deck.metric_suffix = str(
+        deck.metric_suffix if deck.metric_suffix is not None else fb.metric_suffix
+    ).strip()[:6]
+    deck.metric_label = _clean(deck.metric_label, fb.metric_label, 5)
     deck.cta_text = _clean(deck.cta_text, fb.cta_text, 4)
     return deck
 
@@ -1879,6 +2276,10 @@ async def plan_freeform_storyboard(
     direction: CreativeDirection | None = None,
     reference_inspirations: list[Any] | None = None,
     memory_history: list[dict[str, Any]] | None = None,
+    approved_plan: CreativePlan | None = None,
+    user_logo_file: str = "",
+    user_ui_media_file: str = "",
+    user_ui_media_kind: str = "",
     job_id: str = "bespoke_job",
     fps: int = 30,
 ) -> FreeformStoryboard:
@@ -1887,7 +2288,39 @@ async def plan_freeform_storyboard(
     world_pal = dict(_WORLD_PALETTES.get(eff_dir.visual_world, _WORLD_PALETTES["obsidian_cinema"]))
     bpm = float(beat_map.bpm or 120.0)
     beat_frames = list(beat_map.beatFrames or [])
-    profile = _choose_kinetic_profile(brief, eff_dir.visual_world, memory_history)
+    has_user_media = bool(user_logo_file or user_ui_media_file)
+    profile = _choose_kinetic_profile(
+        brief,
+        eff_dir.visual_world,
+        memory_history,
+        has_user_media=has_user_media,
+    )
+
+    plan_hints = ""
+    if approved_plan and approved_plan.scenes:
+        plan_lines = [
+            f"- Scene {sc.index}: {sc.headline} ({sc.subtext})"
+            if sc.subtext
+            else f"- Scene {sc.index}: {sc.headline}"
+            for sc in approved_plan.scenes[:8]
+        ]
+        plan_hints = (
+            "\nApproved CreativePlan beats (respect user's approved direction):\n"
+            + "\n".join(plan_lines)
+        )
+
+    ref_hints = ""
+    if reference_inspirations:
+        ref_names = [
+            f"{getattr(bp, 'slug', getattr(bp, 'name', 'ref'))} (avg {getattr(bp, 'avg_shot_sec', 2.0):.1f}s)"
+            for bp in reference_inspirations[:2]
+        ]
+        ref_hints = f"\nReference pacing DNA: {', '.join(ref_names)}"
+
+    metrics_hints = ""
+    if brief.verified_metrics:
+        vm = brief.verified_metrics[0]
+        metrics_hints = f"\nVerified metric to feature: {vm.value}{vm.suffix} — {vm.label}"
 
     deck = _default_kinetic_deck(brief)
     if os.getenv("KNOWLY_OFFLINE") != "1" and (
@@ -1904,13 +2337,15 @@ async def plan_freeform_storyboard(
                 f"- Pitch: {brief.one_line_pitch}\n"
                 f"- Key features: {brief.key_features}\n"
                 f"- CTA: {brief.cta_text or 'Попробовать сейчас'}\n"
-                f"- Language: {brief.language}\n\n"
+                f"- Language: {brief.language}"
+                f"{plan_hints}{ref_hints}{metrics_hints}\n\n"
                 "STRICT RULES:\n"
                 "1. `staccato_words`: 4 single-word punchy nouns/adjectives in target language (last = brand/topic).\n"
                 "2. `slot_anchor`: 1 crisp verb/noun; `slot_rolls`: 4 short 1-2 word completions.\n"
                 "3. `echo_lines`: 4 punchy uppercase 1-2 word progression lines.\n"
-                "4. `broll_1_query`, `broll_2_query`, `broll_3_query`: 3 CONCRETE English stock-video queries strictly matching THIS product/domain (never generic studio/room/audio gear for non-audio products!).\n"
-                "5. Every phrase MUST be grammatically complete! ZERO `# pytest placeholder`, ZERO FastAPI/JWT unless asked, ZERO AI/ИИ/нейросеть."
+                "4. `metric_value` / `metric_suffix` / `metric_label`: 1 real numeric proof from brief/domain (e.g. `0.2`, `°C`, `Точность термоконтроля`).\n"
+                "5. `broll_1_query`, `broll_2_query`, `broll_3_query`: 3 CONCRETE English stock-video queries strictly matching THIS product/domain (never generic studio/room/audio gear for non-audio products!).\n"
+                "6. Every phrase MUST be grammatically complete! ZERO `# pytest placeholder`, ZERO FastAPI/JWT unless asked, ZERO AI/ИИ/нейросеть."
             )
             llm_deck = await router.chat_structured(
                 _LlmKineticDeck,
@@ -1935,6 +2370,9 @@ async def plan_freeform_storyboard(
         profile=profile,
         visual_world=eff_dir.visual_world,
         palette=world_pal,
+        user_logo_file=user_logo_file,
+        user_ui_media_file=user_ui_media_file,
+        user_ui_media_kind=user_ui_media_kind,
     )
     sb = FreeformStoryboard(
         job_id=job_id,

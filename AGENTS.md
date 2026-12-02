@@ -38,6 +38,28 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Video Engine v6: Batch Stills HTTP Server, 9:16 Adaptation, 3 Product Primitives, 4 Profiles & Deterministic QA Fixer
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Single-Browser Batch Stills, `remotion bundle --out-dir` Fix, Parallel Pixabay & Render Semaphore (`remotion_studio/scripts/batch_stills.mjs`, `app/video_agent/renderer.py`, `broll_harvester.py`, `pipeline.py`, `scene_coder.py`)**:
+    - Создан `remotion_studio/scripts/batch_stills.mjs` с встроенным локальным HTTP-сервером (`node:http` на `127.0.0.1:0` с поддержкой MIME и `Range`-запросов): все 16 probe-кадров рендерятся в одном браузере Chrome. Исправлен флаг `remotion bundle ... --out-dir=...` в `bundle_bespoke_entry` (убран тихий фолбэк в `remotion_studio/build/` и 17 повторных пересборок Webpack).
+    - Добавлены `_get_render_semaphore()` (`asyncio.Semaphore(1)` на цикл событий в `pipeline.py`), `cleanup_stale_generated_dirs` перед codegen, очистка `build_bundle_*`/`src/generated/*`/`bespoke_s*.png` в `finally`.
+    - В `broll_harvester.py` добавлен параллельный `asyncio.gather` префетч Pixabay-кандидатов по слотам, `-preset ultrafast -crf 22` (`timeout=35.0`) в `_trim_and_normalize_video` и отсев слишком тёмных роликов (`mean_luma < 14.0`).
+  - **2. Адаптация `9:16`, контраст `accent`-поверхностей и 3 новых продуктовых примитива (`remotion_studio/src/kit/`)**:
+    - В `color.ts` доработан `ensureReadableAccent`: тёмные/насыщенные `accent`-фоны (`#3B82F6`, `#C85A2B`) получают тёплый акцент `#FEF08A` / `#FFFFFF` вместо чёрного `#09090B`.
+    - Все 11 существующих примитивов (`ZDepthSlamIn`, `PunchLockupFinale`, `WordKickSwap`, `SlotMachineWordRoll`, `StaccatoBeatFlash`, `ZDepthFlyThrough`, `InlineObjectPop`, `KineticEchoStack`, `MaskedWipeInvert`, `TrackingSnapResolve`, `KineticBrollOverlay` + `scrimOpacity`) адаптированы под `9:16` (`isPortrait`, зажим стартового масштаба entry-слайма `<= 1.24`, перенос строк без горизонтального обрезания).
+    - Добавлены и экспортированы 3 новых примитива: `MetricCounterPunch.tsx`, `ProductFrameTilt.tsx`, `LogoLockupFinale.tsx`.
+  - **3. 4 кинетических профиля, `CreativePlan`/медиа/voiceover и детерминированный QA-фиксер (`app/video_agent/schemas.py`, `director.py`, `scene_coder.py`, `pipeline.py`)**:
+    - В `director.py` добавлены 4 контрастных 8-актовых профиля (`apple_kinetic_burp`, `openai_editorial_kinetic`, `metric_impact_launch`, `showcase_velocity_cut` с анти-повтором последних 2 запусков), прокинуты `approved_plan`, `verified_metrics`, `reference_inspirations` и `user_logo_file`/`user_ui_media_file`.
+    - В `scene_coder.py` реализован `apply_deterministic_kinetic_qa_fix` (сокращение длинных заголовков при клиппинге, усиление `scrim_opacity` / переключение `accent -> dark` при низком контрасте, замена B-Roll при нерелевантности), а также ducking музыки (`0.28x`) при `voiceover_file`.
+    - В `pipeline.py` добавлены `_stage_user_attachments`, вызов `synthesize_voiceover_track` при `audio_mode == "with_voiceover"`, метаданные `remotion_bespoke_v6` и функция точечной пересборки одной сцены `patch_rendered_video_scene`.
+    - В `renderer.py` `_image_mean_diff` проверяет `max(full_diff, center_diff, tight_center_diff)` для точного распознавания смены текста в портретных `9:16` сценах.
+  - **4. Верификация и живой портретный `9:16`-экзамен**:
+    - `ruff check app/ tests/ run_telegram_bot.py` (`All checks passed!`), `npx tsc --noEmit` (`0`), `unittest` по `tests.test_ai_router`, `tests.test_video_intake_bugfix`, `tests.test_product_launch_video_agent`, `tests.test_phase3_video_integration`, `tests.test_brain_orchestrator` → **49/49 OK** (`107.270s`).
+    - Контрольный рендер `9:16`: `remotion_studio/out/kinetic_v6_portrait_9x16.mp4` (`1080x1920`, `30.0 fps`, `h264`/`yuv420p`/`aac`, `has_audio=True`, `24.704s`, `4,649,330` байт, `8` сцен, `batch_stills.mjs` отработал за `81958ms` без fallback, `Motion QA passed=True`, `static_scenes=[]`, cleanup `generated_dir_exists=False` / `bundle_dir_exists=False`). `remotion_studio/out/v6_portrait_9x16_probe_sheet.png` проверен визуально: ноль обрезаний на entry/peak, читаемый `#FEF08A` курсив на `#3B82F6` фоне, чёткие `MetricCounterPunch`, `InlineObjectPop` и B-Roll.
+- **Что делать дальше / Важный контекст**:
+  - Для запуска или точечной правки одной сцены из `.manifest.json` используйте `patch_rendered_video_scene(...)` в `app/video_agent/pipeline.py`; `@knowlytesting_bot` запущен на `remotion_bespoke_v6`.
+
 ### `[Gemini]` — AI Router Resilience: Shared Cooldowns, Model Registry, Vision/STT/TTS Fallbacks & Structured Auto-Repair
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

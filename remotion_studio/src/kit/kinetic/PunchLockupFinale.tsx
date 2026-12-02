@@ -30,7 +30,9 @@ export const PunchLockupFinale: React.FC<PunchLockupFinaleProps> = ({
   bodyFont,
 }) => {
   const frame = useCurrentFrame();
-  const { width } = useVideoConfig();
+  const { width, height } = useVideoConfig();
+  const isPortrait = height > width;
+  const baseDim = isPortrait ? Math.round(width * 1.15) : width;
 
   const readableAccent = ensureReadableAccent(accent, bg, 5.0);
   const gapEnd = Math.max(0, Math.min(12, breathGapFrames));
@@ -51,7 +53,7 @@ export const PunchLockupFinale: React.FC<PunchLockupFinaleProps> = ({
     localF < 0
       ? 0.96
       : entryStyle === 'slam' && localF < 7
-        ? interpolate(enterProg, [0, 1], [3.0, 1.0])
+        ? interpolate(enterProg, [0, 1], [isPortrait ? 1.24 : 3.0, 1.0])
         : holdDrift;
 
   const blurPx =
@@ -64,7 +66,7 @@ export const PunchLockupFinale: React.FC<PunchLockupFinaleProps> = ({
 
   const trackingEm =
     entryStyle === 'tracking'
-      ? interpolate(enterProg, [0, 1], [0.22, -0.035], {
+      ? interpolate(enterProg, [0, 1], [isPortrait ? 0.1 : 0.22, -0.035], {
           extrapolateLeft: 'clamp',
           extrapolateRight: 'clamp',
         })
@@ -90,10 +92,9 @@ export const PunchLockupFinale: React.FC<PunchLockupFinaleProps> = ({
 
   const words = String(brandTitle || '').trim().split(/\s+/).filter(Boolean);
   const longest = words.reduce((m, w) => Math.max(m, w.length), 1);
-  const fontSize = Math.max(
-    72,
-    Math.min(148, Math.round((width * 0.8) / Math.max(5, longest * 0.6)))
-  );
+  const fontSize = isPortrait
+    ? Math.max(48, Math.min(90, Math.round((width * 0.72) / Math.max(5, longest * 0.62))))
+    : Math.max(58, Math.min(148, Math.round((baseDim * 0.78) / Math.max(5, longest * 0.6))));
   const subtleHalo = isDarkColor(bg)
     ? `radial-gradient(circle at 50% 50%, ${readableAccent}1A 0%, transparent 64%)`
     : `radial-gradient(circle at 50% 50%, ${readableAccent}12 0%, transparent 64%)`;
@@ -107,7 +108,7 @@ export const PunchLockupFinale: React.FC<PunchLockupFinaleProps> = ({
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '0 100px',
+        padding: isPortrait ? '0 52px' : '0 100px',
         overflow: 'hidden',
       }}
     >
@@ -124,6 +125,9 @@ export const PunchLockupFinale: React.FC<PunchLockupFinaleProps> = ({
           color: ink,
           textAlign: 'center',
           padding: '18px 0',
+          maxWidth: isPortrait ? '88%' : '90%',
+          wordBreak: 'normal',
+          overflowWrap: 'break-word',
         }}
       >
         <div

@@ -76,9 +76,13 @@ export const WordKickSwap: React.FC<WordKickSwapProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { width, height } = useVideoConfig();
+  const isPortrait = height > width;
+  const baseDim = isPortrait ? Math.round(width * 1.12) : width;
 
   const readableAccent = ensureReadableAccent(accent, bg, 5.0);
-  const fontSize = Math.max(72, Math.min(112, Math.round(width * 0.058)));
+  const fontSize = isPortrait
+    ? Math.max(76, Math.min(104, Math.round(width * 0.088)))
+    : Math.max(56, Math.min(112, Math.round(baseDim * 0.056)));
 
   const enterA = interpolate(frame, [0, 8], [0, 1], {
     easing: Easing.out(Easing.cubic),
@@ -124,8 +128,8 @@ export const WordKickSwap: React.FC<WordKickSwapProps> = ({
 
   const baseTextStyle: React.CSSProperties = {
     position: 'absolute',
-    left: 110,
-    right: 110,
+    left: isPortrait ? 52 : 110,
+    right: isPortrait ? 52 : 110,
     textAlign: 'center',
     fontFamily: displayFont,
     fontSize,
