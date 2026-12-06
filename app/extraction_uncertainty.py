@@ -10,8 +10,8 @@ import re
 _NEGATION = (
     r"(?:не\s+(?:указан\w*|указал\w*|извест\w*|определ\w*|сообщ\w*)"
     r"|(?:указан\w*|определ\w*|сообщ\w*)\s+не\s+(?:был\w*|буд\w*)"
-    r"|(?:not\s+(?:specified|given|provided|announced|known|set))"
-    r"|(?:көрсетілмеген|белгісіз|анықталмаған|айтылмаған))"
+    r"|(?:not\s+(?:specified|given|provided|announced|known|set)|tbd|soon)"
+    r"|(?:көрсетілмеген|белгісіз|анықталмаған|айтылмаған|кейінірек)|позже)"
 )
 _FIELDS = {
     "deadline": r"(?:срок\w*|дедлайн\w*|дат\w*\s+сдачи|deadline|due\s+date|мерзім\w*)",
@@ -80,7 +80,7 @@ def review_fields(evidence, values):
 _CORRECTION_CUES = re.compile(
     r"\b(?:правк\w*|исправлен\w*|перенос\w*|вместо|уточнен\w*|замен\w*|перенес\w*"
     r"|продлен\w*|отмен\w*|correction\w*|revision\w*|updated?|postpone\w*|reschedule\w*"
-    r"|instead\s+of|түзету\w*|өзгерту\w*|ауыстыру\w*)\b",
+    r"|instead\s+of|түзету\w*|өзгерту\w*|ауыстыру\w*|ауыстырылд\w*|ұзартылд\w*|шегерілд\w*|кейінге\s+қалдырылд\w*)\b",
     re.IGNORECASE,
 )
 

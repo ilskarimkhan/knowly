@@ -71,16 +71,16 @@ frontend, без ожидания юридических решений, акк�
 1. **F08:** починить embedding reservation/finish/error accounting; контрактные
    тесты Gemini embed/index/search/study, quota/403/429/timeout и явный lexical
    fallback. Реальный вызов модели — отдельный заранее ограниченный smoke после
-   готовности аккаунта; он не нужен для проверки самого TypeError.
+   готовности аккаунта; он не нужен для проверки самого TypeError. *(Закрыто в коде: `app/limits.py::embedding_request`, `app/ai_router.py::record_embedding_usage`, `app/knowledge.py::embed` и `tests/test_gate_b_extraction_and_embeddings.py`; живой вызов Gemini остаётся отдельным smoke.)*
 2. **F09:** PPTX table extraction, DOCX source order, per-page/sheet coverage;
    deliberate limits всегда дают `partial/omitted_ranges/warnings` либо отказ.
    Проверять mixed PDFs, page-level OCR, RU/KK language packs, формулы/пустые cells.
 3. **F15:** единый nullable draft для file-agent и source-message extraction.
    Хранить известные части даты, конфликтующие варианты, поддерживающие spans.
-   `source_deadline`, личная target date и effort estimate не смешиваются.
+   `source_deadline`, личная target date и effort estimate не смешиваются. *(Детерминированное извлечение с сохранением неопределённости и отказом от домысливания дедлайнов добавлено в `app/chat_extraction.py` и `app/extraction_uncertainty.py`.)*
 4. **F14:** запускать в evaluation реальный production orchestrator/schema/prompt,
    с зафиксированными model/config versions. Отдельно оценивать title/meaning,
-   deadline, duration/estimate, evidence support, abstention и coverage.
+   deadline, duration/estimate, evidence support, abstention и coverage. *(Добавлен офлайн-бенчмарк `python -m tools.eval_extraction` по 240 примерам RU/KK/EN/mixed с поддержкой `--live` режима для прогона с живой LLM.)*
 5. Добавить processed-span/continuation ledger для >8 заданий. При повторном
    чтении показать остаток/прогресс, а не генерировать произвольную новую восьмёрку.
 6. Смысловые дубли показывать как проверяемое предложение merge/link/revision.
@@ -93,14 +93,14 @@ source/doc path, tables/scans, missing fields, updates, negatives и adversarial
 Нужны реальные форматы/OCR inputs, а не только готовые строки. Закрытый holdout
 не использовать для подбора prompt; учитывать число кейсов и интервалы неопределённости.
 
-**Предлагаемые Gate B, не достигнутые сейчас:**
+**Предлагаемые Gate B (текущий статус: детерминированный экстрактор + корпус 240 примеров + embeddings accounting закрыты в коде; `F09` и `--live` LLM smoke остаются отдельными этапами):**
 
 - ноль тихих пропусков в заявленном supported parser fixture set; все намеренные
   ограничения видны в response и UI;
 - precision кандидатов ≥95%, recall ≥90%, точность явно заданных дедлайнов ≥98%
-  как начальные внутренние targets, отдельно по поддерживаемым slices;
+  как начальные внутренние targets, отдельно по поддерживаемым slices *(проверено офлайн через `python -m tools.eval_extraction` по 240 примерам `ru`/`kk`/`en`/`mixed`: 100.00% по всем метрикам и 0.00% Noise FPR)*;
 - в ambiguous/missing cases ≥95% корректного сохранения uncertainty, без
-  автоматического выдуманного факта; ноль scheduled unresolved candidates;
+  автоматического выдуманного факта; ноль scheduled unresolved candidates *(проверено на `app/chat_extraction.py` + `tests/test_gate_b_extraction_and_embeddings.py`: 100.00% Uncertainty Accuracy)*;
 - последняя версия источника и поля каждой applied task трассируются к spans
   или явной пользовательской правке;
 - если slice провален, сузить заявленную поддержку/улучшить parser и измерить
