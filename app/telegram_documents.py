@@ -12,7 +12,7 @@ from app.continuation import digest
 from app.continuation_agent import extract_next
 from app.db import db, revision
 from app.models import Chat
-from app.provenance import document_origin, require
+from app.provenance import document_agent_origins, require
 
 
 def context(c, user, source_id, channel, document_id):
@@ -28,7 +28,7 @@ def context(c, user, source_id, channel, document_id):
     # another bot owned by the same account. API uploads have no bot binding.
     if not row or row["source_id"] != source_id or row["channel_id"] != channel:
         raise HTTPException(403, "Document does not belong to this private chat")
-    require(c, user, [document_origin(document_id)])
+    require(c, user, document_agent_origins(c, user, document_id))
     return row
 
 
@@ -64,7 +64,7 @@ def continuation_button(c, user, document_id):
     from app.telegram_ui import button
 
     document_id = str(UUID(document_id))
-    require(c, user, [document_origin(document_id)])
+    require(c, user, document_agent_origins(c, user, document_id))
     row = c.execute(
         "SELECT text FROM documents WHERE id=? AND user_id=?", (document_id, user)
     ).fetchone()
@@ -202,5 +202,5 @@ async def run(user, source_id, channel, document_id, request_id):
         return {
             "text": "\n\n".join(lines)[:3900],
             "reply_markup": markup,
-            "context_origins": [document_origin(document_id)],
+            "context_origins": document_agent_origins(c, user, document_id),
         }

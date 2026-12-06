@@ -42,6 +42,8 @@ def quiet_hours(c, user):
 
 
 def primary_destination(c, user):
+    from app.provenance import source_allowed
+
     row = c.execute(
         "SELECT s.id AS source_id, o.agent_channels "
         "FROM sources s "
@@ -54,7 +56,10 @@ def primary_destination(c, user):
     try:
         channels = json.loads(row["agent_channels"])
         if channels and isinstance(channels, list):
-            return row["source_id"], str(channels[0])
+            for ch in channels:
+                ch_str = str(ch)
+                if source_allowed(c, user, row["source_id"], ch_str, "agent"):
+                    return row["source_id"], ch_str
     except (ValueError, TypeError):
         pass
     return None, None
@@ -88,6 +93,8 @@ def morning_briefing_due(c, user, now=None):
 
 
 def build_morning_briefing(c, user, now=None):
+    from app.provenance import Reader, normalize
+
     stamp = time.time() if now is None else now
     tz = user_timezone(c, user)
     local_dt = datetime.fromtimestamp(stamp, tz=timezone.utc).astimezone(tz)
@@ -101,9 +108,14 @@ def build_morning_briefing(c, user, now=None):
         (user,),
     ).fetchall()
 
+    reader = Reader(c, user)
     today_tasks = []
+    today_origins = []
     total_minutes = 0
     for t in tasks:
+        t_origins = reader.for_task(t["id"])
+        if not reader.allowed(t_origins):
+            continue
         try:
             dl_dt = datetime.fromisoformat(t["deadline"])
             if dl_dt.tzinfo is None:
@@ -112,6 +124,7 @@ def build_morning_briefing(c, user, now=None):
                 dl_dt = dl_dt.astimezone(tz)
             if dl_dt.date() == local_dt.date():
                 today_tasks.append((t, dl_dt))
+                today_origins.extend(t_origins)
                 total_minutes += t["duration_minutes"] or 45
         except (ValueError, TypeError):
             pass
@@ -168,10 +181,13 @@ def build_morning_briefing(c, user, now=None):
     return {
         "text": "\n".join(text_lines),
         "reply_markup": inline(buttons),
+        "context_origins": normalize(today_origins),
     }
 
 
 def deadline_alerts_due(c, user, now=None, horizon_hours=2):
+    from app.provenance import Reader
+
     stamp = time.time() if now is None else now
     tz = user_timezone(c, user)
     now_dt = datetime.fromtimestamp(stamp, tz=timezone.utc)
@@ -188,8 +204,12 @@ def deadline_alerts_due(c, user, now=None, horizon_hours=2):
         (user,),
     ).fetchall()
 
+    reader = Reader(c, user)
     due = []
     for r in rows:
+        t_origins = reader.for_task(r["id"])
+        if not reader.allowed(t_origins):
+            continue
         try:
             dl_dt = datetime.fromisoformat(r["deadline"])
             if dl_dt.tzinfo is None:
@@ -203,7 +223,9 @@ def deadline_alerts_due(c, user, now=None, horizon_hours=2):
                     "SELECT 1 FROM jobs WHERE user_id=? AND dedupe_key=?", (user, key)
                 ).fetchone()
                 if not sent:
-                    due.append(dict(r))
+                    item = dict(r)
+                    item["context_origins"] = t_origins
+                    due.append(item)
         except (ValueError, TypeError):
             pass
     return due
@@ -297,6 +319,7 @@ def tick_proactive(c, now=None):
                         "text": formatted_text,
                         "entities": entities,
                         "reply_markup": briefing["reply_markup"],
+                        "context_origins": briefing.get("context_origins", []),
                     },
                     key,
                 )
@@ -323,6 +346,7 @@ def tick_proactive(c, now=None):
                         "text": formatted_text,
                         "entities": entities,
                         "reply_markup": alert["reply_markup"],
+                        "context_origins": task.get("context_origins", []),
                     },
                     key,
                 )

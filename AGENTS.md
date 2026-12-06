@@ -38,6 +38,29 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Gate A: Privacy, End-to-End Provenance & Data Integrity (`F01–F07`, `F12`, ветка `feat/gate-a-privacy-provenance`)
+
+- Ветка `feat/gate-a-privacy-provenance` (от `main` после merge `1b74570`):
+  - **1. Сквозные `origins`, наследование и Pre-AI Policy Gate (`F01`, `F02`)**:
+    - `app/provenance.py`: добавлен `document_agent_origins(c, user, ident)` (сохраняет и проверяет все унаследованные `artifact_origins` документа вместе с `document_origin(ident)`); в `Reader.__init__` / `Reader.for_task` исправлено объединение `artifact_origins` + `task_lineage` + `tasks.message_id`.
+    - `app/continuation.py`, `app/continuation_agent.py`, `app/telegram_documents.py`: переведены на `document_agent_origins`.
+    - `app/study_notes.py`, `app/agentic_engine.py`: `generate_study_notes(..., task_id=...)` и `_persist_notes` наследуют `origins_for(..., "task", task_id)` на созданный документ-конспект и выставляют `ai_allowed` с учётом отзыва родителей; `ManageTasksTool._fetch_tasks` фильтрует задачи через `provenance.Reader`; `GenerateStudyArtifactTool.execute` фильтрует `recent_uploads` по `document_agent_origins` (`doc_id`); `IntegrationsHubTool` проверяет `document_agent_origins`.
+    - `app/brain_orchestrator.py`: `apply_staged_proposal` (`external_export`) отклоняет пустой `doc_id` и проверяет `document_agent_origins`.
+    - `app/followup_engine.py`: `handle_followup_callback` (`fp:socratic`) проверяет `origins_for(..., "task", task_id)` до вызова `handle_socratic_turn`.
+  - **2. Защита исходящих каналов (`F12`)**:
+    - `app/proactive_agent.py`: `primary_destination` проверяет `source_allowed(c, user, source_id, channel, "agent")` (оба списка `sources.channels` и `o.agent_channels`); `build_morning_briefing` и `deadline_alerts_due` фильтруют задачи через `provenance.Reader` и прокидывают `context_origins` в очередь `reply` в `tick_proactive`.
+    - `app/followup_engine.py`: `followup_alerts_due`, `build_evening_digest` и `tick_followups` фильтруют задачи через `Reader` и передают `context_origins` в `reply` jobs.
+    - `app/learning.py`: `due_fsrs_review_summary` проверяет `learning_linked.resolve` для `learning_linked_cards`, исключая отозванные/tombstoned карточки из дайджестов.
+  - **3. Целостность синхронизации, очистка оригиналов и канонические правки (`F03`, `F04`, `F05`, `F07`)**:
+    - `app/sync.py`: `apply_remote_policy` записывает `origin_tombstones` при удалении `task` (`user`) и `resource` (`resource`); `classify` и `commit_pull` очищают устаревшие строки `sync_inbox` при `remote["version"] <= known["version"]`; `commit_pull` ставит долговечную задачу `delete_original` под write-транзакцией и закрывает её после локального удаления.
+    - `app/service.py`: `set_status` при подтверждении новой ревизии отменяет не только старую задачу по `tasks.message_id`, но и задачи 2..N мультизадачных предложений по `artifact_origins` (`m.id<>?` исключает отмену sibling-задач той же ревизии).
+  - **4. Верификация (`KNOWLY_OFFLINE=1`)**:
+    - Добавлен `tests/test_gate_a_provenance_and_integrity.py` (8 тестов на `F01–F07`, `F12`) и обновлён `tests/test_worker_reliability.py` (запись `user`-происхождения для тестовой задачи).
+    - `ruff check app tests tools` → `All checks passed!`; `ruff format --check app tests tools desktop deploy` → `555 files already formatted`.
+    - `KNOWLY_OFFLINE=1 python -m tools.check_backend` → `OpenAPI contract: OK`, `Ran 2230 tests in 1587.906s — OK (skipped=319)`, `Desktop smoke PASS`, `Backend checks: OK`.
+- **Что делать дальше / Важный контекст**:
+  - Gate A (`F01–F07`, `F12`) закрыт в ветке `feat/gate-a-privacy-provenance`; следующий этап по `docs/reviews/DEVELOPMENT-PLAN-2026-10-26.md` — **Gate B / Этап 2** (`F08`, `F09`, `F14`, `F15`).
+
 ### `[Gemini]` — Branch Stabilization & Pre-Merge Quality Gates (`feat/adaptive-canva-latex-presentations`)
 
 - Ветка `feat/adaptive-canva-latex-presentations`:

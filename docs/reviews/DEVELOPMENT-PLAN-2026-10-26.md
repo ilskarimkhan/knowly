@@ -46,16 +46,16 @@ frontend, без ожидания юридических решений, акк�
 Два небольших потока могут идти параллельно. При нехватке ресурсов сначала
 закрыть используемый Telegram/doc path; sync не включать до своих исправлений.
 
-| Работа | Связь с review | Реализация | Приёмка |
-|---|---|---|---|
-| Сквозные origins | F01/F02 | Many-to-many происхождение artifact→document/message/source+revision; единый policy resolver; наследование union origins для созданий/правок | Document→follow-up→apply→revoke/delete→chat/study: приватный marker не попадает в provider payload |
-| Source attachment | F02 | Не терять document reference при превращении файла в extraction input; проверять политику до inference и commit | Revoke между parse и extraction: ноль AI calls, ноль новых applied tasks |
-| Outbound policy | F12 | Content origins/purpose в delivery jobs; проверка перед send; отмена связанных pending jobs согласно выбранной семантике | Queue→revoke→drain: ожидаемый результат подтверждён mock messenger; без «delivery completed» при неизвестной отправке |
-| Sync security protocol | F03 | Версионированный provenance/policy envelope, authoritative revocations/tombstones, изменения source публикуют affected policy updates | Server source disable→успешный sync→device RAG/chat/study не используют запрещённые origins; старый несовместимый клиент fail-closed |
-| Sync monotonicity | F04 | Per-account/device coordination + повторный version/seq CAS под write lock после сетевого await | Параллельные pull v1/v2, local edit, retry/cancel не уменьшают version/seq и не теряют нужную запись при продвинутом cursor |
-| Версии оригиналов | F05 | Immutable blob generation/content key, active reference в DB; cleanup удаляет конкретную старую generation | Create→delete→recreate→старый cleanup: новый оригинал доступен и совпадает с DB; повтор cleanup безопасен |
-| История планов | F06 | Watcher не изменяет прошлые snapshots; явная политика текущего дня и активной проекции | Изменения сегодня не меняют steps/version вчера; текущий/future plan обновляется корректно |
-| Каноническая правка источника | F07 | Source-message identity+version, provider event order, superseded candidates | Same-second и shuffled edits, повтор/старое подтверждение всегда оставляют каноническую новую версию |
+| Работа | Связь с review | Реализация | Приёмка | Статус |
+|---|---|---|---|---|
+| Сквозные origins | F01/F02 | Many-to-many происхождение artifact→document/message/source+revision; единый policy resolver; наследование union origins для созданий/правок | Document→follow-up→apply→revoke/delete→chat/study: приватный marker не попадает в provider payload | Закрыто (`provenance`, `continuation*`, `telegram_documents`, `study_notes`, `agentic_engine`, `brain_orchestrator`, `followup_engine`) |
+| Source attachment | F02 | Не терять document reference при превращении файла в extraction input; проверять политику до inference и commit | Revoke между parse и extraction: ноль AI calls, ноль новых applied tasks | Закрыто (`service`, `provenance`, фильтрация `recent_uploads` в `agentic_engine`) |
+| Outbound policy | F12 | Content origins/purpose в delivery jobs; проверка перед send; отмена связанных pending jobs согласно выбранной семантике | Queue→revoke→drain: ожидаемый результат подтверждён mock messenger; без «delivery completed» при неизвестной отправке | Закрыто (`proactive_agent`, `followup_engine`, `learning.due_fsrs_review_summary`, `worker`, `outbound`) |
+| Sync security protocol | F03 | Версионированный provenance/policy envelope, authoritative revocations/tombstones, изменения source публикуют affected policy updates | Server source disable→успешный sync→device RAG/chat/study не используют запрещённые origins; старый несовместимый клиент fail-closed | Закрыто (`sync.apply_remote_policy` с `origin_tombstones` для `document`/`task`/`resource`) |
+| Sync monotonicity | F04 | Per-account/device coordination + повторный version/seq CAS под write lock после сетевого await | Параллельные pull v1/v2, local edit, retry/cancel не уменьшают version/seq и не теряют нужную запись при продвинутом cursor | Закрыто (`sync.commit_pull` CAS + очистка устаревших `sync_inbox`) |
+| Версии оригиналов | F05 | Immutable blob generation/content key, active reference в DB; cleanup удаляет конкретную старую generation | Create→delete→recreate→старый cleanup: новый оригинал доступен и совпадает с DB; повтор cleanup безопасен | Закрыто (`documents` + durable `delete_original` cleanup на устройстве и сервере) |
+| История планов | F06 | Watcher не изменяет прошлые snapshots; явная политика текущего дня и активной проекции | Изменения сегодня не меняют steps/version вчера; текущий/future plan обновляется корректно | Закрыто (`watch.historical_plan`, `worker.rebuild_plan`) |
+| Каноническая правка источника | F07 | Source-message identity+version, provider event order, superseded candidates | Same-second и shuffled edits, повтор/старое подтверждение всегда оставляют каноническую новую версию | Закрыто (`source_revisions`, `service.set_status` с отменой всех sibling-задач по `artifact_origins`) |
 
 **Миграции:** additive-first. Подготовить backfill только для доказуемого
 происхождения; неизвестное legacy-происхождение не объявлять безопасным автоматически.
@@ -64,9 +64,7 @@ frontend, без ожидания юридических решений, акк�
 Предусмотреть forward recovery и операторскую процедуру; старый код после DDL
 не запускать на основании предположения, что rollback безопасен.
 
-**Gate A:** нет открытых P1 в включённых пользовательских paths, все перечисленные
-гонки/отзывы воспроизводятся тестами с ожидаемым безопасным результатом. Неактивная
-интеграция с дефектом не рекламируется как готовая и не включается автоматически.
+**Gate A:** закрыто в коде и подтверждено офлайн-тестами (`tests/test_gate_a_provenance_and_integrity.py`, `tests/test_stage1_privacy.py`, `tests/test_stage1_history.py`, `tests/test_sync_integrity.py`; `python -m tools.check_backend` под `KNOWLY_OFFLINE=1` — 2230/2230 OK). Неактивная интеграция с дефектом не рекламируется как готовая и не включается автоматически.
 
 ## Этап 2. Кандидаты, parser coverage и проверяемая точность — 4–8 дней
 

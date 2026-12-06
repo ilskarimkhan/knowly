@@ -37,6 +37,17 @@ def document_origin(ident, scope="agent"):
     return {"kind": "document", "id": ident, "scope": scope}
 
 
+def document_agent_origins(c, user, ident):
+    inherited = [
+        origin
+        for origin in origins_for(c, user, "document", ident)
+        if not (
+            origin["kind"] == "document" and origin["id"] == ident and origin["scope"] == "source"
+        )
+    ]
+    return normalize(inherited + [document_origin(ident)])
+
+
 def retire_origin(c, user, kind, ident):
     # Recreating the same content ID must not reauthorize old derived text.
     c.execute(
@@ -233,6 +244,7 @@ class Reader:
 
     def __init__(self, c, user):
         self.c, self.user, self.cache, self.tasks = c, user, {}, {}
+        self.lineage, self.task_messages = {}, {}
         self.owned = {
             r["id"] for r in c.execute("SELECT id FROM tasks WHERE user_id=?", (user,)).fetchall()
         }
@@ -249,13 +261,27 @@ class Reader:
             self.tasks.setdefault(row["artifact_id"], []).append(
                 {"kind": row["origin_kind"], "id": row["origin_id"], "scope": row["scope"]}
             )
+        for row in c.execute(
+            "SELECT task_id,document_id FROM task_lineage WHERE user_id=?",
+            (user,),
+        ).fetchall():
+            self.lineage.setdefault(row["task_id"], []).append(document_origin(row["document_id"]))
+        for row in c.execute(
+            "SELECT id,message_id FROM tasks WHERE user_id=? AND message_id IS NOT NULL",
+            (user,),
+        ).fetchall():
+            if row["message_id"]:
+                self.task_messages[row["id"]] = row["message_id"]
 
     def for_task(self, ident):
-        return (
-            normalize(self.tasks[ident])
-            if ident in self.tasks
-            else origins_for(self.c, self.user, "task", ident)
-        )
+        combined = []
+        if ident in self.tasks:
+            combined.extend(self.tasks[ident])
+        if ident in self.lineage:
+            combined.extend(self.lineage[ident])
+        if ident in self.task_messages:
+            combined.extend(origins_for(self.c, self.user, "message", self.task_messages[ident]))
+        return normalize(combined) if combined else origins_for(self.c, self.user, "task", ident)
 
     def allowed(self, origins):
         for origin in normalize(origins):

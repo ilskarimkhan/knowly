@@ -11,7 +11,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from app.db import revision
-from app.provenance import document_origin, require
+from app.provenance import document_agent_origins, require
 
 MAX_TEXT = 200000
 WINDOW = 6000
@@ -29,7 +29,7 @@ def _document(c, user, ident, expected_text):
     row = c.execute("SELECT text FROM documents WHERE user_id=? AND id=?", (user, ident)).fetchone()
     if not row:
         raise HTTPException(404, "Document not found")
-    require(c, user, [document_origin(ident)])
+    require(c, user, document_agent_origins(c, user, ident))
     if row["text"] != expected_text:
         raise HTTPException(409, "Document changed; restart extraction")
     if len(expected_text) > MAX_TEXT:

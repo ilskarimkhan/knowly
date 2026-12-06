@@ -507,6 +507,7 @@ with patch.object(worker, 'dispatch', dispatch), patch.object(worker, 'loop', co
     def test_followup_engine_timezone_boundary_across_utc_midnight(self):
         """followup_engine dedupe key uses local timezone date across UTC midnight boundary."""
         from app.followup_engine import followup_alerts_due, tick_followups
+        from app.provenance import add_origins
 
         with db(write=True) as c:
             c.execute(
@@ -524,6 +525,9 @@ with patch.object(worker, 'dispatch', dispatch), patch.object(worker, 'loop', co
                 "INSERT INTO task_details (task_id, user_id, subject, status) "
                 "VALUES (?, ?, 'Физика', 'scheduled')",
                 (task_id, self.user),
+            )
+            add_origins(
+                c, self.user, "task", task_id, [{"kind": "user", "id": task_id, "scope": "source"}]
             )
 
             now_ts = datetime(2026, 11, 18, 20, 30, 0, tzinfo=timezone.utc).timestamp()

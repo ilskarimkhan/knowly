@@ -1597,10 +1597,12 @@ def apply_staged_proposal(
         from app.google_connector import create_google_doc
         from app.notion_github_connector import export_notes_to_notion
         from app.provenance import allowed as origins_allowed
-        from app.provenance import document_origin
+        from app.provenance import document_agent_origins
 
         doc_id = str(prop.get("doc_id") or "")
-        if doc_id and not origins_allowed(c, user_id, [document_origin(doc_id)]):
+        if not doc_id or not origins_allowed(
+            c, user_id, document_agent_origins(c, user_id, doc_id)
+        ):
             return None
 
         target = str(prop.get("target") or "google").lower()

@@ -20,7 +20,7 @@ from app.document_coverage import summary
 from app.extraction_prompts import AGENT_INSTRUCTION, agent_payload
 from app.models import AgentReply
 from app.planner import load_schedule
-from app.provenance import document_origin
+from app.provenance import document_agent_origins
 from app.runtime import CLOUD_PROVIDERS, choose_provider, preferences, require_cloud_grant
 
 
@@ -218,7 +218,7 @@ async def extract_next(user, document_id, body, *, binding=None):
                 return _cached(c, user, existing["response"], fingerprint)
             proposal_id = None
             actions = [action.model_dump(mode="json") for action in model_reply.actions]
-            origins = [document_origin(document_id)]
+            origins = document_agent_origins(c, user, document_id)
             if 0 < len(actions) < 8:
                 proposal_id = str(uuid4())
                 envelope = {
