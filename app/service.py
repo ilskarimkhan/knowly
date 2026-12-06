@@ -268,21 +268,54 @@ def owned_task(c, user, task_id):
 def set_status(c, user, task_id, status):
     revision(c, user)
     task = owned_task(c, user, task_id)
-    if status == "scheduled" and task["message_id"]:
+    if status == "scheduled":
+        msg_ids = []
+        if task["message_id"]:
+            msg_ids.append(task["message_id"])
+        for origin_row in c.execute(
+            "SELECT origin_id FROM artifact_origins WHERE user_id=? AND artifact_kind='task' AND artifact_id=? AND origin_kind='message'",
+            (user, task_id),
+        ).fetchall():
+            if origin_row["origin_id"] not in msg_ids:
+                msg_ids.append(origin_row["origin_id"])
         # A teacher edit replaces old pending work only after explicit confirmation.
         from app.source_revisions import require_current_message
 
-        detail = require_current_message(c, user, task["message_id"])
-        if detail:
-            prior = c.execute(
-                "SELECT t.id FROM tasks t JOIN messages m ON m.id=t.message_id AND m.user_id=t.user_id JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id WHERE t.user_id=? AND m.source_id=? AND d.external_id=? AND d.channel_id=? AND t.id<>?",
-                (user, detail["source_id"], detail["external_id"], detail["channel_id"], task_id),
-            ).fetchall()
-            for old in prior:
-                c.execute(
-                    "UPDATE task_details SET status='cancelled' WHERE task_id=? AND user_id=? AND status<>'completed'",
-                    (old["id"], user),
-                )
+        for msg_id in msg_ids:
+            detail = require_current_message(c, user, msg_id)
+            if detail:
+                prior = c.execute(
+                    "SELECT DISTINCT old.id FROM ("
+                    "SELECT t.id FROM tasks t "
+                    "JOIN messages m ON m.id=t.message_id AND m.user_id=t.user_id "
+                    "JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id "
+                    "WHERE t.user_id=? AND m.source_id=? AND d.external_id=? AND d.channel_id=? AND m.id<>? "
+                    "UNION "
+                    "SELECT ao.artifact_id AS id FROM artifact_origins ao "
+                    "JOIN messages m ON m.id=ao.origin_id AND m.user_id=ao.user_id "
+                    "JOIN message_details d ON d.message_id=m.id AND d.user_id=m.user_id "
+                    "WHERE ao.user_id=? AND ao.artifact_kind='task' AND ao.origin_kind='message' "
+                    "AND m.source_id=? AND d.external_id=? AND d.channel_id=? AND m.id<>?"
+                    ") old WHERE old.id<>?",
+                    (
+                        user,
+                        detail["source_id"],
+                        detail["external_id"],
+                        detail["channel_id"],
+                        msg_id,
+                        user,
+                        detail["source_id"],
+                        detail["external_id"],
+                        detail["channel_id"],
+                        msg_id,
+                        task_id,
+                    ),
+                ).fetchall()
+                for old in prior:
+                    c.execute(
+                        "UPDATE task_details SET status='cancelled' WHERE task_id=? AND user_id=? AND status<>'completed'",
+                        (old["id"], user),
+                    )
     c.execute(
         "INSERT INTO task_details VALUES(?,?,?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET status=excluded.status",
         (task_id, user, status, "General", 0, 1, None),

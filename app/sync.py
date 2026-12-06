@@ -887,12 +887,20 @@ def apply_remote_policy(c, user, remote):
     if kind not in ("task", "document", "resource"):
         return
     if kind == "resource":
-        if remote["deleted"] or remote["payload"].get("provenance") is None:
+        res_id = (remote.get("payload") or {}).get("id")
+        if remote["deleted"]:
+            if res_id:
+                retire_origin(c, user, "resource", str(UUID(res_id)))
+            return
+        if remote["payload"].get("provenance") is None:
             return
         # Resource synchronization uses its task as the entity key, while
         # generation provenance belongs to the immutable resource UUID.
-        ident = str(UUID(remote["payload"]["id"]))
+        ident = str(UUID(res_id))
     if remote["deleted"]:
+        if kind == "task":
+            retire_origin(c, user, "user", ident)
+            return
         if kind != "document":
             return
         retire_origin(c, user, "document", ident)
@@ -1175,6 +1183,10 @@ async def run(user, access_token, transport=None):
                                     ).fetchone()
                                 )
                         if remote["version"] <= known["version"]:
+                            c.execute(
+                                "DELETE FROM sync_inbox WHERE user_id=? AND entity_type=? AND entity_id=?",
+                                (user, kind, ident),
+                            )
                             return False
                         if missing_parent:
                             saved = c.execute(
@@ -1237,13 +1249,17 @@ async def run(user, access_token, transport=None):
                             # Recheck local edits and versions after every network boundary.
                             known = state(c, user, kind, ident)
                             if remote["version"] <= known["version"]:
-                                return False, None, None
+                                c.execute(
+                                    "DELETE FROM sync_inbox WHERE user_id=? AND entity_type=? AND entity_id=?",
+                                    (user, kind, ident),
+                                )
+                                return False, None, None, None
                             if c.execute(
                                 "SELECT 1 FROM sync_outbox WHERE user_id=? AND entity_type=? AND entity_id=?",
                                 (user, kind, ident),
                             ).fetchone():
                                 conflict(c, user, remote)
-                                return False, None, None
+                                return False, None, None, None
                             previous_generation = (
                                 original_generation(c, user, ident) if kind == "document" else None
                             )
@@ -1263,17 +1279,38 @@ async def run(user, access_token, transport=None):
                                     generation,
                                     cleanup_job,
                                 )
+                            old_cleanup_job = None
+                            if (
+                                kind == "document"
+                                and previous_kind
+                                and (remote["deleted"] or generation)
+                            ):
+                                from app.service import enqueue
+
+                                old_cleanup_job = enqueue(
+                                    c,
+                                    user,
+                                    "delete_original",
+                                    {
+                                        "document_id": ident,
+                                        "kind": previous_kind,
+                                        "generation": previous_generation,
+                                    },
+                                    f"delete-original:{ident}:{previous_generation or 'legacy'}",
+                                )
                             remember(c, user, remote)
                             changed(c, user, "sync.pulled", ident)
                             c.execute(
                                 "DELETE FROM sync_inbox WHERE user_id=? AND entity_type=? AND entity_id=?",
                                 (user, kind, ident),
                             )
-                        return True, previous_generation, previous_kind
+                        return True, previous_generation, previous_kind, old_cleanup_job
 
                     committing = asyncio.create_task(run_blocking(commit_pull))
                     try:
-                        applied, old_generation, old_kind = await asyncio.shield(committing)
+                        applied, old_generation, old_kind, old_cleanup_job = await asyncio.shield(
+                            committing
+                        )
                     except asyncio.CancelledError:
                         while not committing.done():
                             try:
@@ -1284,7 +1321,7 @@ async def run(user, access_token, transport=None):
                                 break
                         if not committing.cancelled():
                             try:
-                                applied, _, _ = committing.result()
+                                applied, _, _, _ = committing.result()
                                 activated = bool(generation and applied)
                             except Exception:
                                 pass
@@ -1300,6 +1337,16 @@ async def run(user, access_token, transport=None):
                         )
                 if kind == "document" and old_kind and (remote["deleted"] or generation):
                     await delete_original(user, ident, old_kind, generation=old_generation)
+                    if old_cleanup_job:
+
+                        def mark_old_cleanup(job_id=old_cleanup_job):
+                            with db(write=True) as c:
+                                c.execute(
+                                    "UPDATE jobs SET status='completed' WHERE id=? AND status='pending'",
+                                    (job_id,),
+                                )
+
+                        await run_blocking(mark_old_cleanup)
 
             def save_cursor():
                 with db(write=True) as c:

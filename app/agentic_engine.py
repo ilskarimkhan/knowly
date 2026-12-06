@@ -564,6 +564,19 @@ class GenerateStudyArtifactTool(AgentTool):
         eff_grade = max(1, min(eff_grade, 12))
         if not user_files:
             recent_uploads = get_recent_uploaded_files(eff_user, max_age_sec=1800.0)
+            if any(getattr(f, "doc_id", None) for f in recent_uploads):
+                from app.provenance import allowed as origins_allowed
+                from app.provenance import document_agent_origins
+
+                with db(read_only=True) as c:
+                    recent_uploads = [
+                        f
+                        for f in recent_uploads
+                        if not getattr(f, "doc_id", None)
+                        or origins_allowed(
+                            c, eff_user, document_agent_origins(c, eff_user, f.doc_id)
+                        )
+                    ]
             valid_paths = [f.path for f in recent_uploads if f.path and os.path.exists(f.path)]
             if valid_paths:
                 user_files = valid_paths[-3:]
@@ -829,17 +842,26 @@ class GenerateStudyArtifactTool(AgentTool):
                     "INSERT INTO user_state (user_id, revision) VALUES (?, 0) ON CONFLICT(user_id) DO NOTHING",
                     (eff_user,),
                 )
+                from app.provenance import allowed as origins_allowed
+                from app.provenance import origins_for
+
+                task_id_arg = str(args.get("task_id") or "").strip() or None
                 notes = generate_study_notes(
                     c,
                     eff_user,
                     topic,
                     subject=subject,
+                    task_id=task_id_arg,
                     structured_data=structured_data,
                 )
+                inherited = origins_for(c, eff_user, "document", notes["document_id"])
+                if task_id_arg:
+                    inherited = origins_for(c, eff_user, "task", task_id_arg)
+                ai_flag = 1 if (not inherited or origins_allowed(c, eff_user, inherited)) else 0
                 c.execute(
-                    "INSERT INTO document_policy (user_id, document_id, ai_allowed) VALUES (?, ?, 1) "
+                    "INSERT INTO document_policy (user_id, document_id, ai_allowed) VALUES (?, ?, ?) "
                     "ON CONFLICT(document_id) DO NOTHING",
-                    (eff_user, notes["document_id"]),
+                    (eff_user, notes["document_id"], ai_flag),
                 )
                 row = c.execute(
                     "SELECT preview FROM documents WHERE id=? AND user_id=?",
@@ -1455,6 +1477,8 @@ class ManageTasksTool(AgentTool):
         query = str(args.get("query") or "").strip()
 
         def _fetch_tasks() -> list[dict[str, Any]]:
+            from app.provenance import Reader
+
             with db(read_only=True) as c:
                 rows = c.execute(
                     "SELECT t.id, t.title, t.minutes, t.deadline, d.subject "
@@ -1464,7 +1488,8 @@ class ManageTasksTool(AgentTool):
                     "ORDER BY t.deadline ASC LIMIT 15",
                     (eff_user,),
                 ).fetchall()
-                return [dict(r) for r in rows]
+                reader = Reader(c, eff_user)
+                return [dict(r) for r in rows if reader.allowed(reader.for_task(r["id"]))]
 
         rows = await asyncio.to_thread(_fetch_tasks)
 
@@ -1673,7 +1698,6 @@ class IntegrationsHubTool(AgentTool):
             list_github_repositories,
         )
         from app.provenance import allowed as origins_allowed
-        from app.provenance import document_origin
         from app.session_context import get_active_document
         from app.telegram_ui import button, inline
 
@@ -1716,8 +1740,12 @@ class IntegrationsHubTool(AgentTool):
                     if not row:
                         return {"mode": "no_document"}
 
+                    from app.provenance import document_agent_origins
+
                     doc_id = row["id"]
-                    if not origins_allowed(c, eff_user, [document_origin(doc_id)]):
+                    if not origins_allowed(
+                        c, eff_user, document_agent_origins(c, eff_user, doc_id)
+                    ):
                         return {"mode": "forbidden_document", "doc_id": doc_id}
                     return {
                         "mode": "stage_export",

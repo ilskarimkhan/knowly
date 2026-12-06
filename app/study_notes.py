@@ -1558,6 +1558,12 @@ def generate_study_notes(
         "INSERT INTO documents VALUES(?,?,?,?,?,?)",
         (doc_id, user, title, "txt", json.dumps(preview_data, ensure_ascii=False), md_content),
     )
+    if task_id:
+        from app.provenance import add_origins, origins_for
+
+        inherited = origins_for(c, user, "task", task_id)
+        if inherited:
+            add_origins(c, user, "document", doc_id, inherited)
     revision(c, user)
     changed(c, user, "document.created", doc_id)
 

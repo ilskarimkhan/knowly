@@ -57,6 +57,8 @@ def followup_alerts_due(
     if in_quiet(now_dt, str(tz), q_start, q_end):
         return []
 
+    from app.provenance import Reader
+
     min_past_stamp = stamp - max_delay_hours * 3600
     max_past_stamp = stamp - delay_minutes * 60
 
@@ -68,8 +70,12 @@ def followup_alerts_due(
         (user,),
     ).fetchall()
 
+    reader = Reader(c, user)
     due = []
     for r in rows:
+        t_origins = reader.for_task(r["id"])
+        if not reader.allowed(t_origins):
+            continue
         try:
             dl_dt = datetime.fromisoformat(r["deadline"])
             if dl_dt.tzinfo is None:
@@ -85,7 +91,9 @@ def followup_alerts_due(
                     "SELECT 1 FROM jobs WHERE user_id=? AND dedupe_key=?", (user, key)
                 ).fetchone()
                 if not sent:
-                    due.append(dict(r))
+                    item = dict(r)
+                    item["context_origins"] = t_origins
+                    due.append(item)
         except (ValueError, TypeError):
             pass
 
@@ -157,6 +165,8 @@ def evening_digest_due(c, user: str, now: float | None = None) -> bool:
 
 def build_evening_digest(c, user: str, now: float | None = None) -> dict:
     """Builds evening study reflection digest: completed tasks, rollovers, and memory retention."""
+    from app.provenance import Reader, normalize
+
     stamp = time.time() if now is None else now
     tz = user_timezone(c, user)
     local_dt = datetime.fromtimestamp(stamp, tz=timezone.utc).astimezone(tz)
@@ -170,10 +180,15 @@ def build_evening_digest(c, user: str, now: float | None = None) -> dict:
         (user,),
     ).fetchall()
 
+    reader = Reader(c, user)
     today_completed = []
     today_uncompleted = []
+    today_origins = []
 
     for r in rows:
+        t_origins = reader.for_task(r["id"])
+        if not reader.allowed(t_origins):
+            continue
         try:
             dl_dt = datetime.fromisoformat(r["deadline"])
             if dl_dt.tzinfo is None:
@@ -184,8 +199,10 @@ def build_evening_digest(c, user: str, now: float | None = None) -> dict:
             if dl_dt.date() == today_date:
                 if r["status"] == "completed":
                     today_completed.append(r)
+                    today_origins.extend(t_origins)
                 elif r["status"] == "scheduled":
                     today_uncompleted.append(r)
+                    today_origins.extend(t_origins)
         except (ValueError, TypeError):
             pass
 
@@ -248,6 +265,7 @@ def build_evening_digest(c, user: str, now: float | None = None) -> dict:
     return {
         "text": "\n".join(lines),
         "reply_markup": inline(*buttons),
+        "context_origins": normalize(today_origins),
     }
 
 
@@ -320,6 +338,15 @@ def handle_followup_callback(
         ).fetchone()
         if not task_row:
             return "Задача не найдена.", inline([button("📋 Задачи", "tasks")])
+
+        from app.provenance import allowed as origins_allowed
+        from app.provenance import origins_for
+
+        if not origins_allowed(c, user, origins_for(c, user, "task", task_id)):
+            return (
+                "Доступ к материалам этой задачи отозван.",
+                inline([button("📋 Задачи", "tasks")]),
+            )
 
         from app.session_context import use_session_db
         from app.socratic_tutor import handle_socratic_turn
@@ -477,6 +504,7 @@ def tick_followups(c, now: float | None = None) -> int:
                         "text": formatted_text,
                         "entities": entities,
                         "reply_markup": msg["reply_markup"],
+                        "context_origins": task.get("context_origins", []),
                     },
                     key,
                 )
@@ -498,6 +526,7 @@ def tick_followups(c, now: float | None = None) -> int:
                         "text": formatted_text,
                         "entities": entities,
                         "reply_markup": digest["reply_markup"],
+                        "context_origins": digest.get("context_origins", []),
                     },
                     key,
                 )
