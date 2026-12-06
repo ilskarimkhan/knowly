@@ -455,7 +455,7 @@ def generate_fallback_super_handbook(
         else (36 if tier_enum == HandbookTier.MASTER_BOOK else 16)
     )
 
-    subj_cat = SubjectCategory.GENERAL
+    subj_cat = SubjectCategory.PHYSICS
     subj_str = subject.value if hasattr(subject, "value") else str(subject)
     for s_enum in SubjectCategory:
         if s_enum.value.lower() == subj_str.lower():

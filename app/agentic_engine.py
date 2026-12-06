@@ -889,26 +889,33 @@ class GenerateStudyArtifactTool(AgentTool):
                     pass
 
             short_slug = ""
-            try:
-                pipe_res = await generate_complete_handbook_pipeline(
-                    topic=clean_topic,
-                    subject=eff_subject,
-                    grade=10,
-                    language=doc_lang,
-                    on_status=on_status,
-                )
-                if isinstance(pipe_res, tuple):
-                    file_bytes, short_slug = pipe_res
-                else:
-                    file_bytes = pipe_res
-            except Exception as pipe_err:
-                _log.exception(
-                    "[GenerateStudyArtifactTool] Complete handbook pipeline failed: %s",
-                    pipe_err,
-                )
-                raise RuntimeError(
-                    f"Ошибка генерации академического пособия по теме «{clean_topic}»: {pipe_err}"
-                ) from pipe_err
+            if os.getenv("KNOWLY_OFFLINE") == "1":
+                from app.document_export import export_super_handbook_pdf
+                from app.study_notes import generate_fallback_super_handbook
+
+                hb = generate_fallback_super_handbook(clean_topic, eff_subject)
+                file_bytes = await asyncio.to_thread(export_super_handbook_pdf, hb)
+            else:
+                try:
+                    pipe_res = await generate_complete_handbook_pipeline(
+                        topic=clean_topic,
+                        subject=eff_subject,
+                        grade=10,
+                        language=doc_lang,
+                        on_status=on_status,
+                    )
+                    if isinstance(pipe_res, tuple):
+                        file_bytes, short_slug = pipe_res
+                    else:
+                        file_bytes = pipe_res
+                except Exception as pipe_err:
+                    _log.exception(
+                        "[GenerateStudyArtifactTool] Complete handbook pipeline failed: %s",
+                        pipe_err,
+                    )
+                    raise RuntimeError(
+                        f"Ошибка генерации академического пособия по теме «{clean_topic}»: {pipe_err}"
+                    ) from pipe_err
 
             clean_hb_name = short_slug or translit(clean_topic)
             prefix = "Uchebnik" if doc_lang == "ru" else "Oqulyq"

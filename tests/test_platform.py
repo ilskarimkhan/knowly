@@ -38,6 +38,7 @@ class Platform(unittest.IsolatedAsyncioTestCase):
                 "KNOWLY_GEMINI_ENABLED": "1",
                 "KNOWLY_AUTH_MODE": "local",
                 "KNOWLY_MODE": "hybrid",
+                "KNOWLY_OFFLINE": "0",
                 "KNOWLY_NODE_ROLE": "device",
                 "KNOWLY_STORAGE": "local",
                 "DATABASE_URL": "",

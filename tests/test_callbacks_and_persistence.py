@@ -189,7 +189,7 @@ class TestCallbacksAndPersistence(unittest.IsolatedAsyncioTestCase):
                 last_question="Какой знак у ускорения?",
             ),
         )
-        for i in range(8):
+        for i in range(20):
             record_conversation_turn(self.user, "user", f"turn-{i}")
 
         # Simulate process restart
@@ -206,9 +206,9 @@ class TestCallbacksAndPersistence(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(soc.last_question, "Какой знак у ускорения?")
 
         sess = get_user_session(self.user)
-        self.assertEqual(len(sess.recent_turns), 6)
-        self.assertEqual(sess.recent_turns[0]["text"], "turn-2")
-        self.assertEqual(sess.recent_turns[-1]["text"], "turn-7")
+        self.assertEqual(len(sess.recent_turns), 16)
+        self.assertEqual(sess.recent_turns[0]["text"], "turn-4")
+        self.assertEqual(sess.recent_turns[-1]["text"], "turn-19")
 
         # Verify infographics delegates to session_context without separate cache
         set_last_diagram_code(self.user, "plt.plot([1, 2])", "График")

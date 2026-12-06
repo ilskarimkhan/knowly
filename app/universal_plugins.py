@@ -313,6 +313,7 @@ class UnityPlugin(BaseUniversalPlugin):
             try:
                 async with httpx.AsyncClient(timeout=3.0) as client:
                     resp = await client.get(f"{bridge_url}/logs")
+                    resp.raise_for_status()
                     return MCPCallResult(
                         content=[{"type": "text", "text": f"📋 Unity Console:\n{resp.text}"}]
                     )
@@ -542,6 +543,7 @@ class DeviceBridgePlugin(BaseUniversalPlugin):
             try:
                 async with httpx.AsyncClient(timeout=4.0) as client:
                     resp = await client.get(f"{endpoint}/api/telemetry")
+                    resp.raise_for_status()
                     return MCPCallResult(
                         content=[{"type": "text", "text": f"📊 Телеметрия датчиков:\n{resp.text}"}]
                     )

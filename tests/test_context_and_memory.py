@@ -388,7 +388,7 @@ class TestContextAndMemory(CalendarFixture):
             async def _fake_tg_post(client, method, **kwargs):
                 return {"ok": True, "result": {}}
 
-            async def _fake_send_msg(client, chat_id, text, reply_markup=None):
+            async def _fake_send_msg(client, chat_id, text, reply_markup=None, already_html=False):
                 return None
 
             with (

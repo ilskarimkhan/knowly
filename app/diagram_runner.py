@@ -177,7 +177,7 @@ def extract_clean_code(raw: str) -> str:
 
 
 def run():
-    raw_input = sys.stdin.read()
+    raw_input = sys.stdin.buffer.read().decode("utf-8", errors="replace")
     code = extract_clean_code(raw_input)
     if not code.strip():
         sys.stderr.write("Empty code provided\n")

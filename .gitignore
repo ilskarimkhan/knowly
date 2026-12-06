@@ -24,6 +24,7 @@ deploy/.env
 local.db
 *.png
 *.pdf
+UsersilskaAppDataLocalTemp*
 node_modules/
 package.json
 package-lock.json

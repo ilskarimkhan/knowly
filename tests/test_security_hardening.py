@@ -695,7 +695,14 @@ class TestSecurityHardening(unittest.IsolatedAsyncioTestCase):
             # 6. research_engine.fetch_wikimedia_diagrams
             from app.research_engine import fetch_wikimedia_diagrams
 
-            with patch("httpx.AsyncClient.get", return_value=mock_wiki_resp):
+            with (
+                patch.dict(os.environ, {"KNOWLY_OFFLINE": "0"}),
+                patch(
+                    "app.media_orchestrator.search_verified_images",
+                    AsyncMock(return_value=[]),
+                ),
+                patch("httpx.AsyncClient.get", return_value=mock_wiki_resp),
+            ):
                 diags = await fetch_wikimedia_diagrams("wave optics")
                 self.assertEqual(len(diags), 1)
 

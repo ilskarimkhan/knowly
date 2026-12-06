@@ -1102,8 +1102,20 @@ def classify_visual_track(user_query: str, recent_context: str = "") -> str:
     ):
         return "web_inspect"
 
-    # Explicit web search signals:
-    if any(
+    # Check explicit raw real-world photo / generated example requests first
+    raw_photo_signals = (
+        "реальное фото",
+        "настоящее фото",
+        "фото в жизни",
+        "в реальности",
+        "без формул",
+        "примером применени",
+        "пример применения",
+    )
+    is_raw_photo_request = any(sig in clean_query for sig in raw_photo_signals)
+
+    # Explicit web search signals (unless user explicitly asked for a real-life/generated example):
+    if not is_raw_photo_request and any(
         sig in clean_query
         for sig in (
             "найди фото",
@@ -1122,18 +1134,6 @@ def classify_visual_track(user_query: str, recent_context: str = "") -> str:
         )
     ):
         return "web_image"
-
-    # Check explicit raw real-world photo requests first
-    raw_photo_signals = (
-        "реальное фото",
-        "настоящее фото",
-        "фото в жизни",
-        "в реальности",
-        "без формул",
-        "примером применени",
-        "пример применения",
-    )
-    is_raw_photo_request = any(sig in clean_query for sig in raw_photo_signals)
 
     # Explanatory / educational signals: if present and NOT a raw photo request, route to code/textbook!
     educational_signals = (

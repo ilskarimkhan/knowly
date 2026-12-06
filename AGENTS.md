@@ -38,6 +38,25 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Branch Stabilization & Pre-Merge Quality Gates (`feat/adaptive-canva-latex-presentations`)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Исправление упавших тестов и скрытых багов (без skip и ослабления ассертов)**:
+    - `app/infographics.py`: в `classify_visual_track` проверка `raw_photo_signals` перенесена до `web_image`-сигналов (`test_adaptive_engine.py`, `test_infographics.py`).
+    - `app/diagram_runner.py`: чтение кода из `sys.stdin` переведено на `sys.stdin.buffer.read().decode("utf-8", errors="replace")` (исправление mojibake `cp1251` на Windows).
+    - `app/study_notes.py`: исправлен несуществующий `SubjectCategory.GENERAL` на `SubjectCategory.PHYSICS` (`test_super_handbook_reform.py`, `test_opus_handbook_alignment.py`).
+    - `app/universal_plugins.py`: добавлен `resp.raise_for_status()` для HTTP-бриджей Unity и IoT-датчиков, чтобы локальный 403 корректно уходил в fallback (`test_universal_mcp.py`).
+    - `app/agentic_engine.py`: в `GenerateStudyArtifactTool.execute` добавлен детерминированный offline-fallback для PDF через `generate_fallback_super_handbook` + `export_super_handbook_pdf` при `KNOWLY_OFFLINE=1` (`test_full_catalog_brain.py`).
+    - `tests/test_context_and_memory.py` (`already_html=False` в `_fake_send_msg`), `tests/test_adaptive_intelligence.py` (моки `search_educational_web`/`search_educational_videos`), `tests/test_callbacks_and_persistence.py` (20 реплик с проверкой лимита `16` в `SessionContext`), `tests/test_study_liveness.py` (предварительный импорт `app.main` в `asyncSetUp`), `tests/test_security_hardening.py` и `tests/test_deck_authoritative_pipeline.py` (изоляция моков от `KNOWLY_OFFLINE=1`), `tests/test_platform.py` и `tests/test_agent_actions_delivery.py` (`KNOWLY_OFFLINE=0` в тестовом `patch.dict`).
+  - **2. Очистка корня репозитория и защита `.gitignore`**:
+    - Удалены 74 неотслеживаемых временных отладочных файла из корня (`66` `UsersilskaAppDataLocalTemptmp*.png`, `engine_300dpi.png`, `raw_bg.png`, `result_300dpi.png`, `test_train_parametric.png`, `Uchebnik_*.pdf`); в `.gitignore` добавлен паттерн `UsersilskaAppDataLocalTemp*`.
+  - **3. Quality Gates (все 4 зелёные)**:
+    - `ruff check app tests tools` → `All checks passed!`; `ruff format --check app tests tools desktop deploy` → `554 files already formatted`.
+    - `remotion_studio`: `npx tsc --noEmit` → exit `0`.
+    - `KNOWLY_OFFLINE=1 python -m tools.check_backend` (включая `OpenAPI contract: OK`, `ruff check`, `ruff format --check`, `unittest discover -s tests -v`, `desktop_smoke`) → **Ran 2222 tests in 1433.063s — OK (`skipped=319` встроенных skipIf)**, `Desktop smoke PASS`, `Backend checks: OK`.
+- **Что делать дальше / Важный контекст**:
+  - Изменения оставлены незакоммиченными в ветке `feat/adaptive-canva-latex-presentations` по запросу пользователя (без самостоятельного merge/push в `main`) для финального просмотра `git diff` перед влитием.
+
 ### `[Gemini]` — Video Engine v6.1 + Telegram UX: Scene Post-Edit, Live Progress, Media Attachments, Fast B-Roll & Vision QA Calibration
 
 - Ветка `feat/adaptive-canva-latex-presentations`:
