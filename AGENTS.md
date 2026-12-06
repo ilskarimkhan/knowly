@@ -38,6 +38,27 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Gate B: Корпус 240 примеров (RU/KK/EN/mixed), точность извлечения и учёт embeddings (`F08`, `F14–F15`, ветка `feat/gate-b-extraction-accuracy`)
+
+- Ветка `feat/gate-b-extraction-accuracy` (от `main` после merge `bd10495`):
+  - **1. Многоязычный детерминированный экстрактор и сохранение неопределённости (`app/chat_extraction.py`, `app/extraction_uncertainty.py`)**:
+    - Создан `app/chat_extraction.py` (`ExtractedCandidate`, `ExtractionResult`, `extract_candidates(text, *, reference_datetime, tz_name="Asia/Almaty")`): фильтрация чат-шума (вопросы одногруппников, обсуждение оценок, социальный флуд, prompt injection), разбиение списков/мульти-задач, разбор абсолютных и относительных дат/времени для RU/KK/EN и смешанного код-свитчинга, изоляция переносов дедлайна (включая казахский SOV-порядок с послелогами `-ден/-дан` и глаголами `ауыстырылды`/`ұзартылды`/`шегерілді`, а также RU `с X на Y` и EN `from X to Y`), а также сохранение `deadline=None` и `uncertain_deadline=True` при неясных сроках.
+    - В `app/extraction_uncertainty.py` расширены `_NEGATION` (`кейінірек`, `позже`, `tbd`, `soon`) и `_CORRECTION_CUES` (`ауыстырылд\w*`, `ұзартылд\w*`, `шегерілд\w*`, `кейінге\s+қалдырылд\w*`).
+  - **2. Корпус 240 примеров и CLI-бенчмарк (`tools/eval_data/extraction_corpus_ru_kk_en.jsonl`, `tools/eval_extraction.py`)**:
+    - Собран размеченный корпус из **240 уникальных примеров** (`ru`: 74, `kk`: 72, `en`: 58, `mixed`: 36; категории: `explicit`: 84, `chat_noise`: 60, `relative_or_reschedule`: 48, `uncertain`: 24, `multi_task`: 24).
+    - Реализован `python -m tools.eval_extraction` (`evaluate_corpus`, `--corpus`, `--live`, `--verbose`), считающий Precision, Recall, Deadline Accuracy, Uncertainty Accuracy и Noise FPR суммарно и по каждому языковому срезу.
+    - Итоги офлайн-бенчмарка (`KNOWLY_OFFLINE=1 python -m tools.eval_extraction`): Precision **100.00%**, Recall **100.00%**, Deadline Accuracy **100.00%**, Uncertainty Accuracy **100.00%**, Noise FPR **0.00%** по всем срезам (`ru`, `kk`, `en`, `mixed`).
+  - **3. Квоты и телеметрия embeddings (`app/limits.py`, `app/ai_router.py`, `app/knowledge.py`)**:
+    - В `app/limits.py` добавлена функция `embedding_request(user, token_estimate=1)` (дневные парные квоты `embedding_calls` `2000`/`20000` и `embedding_tokens` `2000000`/`20000000`).
+    - В `app/ai_router.py` добавлен `FreeAIRouter.record_embedding_usage(...)` (`role="embedding"` / `"embedding_fallback"`) и ключи `embedding_calls` / `embedding_tokens` в `get_usage_summary()`.
+    - В `app/knowledge.py::embed` подключены pre-flight квотирование `embedding_request` и телеметрия `record_embedding_usage` как для облачного пути (Gemini), так и для локального fallback (`ollama`/`llamacpp`) с сохранением инварианта `input_tokens=None` / `cost_usd=None` в `ai_usage`.
+  - **4. Верификация (`KNOWLY_OFFLINE=1`)**:
+    - Добавлены тесты `tests/test_gate_b_extraction_and_embeddings.py` (3 теста на баланс корпуса/пороги Gate B, фильтрацию шума/переносы/неопределённость и учёт токенов/квот embeddings для cloud + local fallback).
+    - `ruff check app tests tools` → `All checks passed!`; `ruff format --check app tests tools desktop deploy` → `558 files already formatted`.
+    - `KNOWLY_OFFLINE=1 python -m tools.check_backend` → `OpenAPI contract: OK`, `Ran 2233 tests in 1455.972s — OK (skipped=319)`, `Desktop smoke PASS`, `Backend checks: OK`.
+- **Что делать дальше / Важный контекст**:
+  - Изменения Gate B зафиксированы коммитом на ветке `feat/gate-b-extraction-accuracy` (без merge в `main` — готовы к review, merge и push); после review/merge следующим этапом по `docs/reviews/DEVELOPMENT-PLAN-2026-10-26.md` идут оставшиеся проверки `F09`/live-LLM `--live` smoke и **Этап 3**.
+
 ### `[Gemini]` — Gate A: Privacy, End-to-End Provenance & Data Integrity (`F01–F07`, `F12`, ветка `feat/gate-a-privacy-provenance`)
 
 - Ветка `feat/gate-a-privacy-provenance` (от `main` после merge `1b74570`):

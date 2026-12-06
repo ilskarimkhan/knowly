@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import os
+import time
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -69,26 +70,41 @@ def embedding_configured():
 
 async def embed(user, text):
     from app.ai import check_pre_wire_guards, finish_call_async, rates, reserve_call_async
+    from app.ai_router import get_ai_router
+    from app.limits import embedding_request
 
     profile = await run(embedding_profile, user)
     if not profile:
         raise HTTPException(503, "No embedding model configured")
     provider, model = profile
     await run(choose_provider, user, provider, "embedding")
+    token_estimate = max(1, len(text[:12000].encode("utf-8")) // 4)
     if provider != "gemini":
         from app.local_ai import embed as local_embed
 
-        return await local_embed(provider, text)
+        await run(embedding_request, user, token_estimate)
+        started = time.monotonic()
+        values = await local_embed(provider, text)
+        get_ai_router().record_embedding_usage(
+            provider,
+            model,
+            token_estimate,
+            int((time.monotonic() - started) * 1000),
+            fallback=True,
+        )
+        return values
     key = os.getenv("GEMINI_API_KEY")
     if not key:
         raise HTTPException(503, "Gemini embedding key not configured")
     rates(provider)  # Reject invalid configured prices before a billable request.
+    await run(embedding_request, user, token_estimate)
     body = {"model": "models/" + model, "content": {"parts": [{"text": text[:12000]}]}}
     # Byte count is a conservative upper bound for input tokens, including JSON
     # framing. Unknown usage remains reserved rather than inventing token counts.
     token_bound = len(json.dumps(body, ensure_ascii=False).encode("utf-8"))
     usage_id = await reserve_call_async(user, provider, model, "embedding", token_bound)
     response, status = None, "failed"
+    started = time.monotonic()
 
     def before_send():
         require_cloud_grant(user, provider, "embedding")
@@ -117,6 +133,13 @@ async def embed(user, text):
         ):
             raise ValueError("Invalid vector")
         status = "ok"
+        get_ai_router().record_embedding_usage(
+            provider,
+            model,
+            token_estimate,
+            int((time.monotonic() - started) * 1000),
+            fallback=False,
+        )
         return values
     except httpx.TimeoutException:
         raise HTTPException(504, "Gemini embedding timed out") from None

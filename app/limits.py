@@ -86,3 +86,25 @@ def parse_attempt(user):
             int(os.getenv("KNOWLY_PARSE_ATTEMPTS_PER_DAY", "100")),
             int(os.getenv("KNOWLY_GLOBAL_PARSE_ATTEMPTS_PER_DAY", "1000")),
         )
+
+
+def embedding_request(user, token_estimate=1):
+    from app.db import db
+
+    tokens = max(1, int(token_estimate))
+    with db(write=True) as c:
+        paired(
+            c,
+            "embedding_calls",
+            user,
+            int(os.getenv("KNOWLY_EMBED_CALLS_PER_DAY", "2000")),
+            int(os.getenv("KNOWLY_GLOBAL_EMBED_CALLS_PER_DAY", "20000")),
+        )
+        paired(
+            c,
+            "embedding_tokens",
+            user,
+            int(os.getenv("KNOWLY_EMBED_TOKENS_PER_DAY", "2000000")),
+            int(os.getenv("KNOWLY_GLOBAL_EMBED_TOKENS_PER_DAY", "20000000")),
+            amount=tokens,
+        )

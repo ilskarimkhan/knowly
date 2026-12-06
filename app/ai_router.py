@@ -247,15 +247,54 @@ class FreeAIRouter:
             latency_ms,
         )
 
+    def record_embedding_usage(
+        self,
+        provider_name: str,
+        model: str,
+        prompt_tokens: int,
+        latency_ms: int,
+        *,
+        fallback: bool = False,
+    ) -> None:
+        """Records token and latency telemetry for embedding calls (cloud and local fallback)."""
+        tokens = max(0, int(prompt_tokens))
+        role = "embedding_fallback" if fallback else "embedding"
+        entry = {
+            "timestamp": time.time(),
+            "provider": str(provider_name or "unknown"),
+            "model": str(model or "unknown"),
+            "role": role,
+            "prompt_tokens": tokens,
+            "completion_tokens": 0,
+            "total_tokens": tokens,
+            "latency_ms": max(0, int(latency_ms)),
+        }
+        self._usage_log.append(entry)
+        if len(self._usage_log) > _MAX_USAGE_LOG:
+            del self._usage_log[: len(self._usage_log) - _MAX_USAGE_LOG]
+        _perf_log.info(
+            "ai_router provider=%s model=%s role=%s tokens=%d latency_ms=%d",
+            entry["provider"],
+            entry["model"],
+            role,
+            tokens,
+            entry["latency_ms"],
+        )
+
     def get_usage_summary(self) -> dict[str, Any]:
         """Returns aggregate token/call telemetry and currently cooled-down providers."""
         now_m = time.monotonic()
         by_provider: dict[str, dict[str, int]] = {}
         total_tokens = 0
+        embedding_calls = 0
+        embedding_tokens = 0
         for row in self._usage_log:
             pname = str(row.get("provider") or "unknown")
             toks = int(row.get("total_tokens") or 0)
             total_tokens += toks
+            if str(row.get("role") or "") in ("embedding", "embedding_fallback"):
+                embedding_calls += 1
+                embedding_tokens += toks
             bucket = by_provider.setdefault(pname, {"calls": 0, "total_tokens": 0})
             bucket["calls"] += 1
             bucket["total_tokens"] += toks
@@ -265,6 +304,8 @@ class FreeAIRouter:
         return {
             "total_calls": len(self._usage_log),
             "total_tokens": total_tokens,
+            "embedding_calls": embedding_calls,
+            "embedding_tokens": embedding_tokens,
             "by_provider": by_provider,
             "active_cooldowns_sec": active_cooldowns,
         }
