@@ -263,6 +263,16 @@ class TestAdaptiveIntelligence(unittest.IsolatedAsyncioTestCase):
                     return_value=[],
                 ),
                 patch(
+                    "app.media_orchestrator.search_educational_web",
+                    new_callable=AsyncMock,
+                    return_value=[],
+                ),
+                patch(
+                    "app.media_orchestrator.search_educational_videos",
+                    new_callable=AsyncMock,
+                    return_value=[],
+                ),
+                patch(
                     "app.ai_router.FreeAIRouter.chat_structured",
                     new_callable=AsyncMock,
                     return_value=mock_llm_report,

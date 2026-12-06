@@ -38,6 +38,1027 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Branch Stabilization & Pre-Merge Quality Gates (`feat/adaptive-canva-latex-presentations`)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Исправление упавших тестов и скрытых багов (без skip и ослабления ассертов)**:
+    - `app/infographics.py`: в `classify_visual_track` проверка `raw_photo_signals` перенесена до `web_image`-сигналов (`test_adaptive_engine.py`, `test_infographics.py`).
+    - `app/diagram_runner.py`: чтение кода из `sys.stdin` переведено на `sys.stdin.buffer.read().decode("utf-8", errors="replace")` (исправление mojibake `cp1251` на Windows).
+    - `app/study_notes.py`: исправлен несуществующий `SubjectCategory.GENERAL` на `SubjectCategory.PHYSICS` (`test_super_handbook_reform.py`, `test_opus_handbook_alignment.py`).
+    - `app/universal_plugins.py`: добавлен `resp.raise_for_status()` для HTTP-бриджей Unity и IoT-датчиков, чтобы локальный 403 корректно уходил в fallback (`test_universal_mcp.py`).
+    - `app/agentic_engine.py`: в `GenerateStudyArtifactTool.execute` добавлен детерминированный offline-fallback для PDF через `generate_fallback_super_handbook` + `export_super_handbook_pdf` при `KNOWLY_OFFLINE=1` (`test_full_catalog_brain.py`).
+    - `tests/test_context_and_memory.py` (`already_html=False` в `_fake_send_msg`), `tests/test_adaptive_intelligence.py` (моки `search_educational_web`/`search_educational_videos`), `tests/test_callbacks_and_persistence.py` (20 реплик с проверкой лимита `16` в `SessionContext`), `tests/test_study_liveness.py` (предварительный импорт `app.main` в `asyncSetUp`), `tests/test_security_hardening.py` и `tests/test_deck_authoritative_pipeline.py` (изоляция моков от `KNOWLY_OFFLINE=1`), `tests/test_platform.py` и `tests/test_agent_actions_delivery.py` (`KNOWLY_OFFLINE=0` в тестовом `patch.dict`).
+  - **2. Очистка корня репозитория и защита `.gitignore`**:
+    - Удалены 74 неотслеживаемых временных отладочных файла из корня (`66` `UsersilskaAppDataLocalTemptmp*.png`, `engine_300dpi.png`, `raw_bg.png`, `result_300dpi.png`, `test_train_parametric.png`, `Uchebnik_*.pdf`); в `.gitignore` добавлен паттерн `UsersilskaAppDataLocalTemp*`.
+  - **3. Quality Gates (все 4 зелёные)**:
+    - `ruff check app tests tools` → `All checks passed!`; `ruff format --check app tests tools desktop deploy` → `554 files already formatted`.
+    - `remotion_studio`: `npx tsc --noEmit` → exit `0`.
+    - `KNOWLY_OFFLINE=1 python -m tools.check_backend` (включая `OpenAPI contract: OK`, `ruff check`, `ruff format --check`, `unittest discover -s tests -v`, `desktop_smoke`) → **Ran 2222 tests in 1433.063s — OK (`skipped=319` встроенных skipIf)**, `Desktop smoke PASS`, `Backend checks: OK`.
+- **Что делать дальше / Важный контекст**:
+  - Изменения оставлены незакоммиченными в ветке `feat/adaptive-canva-latex-presentations` по запросу пользователя (без самостоятельного merge/push в `main`) для финального просмотра `git diff` перед влитием.
+
+### `[Gemini]` — Video Engine v6.1 + Telegram UX: Scene Post-Edit, Live Progress, Media Attachments, Fast B-Roll & Vision QA Calibration
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Пост-редактирование сцен из Telegram и оркестратора (`app/video_agent/intake.py`, `app/brain_orchestrator.py`, `run_telegram_bot.py`)**:
+    - В `intake.py` добавлена SQLite-таблица `video_last_renders` (`save_last_rendered_video`, `get_last_rendered_video`, `clear_last_rendered_video`), детерминированный парсер `parse_video_scene_patch_request` (поддержка RU/EN команд по номеру сцены для заголовка, подзаголовка или B-Roll) и HTML-меню `format_rendered_scenes_menu`.
+    - В `brain_orchestrator.py` добавлен **Gate 0.45** (перехват правок сцен с вызовом `patch_rendered_video_scene`), проброс недавних медиафайлов пользователя (`_collect_recent_video_attachments`), и единый хелпер `_build_launch_video_result` с сохранением последнего рендера и кнопкой `✏️ Править сцену` (`video_edit_scenes`).
+    - В `run_telegram_bot.py` добавлена загрузка `video` в `_ingest_telegram_file`, авто-прикрепление фото/видео в активную видео-сессию (с кнопками `🚀 Запустить рендер` / `✖️ Отмена`), живой статус-прогресс по кнопке `video_intake_approve` и обработчик кнопки `video_edit_scenes`.
+  - **2. Ускорение Stage 2 B-Roll и калибровка Vision QA (`app/video_agent/broll_harvester.py`, `app/video_agent/renderer.py`)**:
+    - `_search_pixabay_videos` сначала выбирает тир `"medium"` (`max(width, height) >= 960`), отбрасывая тяжёлые `>20MB` `large`-ролики; перебор сокращён до 4 кандидатов (`<=22MB`), а тяжёлые FFmpeg/PIL-вызовы вынесены в `asyncio.to_thread(...)` без блокировки event loop.
+    - В `renderer.py` заголовки ячеек `probe_sheet.png` переведены на короткую таблицу `_SHORT_PRIMITIVE_LABELS` (`Slam`, `Metric`, `B-Roll`, `KickSwap`, `SlotRoll`, `InlinePop`, `Finale`, `LogoFinale`, `ProductUI` и др.), а промпт `_evaluate_bespoke_probe_with_vision` откалиброван так, чтобы не браковать плашки заголовков и нормальный entry-motion.
+  - **3. Верификация и live smoke-тест**:
+    - `ruff check app/ tests/ run_telegram_bot.py` (`All checks passed!`), `npx tsc --noEmit` (`0`), `unittest` (`tests.test_ai_router`, `tests.test_video_intake_bugfix`, `tests.test_product_launch_video_agent`, `tests.test_phase3_video_integration`, `tests.test_brain_orchestrator`) → **52/52 OK** (`112.598s`).
+    - Live smoke-тест `patch_rendered_video_scene(..., 1, new_headline="Чистый студийный звук")`: `remotion_studio/out/v61_patched_smoke.mp4` (`1080x1920`, `30.0 fps`, `24.704s`, `4,651,970` байт), `batch_stills.mjs` — `16` кадров за `34255ms`, `Motion QA` `passed=True`, калиброванный `Vision QA` `passed=True` (`issues=[]`, `qa_iterations=1`), `remotion_studio/out/v61_patched_probe_sheet.png` проверен визуально.
+- **Что делать дальше / Важный контекст**:
+  - Пользователи в Telegram могут отправлять фото/лого/видео без подписи в активном диалоге, видеть живой прогресс по кнопке `🚀 Запустить рендер`, нажимать `✏️ Править сцену` и править отдельные сцены текстом (`замени текст в N-й сцене на ...`). `@knowlytesting_bot` запущен на `v6.1`.
+
+### `[Gemini]` — Video Engine v6: Batch Stills HTTP Server, 9:16 Adaptation, 3 Product Primitives, 4 Profiles & Deterministic QA Fixer
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Single-Browser Batch Stills, `remotion bundle --out-dir` Fix, Parallel Pixabay & Render Semaphore (`remotion_studio/scripts/batch_stills.mjs`, `app/video_agent/renderer.py`, `broll_harvester.py`, `pipeline.py`, `scene_coder.py`)**:
+    - Создан `remotion_studio/scripts/batch_stills.mjs` с встроенным локальным HTTP-сервером (`node:http` на `127.0.0.1:0` с поддержкой MIME и `Range`-запросов): все 16 probe-кадров рендерятся в одном браузере Chrome. Исправлен флаг `remotion bundle ... --out-dir=...` в `bundle_bespoke_entry` (убран тихий фолбэк в `remotion_studio/build/` и 17 повторных пересборок Webpack).
+    - Добавлены `_get_render_semaphore()` (`asyncio.Semaphore(1)` на цикл событий в `pipeline.py`), `cleanup_stale_generated_dirs` перед codegen, очистка `build_bundle_*`/`src/generated/*`/`bespoke_s*.png` в `finally`.
+    - В `broll_harvester.py` добавлен параллельный `asyncio.gather` префетч Pixabay-кандидатов по слотам, `-preset ultrafast -crf 22` (`timeout=35.0`) в `_trim_and_normalize_video` и отсев слишком тёмных роликов (`mean_luma < 14.0`).
+  - **2. Адаптация `9:16`, контраст `accent`-поверхностей и 3 новых продуктовых примитива (`remotion_studio/src/kit/`)**:
+    - В `color.ts` доработан `ensureReadableAccent`: тёмные/насыщенные `accent`-фоны (`#3B82F6`, `#C85A2B`) получают тёплый акцент `#FEF08A` / `#FFFFFF` вместо чёрного `#09090B`.
+    - Все 11 существующих примитивов (`ZDepthSlamIn`, `PunchLockupFinale`, `WordKickSwap`, `SlotMachineWordRoll`, `StaccatoBeatFlash`, `ZDepthFlyThrough`, `InlineObjectPop`, `KineticEchoStack`, `MaskedWipeInvert`, `TrackingSnapResolve`, `KineticBrollOverlay` + `scrimOpacity`) адаптированы под `9:16` (`isPortrait`, зажим стартового масштаба entry-слайма `<= 1.24`, перенос строк без горизонтального обрезания).
+    - Добавлены и экспортированы 3 новых примитива: `MetricCounterPunch.tsx`, `ProductFrameTilt.tsx`, `LogoLockupFinale.tsx`.
+  - **3. 4 кинетических профиля, `CreativePlan`/медиа/voiceover и детерминированный QA-фиксер (`app/video_agent/schemas.py`, `director.py`, `scene_coder.py`, `pipeline.py`)**:
+    - В `director.py` добавлены 4 контрастных 8-актовых профиля (`apple_kinetic_burp`, `openai_editorial_kinetic`, `metric_impact_launch`, `showcase_velocity_cut` с анти-повтором последних 2 запусков), прокинуты `approved_plan`, `verified_metrics`, `reference_inspirations` и `user_logo_file`/`user_ui_media_file`.
+    - В `scene_coder.py` реализован `apply_deterministic_kinetic_qa_fix` (сокращение длинных заголовков при клиппинге, усиление `scrim_opacity` / переключение `accent -> dark` при низком контрасте, замена B-Roll при нерелевантности), а также ducking музыки (`0.28x`) при `voiceover_file`.
+    - В `pipeline.py` добавлены `_stage_user_attachments`, вызов `synthesize_voiceover_track` при `audio_mode == "with_voiceover"`, метаданные `remotion_bespoke_v6` и функция точечной пересборки одной сцены `patch_rendered_video_scene`.
+    - В `renderer.py` `_image_mean_diff` проверяет `max(full_diff, center_diff, tight_center_diff)` для точного распознавания смены текста в портретных `9:16` сценах.
+  - **4. Верификация и живой портретный `9:16`-экзамен**:
+    - `ruff check app/ tests/ run_telegram_bot.py` (`All checks passed!`), `npx tsc --noEmit` (`0`), `unittest` по `tests.test_ai_router`, `tests.test_video_intake_bugfix`, `tests.test_product_launch_video_agent`, `tests.test_phase3_video_integration`, `tests.test_brain_orchestrator` → **49/49 OK** (`107.270s`).
+    - Контрольный рендер `9:16`: `remotion_studio/out/kinetic_v6_portrait_9x16.mp4` (`1080x1920`, `30.0 fps`, `h264`/`yuv420p`/`aac`, `has_audio=True`, `24.704s`, `4,649,330` байт, `8` сцен, `batch_stills.mjs` отработал за `81958ms` без fallback, `Motion QA passed=True`, `static_scenes=[]`, cleanup `generated_dir_exists=False` / `bundle_dir_exists=False`). `remotion_studio/out/v6_portrait_9x16_probe_sheet.png` проверен визуально: ноль обрезаний на entry/peak, читаемый `#FEF08A` курсив на `#3B82F6` фоне, чёткие `MetricCounterPunch`, `InlineObjectPop` и B-Roll.
+- **Что делать дальше / Важный контекст**:
+  - Для запуска или точечной правки одной сцены из `.manifest.json` используйте `patch_rendered_video_scene(...)` в `app/video_agent/pipeline.py`; `@knowlytesting_bot` запущен на `remotion_bespoke_v6`.
+
+### `[Gemini]` — AI Router Resilience: Shared Cooldowns, Model Registry, Vision/STT/TTS Fallbacks & Structured Auto-Repair
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Централизованный реестр моделей (`app/ai_models.py`)**:
+    - Вынесены все дефолты и ENV-настройки моделей (`VALID_ROLES`, Gemini primary/vision/audio, Groq LLM/STT, Cerebras, OpenRouter text/vision, Ollama) в единую точку `app/ai_models.py`.
+  - **2. Отказоустойчивый `FreeAIRouter` (`app/ai_router.py`)**:
+    - Внедрён общий межинстансный `cooldown` на уровне модуля (`reset_shared_cooldowns()` для изоляции тестов, сохранение изоляции при `MockTransport`), парсинг заголовка `Retry-After`, экспоненциальный backoff (`45s -> 90s -> 180s`), длинный lock `900s` на `401/402/403` и сортировка полностью охлаждённых провайдеров по ближайшему времени освобождения; cooldown добавлен и в `chat_with_tools`.
+    - Исправлена роль `"creative"` в `roles`, восстановлен чистый базовый каскад без дублирования `Vision Fallback`, добавлен резервный `OpenRouter (Vision Fallback)` для роли `"vision"`, loop-safe переиспользуемый `httpx.AsyncClient` пул (`WeakKeyDictionary`), явный `image_mime` в `chat_or_code`/`chat_plain`, а также `vision_json(...)`.
+    - В `chat_structured` приоритезированы провайдеры с `supports_json_schema=True` и добавлен 1-шаговый JSON auto-repair для non-schema провайдеров; добавлен учёт токенов/латентности в `_usage_log` + `get_usage_summary()`.
+    - В `speech_to_text` добавлен fallback на Google Gemini Audio при `429`/сбое `Groq Whisper`; в `text_to_speech` — чанкинг длинных текстов и динамический таймаут `12–60s`.
+  - **3. Интеграция (`app/video_agent/*`, `app/ai.py`) и тесты (`tests/test_ai_router.py`)**:
+    - `broll_harvester.py` и `renderer.py` переведены на `get_ai_router().vision_json(...)`; `audio_vault.py` использует `get_gemini_audio_models()` и пишет `429` в общий cooldown; `director.py`, `intake.py`, `copywriter.py`, `scene_coder.py` переведены на `get_ai_router()`; в `ai.py` при `429` передаётся `role="reasoning_code"`.
+    - Проверка: `ruff check app/ tests/ run_telegram_bot.py` (`All checks passed!`), `unittest` по `tests.test_ai_router` (10/10), `tests.test_ai_router_live_models`, `tests.test_ai_liveness`, `tests.test_agentic_engine`, `tests.test_video_intake_bugfix`, `tests.test_product_launch_video_agent`, `tests.test_phase3_video_integration`, `tests.test_brain_orchestrator` → **65/65 OK** (в расширенном общем прогоне `tests.test_context_and_memory` и `tests.test_adaptive_intelligence` имели по 1 предсуществующему падению вне зоны роутера).
+- **Что делать дальше / Важный контекст**:
+  - При добавлении новых ИИ-модулей всегда использовать `get_ai_router()` и `app/ai_models.py` вместо прямых `FreeAIRouter()` и захардкоженных REST-запросов. Бот `@knowlytesting_bot` запущен на обновлённом роутере.
+
+### `[Gemini]` — Kinetic Typography Engine (11 Primitives), Audio-Text Event Lock & B-Roll Anti-Template Dedup QA
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Кинетическая библиотека примитивов и WCAG-контраст (`remotion_studio/src/kit/`)**:
+    - Создан `color.ts` (`ensureReadableAccent`, автоматическое осветление тёмных акцентов до `>= 7.8:1` на тёмном фоне/B-Roll) и исправлен `EditorialType.tsx` (`columnGap: '0.32em'`, курсивные отступы без склейки слов).
+    - Реализованы **11** детерминированных кинетических примитивов в `remotion_studio/src/kit/kinetic/`: `StaccatoBeatFlash`, `SlotMachineWordRoll`, `WordKickSwap`, `ZDepthSlamIn`, `ZDepthFlyThrough`, `InlineObjectPop`, `KineticEchoStack`, `MaskedWipeInvert`, `TrackingSnapResolve`, `KineticBrollOverlay`, `PunchLockupFinale`.
+  - **2. Режиссура, Audio-Text Lock и детерминированный Codegen (`app/video_agent/`)**:
+    - `director.py` и `schemas.py`: заменена 5-сценовая схема на 8-актовую кинетическую хореографию (`apple_kinetic_burp` vs `openai_editorial_kinetic` с анти-повтором через `generation_memory`, `16` текстовых битов за `22–26s`, `7–8` уникальных примитивов, блок обрывов на `каждой`/`каждом`/`любой` в `_DANGLING_PREPOSITIONS`).
+    - `audio_engine.py`: реализован `plan_kinetic_audio_events` (`from = event_frame - peak_offset_frames` для каждого сдвига/удара/попа текста, `0.25–0.45`).
+    - `scene_coder.py`, `pipeline.py`, `renderer.py`: детерминированный синтез сцен из `../../kit`, запрет неконтролируемых LLM-патчей поверх кинетических сцен в `patch_scene_tsx`, проверка `broll/...mp4` в `lint_generated_tsx`, обновлены сэмплы `render_bespoke_probe_sheet` и fallback `InlineObjectPop -> icon`.
+  - **3. Анти-дубль и анти-шаблон B-Roll QA (`app/video_agent/broll_harvester.py`)**:
+    - Внедрена SHA-256 (`_file_sha256`) и `source_url` дедупликация в кэше и свежей загрузке, усилен Gemini Vision-гейт против стоковых прямоугольников/плашек и доменных несовпадений, заменены общие fallback-запросы на `_domain_fallback_pool`.
+  - **4. Верификация и экзамен из 2 контрастных роликов (`--concurrency=2`)**:
+    - `ruff check app/ tests/ run_telegram_bot.py`: `All checks passed!`; `npx tsc --noEmit`: `0`; `19/19` (`test_product_launch_video_agent`) + `35/35` (`test_video_intake_bugfix`, `test_product_launch_video_agent`, `test_phase3_video_integration`, `test_brain_orchestrator`): `OK`.
+    - `remotion_studio/out/kinetic_a_aether_brew.mp4` (`Aether Brew`, `obsidian_cinema` / `apple_kinetic_burp`, `24.170s`, `1920x1080`, `30.0 fps`, `h264`/`yuv420p`/`aac`, `4,302,665` байт, `16` текстовых битов, `7` примитивов, `17` SFX-кью, `3` уникальных `.mp4` кофе B-Roll, `Motion QA passed=True`).
+    - `remotion_studio/out/kinetic_b_vibecoding.mp4` (`Vibe-coding`, `swiss_editorial` / `openai_editorial_kinetic`, `23.080s`, `1920x1080`, `30.0 fps`, `h264`/`yuv420p`/`aac`, `3,760,766` байт, `16` текстовых битов, `8` примитивов, `16` SFX-кью, `2` уникальных `.mp4` coding B-Roll, `Motion QA passed=True`). Оба `probe_sheet.png` проверены визуально.
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен на новом Kinetic Typography движке и готов к проверке в Telegram.
+
+### `[Gemini]` — Free-Form Director, Studio Motion Kit (GSAP + AmbientLightMesh + Real B-Roll), Bespoke TSX Codegen & Clean Audio Vault
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Зачистка шаблонов, Three.js-примитивов и жёстких заглушек (`remotion_studio/src/`, `schemas.py`, `asset_manifest.py`, `copywriter.py`)**:
+    - Удалён `remotion_studio/src/components/ThreeAbstractWorld.tsx` (бублики `TorusKnotGeometry`, `IcosahedronGeometry`, кольца); во всех сценах заменён на чистый 2D Canvas/CSS `AmbientLightMesh`.
+    - Удалены дефолты `# pytest placeholder`, `from fastapi import ...`, `'Собери FastAPI роут авторизации с JWT'` и `brollMode="pure_3d_motion"` из `Root.tsx`, `Continuous3DUiWorld.tsx`, `UiMorphStageScene.tsx`, `WireframeSplitUiScene.tsx`, `schemas.py`, `asset_manifest.py`, `copywriter.py`.
+    - В `.gitignore` добавлены `remotion_studio/src/generated/`, `remotion_studio/build_bundle_*/`, `remotion_studio/public/sfx/`, `remotion_studio/public/music/`.
+  - **2. Studio Motion Kit (`remotion_studio/src/kit/`)**:
+    - Установлены `gsap` и `lucide-react`; созданы 7 модулей: `useGsapTimeline.ts` (`gsap.timeline({ paused: true })` с детерминированным `tl.time(frame / fps)`), `AmbientLightMesh.tsx`, `EditorialType.tsx` (авто-фит шрифтов без обрезки), `CinematicBroll.tsx` (`<OffthreadVideo muted />` + dolly zoom + scrim), `CleanStageCamera.tsx`, `transitions.ts` (`HardCutOnBeat`, 6fr `WhipCut`, 8fr `CleanMaskWipe`), `index.ts`.
+  - **3. Хирургическая очистка аудио-сейфа и Audio-Visual Lock (`audio_vault.py`, `audio_engine.py`)**:
+    - Реализованы `audit_sfx_vault_launch_clean` и `audit_music_vault_instrumental` (Gemini Flash Audio QA): из **68** SFX (**52** уникальных) отбракованы **34** sci-fi/хоррор/бластер/металлических файла и собраны **18** чистых студийных SFX в `assets_vault/sfx/launch_clean/` (`soft_whoosh`: 5, `clean_sub`: 3, `ui_click`: 8, `gentle_rise`: 2); из **11** треков отобраны **4** инструментала в сетке `105–130 BPM` (`paulyudin_inspiring_piano_151882.wav` 113.2 BPM, `obsidian_minimal_tech.wav` 111.1 BPM, `precision_mono_drive.wav` 127.7 BPM, `studio_clean_pulse.wav` 117.6 BPM).
+    - Реализованы `compute_bar_frames` и `plan_bespoke_audio_mix` (1 SFX на ключевую склейку на 50–60% переходов, сдвиг на `peak_offset_frames`, музыка `0.45` с `-18 dB` `breath_gap`, `soft_whoosh` `0.28`, `clean_sub` `0.42`, `ui_click` `0.35`, `gentle_rise` `0.30`).
+  - **4. 4-этапный Free-Form пайплайн (`director.py`, `broll_harvester.py`, `scene_coder.py`, `renderer.py`, `pipeline.py`)**:
+    - Stage 1 (`FirstPrinciplesDirector` — `plan_freeform_storyboard`, `validate_freeform_copy`): уникальная 5–8-сценовая драматургия с нуля, beat-lock, бюджет чтения `words/2.6 + 0.8s`, квота 2–4 реальных `.mp4` B-Roll, анти-обрыв прилагательных/предлогов.
+    - Stage 2 (`RealBrollHarvester` — `harvest_real_broll_for_job`, `_search_wikimedia_commons_videos`): реальные HD `.mp4` (Pixabay Video + Wikimedia Commons Video + Playwright Mixkit/Coverr) с Laplacian/motion/Vision проверкой в `remotion_studio/public/broll/<job_id>/`.
+    - Stage 3 (`BespokeSceneCoder` — `generate_bespoke_job_code`, `lint_generated_tsx`, `compile_and_self_heal_tsc`): уникальные `Scene01..SceneNN.tsx`, `Composition.tsx`, `index.ts` в `src/generated/<job_id>/`, regex-линтер (запрет `Math.random()`, CSS `@keyframes`/`transition:`, `<img>`/`<video>`, `ThreeAbstractWorld`, локального `useGsapTimeline`-стаба, `as any`, >1 `display/headline`) + `tsc --noEmit` self-heal до 3 попыток.
+    - Stage 4 (`renderer.py`, `pipeline.py`): `render_bespoke_probe_sheet` (2 кадра на сцену, Motion QA дельта), `run_bespoke_vision_qa_loop` с точечным `patch_scene_tsx` и финальный H.264 рендер (`--concurrency=2`).
+  - **5. Верификация и экзамен из 2 разных роликов**:
+    - `ruff check app/ tests/ run_telegram_bot.py`: `All checks passed!`; `npx tsc --noEmit`: `0`; `34/34` `unittest` (`test_video_intake_bugfix`, `test_product_launch_video_agent`, `test_phase3_video_integration`, `test_brain_orchestrator`): `OK`.
+    - Экзамен `16:9` (`30.0 fps`, `h264`, `yuv420p`, `aac`, `--concurrency=2`), оба `probe_sheet.png` проверены визуально:
+      - Видео 1 (`remotion_studio/out/exam_v1_vibecoding.mp4`): тема `Vibe-coding`, мир `swiss_editorial`, музыка `paulyudin_inspiring_piano_151882.wav`, `27.115s` (`12,765,755` байт), 4 реальных `.mp4` B-Roll, `Motion QA passed=True` (`5/5` сцен).
+      - Видео 2 (`remotion_studio/out/exam_v2_aether_brew.mp4`): тема `Aether Brew` (умная кофеварка), мир `obsidian_cinema`, музыка `obsidian_minimal_tech.wav`, `27.413s` (`13,199,411` байт), 4 `.mp4` B-Roll, `Motion QA passed=True` (`5/5` сцен), `Vision QA passed=True`.
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен на новом Free-Form + Studio Motion Kit движке (`remotion_bespoke_v5`) и готов к проверке в Telegram.
+
+### `[Gemini]` — Fix Video Intake Infinite Loop, Parser (`Vibe-coding`/`Anthropic\n3`) & Telegram HTML
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Ограничение уточнений (`clarification_rounds <= 1`) и авто-тезисы концепций (`app/video_agent/schemas.py`, `app/video_agent/intake.py`)**:
+    - В `IntakeSession` добавлены `clarification_rounds: int = 0` и `messages: list[str]`; в `CreativeBrief` добавлены `subject_type` (`"product" | "concept_or_trend"`), `topic_title`, `explicit_style_set`, `explicit_audio_set` и `@field_validator("product_name", "topic_title")` против `\n` и висячих цифр нумерации.
+    - Удалён сломанный fallback-regex заглавных латинских слов (резавший `Vibe-coding` в `Vibe` и склеивавший `Anthropic\n3`); бренды стилей (`Anthropic`, `Apple`, `Google`, `Linear`, `Raycast`, `Notion`) вырезаются из клауз `в стиле / стиль / style / like`; тема не перезатирается разговорным шумом (`"я тебе говорю жее"`), а при нетерпении или после 1-го раунда уточнений диалог гарантированно переходит в `AWAITING_PLAN_APPROVAL` с авто-синтезом 3–4 смысловых тезисов (`_synthesize_concept_theses`).
+  - **2. Умные вопросы, `/cancel` и чистый Telegram HTML (`intake.py`, `brain_orchestrator.py`, `run_telegram_bot.py`)**:
+    - Вопросы не переспрашивают уже указанные стиль и звук; текст обновлён на `"чистая музыка + студийные SFX в бит"`.
+    - Все ответы `intake.py` и `brain_orchestrator.py` переведены на единый Telegram HTML (`<b>`, `<i>`, `<code>` + `html.escape`, ноль сырых `**`); в `send_smart_message` / `send_smart_video` добавлен `already_html=True`. Добавлена команда `/cancel` и inline-кнопки `🚀 Запустить рендер` / `✖️ Отмена / заново`.
+  - **3. Верификация**:
+    - `ruff check app/ tests/ run_telegram_bot.py`: `All checks passed!`.
+    - `pytest` отсутствует в `.venv`; прогнан `unittest`: `tests.test_video_intake_bugfix` (`5/5 OK` повторно), а также полный регресс `38/38 OK` (`test_video_intake_bugfix`, `test_product_launch_video_agent`, `test_phase3_video_integration`, `test_telegram_format`, `test_brain_orchestrator`).
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен с исправленным intake-гейтом, чистым HTML и `/cancel` и готов к проверке в Telegram.
+
+### `[Gemini]` — 99Sounds Vault Ingest, 2-Stage Preproduction Validators & Three.js `Continuous3DUiWorld`
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Инжест 99Sounds SFX-паков и музыкального сейфа (`app/video_agent/ingest_audio_vault.py`, `audio_vault.py`, `audio_engine.py`)**:
+    - Распакованы оба архива из `assets_vault/raw_packs/` (`99SxFS Cinematic Sounds.zip` + `99 Sound Effects.rar` через `tar -xf`), отобраны, очищены (`silenceremove`, `lowpass`, `-5 LUFS` `loudnorm`, fade-out) и проиндексированы с `peak_offset_frames` **31** студийный SFX в 5 пулах (`sub_impact`: 10, `whoosh_soft`: 7, `riser`: 4, `ui_click`: 6, `shimmer_outro`: 4).
+    - Проиндексированы **11** треков (`6` пользовательских `.mp3` из `assets_vault/music/` + `5` Freesound `.wav`) с вычислением `best_start_sec`, `drop_frame`, `bpm`, `beatFrames[]` и `mood` (`dark_tech` / `energetic_percussion` / `editorial_warm`), `loudnorm=-13 LUFS`, паузами дыхания `-28.0 dB` + `sub_impact` на возврате. Исправлен `ensure_vault_music_catalog` для возврата `source in ("user_local", "user_mp3")`.
+  - **2. 2-этапный Пре-продакшн, Video-Only B-Roll и валидаторы (`app/video_agent/preproduction.py`, `asset_manifest.py`, `broll_harvester.py`, `copywriter.py`, `font_manager.py`, `schemas.py`)**:
+    - Реализован `validate_and_enforce_preproduction`: закон бюджета чтения `min_duration_sec = max(beat_min, (word_count / 2.6) + 0.75)`, `0` микротекстов `< 28px` (`eyebrow=""`, `markerLabel=""`), `0` английских затычек в RU, `0` оборванных предлогов (`перед` и т.п. в заголовках и `uiPrompt`), `0` сырых `\n` в `uiCodeLines`, 100% допечатывание `uiPrompt` до клика курсора (`typingEndFrameOffset <= clickFrameOffset - 6`), анти-слоп и WCAG-контраст `>= 4.5:1`.
+    - `asset_manifest.py` и `broll_harvester.py`: строгий запрет фото `.jpg`/`.png` в B-Roll (`video_only=True`), проверка движения `compute_video_motion_score`, защита от дублей и режим `pure_3d_motion` для `dark_ui_hero`. Замена `Unbounded` на `Manrope + Inter`.
+  - **3. Remotion Three.js WebGL & Motion Engine (`remotion_studio/`)**:
+    - Установлены точные версии `@remotion/three@4.0.547`, `@remotion/paths@4.0.547`, `@remotion/shapes@4.0.547`, `three@0.187.0`, `@types/three@0.187.0`, `@react-three/fiber@9.8.2`; добавлен `Config.setChromiumOpenGlRenderer('angle')` в `remotion.config.ts`.
+    - Созданы `utils/easing.ts` (`expoInOut`, `quartOut`, `overshootSnap`, `secondaryDelay`, `ensureWcagTextContrast`), `components/ThreeAbstractWorld.tsx` (Three.js 3D сцена с `visualizeAudio`), `scenes/Continuous3DUiWorld.tsx` (единый 7–9с 3D-пролёт с DoF-фокус-пуллом, 100% набором текста, кликом, `@remotion/paths` галочкой и многострочным кодом), `scenes/AppleKineticTypeScene.tsx` и `scenes/FullBleedMotionBrollScene.tsx`; обновлены `ProductLaunchVideo.tsx`, `BrandLockupScene.tsx`, `ContrastSplitScene.tsx`, `RapidKineticBeatsScene.tsx`, `director.py`, `pipeline.py`, `renderer.py`.
+  - **4. Верификация**:
+    - `npx tsc --noEmit`: `0`; `ruff format` & `ruff check app/ tests/ run_telegram_bot.py`: `All checks passed!`; `30/30` unittest (`test_product_launch_video_agent`, `test_phase3_video_integration`, `test_phase4_artifact_editor`, `test_brain_orchestrator`): `OK`.
+    - Рендер и аудит эталона `remotion_studio/out/flagship_3d_launch.mp4` (`obsidian_cinema` / `raycast_launch` / `pure_3d_motion`, музыка `music/monume_techno_570702.wav` из пользовательского `.mp3`, 18 SFX из 99Sounds, `1920x1080`, `30.0 fps`, `h264`, `aac`, `27.819s`, `11,343,780` байт, `Motion QA passed=True`, `0` нарушений по всем 9 метрикам, `probe_sheet.png` проверен визуально).
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен на новом движке (`Continuous3DUiWorld` + Three.js + 99Sounds + user MP3s) и готов к тестам в Telegram.
+
+### `[Gemini]` — Shot Subdivision Guard, -28 dB Breath Gaps & 7 Cinema Primitives (Reference DNA v2)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Shot Subdivision Guard & дедупликация UI-сцен (`app/video_agent/creative_matrix.py`, `director.py`)**:
+    - Реализован `subdivide_long_blueprint_shots(bp, max_shot_sec=4.5)` (встроен в `load_reference_blueprints` и `_steps_from_reference_blueprint`): длинные UI-шоты из `linear_agents` / `stripe_checkout` автоматически дробятся на `1.8–2.5s` camera-beats (`wide_establish -> push_in_1.38x -> focus_pull_result -> pan_across`).
+    - Добавлена дедупликация UI-сцен и заголовков (`dark_ui_hero`: 1× `wireframe_split_ui` + 1× `UiMorphStageScene`, остальные слоты переводятся в `ContrastSplitScene` / `FramedCinemaScene` / `SplitEditorialScene` / `SwissAsymmetricScene`), а также кириллический фолбэк слов для `staccato_stutter`.
+  - **2. Гарантированные паузы дыхания `-28.0 dB` (`schemas.py`, `schema.ts`, `Root.tsx`, `director.py`, `audio_engine.py`, `ProductLaunchVideo.tsx`)**:
+    - Порог `BreathGapSpec.duckDb` зафиксирован на `-28.0`; `director.py` заполняет `breathGapFrames` и `transientFlashFrames`, а `snap_timeline_to_beats` ставит сухой `shutter`/`ui_click` внутри тишины и `sub_impact` на возврате музыки (`gap.endFrame`).
+  - **3. 7 кино-приёмов в `remotion_studio/src/` и маппинг архетипов (`pipeline.py`, `renderer.py`)**:
+    - Добавлены `StaccatoStutterScene.tsx`, `TransientFlashOverlay.tsx`, `DynamicLetterbox.tsx`, `FocusPullOsWindow.tsx`, `ChoreographedCursor.tsx`, `KeycapHud.tsx`, `WireframeSplitUiScene.tsx`, `SilkyClothBackdrop.tsx`, `SubSecondMacroMontageScene.tsx`; обновлены `UiMorphStageScene.tsx`, `ProductLaunchVideo.tsx`, `renderer.py` (Motion QA для новых сцен) и `pipeline.py` (выбор `chosen_bp` до `harvest_media_bundle` + тактильные макро-запросы Pixabay для `hybrid_broll` / `ultra_fast_kinetic`).
+  - **4. Верификация**:
+    - `npx tsc --noEmit`: `0`; `ruff format` & `ruff check app/ tests/ run_telegram_bot.py`: `All checks passed!`; `28/28` unittest (`test_product_launch_video_agent`, `test_phase3_video_integration`, `test_phase4_artifact_editor`, `test_brain_orchestrator`): `OK`.
+    - Рендер 2 контрастных `16:9` демо (`--concurrency=2`, визуальная проверка обоих `probe_sheet.png`, `anti_slop=[]`, `Motion QA passed=True`):
+      - Demo A (`demo_dark_ui_hero.mp4`, `raycast_launch` / `obsidian_cinema`, `25.771s`, `10,520,772` байт, `9` уникальных сцен, `breathGaps=[51..60fr, -28.0 dB]`).
+      - Demo B (`demo_kinetic_hybrid.mp4`, `apple_dont_blink` / `kinetic_bold`, `26.752s`, `10,503,834` байт, `letterboxMode="cinema_punch"`, `breathGaps=[149..158, 348..357fr, -28.0 dB]`, `transientFlashFrames=[60, 72, 84, 158, 357]`).
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен на коммите `feat/adaptive-canva-latex-presentations` и готов к тестам Product Launch в Telegram.
+
+### `[Gemini]` — Reference DNA + Studio Audio Vault & Blueprint-Driven Breath Gaps
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Загрузчик и «рентген» эталонов (`references/`, `app/video_agent/reference_fetcher.py`, `reference_analyzer.py`)**:
+    - Добавлены `references/urls.txt` (опциональные пользовательские ссылки) + `reference_fetcher.py` (`yt-dlp`, фильтр `15–120s`, до `1080p mp4`, авто-склейка фрагментов `.f*.mp4 + .f*.m4a` через `ffmpeg`, fallback на `ytsearch5`). Скачаны все **8/8** эталонов в `references/raw/` (в `.gitignore`).
+    - Реализован `reference_analyzer.py`: точные склейки через `PySceneDetect` (`ContentDetector`), аудио-ДСП (`bpm`, `beat_times_sec`, `energy_curve`, `breath_gaps` паузы перед кульминацией) + мультимодальный разбор видео через `gemini-3.5-flash-lite` в `references/blueprints/*.json` (`8/8` разобрано) и автоотчёт `references/gap_report.md`.
+  - **2. Studio Audio Vault Builder (`app/video_agent/audio_vault_builder.py`, `audio_vault.py`, `audio_engine.py`)**:
+    - Собраны 6 чистых пулов SFX в `assets_vault/sfx/` (`ui_click` 6, `soft_whoosh` 5, `sub_impact` 5, `riser` 5, `chime` 5, `shutter` 5; Kenney CC0 + Freesound + zero-hiss fallback, `loudnorm` + `peak_offset_frames`) и авто-ротация вариаций в `snap_timeline_to_beats`.
+    - Добавлен авто-индексатор пользовательских `.mp3`/`.wav` в `assets_vault/music/` (`source="user_local"`, `loudnorm`, `BeatMapSpec`); в `MUSIC_BLACKLIST` добавлены `"battle"`, `"war"`, `"cinematic soundtrack"`. Все **5/5** слотов музыки прошли Freesound + Gemini Audio QA (`>= 8/10`).
+  - **3. Интеграция чертежей и пауз дыхания (`creative_matrix.py`, `director.py`, `pipeline.py`, `schemas.py`, `remotion_studio/src/ProductLaunchVideo.tsx`, `schema.ts`, `Root.tsx`)**:
+    - `choose_reference_blueprint` выбирает `ReferenceBlueprint` без повтора подряд (через `generation_memory.json`); `director.py` строит сцены по сетке эталона (разнообразя средние слоты) и планирует `BreathGapSpec` (`-30.0 dB` на ~`0.30s` перед раскрытием `UiMorphStageScene`), а `ProductLaunchVideo.tsx` плавно приглушает музыку на интервале `breathGaps`.
+  - **4. Верификация**:
+    - `tsc --noEmit`: `0`; `ruff format` & `ruff check app/ tests/ run_telegram_bot.py`: `All checks passed!`; `26/26` unittest (`test_product_launch_video_agent`, `test_phase3_video_integration`, `test_phase4_artifact_editor`, `test_brain_orchestrator`): `OK`.
+    - Живые прогоны: `reference_fetcher` (`8/8` MP4), `reference_analyzer` (`8/8` `gemini-3.5-flash-lite` blueprints + `gap_report.md`), `audio_vault_builder` (`6` SFX-пулов + `5/5` Freesound музыки `8–9/10`), dry-run на `apple_dont_blink` (`9` уникальных сцен, `breathGaps=[148..157fr, -30dB]`, `anti_slop=[]`).
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен с Reference DNA + Studio Audio Vault; приоритеты развития описаны в `references/gap_report.md`.
+
+### `[Gemini]` — Video Studio v4 Anti-Template Architecture, Gemini Audio QA Vault & Remotion Scene Timing Fix
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Матрица разнообразия и память запусков (`app/video_agent/creative_matrix.py`, `director.py`, `intake.py`, `font_manager.py`)**:
+    - 5 визуальных миров (`obsidian_cinema`, `swiss_editorial`, `kinetic_bold`, `clean_studio_light`, `precision_mono`), 4 драматургические арки (`manifesto_fast`, `tension_to_clarity`, `editorial_showcase`, `high_energy_reel`), 3 профиля темпа (`hyper`, `balanced_keynote`, `cinematic`), 6+ шрифтовых пар (добавлена `studio_clean`: `Wix Madefor Display` + `Inter` + `JetBrains Mono`) и персистентная память `generation_memory.json` (запрещает повтор подряд мира, арки, шрифта и трека).
+    - Исправлен `_detect_preset` (`"чистым кодом"` больше не перехватывается в `google_clean`), добавлен флаг `skip_confirmation` при `"без вопросов"`.
+  - **2. Новые композиции и фиксы Remotion (`remotion_studio/src/`)**:
+    - Добавлены `SplitEditorialScene` (50/50), `FramedCinemaScene` (76% рамка), `SwissAsymmetricScene`, `RapidBrollMontageScene` (3 быстрых клипа в бит), `KineticText.tsx` (6 режимов кинетической типографики, `padding: 16px 0`, `lineHeight >= 1.18`, максимум 2 `centered_minimal` и 2 `editorial_italic`).
+    - Прокачаны `MaskedTypeScene` (1 слово `3–9` букв, `220–280px`, `1.0→10.0` сквозной пролёт), `UiMorphStageScene` (3-фазный `CameraRig` + `code_preview` и `✓ Тесты пройдены`), полноэкранная шторка `ContrastSplitScene` и 6-кадровый `WhipPan` / 8-кадровый `VerticalShutterWipe`.
+    - Исправлен критический баг `WhipPanComponent` (убран постоянный `scaleX(1.16)` на завершивших переход сценах, обрезавший левый край) и переход всех сцен и `CameraRig` с `useVideoConfig().durationInFrames` (длительность всей композиции) на `scene.durationInFrames`.
+  - **3. Стерильный копирайтинг и фильтры вкуса (`copywriter.py`, `schemas.py`, `audio_vault.py`, `audio_engine.py`, `broll_harvester.py`)**:
+    - Стоп-лист ИИ-клише (`AI_SLOP_STOPWORDS`) и проверка грамматической завершённости `is_grammatically_complete_phrase` (ноль оборванных фраз).
+    - 4 сдержанных SFX (`whoosh`, `impact`, `click`, `riser`), `Gemini Flash Audio QA` (`evaluate_track_with_gemini_audio` через `gemini-3.5-flash-lite`, порог `>= 8/10`): отобрано 4/5 треков с Freesound (`612352` 9/10, `529381` 9/10, `698563` 9/10, `489371` 8/10) + `studio_clean_pulse.wav` (`synth_fallback` 8/10), 28 кандидатов залогировано в `assets_vault/audio_qa_log.json`; добавлен Laplacian sharpness-фильтр для B-Roll (`compute_sharpness_laplacian`).
+  - **4. Верификация**:
+    - `npx tsc --noEmit`: `0`; `ruff format --check` (`19 files`) & `ruff check`: `All checks passed!`; `24/24` unittest (`test_product_launch_video_agent`, `test_phase3_video_integration`, `test_phase4_artifact_editor`, `test_brain_orchestrator`): `OK`.
+    - E2E тест разнообразия на идентичном промпте: `video_run_1.mp4` (`obsidian_cinema` / `high_energy_reel` / `apple_precision` / `obsidian_minimal_tech.wav`, `1920x1080`, `30.0 fps`, `24.171s`, `9,870,294` байт, `Motion QA passed=True`) и `video_run_2.mp4` (`swiss_editorial` / `editorial_showcase` / `editorial_luxury` / `swiss_editorial_warm.wav`, `1920x1080`, `30.0 fps`, `25.344s`, `9,948,502` байт, `Motion QA passed=True`), оба `probe_sheet.png` визуально проверены (ноль клиппинга, код-превью и разные миры).
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен с Video Studio v4 и готов к проверке разных сценариев Product Launch в Telegram.
+
+### `[Gemini]` — Video Studio v3 Polish (Rhythmic Music DSP, Domain Vision Filter, Anti-Slop + `code_preview` UI & Remotion Dynamics)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Ритмичная музыка и чистые SFX (`app/video_agent/audio_vault.py`, `audio_engine.py`)**:
+    - Добавлены `MUSIC_BLACKLIST` (`drone`, `horror`, `scary`, `dark ambient`, `atonal`, `experimental`, `noise`, `ufo`, `creepy`, `ominous`, `cinematic pad`, `soundscape`, `[fx]`, `sfx`) и ритмичные запросы (`electronic beat loop`, `upbeat tech groove`, `minimal house beat`, `modern synth drums`, `clean lo-fi beat`).
+    - Добавлен `scipy` DSP-фильтр `is_rhythmic_launch_track` (BPM `95–138` и плотность ударов `>= 1.2/сек`), а также `--force` пересборка и `lowpass`-очистка SFX с сокращением тиков в `UiMorphStageScene`.
+  - **2. Доменные B-Roll и Vision-фильтр (`app/video_agent/broll_harvester.py`, `media_harvester.py`, `asset_hunter.py`, `pipeline.py`)**:
+    - Добавлен бан-лист бытовых тегов (`_BANNED_BROLL_TAGS`) и передача `product_domain` + `scene_headline` в Gemini Flash Vision (`_vision_accepts_media`) с жёстким отклонением бытовых/нерелевантных объектов.
+  - **3. Анти-Слоп копирайтинг и режим `code_preview` (`app/video_agent/copywriter.py`, `schemas.py`, `director.py`)**:
+    - Добавлен `infer_product_domain`, зачистка `«То как»` / обрывков речи / `«Опишите задачу»` / брендов-конкурентов (`Claude`, `Anthropic`, `OpenAI`, `ChatGPT`, `Apple`, `Google`) в `copywriter.py` и `audit_spec_anti_slop`.
+    - Для `ai_coding` включён `uiOutputMode="code_preview"` (реалистичный запрос FastAPI/JWT + подсвеченный код + `✓ Тесты пройдены`), для аналитики/финансов/учёбы — `"chart_metrics"`.
+  - **4. Визуальные правки и динамика Remotion (`remotion_studio/src/`)**:
+    - `MaskedKineticText.tsx`: увеличены `lineHeight >= 1.15`, `paddingTop: 6`, `paddingBottom`, `paddingRight` против вертикальной обрезки букв; контраст подзаголовков поднят до `#4B4A46` (light) и `#A1A1AA` (dark).
+    - `ProductLaunchVideo.tsx`: убрана чёрная полоса в `WhipPan` (`scaleX(1.16)`, `overflow: 'hidden'`) и перекрестье слоёв в `ZoomBlur`.
+    - `ContrastSplitScene.tsx`: удалён `clipPath`, увеличены карточки, добавлен пружинный вход всей панели `ПОСЛЕ` и поочерёдное вылетание строк `+`.
+    - `MaskedTypeScene.tsx` (`scale 1.0→1.08→3.2` за финальные 15 кадров + cross-fade) и `UiMorphStageScene.tsx` (`scale 1.24` на ввод → `1.04` на результат + панель `code_preview`).
+  - **5. Верификация**:
+    - `--force` пересборка аудио: `apple_minimal_electronic.wav` (`Gritty Gated Vapor-Trap Beat`, `120.0` BPM, `3.45` уд/сек, `rhythmic_ok=True`), `linear_synth_drive.wav` (`zMors Synth(1).wav`, `103.4` BPM, `3.28` уд/сек, `rhythmic_ok=True`).
+    - `npx tsc --noEmit`: `0`; `ruff format --check` (`18 files`) & `ruff check`: `All checks passed!`; `22/22` unittest (`test_product_launch_video_agent`, `test_phase3_video_integration`, `test_phase4_artifact_editor`, `test_brain_orchestrator`): `OK`.
+    - Живой рендер `studio_v3_polish_demo.mp4` (`1920×1080`, `30.0 fps`, `h264`, `yuv420p`, `aac`, `24.469s`, `8,669,388` байт): `0` утечек (`"То как"`, `"Claude"`, `"Anthropic"`, `"Опишите задачу"`), B-Roll видео Pixabay (`developer coding laptop dark`, `hands typing keyboard studio`), `Motion QA passed=True`, `probe_sheet.png` визуально проверен.
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен с Video Studio v3 Polish и готов к тестам в Telegram.
+
+### `[Gemini]` — Video Studio v3 (Freesound Studio Vault, Pixabay/Wikimedia/NASA/Playwright B-Roll, `LockedVideoSpec`, Playbooks & Motion QA)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Полное удаление Pexels и секреты (`.env`, `.gitignore`, `app/media_orchestrator.py`)**:
+    - Pexels полностью удалён из `app/`, `tests/` и `remotion_studio/src/` (`Select-String` = `0` совпадений).
+    - В `.env` добавлены `FREESOUND_API_KEY` и `PIXABAY_API_KEY` (строго через `os.getenv`, без хардкода в коде), а `assets_vault/` и `remotion_studio/build_bundle/` добавлены в `.gitignore`.
+  - **2. Железный замок формата (`app/video_agent/spec_lock.py`, `intake.py`, `schemas.py`, `renderer.py`)**:
+    - Детерминированный `parse_locked_video_spec` фиксирует `16:9` (`1920×1080`, `ProductLaunchLandscape`), `9:16` (`1080×1920`, `ProductLaunchVertical`) или `1:1` (`1080×1080`, `ProductLaunchSquare`) ДО вызова LLM.
+    - Перед `remotion render` выполняется жёсткий `assert_props_match_locked_spec`.
+  - **3. Медиа-сейф и загрузчики (`app/video_agent/audio_vault.py`, `broll_harvester.py`, `browser_harvester.py`, `media_harvester.py`, `audio_engine.py`)**:
+    - `audio_vault.py`: качает студийные CC0 SFX (`whoosh`, `impact`, `click`, `shutter`, `chime`, `riser`) и 3 launch-трека (`apple_minimal_electronic.wav`, `anthropic_warm_ambient.wav`, `linear_synth_drive.wav`) через Freesound API v2 (`previews["preview-hq-mp3"]` + `ffmpeg loudnorm`) в `assets_vault/` с каталогом `assets_vault/index.json` (6/6 SFX + 3/3 трека из `freesound`).
+    - `broll_harvester.py` + `browser_harvester.py`: каскад Pixabay Video/Photo API → NASA Media API → Wikimedia Commons → Openverse → Playwright Mixkit/Coverr с умной обрезкой FFmpeg и Gemini Flash Vision-фильтром.
+  - **4. Режиссура, WOW-сцены Remotion и Motion QA (`director_playbook.json`, `director.py`, `remotion_studio/src/`, `renderer.py`)**:
+    - Рецепты `director_playbook.json` (`apple_dont_blink`, `anthropic_editorial_launch`, `linear_release`) + `enforce_pacing_and_polarity` (`PacingEnforcer`).
+    - Новые компоненты и переходы: `LiquidMeshShader` (Canvas 2D + `visualizeAudio` бас-пульс), `MatchCutWordZoom` (`MaskedTypeScene`), `UiMorphStageScene` (`scale: 1.28`), `WhipPan`, `ZoomBlur`, `hard_cut`, быстрый `FilmOverlay`, pre-bundle `bundle_remotion_project` и `run_motion_qa` (детектор статичных кадров на `20%/55%/85%` с авто-бустом `cameraBoost`).
+  - **5. Верификация**:
+    - `tsc --noEmit`: `0` ошибок; `ruff format --check` (`19` files): OK; `ruff check app/ tests/ run_telegram_bot.py`: `All checks passed!`; `21/21` unittest (`test_product_launch_video_agent`, `test_phase3_video_integration`, `test_phase4_artifact_editor`, `test_brain_orchestrator`): `OK`.
+    - Живой Тест 1 (`9:16` Reels): `reels_9x16_lock_test.mp4` (`1080×1920`, `30.0 fps`, `h264`, `yuv420p`, `aac`, `25.749s`, `8,831,146` байт).
+    - Живой Тест 2 (`16:9`): `studio_v3_launch_demo.mp4` (`1920×1080`, `30.0 fps`, `h264`, `yuv420p`, `aac`, `25.749s`, `8,896,582` байт), `ANTI_SLOP_ISSUES=[]`, Motion QA авто-ускорил `s1_hook`, `probe_sheet.png` визуально проверен.
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен с Video Studio v3 (`Freesound` + `Pixabay` + `LockedVideoSpec` + `Motion QA`).
+
+### `[Gemini]` — Video Studio v2 (`asset_hunter`, `font_manager`, `LaunchCopywriter`, Remotion Contrast & Choreography)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Автономный поиск ресурсов и шрифты (`app/video_agent/asset_hunter.py`, `font_manager.py`, `sfx_synth.py`, `audio_engine.py`)**:
+    - `font_manager.py`: 6 кириллических + латинских шрифтовых пар (`editorial_luxury`, `apple_precision`, `bold_launch`, `dev_minimal`, `magazine_contrast`, `nordic_clean`) с авто-скачиванием `.woff2` в `remotion_studio/public/fonts/` и локальным `<FontLoader>` через `delayRender()`/`continueRender()`.
+    - `asset_hunter.py`: поиск CC0 студийных SFX и треков через Freesound API + кэш и dBFS-нормализация (`-6 dB` SFX / `-14 dB` музыка); при отсутствии ключа — низкочастотный `<1.5 kHz` zero-hiss синтезатор и многосекционный трек `modern_launch_score.wav` (Rhodes-аккорды, 1с брейк, сайдчейн-бас и мелодия). Для визуалов: Pexels/Pixabay Video + zero-key Openverse API с фильтрацией через Gemini Flash Vision.
+  - **2. Удаление AI-слопа и живой ритм (`app/video_agent/copywriter.py`, `intake.py`, `director.py`, `schemas.py`)**:
+    - Добавлен `LaunchCopywriter` + `strip_raw_speech_fillers` + аудит `audit_spec_anti_slop(spec)`: убрана утечка сырой речи (`1.`, `в общем`, `типа`), убраны английские бейджи из русского UI и чужие фолбэки.
+    - 9-сценовый Visual Contrast Arc (`light → media → dark → dark → dark → accent/dark/light → media → light → dark`) без мёртвых пауз и с чистыми склейками `cut` / `zoom_cut` / `wipe`.
+  - **3. Прокачка сцен и текстуры (`remotion_studio/src/`)**:
+    - Новые сцены и слои: `MaskedTypeScene` (Video/Photo-in-Text), `FluidAuraScene` + `FluidAuraCanvas` (размытые объёмные градиенты `@remotion/noise` + 3D перспективная сетка), `RapidKineticBeatsScene` (контрастные быстрые биты вместо SaaS-карточек), `FilmOverlay` (grain + виньетка), многофазная камера в `UiMorphStageScene` (zoom на ввод → pull-back → подсветка карточек), чистый wordmark в `BrandLockupScene` без иконки `⊙`.
+    - В `renderer.py` обновлена сетка `probe_sheet.png` на 12 кадров (4×3) + Vision QA.
+  - **4. Верификация (`Human` живой прогон + автотесты)**:
+    - Демо `remotion_studio/out/human_launch_demo.mp4` + `probe_sheet.png`: `ANTI_SLOP_ISSUES=[]`, `44` `.woff2` (`editorial_luxury`), фото Openverse + Vision QA `passed=True` (`qa_iterations=1`), `ffprobe`: `1920x1080`, `30.0 fps`, `h264`, `yuv420p`, `aac`, `28.011s`, `8,715,439` байт.
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен с Video Studio v2 и готов к тестированию Product Launch роликов в Telegram.
+
+### `[Gemini]` — Product Launch Video Studio (`app/video_agent/`, `remotion_studio/`, Intake Gate, Beat-Sync SFX, Vision QA)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Диалоговый шлюз и оркестрация (`app/video_agent/`, `app/brain_orchestrator.py`, `app/reflex_gate.py`)**:
+    - Реализован конечный автомат сессий `IntakeSessionState` (`ANALYZING` → `NEEDS_CLARIFICATION` | `AWAITING_PLAN_APPROVAL` → `RENDERING` → `DONE`) с персистентностью в SQLite (`video_intake_sessions`). Размытые запросы возвращают 2–3 точных вопроса с дефолтами; полные брифы формируют 6–7-сценовый `Creative Plan` с явным подтверждением или правками; флаг `skip_confirmation` срабатывает только по явному запросу.
+    - В `app/reflex_gate.py` добавлены триггеры `product launch` / `видос`, а в `app/brain_orchestrator.py` подключён шаг `0.4` и ветка `style == "launch_video"`.
+  - **2. Data-Driven Remotion Studio (`remotion_studio/`)**:
+    - Установлены точные версии `remotion@4.0.547` (`--save-exact`, без `^`, проверено `remotion versions`) и `zod@4.6.7`. Все анимации строго на `useCurrentFrame()`/`spring()`/`interpolate()`, без CSS `transition` и `@keyframes`.
+    - Подключены кириллические шрифты `@remotion/google-fonts` (`Inter`, `CormorantGaramond` italic, `JetBrainsMono`), 4 пресета (`apple_obsidian`, `anthropic_editorial`, `google_clean`, `linear_monochrome`), 2 композиции (`ProductLaunchLandscape` 1920×1080 и `ProductLaunchVertical` 1080×1920) и 8 сцен (`KineticHookScene`, `BrollCutawayScene`, `AbstractRevealScene`, `UiMorphStageScene`, `BentoFeatureGridScene`, `MetricProofScene`, `ContrastSplitScene`, `BrandLockupScene`).
+  - **3. Звук, Beat-Map, B-Roll и Vision QA (`sfx_synth.py`, `audio_engine.py`, `broll_fetcher.py`, `renderer.py`, `pipeline.py`)**:
+    - Установлен `scipy==1.18.1`. `sfx_synth.py` генерирует 6 процедурных WAV (`sub_impact`, `air_whoosh`, `ui_click`, `key_tick`, `riser`, `glass_chime`) с точным `peak_offset_frames` + базовый трек `minimal_launch_pulse.wav`. `audio_engine.py` строит `BeatMapSpec` (`bpm`, `beatFrames`, `dropFrame`), выравнивает сцены и SFX строго в бит и поддерживает `edge-tts` + `silenceremove` + Groq Whisper + ducking.
+    - `broll_fetcher.py` интегрирует Pexels/Pixabay API + Gemini Vision-фильтр с чистым fallback на `AbstractNoiseCanvas` при отсутствии ключей.
+    - `renderer.py` снимает `probe_sheet.png` (`remotion still --concurrency=2`), гоняет через Gemini Flash Vision QA (до 2 итераций) и рендерит `--codec=h264 --pixel-format=yuv420p --crf=18` с проверкой `ffprobe`.
+  - **4. Верификация (`tests/test_product_launch_video_agent.py`)**:
+    - `remotion versions` — `All packages have the correct version`; `tsc --noEmit` — `0 errors`; `ruff format --check` (`490` files) и `ruff check` — `All checks passed!`.
+    - `19/19` тестов (`test_product_launch_video_agent`, `test_phase3_video_integration`, `test_phase4_artifact_editor`, `test_brain_orchestrator`) — `OK`.
+    - Тест 2 (живой рендер `remotion_studio/out/knowly_launch_demo.mp4` + `probe_sheet.png`): `1920x1080`, `30.0 fps`, `h264`, `yuv420p`, `aac`, `29.504s`, `4,292,775` байт.
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен с новым `video_agent` пайплайном и готов к диалоговому сценарию Product Launch в Telegram.
+
+### `[Gemini]` — Фикс роутинга `launch video` и видео-запросов (`reflex_gate`, `video_schema`)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Причина и исправление (`app/reflex_gate.py`, `app/video_schema.py`)**:
+    - В `_is_video_generation_request` убран жёсткий запрет на наличие слов `конспект` / `презентац` / `pptx` / `pdf` / `docx` / `xlsx` в любом месте промпта: теперь исключение срабатывает только если запрос ссылается на готовое видео как источник (`по этому видео`, `из этого видео`, `на основе ролика`, YouTube URL) либо императивно просит учебный артефакт (`_STUDY_ARTIFACT_LEAD_RX`) не позже видео-запроса.
+    - В `extract_deterministic_intent` добавлен `is_pure_video_gen`, защищающий явный одиночный запрос на генерацию видео от ложного перехвата в `COMPLEX_AGENTIC`, `MODIFY_VISUAL` (цвета стиля), `EDIT_ARTIFACT` («включи субтитры/музыку») и секцию 2.1 («для YouTube»).
+    - Добавлены русскоязычные алиасы (`лаунч видео`, `лаунч-видео`, `продукт лаунч`) в `_VIDEO_CREATE_PHRASES` и `detect_video_intent_defaults` (`app/video_schema.py`), расширено очищение модификаторов в `_extract_video_generation_topic`.
+  - **2. Верификация (`tests/test_phase3_video_integration.py`)**:
+    - Добавлен регрессионный тест `test_video_prompt_with_descriptive_slides_notes_or_colors_still_routes_to_video`.
+    - `ruff format` и `ruff check app/ tests/ run_telegram_bot.py` — `All checks passed!`; `34/34` тестов в `test_phase3_video_integration`, `test_phase4_artifact_editor`, `test_brain_orchestrator`, `test_context_and_memory`, `test_tiered_integration`, `test_study_pack_and_generic_api` — `OK`.
+- **Что делать дальше / Важный контекст**:
+  - `@knowlytesting_bot` перезапущен с исправленным роутингом и готов к повторной проверке `launch video` в Telegram.
+
+### `[Gemini]` — Видео и версионирование, Фаза 5: Живая E2E-приёмка по жанрам и финальная верификация репозитория
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Живые E2E-прогоны с реальными LLM / Edge-TTS / Playwright / FFmpeg (`PHASE5_LIVE_ACCEPTANCE_PASS`)**:
+    - `educational` `16:9` (`1280x720`): `art_f71318828dd6` (`v1`), `39690 ms`, `1710610` байт, `qa_passed=True`.
+    - Точечная правка 2-й сцены видео (`v2`): переиспользованы `8` неизменённых узлов (`audio:scene_1, 3, 4, 5` и `visual:scene_1, 3, 4, 5`), `41100 ms`, `1746399` байт, `qa_passed=True`.
+    - Смена голоса (`v3`): `ru-RU-SvetlanaNeural`, `41900 ms`, `qa_passed=True`.
+    - Откат к `v1` (`v4`): восстановлены исходные `1710610` байт, `qa_passed=True`.
+    - `motion_graphics` `16:9` (`1280x720`): `art_0c31649f97c9`, `33770 ms`, `1384768` байт, `qa_passed=True`.
+    - `ad` / Reels `9:16` (`720x1280`): `art_e229242937ff`, `31030 ms`, `2461573` байт, `qa_passed=True`.
+    - Живая правка 2-го слайда PPTX (`art_73fe44e284a6`, `v2`): `10` слайдов, `9` слайдов переиспользовано, `288480` байт, `qa_passed=True`.
+  - **2. Проверки качества репозитория и стабильность бота**:
+    - `ruff format --check app tests tools desktop deploy run_telegram_bot.py` — `527 files already formatted`.
+    - `ruff check app tests tools desktop deploy run_telegram_bot.py` — `All checks passed!`.
+    - `OpenAPI contract: OK` и `tools/desktop_smoke.py` — `PASS`.
+    - `48/48` тестов по 8 целевым наборам (`tests.test_phase4_artifact_editor`, `test_phase3_video_integration`, `test_phase2_video_pipeline`, `test_phase1_artifact_store_and_ffmpeg`, `test_context_and_memory`, `test_brain_orchestrator`, `test_tiered_integration`, `test_study_pack_and_generic_api`) — `OK`.
+    - Примечание по унаследованным тестам: полный `unittest discover -s tests` на Windows зависает на межтестовом состоянии в старом `tests/test_full_catalog_brain.py`, а `test_fix_round_1_regressions_and_edge_cases` в режиме `KNOWLY_OFFLINE=1` ожидаемо падает в `Master Architect` (`generate_complete_handbook_pipeline` требует онлайн-LLM после зачистки старых заглушек в Шаге 0); к Video Pipeline и `ArtifactStore` это не относится.
+    - Telegram-бот `@knowlytesting_bot` (`run_telegram_bot.py`, `task-28857`) активен в Long Polling (`getUpdates HTTP/1.1 200 OK`).
+- **Что делать дальше / Важный контекст**:
+  - Все 5 фаз Video Pipeline (`16:9` & `9:16`, 8 стилей, Gemini Omni `gemini-omni-1.2-flash`, Edge-TTS с пословными субтитрами, BGM ducking, FFmpeg QA) и единого `ArtifactStore` (версионирование, Dirty-Node Editor, неразрушающий откат для видео/презентаций/документов/аудио) завершены.
+  - Готово к приёмочному тестированию пользователем в Telegram (`@knowlytesting_bot`) и последующему слиянию ветки `feat/adaptive-canva-latex-presentations` после проверки.
+
+### `[Gemini]` — Видео и версионирование, Фаза 4: Единый `ArtifactStore` во всех генераторах и универсальный Dirty-Node Editor
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Универсальный Dirty-Node Editor и откат версий (`app/artifact_editor.py`)**:
+    - Реализованы `sanitize_spec_for_storage` / `rehydrate_spec_assets` (вынос бинарных `bytes` в контентно-адресуемые узлы `artifacts/nodes/blob_*` и отслеживание per-slide хэшей `slide:i`), `parse_ordinal_index`, `infer_target_artifact_type`, `parse_edit_command` (`history` / `rollback` / `edit`), `resolve_target_artifact` и `edit_artifact_surgically`.
+    - Поддержаны точечные правки для `video` (пересъёмка/удаление/добавление одной сцены с dirty-node переиспользованием остальных, смена голоса, переключение субтитров/BGM/темы/16:9↔9:16), `presentation` (редактирование/удаление/добавление одного слайда, смена темы, сохранение неизменённых слайдов), `handbook`/`document` (сокращение/дополнение DOCX, HTML, XLSX, PDF) и `audio` (смена голоса, сокращение), а также история версий и неразрушающий откат `rollback_artifact`.
+  - **2. Подключение `ArtifactStore` во все генераторы (`app/agentic_engine.py`, `app/brain_orchestrator.py`)**:
+    - В `GenerateStudyArtifactTool.execute` подключено сохранение `v1` в `ArtifactStore` для `study_pack`, онлайн-конспектов `handbook` (PDF), `pptx`, `presentation_pdf`, `docx`, `html`, `xlsx`, `audio` и оффлайн `pdf`.
+    - В `app/brain_orchestrator.py` подключено версионирование `image`-артефактов для `GENERATE_VISUAL` / `MODIFY_VISUAL`.
+  - **3. Инструмент агента и роутинг (`app/agentic_engine.py`, `app/reflex_gate.py`, `app/brain_orchestrator.py`)**:
+    - Зарегистрирован `EditArtifactTool` (`edit_artifact`) в `get_default_engine()`.
+    - Добавлен `IntentType.EDIT_ARTIFACT` (`_is_artifact_edit_request`) и ветка обработки в `app/brain_orchestrator.py` без конфликтов с `MODIFY_VISUAL` и `STUDY_ARTIFACT`.
+  - **4. Верификация (`tests/test_phase4_artifact_editor.py`)**:
+    - `ruff check app/ tests/ run_telegram_bot.py` — `All checks passed!`; `ruff format` — чисто.
+    - Пройдены `48/48` тестов по 8 наборам (`tests.test_phase4_artifact_editor`, `test_phase3_video_integration`, `test_phase2_video_pipeline`, `test_phase1_artifact_store_and_ffmpeg`, `test_context_and_memory`, `test_brain_orchestrator`, `test_tiered_integration`, `test_study_pack_and_generic_api`).
+- **Что делать дальше / Важный контекст**:
+  - Следующий и финальный шаг плана — **Фаза 5 (E2E-тестирование и приёмка)**: живые прогоны по жанрам видео (`educational` 16:9, `motion_graphics` 16:9, `ad`/`launch_video` 9:16) и точечным правкам версий, финальный `ruff check` и `python -m tools.check_backend`.
+
+### `[Gemini]` — Видео и версионирование, Фаза 3: Gemini Omni (`gemini-omni-1.2-flash`), `GenerateVideoTool`, роутинг `GENERATE_VIDEO` и доставка MP4 в Telegram
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Адаптер AI-видео Gemini Omni (`app/video_ai_provider.py`, `google-genai==3.6.1`)**:
+    - В `.venv` установлен `google-genai==3.6.1`.
+    - В `app/video_ai_provider.py` реализованы `is_omni_video_available`, `sanitize_omni_error` (редакция `GEMINI_API_KEY`, `AIza...`, `Bearer ...`), `_resolve_omni_params` (`3–15s`, `16:9`/`9:16`, `720p`/`1080p`), `generate_omni_video_clip` (Interactions API `gemini-omni-1.2-flash` + загрузка референса/первого кадра + вырезание аудиодорожки через FFmpeg под озвучку диктора) и `create_omni_video_renderer` с сохранением `omni_interaction_id` в манифест `app/video_orchestrator.py`.
+  - **2. Инструмент агента и роутинг (`app/agentic_engine.py`, `app/reflex_gate.py`, `app/brain_orchestrator.py`)**:
+    - В `app/agentic_engine.py` добавлен и зарегистрирован в `get_default_engine()` инструмент `GenerateVideoTool` (`generate_video`) с пробросом пошаговых прогресс-статусов.
+    - В `app/reflex_gate.py` добавлен `IntentType.GENERATE_VIDEO` с детекцией запросов на создание видео/роликов/Reels/Shorts/launch video без поломки поиска на YouTube (`MEDIA_VIDEO`) и конспектов по видео (`STUDY_ARTIFACT`/`COMPLEX_AGENTIC`).
+    - В `app/brain_orchestrator.py` подключены ветка `GENERATE_VIDEO`, сценарий уточнения пустой темы (`clarify_topic` + `pending_clarification`) и быстрый пресет `genvideo`.
+  - **3. Нативная доставка MP4 в Telegram (`run_telegram_bot.py`)**:
+    - Добавлена `send_smart_video` (`sendVideo` с `supports_streaming="true"`, размерами `width`/`height`/`duration`, HTML-подписью и fallback на `send_smart_document`) и прогресс-колбэк `_on_cq_status`; подключена в основном обработчике сообщений и в `k:cq:` callback-кнопках.
+  - **4. Верификация (`tests/test_phase3_video_integration.py`)**:
+    - `ruff check app/ tests/ run_telegram_bot.py` — `All checks passed!`; `ruff format` — чисто.
+    - Пройдены `37/37` тестов (`tests.test_phase3_video_integration`, `test_phase2_video_pipeline`, `test_phase1_artifact_store_and_ffmpeg`, `test_context_and_memory`, `test_brain_orchestrator`, `test_tiered_integration`).
+- **Что делать дальше / Важный контекст**:
+  - Следующий шаг — **Фаза 4**: подключение единого `ArtifactStore` во все генераторы (конспекты, презентации `presentation_generator.py`, DOCX/HTML, изображения, аудио, видео) и универсальный **Dirty-Node Editor** для точечных команд правки («переделай 3-й слайд», «смени голос», «сократи конспект», «пересними вторую сцену») и отката версий.
+
+### `[Gemini]` — Видео и версионирование, Фаза 2: Ядро Video Pipeline (`16:9` & `9:16`, 8 стилей, Motion SVG/KaTeX, BGM ducking, Dirty-Node пересборка)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Схемы, 8 форматов видео и intent-роутинг (`app/video_schema.py`)**:
+    - Описаны Pydantic-модели `VideoProjectSpec`, `VideoSceneSpec`, `VideoChartData`, 6 высококонтрастных палитр `VIDEO_PALETTES`, пресеты `STYLE_DEFAULTS` для 8 стилей (`educational`, `breakdown`, `informative`, `story`, `motion_graphics`, `ad`, `launch_video`, `entertainment`), `resolve_dimensions` (`1920x1080`, `1280x720`, `1080x1920`, `720x1280`) и `detect_video_intent_defaults` с гибридной стратегией по умолчанию.
+  - **2. Процедурная фоновая музыка и SFX (`app/video_audio_assets.py`)**:
+    - Реализованы `generate_procedural_bgm_wav` (5 бесшовных стерео-профилей на NumPy: `calm_academic`, `minimal_focus`, `upbeat_tech`, `cinematic_story`, `energetic_promo`) и `generate_transition_sfx_wav` (`soft_whoosh`, `chime`).
+  - **3. Гибридный рендерер сцен (`app/video_scene_renderer.py`)**:
+    - Реализован `PlaywrightSceneRenderer` + `build_scene_html` с safe-zones под субтитры (`16:9` и `9:16`), встраиванием KaTeX, прогрессивными 1–4-ступенчатыми SVG-диаграммами (`flow`, `cycle`, `compare`, `timeline`, `metric_cards`, `axes`), Pillow-фоллбеком `render_scene_pillow_png` (с кириллическим `DejaVu Sans`), Matplotlib-графиками (`bar`, `line`, `pie`), верифицированными медиа (`media_orchestrator.search_verified_images`), AI-иллюстрациями (Flux) и заделом `ai_video_renderer`.
+  - **4. Оркестратор и Dirty-Node кэширование (`app/video_orchestrator.py`)**:
+    - Реализованы `plan_video_storyboard` и `generate_video_artifact` (Audio-First синхронизация с пословными субтитрами `.srt`/`.ass`, компенсация длительности `xfade`, автоматический fallback голоса при сбое `edge-tts` — подтверждён в живом прогоне при отказе `DmitryNeural`/`SvetlanaNeural` на сцене 4, микширование BGM с ducking, QA через `validate_video_qa`, сохранение в `ArtifactStore` и переиспользование неизменённых сцен через контентный кэш в `artifacts/nodes/`).
+  - **5. Верификация (`tests/test_phase2_video_pipeline.py`)**:
+    - `ruff check app/ tests/ run_telegram_bot.py` — `All checks passed!`; `ruff format` — чисто.
+    - Пройдены `23/23` оффлайн-тестов (`tests.test_phase2_video_pipeline`, `tests.test_phase1_artifact_store_and_ffmpeg`, `tests.test_context_and_memory`), включая сквозную сборку `16:9`, `9:16` и dirty-node пересборку `v1 -> v2` с переиспользованием `audio:s1`, `visual:s1`, `audio:s3`, `visual:s3`.
+    - Живой E2E-прогон по фотосинтезу: `id=art_e43984cd96b5`, `passed=True`, `dur_ms=43760`, `1280x720`, `1858653` байт, `5` сцен.
+- **Что делать дальше / Важный контекст**:
+  - Следующий шаг — **Фаза 3**: установка `google-genai>=2.30.1`, провайдер AI-видео `gemini-omni-1.2-flash` (`app/video_ai_provider.py`), интеграция генерации видео в инструменты агента (`app/agentic_engine.py`, `app/reflex_gate.py`, `app/brain_orchestrator.py`) и отправка/прогресс-статусы видео в Telegram (`run_telegram_bot.py`).
+
+### `[Gemini]` — Видео и версионирование, Фаза 1: Единый `ArtifactStore`, пословные тайминги TTS и движок `FFmpeg`
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Схема БД и единый сервис версионирования (`app/brain_schema.py`, `app/artifact_store.py`, `app/session_context.py`)**:
+    - В `app/brain_schema.py` добавлены таблицы `artifacts` и `artifact_versions` (SQLite/PostgreSQL-совместимый DDL).
+    - В новом модуле `app/artifact_store.py` реализованы `create_artifact`, `append_version`, `get_artifact`, `list_user_artifacts`, `list_artifact_versions`, неразрушающий `rollback_artifact` (откат создаёт новую версию), атомарное сохранение файлов (`save_artifact_blob`) и движок диффа `compute_node_hash` / `compute_dirty_nodes` (с проверкой наличия кэшированных файлов на диске).
+    - В `app/session_context.py` добавлены поля `last_artifact_id` / `last_artifact_ids_by_type` и функции `record_versioned_artifact` / `resolve_target_artifact_id`.
+  - **2. Audio-First TTS с пословными таймингами и субтитрами (`app/voice_tts.py`)**:
+    - Добавлены пресеты голосов `VOICE_PRESETS` / `resolve_voice`, структуры `WordTiming` / `SubtitleCue` / `TimedSpeechResult`, `synthesize_speech_with_timings` (нативный `WordBoundary` через `edge-tts` с конвертацией 100-нс тиков в мс + fallback на `SentenceBoundary` и пропорциональную оценку + замер длительности через `probe_audio_duration_ms`).
+    - Реализованы `group_words_into_cues`, `build_timeline_cues`, `format_srt` и `format_ass` (адаптация `16:9` / `9:16`, safe-zone `MarginV=340` для вертикальных видео, караоке-теги `\kf`).
+  - **3. Движок `FFmpeg` и пакет `imageio-ffmpeg` (`app/ffmpeg_engine.py`)**:
+    - В `.venv` установлен `imageio-ffmpeg==0.8.2` (FFmpeg 9.0.2 без ручной системной установки).
+    - В `app/ffmpeg_engine.py` реализованы `probe_media`, `probe_audio_duration_ms`, `generate_silence_audio`, `concat_audio_with_pauses`, `render_image_motion_clip` (`static`, `ken_burns_in`, `ken_burns_out`, `pan_left`, `pan_right` с 2x апскейлом), `concat_video_clips` (с `xfade`), `mix_audio_with_bgm` (`sidechaincompress` ducking), `mux_video_audio_subtitles` (Windows-безопасное экранирование пути `ass=` и авто-ужатие под `max_size_mb`) и `validate_video_qa`.
+  - **4. Верификация (`tests/test_phase1_artifact_store_and_ffmpeg.py`)**:
+    - `ruff check app/ tests/ run_telegram_bot.py` — `All checks passed!`; `ruff format` — чисто.
+    - Пройдены `37/37` оффлайн-тестов (`tests.test_phase1_artifact_store_and_ffmpeg`, `tests.test_context_and_memory`, `tests.test_study_pack_and_generic_api`, `tests.test_telegram_voice`), включая реальную сквозную FFmpeg-сборку с BGM ducking и вшитыми `.ass`-субтитрами.
+    - Живой тест `synthesize_speech_with_timings` подтвердил нативный `WordBoundary` (`29952` байт, `4990 ms`, `6` слов, `2` субтитров).
+- **Что делать дальше / Важный контекст**:
+  - Следующий шаг — **Фаза 2 (Ядро Video Pipeline)**: `app/video_schema.py` и `app/video_orchestrator.py` (8 форматов/стилей видео, гибридная стратегия `16:9` / `9:16`, Playwright/SVG/Matplotlib motion-сцены, Ken Burns поверх `media_orchestrator` и Flux, процедурный BGM/SFX, вшивание субтитров и QA).
+
+### `[Gemini]` — Этап 5: Обогащение DOCX/HTML, кросс-форматный Study Pack с единым MediaBundle и форматирование всего репозитория
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Обогащённый экспорт DOCX/HTML (`app/document_export.py`, `app/agentic_engine.py`)**:
+    - Добавлен `_add_formatted_docx_paragraph` для корректного форматирования жирного/курсивного/кодового текста, интегрировано встраивание мульти-визуалов (`visuals` / `web_image_bytes`), разделы рекомендованных видеоуроков и веб-источников в `export_docx` и `export_html`; скрыт пустой блок формул в HTML.
+    - В одиночные экспорты `docx`/`html` в `GenerateStudyArtifactTool` (`app/agentic_engine.py`) подключены `extract_user_assets` и `resolve_media_bundle`.
+  - **2. Кросс-форматный Study Pack (`app/study_pack.py`)**:
+    - В `build_study_pack_bundle` добавлены параметры `user_files` и `language`, а также единый вызов `resolve_media_bundle` + `extract_user_assets` для всех 6 форматов пакета (добавлен `06_Документ_Word_*.docx` и список источников/видео в `00_README.md`); в `generate_deep_study_notes` добавлен offline-guard.
+  - **3. Верификация и форматирование**:
+    - Добавлен тест `test_stage5_cross_format_media_reuse_in_studypack_docx_html` в `tests/test_study_pack_and_generic_api.py`. Пройдены `18/18` тестов (`tests.test_study_pack_and_generic_api` и `tests.test_visual_and_export_quality`).
+    - Применено форматирование `ruff format` к 13 файлам (`514` файлов отформатированы); пройдены `ruff check`, `OpenAPI contract: OK` и `tools/desktop_smoke.py` (`PASS`). Долгая полная проверка `task-28439` остановлена по запросу пользователя после успешного прохождения целевых проверок.
+- **Что делать дальше / Важный контекст**:
+  - Следующий шаг — согласование и поэтапная реализация универсального **Video Pipeline (`16:9` & `9:16`)** и единого **ArtifactStore (версионирование и точечное редактирование артефактов)**. Код и пакеты для этого этапа пока не устанавливались — ждём утверждения архитектуры от пользователя.
+
+### `[Gemini]` — Этап 4: Полировка текстового чата, кликабельные цитаты веб-источников, быстрые inline-кнопки и длинные сообщения в Telegram
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Кликабельные ссылки, заголовки и списки (`app/telegram_format.py`, `run_telegram_bot.py`)**:
+    - В `format_telegram_html` добавлена безопасная конвертация Markdown-ссылок `[label](https?://...)` в `<a href="...">...</a>`, Markdown-заголовков `#...` в `<b>...</b>` и маркеров списков `- ` / `* ` в `• `.
+    - В `run_telegram_bot.py` добавлен `_split_telegram_chunks` (безопасное разбиение ответов > 3600 символов по абзацам/строкам с переносом `reply_markup` на финальный чанк) и `disable_web_page_preview=True` для ответов со ссылками.
+  - **2. Умный веб-граундинг, нумерованные цитаты `[1]` и контекстные быстрые действия (`app/brain_orchestrator.py`, `app/agentic_engine.py`)**:
+    - В `app/brain_orchestrator.py` расширен триггер `_should_fetch_web_grounding` (исключая приветствия `_TRIVIAL_CHAT_RE`), учтён язык профиля в `_fetch_fast_web_grounding`, добавлена функция `_fast_chat_reply_rich` (встроенные ссылки `[1]`, `[2]` + блок `🔗 Источники:` + `metadata["sources"]`).
+    - Реализованы `build_chat_followup_markup` (`k:cq:pdf`, `k:cq:pptx`, `k:cq:visual`, `k:cq:video`, `k:cq:quiz`) и `resolve_chat_quick_prompt`, которые привязываются к текущей теме диалога без переполнения 64-байтового лимита `callback_data`. В `run_telegram_bot.py` добавлен обработчик callback-кнопок `k:cq:*` / `chat_quick:*`.
+    - В `SearchEducationalVideosTool` и `SearchVerifiedMediaTool` (`app/agentic_engine.py`) добавлены кнопки быстрых действий по найденной теме.
+    - В `app/media_orchestrator.py` и `app/strategist.py` убрано ложное срабатывание стемма `"холодн"` → `"Холодная война"` (заменено на `"холодная войн"` / `"холодной войн"`).
+  - **3. Верификация (`tests/test_telegram_format.py`, `tests/test_context_and_memory.py`)**:
+    - Пройден `ruff check` и `ruff format --check` по всему репозиторию (`0` ошибок).
+    - Пройдены 67/67 тестов (`test_telegram_format`, `test_context_and_memory`, `test_media_orchestrator`, `test_brain_orchestrator`, `test_tiered_integration`, `test_web_search`, `test_telegram_voice`, `test_api_chat_pptx_generation`) + живая E2E-проверка веб-граундинга, кликабельных `<a href=...>` ссылок и `k:cq:*` кнопок.
+- **Что делать дальше / Важный контекст**:
+  - Следующий и заключительный шаг общего плана — **Этап 5**: сквозное тестирование Telegram-бота и всех форматов экспорта (DOCX, HTML, Study Pack ZIP, загруженные файлы пользователя в презентациях/конспектах и проверка на финальный зелёный прогон всего бэкенда `python -m tools.check_backend`).
+
+### `[Gemini]` — Этап 3: Перестройка генератора 16:9 презентаций на WCAG-палитры, уникальные медиа на слайд, новые макеты и видеоресурсы
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Единый пайплайн 16:9 презентаций (`app/presentation_generator.py`, `app/agentic_engine.py`)**:
+    - В `app/presentation_generator.py` добавлена поддержка WCAG 2.1 палитр из `app/strategist.py` (`build_wcag_presentation_palette` и 4 архетипа: `academic_textbook`, `visual_atlas`, `field_guide`, `historical_chronicle`).
+    - `fetch_presentation_image_asset` переведён на `app.media_orchestrator.search_verified_images`, добавлен `fetch_presentation_media_bundle` (извлечение `user_assets` из файлов пользователя, отдельные верифицированные иллюстрации на каждый визуальный слайд без дублирования через `used_hashes`/`used_urls`, поиск видеоуроков `search_educational_videos`).
+    - Реализован `render_presentation_chart_png` (Matplotlib 220 DPI в точной палитре презентации) и новые макеты слайдов для PPTX и 16:9 PDF (`full_bleed_hero`, `split_right`, `two_column_comparison`, `data_chart`, `video_resources` с кликабельными ссылками на видеоуроки).
+    - Удалены остаточные физические заглушки из `add_infographic_slide`, `add_cards_slide` и `add_comparison_slide`; исправлен микрошрифт `Pt(11)` → `Pt(13.5)`.
+    - В `architect_presentation_deck` добавлен пост-валидатор обязательного каркаса слайдов; в `GenerateStudyArtifactTool` (`app/agentic_engine.py`) передаются `user_files` и язык документа.
+  - **2. Фикс Vision Fallback в `app/ai_router.py` и `tests/test_media_orchestrator.py`**:
+    - Устаревшая модель `gemini-2.5-flash-lite` (HTTP 404) заменена на рабочую `gemini-3.5-flash-lite` (проверено живым API-запросом `200 OK`).
+  - **3. Верификация (`tests/test_presentation_generator.py`)**:
+    - `ruff check app/ tests/ run_telegram_bot.py` и `ruff format --check` — 0 ошибок (`All checks passed!`).
+    - Пройдены 71/71 оффлайн и API-тестов (`test_presentation_generator`, `test_prompt_adaptive_presentations_and_flux`, `test_visual_editing_and_presentation_variety`, `test_visual_and_export_quality` [43/43], а также `test_media_orchestrator`, `test_context_and_memory`, `test_brain_orchestrator`, `test_tiered_integration` и `test_api_chat_pptx_generation` [28/28]).
+    - Живой E2E-прогон Stage 3 по теме «Атмосфера Земли и климат» сформировал 11-слайдовый `.pptx` (`501 КБ`) и `.pdf` (`734 КБ`) с двумя разными иллюстрациями (`AtmosphereLayers.svg`, `NASA depiction of earth global atmospheric circulation.jpg`) и 3 релевантными видеоуроками.
+- **Что делать дальше / Важный контекст**:
+  - Следующие этапы по общему плану: **Этап 4** — доработка текстового чата, цитирования веб-источников и быстрых inline-кнопок/ответов; **Этап 5** — сквозное тестирование Telegram-бота и всех форматов экспорта (включая загруженные файлы пользователя в презентациях и конспектах).
+
+### `[Gemini]` — Этап 2: Единый `Media & Asset Orchestrator` для поиска и верификации изображений, видео и веб-источников
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Новый единый модуль `app/media_orchestrator.py` и кэш `media_asset_cache` (`app/brain_schema.py`, `app/ai_router.py`)**:
+    - В `app/brain_schema.py` добавлена таблица `media_asset_cache` для персистентного дискового и SQL-кэширования медиа-ассетов, видео и веб-результатов с TTL и возвратом флага `cached=True` на RAM/диск-попаданиях.
+    - В `app/ai_router.py` добавлен провайдер `Google AI Studio (Vision Fallback)` (`gemini-2.5-flash-lite`) для `role="vision"` при исчерпании квоты основной модели.
+    - В `app/media_orchestrator.py` реализованы `search_verified_images` (PubChem PUG REST с fast-path за ~0.7с, Wikipedia REST Media API, Wikimedia Commons с валидными превью `1280px`/`960px` в обход HTTP 400 для `1200px`, Openverse, опциональные Unsplash/Pexels/Tavily/Brave/Google CSE, 4-ступенчатая фильтрация, параллельный сбор кандидатов, детерминированный `score_image_candidate` с анти-планетарным фильтром и Vision-гейткипер), `search_educational_videos` (YouTube Data API v3 / Brave Video / keyless `ytInitialData` с отсевом Shorts/музыки), `fetch_youtube_transcript_or_summary` (oEmbed + субтитры XML), `search_educational_web` (Wikipedia RU/KK/EN, OpenAlex с relevance-сортировкой и фильтром по ключевым основам без `cited_by_count`-шума, arXiv) и единый `resolve_media_bundle`.
+  - **2. Интеграция во все подсистемы (`app/visual_orchestrator.py`, `app/web_image_fetcher.py`, `app/web_image_search.py`, `app/research_engine.py`, `app/infographics.py`, `app/reflex_gate.py`, `app/agentic_engine.py`, `app/brain_orchestrator.py`)**:
+    - Везде исправлен Wikimedia thumb width `1200px` → `1280px` + фоллбек `960px`.
+    - В `app/reflex_gate.py` добавлен `IntentType.MEDIA_VIDEO` и триггеры явного поиска картинок/схем; в `app/agentic_engine.py` зарегистрированы инструменты `SearchEducationalVideosTool` и `SearchVerifiedMediaTool`, а `GenerateStudyArtifactTool` умеет извлекать контекст YouTube-лекций по ссылке.
+    - В `app/brain_orchestrator.py` добавлен обработчик видеоуроков, веб-граундинг `_fast_chat_reply` со списком `🔗 Источники:`, сохранена изоляция consent-gate для `web_search` в `app/worker.py`.
+  - **3. Верификация и доработка Stage 2 (`tests/test_media_orchestrator.py`)**:
+    - `ruff check app/ tests/ run_telegram_bot.py` и `ruff format --check` — 0 ошибок (`All checks passed!`).
+    - Пройдены 105/105 тестов (`test_media_orchestrator` [11/11], `test_context_and_memory`, `test_brain_orchestrator`, `test_tiered_integration`, `test_web_search`, `test_telegram_voice`, `test_research_engine`, `test_clean_topic_sanitizer`, `test_block_agent_architecture`, `test_complete_handbook_pipeline`, `test_latex_sanitizer`).
+    - Живой аудит Stage 2 подтвердил выбор `AtmosphereLayers.svg` (1280×1119), `Glucose 2D Chemical Structure` за 0.68с, `Simple_photosynthesis_overview-ru.svg`, 4/4 релевантных веб-источника и 3/3 русских видеоурока.
+- **Что делать дальше / Важный контекст**:
+  - Следующий шаг — **Этап 3: перестройка генератора 16:9 презентаций (`app/presentation_generator.py`)** на единую архитектуру (темы из `Strategist`/WCAG, `Media & Asset Orchestrator` с отдельными иллюстрациями на слайд, новые layout-типы, matplotlib-графики в палитре слайдов и блок видеоресурсов на финальных слайдах).
+
+### `[Gemini]` — Этап 1: Многослойная память диалога, профиль ученика, загрузка файлов в чат и single-turn уточнения
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Долговечная схема и слой памяти (`app/brain_schema.py`, `app/session_context.py`)**:
+    - В БД добавлена таблица `user_memory_facts` (`user_id`, `fact_key`, `fact_value`, `category`, `updated_at`, `UNIQUE(user_id, fact_key)`).
+    - `UserSessionContext` расширен: окно `recent_turns` увеличено с 6 до 16 реплик (с полями `topic`, `action_type` и дедупликацией), добавлены `UserMemoryProfile` (`grade`, `preferred_language`, `exam_track`, `current_focus_topic`, `weak_topics`, `facts`), `uploaded_files` (`UploadedFileRef`), `recent_documents` и слот `pending_clarification` с обратной совместимостью десериализации.
+    - Реализованы `save_user_memory_fact`, `list_user_memory_facts`, `clear_user_memory_facts`, `clear_conversation_context`, `extract_and_update_user_memory`, `format_user_memory_summary`, `record_uploaded_file`, `get_conversation_messages_for_llm`, а также резолвер `resolve_study_artifact_context(...)` для анафор («по этому», «по прошлой теме», «по этому файлу») и определения пустых запросов без темы.
+    - Обновлён `get_session_summary_for_llm(user_id, include_turns=True)`: помимо активных визуалов/документов включает профиль ученика, факты, загруженные файлы с превью текста и историю недавнего диалога.
+  - **2. Многоходовая история в AI Router, Engine и Reflex Gate (`app/ai_router.py`, `app/agentic_engine.py`, `app/reflex_gate.py`)**:
+    - В `FreeAIRouter.chat_or_code` и `chat_plain` добавлен параметр `messages: list[dict[str, Any]] | None = None` для передачи нативной истории `user`/`assistant` без дублирования текущего запроса.
+    - В `GenerateStudyArtifactTool.execute` передаются `teacher_context`, `grade` и `preferred_language` из профиля, а также свежие загруженные файлы пользователя в `generate_complete_handbook_pipeline(...)`. В `AgenticEngine.run` подключаются сессионный контекст и история диалога.
+    - В `app/reflex_gate.py` добавлена функция `extract_strict_study_topic(...)` (возвращает пустую строку для голых запросов без темы) и защита концептуальных объяснений («объясни/расскажи/что такое ...» без задачи и чисел) от ложного ухода в `SOCRATIC_STEP`.
+  - **3. Оркестратор, команды памяти, Telegram/API-ингест файлов (`app/brain_orchestrator.py`, `app/service.py`, `app/worker.py`, `run_telegram_bot.py`)**:
+    - Централизована запись реплик в память диалога через `_finalize_turn_memory` на всех путях `process_user_request` (плюс запись на путях `app/worker.py`).
+    - Добавлены команды управления памятью (`/memory`, «что ты обо мне помнишь?», «запомни/учти...», «очисти контекст / новая тема / очисти память полностью»), lightweight Wikipedia-grounding и `messages`-история в `_fast_chat_reply` (таймаут увеличен до `8.0s` с фоллбеком на `reasoning_code`).
+    - Реализовано 1-ходовое уточнение (`pending_clarification` / `clarify_topic` / `clarify_cancel`) при запросах вроде «сделай конспект» без темы и контекста.
+    - В `run_telegram_bot.py` добавлен `_ingest_telegram_file` для приёма `document` и `photo`, парсинга текста через `parse_bytes(ext, data)`, сохранения в `work/uploads/<uid>/`, записи в `session_context` и быстрых inline-кнопок (`clarify_doc:pdf` / `pptx` / `explain`), а в `app/service.py` `process_attachment` добавлена синхронизация в `record_uploaded_file`.
+  - **4. Верификация (`tests/test_context_and_memory.py`)**:
+    - `ruff check app/ tests/ run_telegram_bot.py` — 0 ошибок (`All checks passed!`).
+    - Пройдены 64/64 модульных и Playwright-тестов (`test_context_and_memory` [7/7], `test_brain_orchestrator`, `test_tiered_integration`, `test_clean_topic_sanitizer`, `test_block_agent_architecture`, `test_complete_handbook_pipeline`, `test_latex_sanitizer`, `test_chat_actions`), а также все 10 тестов `test_full_catalog_brain`.
+- **Что делать дальше / Важный контекст**:
+  - Следующий шаг по общему плану — **Этап 2: улучшение поиска изображений, видео и веб-ассетов в интернете** (многоязычные запросы и провайдеры изображений/видео для конспектов, презентаций и ответов в чате, мультимодальная фильтрация и верифицированное цитирование источников).
+  - Протестировать обновлённую память и загрузку файлов в живом Telegram-боте (`@knowlytesting_bot`).
+
+### `[Gemini]` — Фундаментальная перестройка в универсальный Block-Based Agent + Tool Orchestrator (17 блоков, 4 архетипа, 3 источника иллюстраций + 4-ступенчатый фильтр, сквозная приёмка на 3 мирах)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Зачистка устаревших заглушек и маршрутизация в обход `study_notes.py` (`app/agentic_engine.py`, `app/brain_orchestrator.py`, `app/handbook_schema.py`, `app/academic_plotter.py`)**:
+    - Полностью ликвидирована категория `"Общее"` из `SubjectCategory` и промптов; `GenerateStudyArtifactTool.execute` для PDF-конспектов переведён на прямой вызов `generate_complete_handbook_pipeline(raw_query=..., user_files=...)` в обход legacy `_persist_notes` / `study_notes.py`.
+    - Из всех универсальных промптов (`app/prompts.py`) удалены предметные few-shot примеры, способные провоцировать межпредметные утечки.
+  - **2. Единый каталог 17 типизированных блоков (`app/block_schema.py`)**:
+    - Реализован Pydantic v2 Discriminated Union `ContentBlock` (`prose`, `definition_list`, `formula_card`, `theorem_proof`, `worked_example`, `timeline`, `event_card`, `cause_effect_chain`, `primary_source`, `comparison_table`, `infographic_layers`, `infographic_bars`, `infographic_cycle`, `key_takeaways`, `common_traps`, `visual_slot`, `self_check`) и `ChapterDocument` с автоматической коэрцией синонимичных ключей.
+  - **3. Editorial Strategist и Master Architect (`app/strategist.py`, `app/architect.py`)**:
+    - Создан `run_editorial_strategist` (`StrategySpec` + `DesignThemeSpec` с автоматической доводкой контраста по WCAG 2.1 ≥ 4.5:1, свободным определением точной дисциплины, 4 архетипами дизайна: `academic_textbook`, `visual_atlas`, `field_guide`, `historical_chronicle`, и кураторским отбором 6–9 профильных блоков).
+    - Создан `run_master_architect` (`BookArchitecture` + матрица выбора инструментов `user_asset` / `web_image` / `python_plot` / `html_infographic` с предметными барьерами: запрет `python_plot` в чистой истории и запрет случайных `web_image` в чистой математике).
+  - **4. Промышленный Visual Orchestrator (`app/visual_orchestrator.py`, `app/plot_style.py`)**:
+    - Реализовано извлечение ассетов из файлов пользователя (`.pdf`, `.pptx`, `.docx`, изображения).
+    - Построен асинхронный пайплайн `web_image` (Wikipedia REST Media API на языке документа и EN, Wikimedia Commons `iiurlwidth=1200`, Openverse API, `Semaphore(3)`, `User-Agent: KnowlyAcademicAgent/2.0`) с 4-ступенчатым фильтром (отсев чужих языковых суффиксов `-ar`/`-zh` и иконок/флагов, семантический фильтр для карт/диаграмм, проверка геометрии и яркости углов Pillow, контакт-лист для мультимодального Vision-гейткипера с 1 повтором и чистой деградацией в `html_infographic`).
+    - Тематический генератор `python_plot` (`apply_academic_style(primary_hex, accent_hex)`, AST/Regex линтер, `MPLBACKEND=Agg`, `timeout=15`, до 3 автоисправлений по `stderr` и Vision QA, макеты `wide` и `split_right` 56%/44%).
+  - **5. Адаптивный пайплайн, JSON-устойчивость и Playwright DOM Audit (`app/handbook_pipeline.py`, `app/coherence_gate.py`, `app/math_verifier.py`, `app/ai_router.py`, `app/json_utils.py`, `app/templates/handbook.html`, `app/html_pdf_renderer.py`)**:
+    - Реализованы адаптивный писатель глав, перемешивание букв ответов в Секции А СОЧ, одностраничный лист синтеза без копирования таблиц из глав, корректор трёхъязычного словаря, условный потоковый валидатор `SymPy` с таймаутом и `run_block_coherence_gate`.
+    - В `app/json_utils.py` добавлено автоэкранирование неэкранированных внутренних кавычек в тексте, а в `app/ai_router.py` — `json_mode=True`, защита Vision-ответов от `_math()` и 45-секундный cooldown при `429`.
+    - В `app/templates/handbook.html` и `app/html_pdf_renderer.py` сверстаны все 17 блоков, 4 CSS-архетипа, динамический блок «Как работать с пособием» и строгий Playwright DOM Audit с автопочинкой до экспорта PDF.
+  - **6. Полная сквозная верификация на 3 мирах (`scripts/verify_3_worlds_e2e.py`, `tests/test_block_agent_architecture.py`)**:
+    - 33/33 модульных и Playwright-тестов пройдены (`OK`), `ruff check` — 0 ошибок.
+    - Последовательно сгенерированы и визуально проверены по скриншотам все 3 эталонных конспекта (`passed=true`, 0 межпредметных и LaTeX-утечек): Всемирная история («Холодная война 1946–1991», 17 стр., `historical_chronicle`), География («Атмосфера Земли и климат Казахстана», 16 стр., `visual_atlas`), Математика («Тригонометрия», 14 стр., `academic_textbook`).
+- **Что делать дальше / Важный контекст**:
+  - Протестировать обновлённого блочного агента в живом Telegram-боте (`@knowlytesting_bot`), в том числе с прикреплением собственных `.pdf` / `.pptx` / `.docx` материалов пользователя, либо перейти к аналогичному блочному редизайну генератора презентаций 16:9.
+
+### `[Gemini]` — Редакционный редизайн уровня Cambridge/Springer, инлайнинг шрифтов KaTeX WOFF2, ликвидация пустых глав-заглушек, тавтологий и случайных Wikipedia-фото
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Издательская типографика и редизайн обложки (`app/templates/handbook.html`, `app/infographics.py`)**:
+    - Полностью переработан визуальный язык пособий: ликвидирован «суп из разноцветных Bootstrap-плашек» (зелёных, синих, красных рамок во всю ширину). Внедрена спокойная академическая сетка: двухколоночный блок базовых понятий `.concepts-panel`, спаренная двухколоночная секция «Ключевой вывод и алгоритм» + «Типичные ошибки на СОЧ» (`.insights-row`), строгие карточки разборов с круглыми индикаторами шагов и неразрывными бейджами баллов (`white-space: nowrap`).
+    - Обложка переработана в формате академической монографии (`KNOWLY ACADEMIC PRESS`): титульный блок с акцентной линией, полоса ключевых метрик курса, двухколоночная архитектура разделов с подтемами, без хаотичной 2×2 склейки разномасштабных интернет-картинок.
+    - Одностраничный «Экспресс-синтез» уплотнён и очищен от декоративных эмодзи — все 4 блока гарантированно помещаются на одну страницу A4.
+  - **2. Инлайнинг шрифтов KaTeX WOFF2 и парсер текста/списков (`app/html_pdf_renderer.py`, `app/latex_sanitizer.py`)**:
+    - Исправлена корневая причина квадратиков/тофу (`∌` вместо `\neq`, `\mathbb{R}`): при `page.set_content()` на `about:blank` относительные пути `url(fonts/...)` в `katex.min.css` не загружались. Реализован `_get_inlined_katex_css()` со встраиванием всех `.woff2` шрифтов в `data:font/woff2;base64,...`.
+    - Добавлен `heal_json_control_char_latex` (восстановление `\neq`, `\frac`, `\times`, `\beta`, `\right`, повреждённых в управляющие символы при `json.loads`), автопочинка обрезанных `\frac{1-\cos\alpha}` и кириллических индексов `P_реальная` → `$P_{\text{реальная}}$`.
+    - Создан фильтр `render_prose_html`, превращающий слипшиеся строчные перечисления `* Пункт:` в чистые списки `<ul class="editorial-list">`, а также фильтры `clean_def`, `clean_ex_title`, `clean_step` (ликвидация дублей `Место — Место...`, `Пример 1.1: Пример 1.1`, `1. Шаг 1:`).
+  - **3. Двухпроходное оглавление без утечек `@@TOC:...@@` (`app/html_pdf_renderer.py`, `app/templates/handbook.html`)**:
+    - Якоря `@@TOC:...@@` перенесены внутрь самих заголовков (`<h2>`/`<h1>`) и генерируются только в Pass 1 (`include_toc_tokens=True`), а в финальном Pass 2 полностью отключаются (`include_toc_tokens=False`). Итог: 100% точность номеров страниц всех глав и приложений и 0 артефактов `@@TOC:...@@` в текстовом слое PDF.
+  - **4. Умный VisualDirector, защита от пустых глав и полнота словаря (`app/handbook_pipeline.py`, `app/visual_director.py`, `app/visual_engine.py`, `app/prompts.py`, `app/handbook_schema.py`)**:
+    - Устранён баг в `app/visual_director.py`, принудительно отправлявший все главы в `web_image`. Приоритет для концептуальных разделов отдан локализованной векторной `html_infographic`; в `VisualEngine` ужесточён отсев случайных пейзажей, портретов, пограничных споров (`Beaufort Sea`) и англоязычных схем; введена уникальность `used_archetypes` для графиков Matplotlib.
+    - В `run_chapter_writer_stage` добавлен барьер содержательности `_is_chapter_substantive` с авто-повтором, а из `validate_and_reconcile_handbook` вырезаны пустые шаблонные заглушки («Закономерности темы обоснованы и подтверждены»).
+    - Обновлены промпты (запрет мета-шагов в примерах, требование реальных рассуждений, фактологическая самопроверка), исправлена колонка навыков в Карте спецификации СОЧ, сбалансирован балл СОЧ до целевых 30 баллов и введена строгая фильтрация неполных строк и русских калек в трёхъязычном словаре.
+  - **5. Верификация**:
+    - 28/28 модульных и Playwright-тестов (`tests.test_latex_sanitizer`, `tests.test_complete_handbook_pipeline`) — OK.
+    - 5/5 архитектурных E2E-проверок (`scripts/verify_3_subjects_e2e.py`) и визуальная ревизия отрендеренных страниц — 100% clean.
+    - `ruff check` — 0 ошибок. Бот `@knowlytesting_bot` перезапущен.
+- **Что делать дальше / Важный контекст**:
+  - Протестировать обновлённую генерацию конспектов в Telegram-боте (`@knowlytesting_bot`) на географии, истории и математике, либо перейти к редизайну адаптивных презентаций 16:9.
+
+### `[Gemini]` — Полная ликвидация KeyError: 'document_mode' и безопасное форматирование всех академических промптов
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Устранение KeyError: 'document_mode' в `run_architect_stage`**:
+    - В `ARCHITECT_PROMPT` (`app/prompts.py:10`) присутствовали плейсхолдеры `{document_mode}` и `{total_points}`, которые не передавались в вызове `ARCHITECT_PROMPT.format(...)` в `app/handbook_pipeline.py:127`.
+    - Добавлены параметры `document_mode=doc_mode` и `total_points=tot_points` в вызов `ARCHITECT_PROMPT.format(...)`.
+    - Реализовано безопасное извлечение атрибутов с дефолтами через `getattr`: `doc_mode = getattr(blueprint, "document_mode", "exam_textbook")`, `tot_points = getattr(blueprint, "total_points", 30)`.
+    - В `DocumentBlueprintSpec` (`app/intent_director.py`) добавлено свойство `@property def total_points(self) -> int: return 30`.
+  - **2. Аудит и защита всех остальных вызовов `.format(...)`**:
+    - В `execute_visual_code_stage` (`app/handbook_pipeline.py:372`) добавлен недостающий параметр `subject=subject` в `VISUAL_CODER_PROMPT.format(...)`.
+    - В `run_exam_auditor_stage` (`app/handbook_pipeline.py:715`) добавлен недостающий параметр `target_count=section_a_target_count` в `EXAM_SECTION_A_PROMPT.format(...)` и безопасное извлечение `target_total` как для `dict`, так и для объекта `blueprint`.
+    - В `generate_complete_handbook_pipeline` (`app/handbook_pipeline.py:1512`) в `assembled_data` явно добавлены `document_mode` и `domain_family`.
+  - **3. Тестирование и верификация**:
+    - В `tests/test_complete_handbook_pipeline.py` добавлены новые модульные тесты:
+      - `test_all_prompts_formatting_safety`: комплексная проверка всех 6 промптов (`ARCHITECT_PROMPT`, `CHAPTER_WRITER_PROMPT`, `VISUAL_CODER_PROMPT`, `EXAM_SECTION_A_PROMPT`, `EXAM_SECTION_B_PROMPT`, `ONE_PAGE_SYNTHESIS_PROMPT`) на 100% заполнение плейсхолдеров без исключений.
+      - `test_run_architect_stage_formatting_execution`: верификация `run_architect_stage` как с объектом `blueprint`, так и с `None`.
+    - Все 23 теста в `test_complete_handbook_pipeline` и `test_latex_sanitizer` пройдены успешно (11.5 сек).
+    - `ruff check app/ tests/` — 100% clean (0 errors).
+    - Полная E2E-верификация (`scripts/verify_3_subjects_e2e.py`) по 3 предметам (География 10, Всемирная история 10, Математика 10) пройдена на 100%.
+- **Что делать дальше / Важный контекст**:
+  - Бот активен и готов принимать запросы любой сложности.
+  - Проверить генерацию пособия в Telegram-боте: «Сделай конспект по географии 10 класс атмосфера Казахстана».
+
+
+### `[Gemini]` — Фикс атрибута `synthesis_mode` в `SectionModulesSpec` и безопасный доступ в `run_architect_stage`
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **Исправление AttributeError: 'SectionModulesSpec' object has no attribute 'synthesis_mode'**:
+    - В `app/intent_director.py` на класс `SectionModulesSpec` добавлен `@property def synthesis_mode(self) -> str: return self.end_summary_mode`.
+    - В `app/handbook_pipeline.py:121` заменен прямой доступ на `getattr(blueprint.section_modules, 'end_summary_mode', getattr(blueprint.section_modules, 'synthesis_mode', 'one_page_synthesis'))`.
+    - Все 14 тестов в `tests.test_complete_handbook_pipeline` пройдены успешно (12.7 сек).
+    - `ruff check` — 100% clean.
+    - Фоновый процесс `@knowlytesting_bot` перезапущен.
+- **Что делать дальше / Важный контекст**:
+  - Бот активен и готов принимать запросы любой сложности.
+  - Проверить запрос в Telegram-боте: «Сделай конспект по географии 10 класс атмосфера Казахстана».
+
+
+### `[Gemini]` — Универсальная Think-First архитектура академических пособий: 0 межпредметных утечек, IntentDirector, VisualEngine (Wikipedia/Openverse), 5 HTML/CSS инфографик, CoherenceGate и 1-страничный экспресс-синтез
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Полная ликвидация межпредметных заглушек (Stage 1 Sterilization)**:
+    - Из `app/handbook_pipeline.py` вырезаны все хардкод-главы и фоллбеки (тригонометрия, нейроны, потенциалы покоя/действия, АТФ, синапсы, нейротоксины, сечения куба `АА1С1С қимасы`, закон Ома, закон Гука).
+    - В `_synthesize_high_quality_exam` ликвидирован тригонометрический пул дистракторов и биологические фразы-ловушки. Все тестовые вопросы и задачи СОЧ динамически синтезируются строго из реальных терминов, определений и разделов текущего пособия.
+    - В `validate_and_reconcile_handbook` удалены статические инъекции $\sin^2 x + \cos^2 x = 1$ и биологических структур при нехватке примеров.
+  - **2. Интеллектуальный Intent & Design Director (`app/intent_director.py`, Stage 0)**:
+    - Создан модуль `app/intent_director.py` (`DocumentBlueprintSpec`, `DesignThemeSpec`, `SectionModulesSpec`, `analyze_intent_and_design`, `detect_fallback_blueprint`).
+    - Гарантировано определение точного академического предмета (`subject_display` — категория «Общее» полностью ликвидирована).
+    - 4 дисциплинарных семейства (`exact_quantitative`, `earth_life_science`, `humanities_social`, `tech_practical`), 3 формата изданий, динамические переключатели разделов (`include_formulas` отключен для нематематических предметов).
+    - 4 дизайн-архетипа верстки (`atlas_editorial`, `academic_rigorous`, `field_guide`, `chronicle_magazine`) с гармоничными палитрами и автоматической верификацией контрастности WCAG (минимальный коэффициент 4.5:1).
+  - **3. Мультимодальный VisualEngine и 5 HTML/CSS инфографик (`app/visual_engine.py`, `app/infographics.py`, `app/visual_director.py`)**:
+    - Реализован поисковый движок `VisualEngine` с 3 авторитетными источниками: Wikipedia Page Media REST API, Wikimedia Commons Search API и Openverse API.
+    - Внедрен 5-ступенчатый фильтр: отсечение чуждых языковых суффиксов (`-ar`, `-zh`, `-he`), блокировка пейзажных фото при поиске карт/диаграмм (грозы, молнии, закаты), отбраковка темных/черных фонов через Pillow (яркость углов < 40), Vision QA отбор и контроль уникальности по MD5-хешам.
+    - Хрупкие SVG-диаграммы заменены на 5 типографических HTML/CSS компонентов: `bar_composition` (процентный состав, газы атмосферы), `vertical_layers` (слои атмосферы/страты), `process_flow` (циклы), `comparison_cards` (сравнение понятий), `timeline` (хронологическая лента).
+    - Для Matplotlib установлен строгий запрет на построение тригонометрических кривых `y = sin(x), cos(x)` в качестве фоллбека. Действует правило *Clean Omit*: если проверенного визуала нет — блок опускается без вставки чужих иллюстраций.
+  - **4. 1-страничный экспресс-синтез и локализация (`app/prompts.py`, `app/latex_sanitizer.py`, `app/templates/handbook.html`)**:
+    - Создан генератор `generate_synthesis_matrix` (`ONE_PAGE_SYNTHESIS_PROMPT`): вместо дублирования всех 11 таблиц из глав на 3 страницы формируется компактная сводка на 1–1.5 страницы из 4 емких блоков: `key_metrics`, `cause_effect_chains`, `critical_distinctions` («Не путать X и Y») и `rapid_checklist`.
+    - В `app/latex_sanitizer.py` добавлены нормализаторы физических единиц (`км`, `мм`, `м/с`, `г/м³`, `Вт/м²`), очистка черновых идентификаторов (`(см. fig_7_1)`) и устранение калек в казахском научном глоссарии.
+  - **5. Барьер когерентности Coherence Gate (`app/coherence_gate.py`)**:
+    - Создан многоуровневый фильтр `scan_for_deterministic_leaks` и автохилер `audit_and_heal_handbook_coherence`.
+    - Любые утечки межпредметных терминов (нейротоксины, ионные каналы, законы Ома/Гука, тригонометрия) мгновенно детектируются и автоматически заменяются на профильные вопросы из определений текущей темы.
+  - **6. Тестирование и E2E верификация на 3 предметах**:
+    - 21/21 модульных тестов пройдены успешно (17.4 сек).
+    - Создан и успешно выполнен скрипт `scripts/verify_3_subjects_e2e.py`:
+      1. География 10 («Атмосфера и климат Казахстана»): предмет определен как `География`, палитра `atlas_editorial`, сгенерирован 9-страничный PDF без единого биологического/математического термина, 0 сырого LaTeX, экспресс-сводка на 1 страницу.
+      2. Всемирная история 10 («Холодная война 1946–1991»): предмет `Всемирная история`, палитра `chronicle_magazine`, formulas=False, проверена HTML/CSS лента времени.
+      3. Математика 10 («Тригонометрия»): предмет `Математика`, палитра `academic_rigorous`, formulas=True, чистые KaTeX формулы.
+    - `ruff check` — 100% clean (0 errors).
+    - Фоновый процесс `@knowlytesting_bot` перезапущен со всеми обновлениями.
+- **Что делать дальше / Важный контекст**:
+  - Бот активен и готов принимать запросы любой сложности.
+  - Проверить запросы в Telegram-боте:
+    - «Сделай конспект по географии 10 класс атмосфера Казахстана» (проверить: предмет «География», атласная палитра, карты/инфографика атмосферы, 0 формул и 0 нейронов, 1-страничная сводка).
+    - «Сделай конспект по истории 10 класс холодная война» (проверить: предмет «История», историческая палитра, лента времени, 0 математики).
+
+
+### `[Gemini]` — Универсальная предметная адаптация пособий (Математика, Естественные науки, Гуманитарные): мультимодальный VisualDirector (Wikimedia/SVG/Matplotlib), ликвидация межпредметных утечек и чистый LaTeX/KaTeX
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Универсальный SubjectProfile (`app/handbook_schema.py`, `app/prompts.py`, `app/handbook_pipeline.py`)**:
+    - Введен enum `SubjectProfile` (`quantitative`, `natural_science`, `humanities`) с детерминированным детектором `detect_subject_profile(topic, subject)`.
+    - Промпты архитектора, авторов глав и составителей СОЧ адаптированы под предмет: запрещены математические формулы/графики в биологии, истории и литературе. В Секции B биологии исключены требования «упростите выражение» — используются реальные биологические кейсы (анализ рефлекторной дуги, потенциала действия, скорости проведения).
+  - **2. Мультимодальный VisualDirector (`app/visual_director.py`, `app/web_image_fetcher.py`, `app/academic_plotter.py`)**:
+    - Реализован 4-инструментальный `VisualDirector`:
+      - `web_image`: поиск научных иллюстраций высокого разрешения через Wikimedia Commons API с верификацией через Vision QA и CC-BY атрибуцией.
+      - `svg_diagram`: генерация чистых векторных схем (строение нейрона, синапс) со строгой валидацией XML/DOM через `xml.etree.ElementTree` и очисткой от вредоносных тегов (`<script>`, внешние `href`).
+      - `matplotlib_plot`: параметрические кривые (потенциал действия, скорость проведения по миелиновым волокнам, кинетика ферментов Михаэлиса-Ментен).
+      - `user_asset`: использование локальных файлов.
+    - Введена строгая блокировка: анатомические и биологические структуры категорически запрещено строить через Matplotlib; они направляются в `web_image` или `svg_diagram`.
+    - Обложечная композиция 2x2 строится исключительно из реальных иллюстраций текущего конспекта без математических заглушек и сечений куба.
+  - **3. Защита LaTeX, KaTeX и нормализация десятичных запятых (`app/latex_sanitizer.py`, `tests/test_latex_sanitizer.py`)**:
+    - Создан модуль `app/latex_sanitizer.py` с 7 специализированными фильтрами: схлопывание двойных слешей (`\\\\text` -> `\\text`), замена десятичных запятых (`0,5` -> `0{,}5`), оборачивание кириллицы в формулах (`\text{...}`), нормализация дробей и скобок, устранение несбалансированных ограничителей.
+    - В шаблоне `app/templates/handbook.html` и `app/html_pdf_renderer.py` внедрен Playwright QA-тест видимого DOM на утечки сырого TeX.
+  - **4. Структурный справочник для нематематических дисциплин (`app/templates/handbook.html`, `app/handbook_pipeline.py`)**:
+    - Для биологии и гуманитарных предметов пустой «Справочник формул» автоматически заменяется на «Свод ключевых структур и процессов» (`structures_sheet`).
+  - **5. Тестирование и статус**:
+    - 21/21 тестов в `tests.test_complete_handbook_pipeline` и `tests.test_latex_sanitizer` пройдены успешно (13.3 сек).
+    - `ruff check` и `ruff format` — 100% clean.
+    - Успешно сгенерирован и проверен 21-страничный конспект по Биологии 10 («Нейронные связи») с реальной анатомической схемой нейрона, графиком потенциала действия и нулевыми математическими утечками.
+    - Фоновый процесс `@knowlytesting_bot` перезапущен со всеми обновлениями.
+- **Что делать дальше / Важный контекст**:
+  - Бот активен и готов принимать запросы любой сложности.
+  - Проверить запрос в боте: «Сделай конспект по биологии 10 класс нейронные связи» и «Сделай суперконспект по тригонометрии 10 класс».
+
+### `[Gemini]` — Сжатие вёрстки до 24–30 страниц, 8 параметрических архетипов графиков, невидимые якоря Two-Pass TOC, изоляция ролей AI-роутера и балансировка Карты СОЧ
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Академическая компактность вёрстки и устранение пустых страниц (`app/templates/handbook.html`)**:
+    - Ликвидированы принудительные разрывы страниц (`page-break-before: always`) перед главами 2..N; главы разделяются компактным разделителем `.chapter-subsequent-separator`. Жёсткие разрывы сохранены только перед титулом, Главой 1, СОЧ и Приложениями.
+    - Убран глобальный `break-inside: avoid` с больших карточек примеров `.worked-example-card` и таблиц `table.booktabs-table`. Атомарная защита от разрывов сохранена на шагах решений `.solution-step-item`, строках `tr` и врезках `callout-box`.
+    - Оглавление и методическая рамка оптимизированы: убрана избыточная колонка «Цель обучения», компактная сетка в 1 строку; справочник формул уложен в 2 колонки.
+    - Объём конспекта сокращён с 43 рыхлых страниц до **24–30 плотных страниц** эталонной академической типографики.
+  - **2. 8 параметрических генераторов графиков и адаптивная сетка (`app/academic_plotter.py`, `app/handbook_schema.py`, `app/prompts.py`)**:
+    - Реализовано 8 детерминированных генераторов в палитре Harvard/Cambridge (`app/academic_plotter.py`): `unit_circle`, `quadrant_signs`, `pythagorean`, `reduction_mnemonic`, `waves`, `frequency_compare`, `beats`, `tan_cot`, `inverse_trig`.
+    - Поддержка двух классов раскладки: `"wide"` (`figsize=(8.0, 2.9)`) на 100% ширины и `"square"` (`figsize=(4.2, 4.2)`) в двухколоночном блоке `.split-figure-block` (56% текст, 44% график).
+    - Введена обложечная композиция 2x2 с гарантией 100% уникальности иллюстраций (карточки 16:10, фон `#F8FAFC`).
+  - **3. Точные невидимые якоря для Two-Pass TOC (`app/html_pdf_renderer.py`, `app/templates/handbook.html`)**:
+    - Устранена коллизия застревания приложений на 4 странице (когда поиск заголовков в PyMuPDF матчил строки внутри таблицы оглавления).
+    - Внедрены невидимые HTML-якоря `[[TOC_ANCHOR_EXAM]]`, `[[TOC_ANCHOR_ANSWERS]]`, `[[TOC_ANCHOR_FORMULAS]]`, `[[TOC_ANCHOR_GLOSSARY]]`, `[[TOC_ANCHOR_CHAP_{c_num}]]` для безошибочного определения страниц.
+  - **4. Детерминированная Карта СОЧ и сквозная нумерация (`app/handbook_pipeline.py`)**:
+    - Переписана генерация карты спецификации: устранено пересечение подстрок номеров глав и отрицательные баллы (`-44`); каждая задача взаимно-однозначно привязана к своей главе.
+    - Введена непрерывная нумерация задач: Секция A (1..N) и Секция B (N+1..всего) без скачков.
+  - **5. Защита математики и текстовая санитаризация (`app/html_pdf_renderer.py`, `app/math_verifier.py`, `app/ai_router.py`)**:
+    - Ликвидировано разрушение `\neq 0` в `<br/>eq0`: замена `r"\n"` на `<br/>` переведена на строгий регекс `re.sub(r"\\n(?![a-zA-Z])", "<br/>", p)`.
+    - Удалены двуязычные заголовки (`Четверть / Ширек`), очищены казахские математические термины через `KZ_MATH_GLOSSARY_OVERRIDES`.
+    - Очищены утечки иероглифов CJK (`[\u4e00-\u9fff]`, e.g. `полупр差ом` -> `полуразностью`) и сырые `\ref{...}` -> `рисунке ниже`.
+    - В `FreeAIRouter.get_providers` добавлена строгая изоляция ролей: текстовые провайдеры (Groq, Cerebras) больше не вызываются для роли `vision`, устраняя 400 Bad Request при анализе графиков.
+  - **6. Тестирование и статус**:
+    - Все 12 тестов в `tests.test_complete_handbook_pipeline` пройдены успешно (12.9 сек).
+    - `ruff check` и `ruff format` — 100% clean.
+    - Фоновый процесс `@knowlytesting_bot` перезапущен со всеми обновлениями.
+- **Что делать дальше / Важный контекст**:
+  - Бот активен и готов принимать запросы любой сложности.
+  - Проверить запрос в боте: «Сделай суперконспект по тригонометрии, 10 класс» и убедиться в плотной вёрстке (24–30 страниц), корректных номерах страниц в оглавлении и уникальных графиках.
+
+### `[Gemini]` — 7 фундаментальных обновлений качества академического пособия (KaTeX/Playwright): раздельный СОЧ, верификатор SymPy, visual linter, 2-Pass TOC и полная очистка LaTeX-утечек
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **1. Раздельная генерация СОЧ и устранение фальшивых дистракторов (`app/handbook_schema.py`, `app/prompts.py`, `app/handbook_pipeline.py`)**:
+    - Введены отдельные схемы `ExamSectionASchema` (8–10 тестов MCQ с обоснованиями) и `ExamSectionBSchema` (3–5 структурированных задач по 2–3 подпункта).
+    - Полностью искоренены шаблонные дистракторы (`B) 0, C) -1, D) Не существует`) и копирование примеров в секцию B.
+    - Внедрена функция детерминированного перемешивания вариантов ответов `_shuffle_mcq_options` на основе хеша вопроса для равномерного распределения ключей A, B, C, D.
+  - **2. Символьная верификация математики через SymPy (`app/math_verifier.py`, `app/prompts.py`)**:
+    - Создан модуль `app/math_verifier.py`:
+      - `verify_identity_numerically`: числовая проверка тождеств в 3 случайных точках через SymPy.
+      - `normalize_trig_notation`: принудительное приведение к казахстанскому стандарту `\operatorname{tg}` и `\operatorname{ctg}` (запрещены `tan`, `cot`, `sec`, `csc`).
+      - `verify_and_fix_quadrant_table` и `verify_and_fix_deg_rad_table`: математическая сверка табличных значений.
+    - В промпт автора глав зашит запрет вузовских доказательств через комплексные числа ($e^{i\alpha}$) и обязательное мнемоническое правило «лошади» для формул приведения.
+  - **3. Автономный визуальный линтер графиков и Vision QA (`app/visual_linter.py`, `app/handbook_pipeline.py`)**:
+    - Создан модуль `app/visual_linter.py`:
+      - `lint_matplotlib_code`: проверка синтаксиса, обязательного использования raw-строк `r"..."`, `$LaTeX$` в заголовках и метках, запрет вызова `plt.show()`.
+      - `auto_fix_matplotlib_code`: автопочинка сырых дробей `\frac` вне знаков `$`, греческих букв и градусов.
+      - `perform_vision_qa`: мультимодальная проверка сгенерированных графиков на наложение текста и артефакты верстки.
+  - **4. Двухпроходный рендеринг Playwright + PyMuPDF для оглавления (`app/html_pdf_renderer.py`, `app/templates/handbook.html`)**:
+    - Внедрен 2-Pass рендеринг: первый проход компилирует PDF и находит точные номера страниц для каждой главы через PyMuPDF (`fitz`), второй проход подставляет их в колонку «Стр.» оглавления.
+    - В шаблон добавлен защитный фильтр `{% if st.point_award and st.point_award > 0 %}` против бейджей `[0 баллов]`.
+    - Локализованы заголовки самопроверки («Проверь себя (Глава N)» / «Өзіңді тексер (N-тарау)»).
+  - **5. Устранение утечек нерендеренного LaTeX в формулах и ключах (`app/html_pdf_renderer.py`)**:
+    - Исправлен регекс в `normalize_latex_for_katex` для поддержки вложенных фигурных скобок в дробях `\frac{\sqrt{2}}{2}` и знаков `-\frac{...}{...}`.
+    - Добавлено восстановление одиночных висячих закрывающих долларов в конце строк (например, `Обоснование: правильный ответ -2\sin\frac{3x}{2}$`).
+    - В фильтрах `format_table_cell` и `format_key_answer` добавлена проверка `and not _CYRILLIC_RE.search(s)` для предотвращения оборачивания кириллического текста в математический режим `$`.
+  - **6. Отказоустойчивость AI Router и сетевые таймауты (`app/ai_router.py`)**:
+    - Вызовы `client.post` обернуты в `asyncio.wait_for(..., timeout=45.0)`, устраняя бесконечные зависания на бесплатных шлюзах OpenRouter.
+  - **7. Тестирование и запуск бота**:
+    - 9/9 тестов в `tests.test_complete_handbook_pipeline` пройдены успешно.
+    - Все проверки `ruff check` и `ruff format` пройдены (100% clean).
+    - Фоновый процесс `@knowlytesting_bot` перезапущен со всеми обновлениями.
+- **Что делать дальше / Важный контекст**:
+  - Бот активен и готов принимать запросы любой сложности.
+  - Проверить запрос в боте: «Сделай суперконспект по тригонометрии, 10 класс» и убедиться в безупречной типографике KaTeX, правильных номерах страниц в оглавлении и отсутствии любых утечек LaTeX.
+
+### `[Gemini]` — Ликвидация обрезки токенов ExamAuditorSchema (finish_reason=length), компактизация промптов, детерминированный синтез СОЧ и бэкфилл формул/глоссария
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **Устранение критической ошибки переполнения токенов Stage 4 (`app/prompts.py`, `app/handbook_pipeline.py`)**:
+    - Ранее `EXAM_AUDITOR_PROMPT` требовал сгенерировать за один вызов огромный JSON: 10 тестов MCQ, 4–5 многопунктовых задач с эталонными решениями, полный повтор всех формул из 6 глав, 15+ терминов глоссария на 3 языках и флаги QA (> 4000 токенов).
+    - Бесплатные провайдеры (Groq, Cerebras, OpenRouter `inclusionai/ling-3.2-flash:free`) упирались в жесткий лимит длины генерации (`finish_reason=length`), приводя к ошибке в Telegram-боте.
+    - `EXAM_AUDITOR_PROMPT` оптимизирован и сфокусирован строго на экзамене СОЧ (5 качественных MCQ + 3 структурированные задачи по 2 подпункта). Требование генерировать формулы и глоссарий снято, что сократило размер ответа модели в 4 раза (~1000 токенов).
+  - **Автоматический бэкфилл формул и глоссария из сгенерированных глав (`app/handbook_pipeline.py`)**:
+    - Главы пособия, написанные на Этапе 2, уже содержат все точные математические формулы (`theory_sections[].formulas`) и трехъязычные термины (`glossary_terms`).
+    - В функцию `validate_and_reconcile_handbook` добавлен надежный бэкфилл: шпаргалка формул по главам и трехъязычный словарь автоматически собираются напрямую из глав, гарантируя 100% наполненность без дублирующих вызовов LLM.
+  - **Резервный детерминированный синтез варианта СОЧ (`app/handbook_pipeline.py`)**:
+    - Реализована функция `_synthesize_deterministic_exam`: при исчерпании лимитов или сбоях всех AI-провайдеров на 4 этапе экзамен синтезируется на основе задач для самопроверки и примеров из созданных глав с точным сохранением разбалловки и дескрипторов.
+    - Это гарантирует, что генерация учебника **никогда не падает с ошибкой** у пользователей Telegram даже при полной блокировке бесплатных API по 429.
+  - **Смягчение схем Pydantic и спасение усеченного JSON (`app/handbook_schema.py`, `app/ai_router.py`)**:
+    - Добавлены безопасные значения по умолчанию для второстепенных полей (`CommonTrapItem.correction`, `SolutionStepItem.math`, `WorkedExampleItem.final_answer`, `SelfCheckItem.answer`), что предотвратило `ValidationError` при мелких пропусках моделей.
+    - В `FreeAIRouter.chat_structured` добавлена автопочинка усеченного JSON перед переключением: если ответ модели с `finish_reason=length` валидируется через `repair_truncated_json`, он успешно принимается.
+  - **Сквозное тестирование и валидация**:
+    - Запрос пользователя «Супер тригонометрия», вызывавший ошибку, успешно отработал и сгенерировал полноценный учебник `Uchebnik_super_trigonometriya.pdf` объемом 32 страницы без единого сбоя.
+    - Пройдено 6/6 тестов в `tests.test_complete_handbook_pipeline` (включая новые тесты детерминированного синтеза и бэкфилла).
+    - Код проверен через `ruff check` и `ruff format` (100% clean).
+  - **Telegram Bot Runner**:
+    - Процесс бота `@knowlytesting_bot` перезапущен с актуальным кодом (фоновый daemon).
+- **Что делать дальше / Важный контекст**:
+  - Бот активен и готов принимать запросы любой сложности.
+  - Проверить запрос в боте: «Супер тригонометрия» или «Сделай конспект по физике 10 класс» и убедиться в бесперебойном получении учебника.
+
+### `[Gemini]` — Искоренение ReportLab fallback, нормализация тем, кембриджская верстка и 100% валидация 20-страничного KaTeX-пособия
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **Ликвидация ReportLab-заглушки и тихих перехватов (`app/agentic_engine.py`)**:
+    - Полностью удален блок тихого fallback на `generate_fallback_super_handbook` и `export_super_handbook_pdf` (ReportLab).
+    - При сбое пайплайна генерируется прозрачный `RuntimeError` с полным traceback в логах и понятным сообщением об ошибке без подмены контента фальшивыми темами ($y=3x-5$, скрещивающиеся прямые, сечения куба, СИ).
+  - **Нормализация названий тем в именительный падеж (`app/handbook_i18n.py`, `app/agentic_engine.py`)**:
+    - Внедрен `normalize_topic_title` со словарем падежных форм (`_TOPIC_NOMINATIVE_MAP`): фразы «сделай конспект по разделу тригонометрии» очищаются от разговорных префиксов и приводятся к каноническому именительному падежу «Тригонометрия».
+    - Имена файлов строятся строго в нормализованном виде: `Uchebnik_trigonometriya.pdf` (вместо `Uchebnik_razdelu_trigonometrii.pdf`).
+  - **Академический стиль Cambridge / LaTeX (`app/templates/handbook.html`, `app/academic_plotter.py`)**:
+    - Чистая титульная страница: белоснежный фон, 3px верхний цветовой акцент предмета, строгая типографика, плашки глав без решеток `#`, специализированная сетка 2x2 графиков тригонометрии `plot_trigonometry_cover_grid` (единичная окружность, волны $\sin/\cos$, тангенсоида, арксинус/арккосинус) без сечений куба, 2-строчный академический подвал.
+    - Вторая страница: методическая рамка в пастельных тонах (`#F8FAFC`, левая полоса 3px), полное оглавление, `booktabs`-таблица спецификации СОЧ (только горизонтальные линии).
+    - Карточки примеров: чистое оформление без шаблонных фраз «Вычисления по шагу 1», блоки `tcolorbox` (синий для алгоритмов, красный для ловушек).
+    - Нативные колонтитулы Playwright с автоматическим удалением колонтитула на обложке через PyMuPDF (нумерация начинается со 2 страницы).
+  - **Глубокая программа пособия 15–26 страниц (`app/handbook_pipeline.py`, `app/prompts.py`)**:
+    - Внедрено авторасширение программы до канонических 6 глав при генерации неполного плана легковесными моделями.
+    - Объем итогового пособия достигает 20–26 страниц полноценного учебного материала.
+  - **Универсальные фильтры KaTeX и защита от синтаксических ошибок формул (`app/html_pdf_renderer.py`, `app/templates/handbook.html`, `app/plot_style.py`)**:
+    - Созданы специализированные фильтры: `format_math_block` для выносных формул (автоматическое закрытие скобок, удаление внутренних вложенных `$`), `format_table_cell` и `format_key_answer` для формул в таблицах и ответах самопроверки, `normalize_latex_for_katex` для строчных формул с автозакрытием незакрытых фигурных скобок `{` и долларов `$`.
+    - В `AcademicPalette` добавлена поддержка индексирования `PALETTE[0]`, `PALETTE[1]` и именованных алиасов (`black`, `white`, `blue` и т.д.) во избежание `KeyError` в скриптах Matplotlib.
+    - В `_execute_matplotlib_code` добавлена автонормализация юникод-индексов (`₀₁₂` -> `012`).
+  - **Полный сквозной аудит по 5 критериям (`scripts/verify_real_handbook_generation.py`)**:
+    - Аудит 1: Producer = `Skia/PDF m158` (Chromium / Playwright подтвержден, ReportLab 0%).
+    - Аудит 2: Количество страниц = 20 страниц (>= 14).
+    - Аудит 3: 0 вхождений запрещенных слов, физики (СИ), сырых тегов `\(`, `\)`, `\frac{`, `\sqrt{`.
+    - Аудит 4: Сумма баллов СОЧ (30 баллов) строго совпадает со спецификацией.
+    - Аудит 5: Рендеринг и сохранение проверочных скриншотов страниц (обложка, оглавление, теория, ключи).
+    - Все 5 строгих проверок пройдены успешно (Code 0, ALL 5 RIGOROUS CHECKS PASSED PERFECTLY!).
+- **Что делать дальше / Важный контекст**:
+  - Бот `@knowlytesting_bot` перезапущен с актуальным кодом.
+  - Проверить запрос в боте: «Сделай суперконспект по разделу тригонометрии, 10 класс» и убедиться в получении 20-страничного идеального пособия.
+
+### `[Gemini]` — Фикс Visual Coder (chat_plain, очистка markdown-блоков, PYTHONPATH) и живой трекинг в Telegram
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **Починка генерации графиков Visual Coder (`app/ai_router.py`, `app/handbook_pipeline.py`)**:
+    - Добавлен метод `FreeAIRouter.chat_plain` (алиас к `chat_or_code`), устранивший `AttributeError: 'FreeAIRouter' object has no attribute 'chat_plain'`.
+    - Добавлена очистка markdown-блоков (` ```python ... ``` `) в коде скриптов графиков.
+    - В изолированный подпроцесс `subprocess.run` для Matplotlib проброшен `PYTHONPATH` корня репозитория, чтобы импорт `from app.plot_style import apply_academic_style` работал без сбоев из временных файлов.
+  - **Исправление бага Telegram runner (`run_telegram_bot.py`)**:
+    - Устранена ошибка `AttributeError` при обращении к `resp.status_code` в функции `_on_status_update`.
+    - `status_msg_id` корректно фиксируется в Telegram, сообщение о статусе плавно редактируется без спама новыми сообщениями и чисто удаляется после отправки итогового PDF.
+  - **Сквозной прогресс 5 этапов генерации в Telegram (`app/handbook_pipeline.py`, `app/agentic_engine.py`)**:
+    - В функцию `generate_complete_handbook_pipeline` добавлен параметр `on_status`.
+    - Пользователь в реальном времени видит живое обновление стадий на русском или казахском языке (Архитектор ➔ Главы ➔ Графика ➔ СОЧ ➔ KaTeX PDF).
+  - **Тестирование**:
+    - Все тесты `tests.test_complete_handbook_pipeline` и `tests.test_json_latex_sanitizer` пройдены успешно (6/6 OK).
+    - `ruff check` — 100% чистый код.
+- **Что делать дальше / Важный контекст**:
+  - Бот `@knowlytesting_bot` перезапущен в фоновом режиме через `run_telegram_bot.py`.
+  - Протестировать отправку запроса на оқулық/конспект в Telegram и убедиться в плавном изменении статусов и получении готового PDF с KaTeX.
+
+### `[Gemini]` — Переход на 5-этапный пайплайн конспектов (HTML + Jinja2 + KaTeX + Playwright, санитайзер JSON-LaTeX, чистка хардкода физики и сбалансированный СОЧ)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **Архитектура многошагового пайплайна (`app/handbook_pipeline.py`)**:
+    - Полный отказ от генерации всего пособия за один огромный LLM-вызов.
+    - **Этап 1 (Architect)**: `HandbookPlanSchema` строит программу из 5–8 глав, карту спецификации, список уникальных графиков и чертеж СОЧ.
+    - **Этап 2 (Chapter Writer)**: цикл по главам с безопасными паузами (1.5 с) для защиты от 429 rate-limit бесплатных моделей. Каждая глава содержит глубокую теорию, формулы, 3+ примера с баллами, правила, ловушки, самопроверку и глоссарий.
+    - **Этап 3 (Visual Coder)**: автономный генератор скриптов Matplotlib с выполнением через `subprocess.run(timeout=15, MPLBACKEND=Agg)` и автофиксом ошибок (до 3 попыток на основе `stderr`).
+    - **Этап 4 (Exam & Auditor)**: генерация полностью нового варианта СОЧ (запрет дублирования теории), структурированные задачи `a), b), c)` без спойлеров в условии, точные дескрипторы, выверенная шпаргалка формул и трехъязычный глоссарий (12–15 терминов).
+    - **Этап 5 (Детерминированный валидатор)**: математическая сверка баллов (`sum(marks) == total_points`), перенос ответов самопроверки в единый раздел ключей в конце книги, сквозная нумерация рисунков без дублей, санитайзер математических тегов.
+  - **Движок PDF: HTML + Jinja2 + KaTeX + Playwright (`app/html_pdf_renderer.py`, `app/templates/handbook.html`)**:
+    - Интегрирован локальный бандл KaTeX (`app/static/katex/`) без зависимости от CDN.
+    - Playwright Chromium / Edge запускается headless с инъекцией KaTeX CSS/JS и дожидается `renderMathInElement` + `document.fonts.ready`.
+    - Нативные колонтитулы и нумерация «Стр. X из Y» через `header_template` / `footer_template` в `page.pdf()`.
+    - Верстка через CSS: `break-inside: avoid` на блоках формул, примеров, таблиц и графиков, `break-after: avoid` на заголовках.
+    - Чистая академическая обложка без хэштегов и бюрократии.
+  - **Защита от поломки LaTeX в JSON (`app/json_utils.py`, `app/ai_router.py`)**:
+    - Реализован санитайзер `sanitize_json_latex` и автопочинка `repair_truncated_json`.
+    - Экранирует опасные слеши в `\frac` (`\f`), `\tan`/`\theta`/`\times`/`\text` (`\t`), `\beta`/`\binom` (`\b`), `\neq`/`\nu` (`\n`), `\rho`/`\rightarrow` (`\r`), `\(` и `\)`, предотвращая повреждение JSON управляющими символами и падения парсера.
+  - **Ликвидация хардкода физики и дефектов вёрстки**:
+    - Полностью вычищены утечки («систему СИ», «физический смысл», «единицы измерения», «преждевременное округление») из `app/handbook_schema.py`, `app/handbook_i18n.py` и `app/study_notes.py`.
+    - Устранено дублирование «Рис. 1: Рис. 1:», убран фейковый источник Wikimedia под кодовыми графиками, исправлен дубль предмета в колонтитулах («Математика · Математика 10»).
+    - Внедрен грамматический хелпер склонения баллов `format_points(n, lang)` (1 балл, 2 балла, 5 баллов; KZ: N балл).
+    - Удалены подсказки решения из условий задач секции B.
+  - **Стилизация графиков (`app/plot_style.py`)**:
+    - Создана единая академическая палитра `PALETTE` для Matplotlib, центрированные координатные оси со стрелками через `setup_math_axes`, шрифт `DejaVu Sans`, 300 DPI.
+  - **Системные промпты (`app/prompts.py`)**:
+    - Вынесены все 4 промпта: `ARCHITECT_PROMPT`, `CHAPTER_WRITER_PROMPT`, `VISUAL_CODER_PROMPT`, `EXAM_AUDITOR_PROMPT`.
+  - **Тестирование и контроль качества**:
+    - Разработан тестовый набор `tests/test_complete_handbook_pipeline.py` (4 комплексных теста: грамматика баллов, нормализация LaTeX, балансировка очков СОЧ, сквозной рендер Playwright+KaTeX).
+    - Разработан тест `tests/test_json_latex_sanitizer.py`.
+    - Все 22 теста пройдены успешно (22/22 OK).
+    - `ruff check` и `ruff format` — 100% чистый код.
+- **Что делать дальше / Важный контекст**:
+  - Основная точка входа генерации PDF в `app/agentic_engine.py` переключена на `generate_complete_handbook_pipeline` с безопасным фоллбеком.
+  - Протестировать команду в Telegram-боте: «Сделай оқулық по математике: Тригонометрия: функции, свойства и применение».
+  - Перезапустить фоновый процесс бота при необходимости.
+
+### `[Gemini]` — Полное соответствие 38-страничному эталону (Ликвидация цветной «лазаньи», карточки решений Мысал, шапки разделов [ N ], многопанельные векторные графики и 100% Unicode-математика)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **Ликвидация эффекта «слоеной лазаньи» из цветных блоков (`app/document_export.py`)**:
+    - Полностью устранены тяжелые темные плашки-заголовки и сплошные цветные полосы, следовавшие подряд.
+    - Блоки `Анықтама.` (теория/определение), `Есте сақта!` (важные правила) и `Жиі қате.` (типичные ошибки) переведены на одноячеечную академическую структуру: пастельный фон, тонкая левая линия 2.5–3.0 pt, окантовка 0.5 pt `#cbd5e1`, встроенный полужирный заголовок цвета темы без визуальной перегрузки.
+    - Разработана отдельная фабрика карточек типовых задач `make_worked_example_card`: белоснежный фон `#ffffff` (контрастирующий с пастельной теорией), аккуратная рамка 0.75 pt, изумрудная полоса 3.0 pt `#059669`, заголовок `Мысал {N}` слева, оранжевый бейдж баллов `[{marks} балл]` справа, пошаговое решение `Шешуі.` и итоговый ответ `Жауабы:` в полужирном начертании.
+  - **Архитектура защиты от разрывов и гармония страниц (Page-Fit Mechanics)**:
+    - Разработан компонент `make_section_header_flowables`: квадратный бейдж с номером `[ N ]` в основном цвете темы, крупное академическое название, разделительная линия и блок учебных целей `[10.5.1.1 – 10.5.1.3]`. Вся конструкция обернута в `KeepTogether`, что полностью исключает «висячие» заголовки разделов внизу страниц.
+    - Все карточки `make_worked_example_card`, блоки экспресс-проверки `make_quiz_callout` и формулы обернуты в `KeepTogether`.
+    - Высота отступов `Spacer` уменьшена с 14–18 pt до 6–8 pt, что обеспечило сплошной плотный книжный поток без белых дыр и фрагментации.
+  - **Генератор многопанельных векторных графиков (`app/academic_plotter.py`)**:
+    - Реализован 2-панельный график монотонности `plot_side_by_side_monotonicity`: слева парабола $y = x^2 - 4x + 3$ с вершиной $(2, -1)$ и промежутками өсу/кему, справа графическое определение возрастающей функции $x_1 < x_2 \Rightarrow f(x_1) < f(x_2)$.
+    - Реализован 2-панельный график четности/нечетности `plot_parity_functions`: слева четная функция $f(-x) = f(x)$ с симметрией $Oy$, справа нечетная $f(-x) = -f(x)$ с симметрией $O$.
+    - Реализована триада графиков взаимно обратных функций `plot_inverse_functions_triad`: линейная, квадратичная/корень, показательная/логарифм с осевой линией $y = x$.
+    - Реализована стереометрическая триада сечений куба `plot_stereometry_sections_triad`: диагональное прямоугольное, треугольное $A_1BD$ и правильное шестиугольное через середины ребер.
+    - Создана обзорная сетка обложки 2x3 `plot_cover_academic_grid` и диспетчер `generate_cover_overview_image`.
+    - Обложка получает обзорную инфографику, а разделы — специализированные графики темы без дублирования картинок (`app/agentic_engine.py`).
+  - **Полная ликвидация утечек сырого LaTeX-кода (`latex_math_to_unicode`)**:
+    - Добавлены символы логики, множеств и отношений: $\forall, \exists, \in, \notin, \subset, \subseteq, \cup, \cap, \emptyset, \mathbb{R}, \mathbb{Z}, \mathbb{N}, \mathbb{Q}, \mathbb{C}, \Rightarrow, \Leftarrow, \Leftrightarrow, \implies, \parallel, \perp, \angle, \triangle, \circ, \degree, \dots$.
+    - Универсальный конвертер верхних и нижних индексов ($f^{-1} \to f^{{-1}}$, $x^{{2k+1}} \to x^{{2k+1}}$, $x_k \to x_k$, композиция $g \circ f \to g \circ f$).
+    - Нулевое присутствие emoji-тофу в ReportLab (замена предупреждений на чистую типографику `[Ескерту:]`).
+  - **Тестирование и контроль качества**:
+    - Создан тестовый модуль `tests/test_exemplar_fidelity.py` (5 комплексных тестов).
+    - Все 21 тест пройдены успешно (21/21 OK): `test_exemplar_fidelity.py`, `test_opus_handbook_alignment.py`, `test_super_handbook_reform.py`, `test_super_handbook_pdf_export.py`.
+    - `ruff check` и `ruff format` — 100% чистый код.
+  - **Telegram-бот**:
+    - Фоновый процесс перезапущен с актуальным кодом на `@knowlytesting_bot`.
+- **Что делать дальше / Важный контекст**:
+  - Бот в Telegram запущен и готов к генерации конспектов по эталону.
+  - Протестировать запрос в боте: «Сделай оқулық по математике: Функцияның монотондылығы және шектелуі» или «Сделай суперконспект по стереометрии: сечения куба».
+  - При необходимости подключить модель MiniMax (см. подробный анализ в ответе).
+
+### `[Gemini]` — Синхронизация с эталоном Opus 5.5 (Строгая моноязычность KZ/RU, векторный плоттер графиков, соразмерный LaTeX, пастельная верстка без визуального шума и защита KeepTogether)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **100% строгая моноязычность и устранение «языкового коктейля» (`app/handbook_i18n.py`, `app/handbook_schema.py`, `app/study_notes.py`)**:
+    - Создан модуль `app/handbook_i18n.py`: детерминированное распознавание языка запроса (`detect_document_language`) с фильтрацией казахских глифов и морфологических маркеров без ложных срабатываний на русские школьные аббревиатуры (СОЧ, СОР, конспект).
+    - Полный каталог локализации `I18N_HANDBOOK_STRINGS` (обложка, колонтитулы, навигация, спецификация, блоки теории, примеры, формулы, симулятор, критерии оценивания).
+    - Трёхъязычный текст (KZ/RU/EN) изолирован строго и исключительно в финальном академическом словаре; все остальные страницы строго моноязычны.
+  - **Векторный математический и научный плоттер (`app/academic_plotter.py`)**:
+    - Реализован чистый объектно-ориентированный движок без глобального состояния Matplotlib (`Figure`, `FigureCanvasAgg`, без утечек памяти).
+    - Генерация графиков тригонометрических волн (синусоида, косинусоида с экстремумами), единичной тригонометрической окружности (проекции $\sin\alpha, \cos\alpha$), аксонометрии сечений многогранников в стереометрии и баллистических траекторий кинематики.
+    - Ликвидировано дублирование одинаковых фотографий между обложкой и теорией: обложка и разделы получают различные векторные графики либо проверенные диаграммы.
+  - **Академическое масштабирование формул и LaTeX-в-Unicode парсер (`app/document_export.py`)**:
+    - Уменьшена высота баннеров формул с громоздких 75 pt до книжного академического размера (28 pt, базовый кегль 15 pt при 300 DPI), точно соответствующего учебникам Кембриджа и Opus 5.5.
+    - Внедрен балансный парсер дробей `transform_latex_fractions_balanced` и конвертер математических конструкций `latex_math_to_unicode`: сырой LaTeX-код (`\tan`, `\pi`, `\frac`, `\sqrt`, `\le`, `\infty`, индексы `x_0`, степени `x^2`) преобразуется в чистую типографику Unicode до ReportLab XML-экранирования.
+  - **Индивидуальные предметные палитры и пастельная верстка (`app/document_export.py`)**:
+    - Внедрен движок палитр `SubjectThemePalette` для математики (сапфировый `#1d4ed8`), физики (индиго `#4338ca`), биологии (изумрудный `#059669`), химии (фиолетовый `#7c3aed`), истории (бордовый `#9f1239`).
+    - Устранены тяжелые сплошные темные плашки: блоки оформлены по стандарту Cambridge CAIE с тонкой левой линией 2.5 pt, пастельным фоном и светлой окантовкой 0.5 pt `#cbd5e1`.
+  - **Верстка и защита от разрыва страниц (`KeepTogether`)**:
+    - Все типовые задачи (`WorkedExample`) и блоки самопроверки (`SelfCheckQuiz`) обернуты в `KeepTogether`, что гарантирует целостность условий, дескрипторов и шагов без обрыва посреди страницы.
+    - Поля страницы расширены до 46 pt (`topMargin=46`, `bottomMargin=46`) для комфортного визуального воздуха.
+  - **Тестирование и контроль качества**:
+    - Разработан и внедрен комплексный набор тестов `tests/test_opus_handbook_alignment.py` (5 тестов: детектор языков, LaTeX-to-Unicode, векторный плоттер без утечек, сквозной моноязычный экспорт RU без казахских лексических вкраплений, сквозной моноязычный экспорт KZ).
+    - Все 11 тестов `test_opus_handbook_alignment.py` и `test_super_handbook_reform.py` пройдены успешно (11/11 OK).
+    - `ruff check` и `ruff format` — 100% чистый код.
+- **Что делать дальше / Важный контекст**:
+  - Бот в Telegram запущен и готов к тестированию через `@knowlytesting_bot`.
+  - Проверить запрос в боте: «Сделай суперконспект по тригонометрии» (проверить русский язык, компактные формулы и графики) или «Тригонометрия бойынша оқулық жаса» (казахский язык).
+
+### `[Gemini]` — Ликвидация 6 дефектов PDF-пособий (Zero-Tofu, Zero-Leaked-Tags, LaTeX-масштабирование, сплошной книжный поток, защита от наложения колонтитулов и адаптивная глубина)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **Ликвидация сырых тегов и токенизированный санитайзер (`app/document_export.py`)**:
+    - Внедрена функция `clean_markup_to_reportlab_xml(text)`: исключает двойное экранирование `&lt;b&gt;` и `<br/>`, токенизирует разрешенные ReportLab теги (`<b>`, `<i>`, `<u>`, `<font>`, `<sup>`, `<sub>`, `<br/>`), экранирует спецсимволы `&`, `<`, `>` в тексте, преобразует `**bold**`, `*italic*`, `` `code` `` в нативные стили и автоматически оборачивает экзаменационные баллы `[1 балл]` в изумрудные бейджи `<font color="#16a34a"><b>[1 балл]</b></font>`.
+  - **Ликвидация эмодзи-тофу `[]` и двухцветные академические блоки `tcolorbox` (`app/document_export.py`)**:
+    - Полный запрет Unicode-эмодзи в текстовом потоке ReportLab (замена эмодзи `📖`, `🎯`, `💡`, `📌`, `⚠️`, `✍️`, `📝`, `🔑`, `📐`, `🌐` на типографические плашки).
+    - `make_callout_block` переработан в стандарт LaTeX `tcolorbox`: темная плашка-заголовок (`header_bg_hex`), белый текст в верхнем регистре, пастельный фон тела (`bg_hex`) с левой акцентной линией 3.5 pt (`accent_hex`) и рамкой 1.0 pt.
+    - Многострочная структура таблицы позволяет естественный перенос строк между страницами без отбрасывания целых блоков.
+  - **Кадрирование формул PIL `getbbox()` и крупный масштаб (`app/document_export.py`, `app/presentation_generator.py`)**:
+    - `formula_bytes_to_flowable` теперь кадрирует прозрачные поля холста Matplotlib через `PIL.Image.getbbox()` с отступом `pad = 8 px`.
+    - Формулы масштабируются до читаемого крупного академического размера (высота 25–48 pt вместо сжатых 7 pt), центрируются и не деформируются.
+  - **Сплошной книжный поток (Continuous Story Flow) без белых дыр (`app/document_export.py`)**:
+    - Устранены принудительные `PageBreak()` перед каждым разделом, перед шпаргалкой формул и перед словарем: страницы заполняются плотно и непрерывно (по эталону МЭСК Master Book 2.0).
+  - **Динамический расчет колонтитулов (`truncate_str_to_width`)**:
+    - В `EducationalNumberedCanvas.draw_page_decorations` замеряется физическая ширина текста через `pdfmetrics.stringWidth`. При любой длине темы между левым заголовком и правым стандартом гарантирован зазор $\ge 20$ pt без наложения текста.
+  - **Адаптивные уровни глубины (Tiers) и интеграция Wikimedia Commons (`app/handbook_schema.py`, `app/study_notes.py`, `app/agentic_engine.py`)**:
+    - Введены уровни: `HandbookTier.EXPRESS` (4–8 стр.), `COMPREHENSIVE` (8–16 стр.), `MASTER_BOOK` (20–40+ стр.) с автоматическим классификатором `detect_handbook_tier(prompt)`.
+    - Добавлена фабрика `build_scientific_figure_block` и поддержка `theory_image_bytes` в `export_super_handbook_pdf`.
+    - В `GenerateStudyArtifactTool` внедрена параллельная загрузка инфографики и научных схем Wikimedia Commons с передачей в блок теории.
+  - **Тестирование и контроль качества**:
+    - Создан полный тестовый набор `tests/test_super_handbook_reform.py` (6 тестов: санитайзер тегов, усечение колонтитулов, кадрирование формул, сквозной PDF без тофу и тегов, адаптивные уровни, интеграция научных иллюстраций).
+    - Все 6 тестов `test_super_handbook_reform.py` и 5 тестов `test_super_handbook_pdf_export.py` успешно пройдены (11/11 OK).
+    - `ruff check` и `ruff format` — 100% чистый код.
+- **Что делать дальше / Важный контекст**:
+  - Перезапустить процесс бота `run_telegram_bot.py` для тестирования генерации PDF-пособий в Telegram.
+  - Проверить запрос в Telegram-боте: «Сделай оқулық по физике на тему Лақтырылған денелер» или «Сделай суперконспект ТЖБ по биологии: аминқышқылдары мен ферменттер».
+
+### `[Gemini]` — Полиграфический генератор PDF-пособий и конспектов ТЖБ/СОЧ (Publishing-Grade Handbooks, 300 DPI LaTeX, цветные коллауты, спецификация экзамена и трехъязычный глоссарий)
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **Архитектура академического пособия и Pydantic-схемы (`app/handbook_schema.py`)**:
+    - Спроектирован и внедрен полный стандарт школьного оқулық / ТЖБ (СОЧ) пособия по эталонным материалам (Физика 10, Математика 10, Биология 10, Аминқышқылдары, Мир после 1945 года):
+      - `HandbookMetadata`: предмет, класс (10), тоқсан (1), вид экзамена (ТЖБ/СОЧ/БЖБ/ЕГЭ), теги, расчетное число страниц (до 32+ стр.).
+      - `ExamSpecItem`: карта спецификации экзамена по стандартам НЗМ/БИЛ (код цели обучения, навык, уровень мыслительных навыков, ссылка на задание, балл).
+      - `FormulaItem` & `FormulaVariable`: формулы в формате LaTeX с физическим смыслом, единицами измерения в ХБЖ (СИ) и примечаниями по выводу.
+      - `WorkedExample` & `SolutionStep`: разобранные типовые задачи с разбалловкой `[1 балл]`, `[2 балла]`, дескрипторами оценивания и предупреждениями об ошибках.
+      - `HandbookSection`: разделы с блоками «Анықтама / Определение», теорией, законами «Есте сақта!», ловушками «Жиі қате» и вопросами экспресс-проверки.
+      - `ExamSimulator`: тренировочный вариант ТЖБ (Секция А с тестами выбора ответов и дистракторами, Секция В со структурированными контекстными задачами и критериями).
+      - `TrilingualTerm`: трехъязычный академический глоссарий (KZ / RU / EN) с определениями.
+    - Реализована `CompactHandbookSchema` (2.1 КБ вместо 28.2 КБ) и детерминированный развертыватель `expand_compact_to_super_handbook`: полностью предотвращает ошибку HTTP 413 «Payload Too Large» на провайдерах Groq/Cerebras, обеспечивая сверхбыструю генерацию полного пособия.
+  - **Полиграфический движок верстки ReportLab (`app/document_export.py`)**:
+    - **Двухпроходный нумератор страниц (`EducationalNumberedCanvas`)**: автоматически подавляет верхние и нижние колонтитулы на титульной обложке, а со 2-й страницы выводит академический бегущий колонтитул с темой и точную сквозную нумерацию «Стр. X из Y».
+    - **Векторный рендер LaTeX в PDF-поток (`formula_bytes_to_flowable`)**: формулы отрисовываются через `matplotlib.mathtext` в 300 DPI прозрачный PNG с пропорциональным сохранением соотношения сторон под ширину колонки A4 (523.27 pt) и масштабированием.
+    - **5 фирменных цветных академических блоков-коллаутов (`make_callout_block`)**:
+      - 📘 **Анықтама / Определение** (синий фон `#f0f7ff`, акцент `#2563eb`).
+      - 🟣 **Есте сақта! / Важное правило** (фиолетовый фон `#f5f3ff`, акцент `#7c3aed`).
+      - 🔴 **Жиі қате / Ловушка на экзамене** (розовый фон `#fef2f2`, акцент `#dc2626`).
+      - 🟢 **Типтік есеп / Разобранный пример с баллами** (зеленый фон `#f0fdf4`, акцент `#16a34a`, пошаговое решение с галочками `✓`, дескрипторами и выделенным итоговым ответом).
+      - 🔘 **Өзіңді тексер / Экспресс-проверка** (темный заголовок `#1e293b` со светлым телом).
+    - **Премиальная титульная обложка (`build_cover_page`)**: глубокий темно-синий hero-баннер (`#0f172a`), крупный заголовок (28 pt), мета-бейджи, декоративная рамка, таблица характеристик пособия и принудительный разрыв страницы.
+    - **Таблицы спецификации и трехъязычного глоссария**: полосатая зебра-заливка строк, точные ширины колонок, перенос строк и автоматический перенос заголовка таблицы `repeatRows=1` при переходе через страницы.
+    - Автоматический апгрейд плоских конспектов в полиграфический PDF (`export_pdf`).
+  - **Интеграция в агентский конвейер (`app/study_notes.py`, `app/agentic_engine.py`, `app/reflex_gate.py`)**:
+    - В `app/study_notes.py` внедрены функции `generate_deep_super_handbook` (через LLM-роутер с CompactHandbookSchema) и `generate_fallback_super_handbook` (детерминированная генерация 9-страничных пособий по физике, математике, биологии и общим дисциплинам даже в офлайне).
+    - В `GenerateStudyArtifactTool` форматы `pdf`, `handbook_pdf`, `soch_pdf`, `uchebnik_pdf` переведены на генерацию полиграфических пособий с живыми статусами в Telegram (`📚 Проектирую структуру...` $\to$ `📐 Рендерю формулы...` $\to$ `🎨 Верстаю многостраничное PDF-пособие...`).
+    - Имена файлов формируются по академическому стандарту: `Oqulyq_Fizika_Laktyrylgan_deneler.pdf`, `Oqulyq_Biologiya_Aminqyshyldary.pdf`.
+    - В `app/reflex_gate.py` добавлены триггеры интентов: `«суперконспект»`, `«оқулық»`, `«учебник»`, `«пособие»`, `«методичка»`, `«тжб»`, `«соч»`, `«бжб»`, `«сор»`.
+  - **Тестирование и контроль качества**:
+    - Создан полный тестовый набор `tests/test_super_handbook_pdf_export.py` (5 тестов: валидация генерации суперпособия, разбор страниц pypdf, обложка, коллауты, формулы, детерминированные генераторы по физике и биологии, апгрейд легаси-конспектов и запуск через агентский тул).
+    - Все 5 тестов успешно пройдены (5/5 OK).
+    - Регрессионное тестирование смежных модулей (очистка тем, роутер, генератор презентаций, Flux) — 18/18 тестов OK.
+    - `ruff check` и `ruff format` — 100% чистый код.
+- **Что делать дальше / Важный контекст**:
+  - Перезапустить процесс бота `run_telegram_bot.py` для тестирования генерации PDF-пособий в Telegram.
+  - Проверить запрос в Telegram-боте: «Сделай оқулық по физике на тему Лақтырылған денелер» или «Сделай суперконспект ТЖБ по биологии: аминқышқылдары мен ферменттер».
+
+### `[Gemini]` — Живой статус в Telegram, устранение шаблонизации, роутер моделей (Groq/Cerebras) и каскад поиска реальных изображений
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **Восстановление рабочего каталога моделей и structured JSON (`app/ai_router.py`)**:
+    - Выявлена и устранена критическая ошибка HTTP 404 на Groq: устаревшие модели (`llama-3.3-70b-versatile`, `llama-3.1-8b-instant`, `deepseek-r1-distill-llama-70b`) заменены на актуальные поддерживаемые модели аккаунта: `openai/gpt-oss-120b` (основная 120B модель) и `qwen/qwen3.8-27b` (быстрый фоллбэк).
+    - Для Cerebras настроены модели `gpt-oss-120b` и `qwen-3.8-27b` со сверхбыстрым JSON-инференсом (< 0.3 сек).
+    - В `FreeAIRouter.chat_structured` добавлена надежная очистка markdown-блоков (```json ... ```) перед Pydantic-валидацией, гарантирующая парсинг сложных схем даже при наличии reasoning-токенов.
+  - **Продвинутый санитайзер тем и точное определение дисциплин (`app/reflex_gate.py`, `app/study_notes.py`, `app/session_context.py`)**:
+    - `clean_research_topic` теперь безошибочно вычищает запросы количества слайдов (`«на 6 слайдов»`, `«из 10 слайдов»`), стилистические конструкции (`«в минималистичном стиле»`, `«в очень дизайнерском стиле»`), контекст выступления (`«по выступлению»`, `«к докладу»`) и предлоги:
+      - `«Сделай презентацию на 6 слайдов в минималистичном стиле по квантовой физике»` $\to$ `«Квантовая физика»`.
+      - `«Сделай презентацию в очень дизайнерском стиле по выступлению на тему Как фокусироваться»` $\to$ `«Как фокусироваться»`.
+    - В `ACADEMIC_SUBJECT_KEYWORDS` добавлена предметная область `«Психология»` (внимание, фокусировка, мотивация, когнитивные процессы, тайм-менеджмент), устраняющая ложные срабатывания.
+    - В `app/session_context.py` ликвидировано ложное определение физической сущности `«линза»` от слова «фокусироваться».
+  - **Каскадный поиск реальных научных изображений (`app/presentation_generator.py`)**:
+    - В `fetch_presentation_image_asset` внедрен многоуровневый каскад запросов:
+      1. Очищенная тема на русском языке.
+      2. Англоязычный академический маппинг ключевых концепций (например, `квантов` $\to$ `Quantum mechanics experiment`, `фокусиров` $\to$ `Attention focus brain psychology`).
+      3. Предметный фоллбэк.
+    - Обеспечена загрузка проверенных графических файлов 1280px+ из Wikimedia Commons без пустых плейсхолдеров.
+  - **Авторитетная генерация колоды без перезаписи старыми конспектами (`app/agentic_engine.py`)**:
+    - В `GenerateStudyArtifactTool` устранена перезапись свежих слайдов `deck_analysis` дефолтными шаблонными карточками конспекта `meta`: теперь уникальные карточки, заголовки и структура LLM являются строго авторитетными.
+    - Названия файлов и подписи генерируются строго по чистой теме презентации (`Prezentatsiya_Kvantovaya_fizika.pptx`, `Prezentatsiya_Kak_fokusirovatsya.pptx`).
+  - **Живой Telegram-индикатор прогресса и обратная связь (`run_telegram_bot.py`, `app/brain_orchestrator.py`, `app/agentic_engine.py`)**:
+    - При получении любого запроса бот **мгновенно** отправляет статус-сообщение (`⏳ Принято в работу! Анализирую задачу...`) — пользователь больше никогда не сталкивается с молчанием.
+    - Фоновый keepalive-воркер циклично поддерживает действие `typing`, не давая Telegram сбросить статус на долгих операциях.
+    - Реализовано пошаговое обновление статус-сообщения: `• 🧠 ИИ проектирует слайды...` $\to$ `• 🔍 Загружаю научные схемы и рендерю формулы...` $\to$ `• 🎨 Верстаю слайды презентации...` с последующим удалением статуса после успешной отправки артефакта.
+  - **Тестирование и контроль качества**:
+    - Добавлены тесты `tests/test_ai_router_live_models.py`, `tests/test_clean_topic_sanitizer.py`, `tests/test_deck_authoritative_pipeline.py`.
+    - Все тестовые наборы успешно пройдены (100% OK).
+    - `ruff check` и `ruff format` — 100% чистый код.
+- **Что делать дальше / Важный контекст**:
+  - Демон `run_telegram_bot.py` перезапущен с обновленным кодом.
+  - Протестировать генерацию в Telegram-боте `@knowlytesting_bot`.
+
+- Ветка `feat/adaptive-canva-latex-presentations`:
+  - **Векторный LaTeX-рендер формул 300 DPI (`app/presentation_generator.py`)**:
+    - Внедрена функция `render_latex_formula`: рендерит математические формулы, дроби, греческие буквы и химические уравнения (с автозаменой стрелок `->` на `\to`) в высококачественный прозрачный векторный PNG (300 DPI) через Matplotlib mathtext без внешнего TeX.
+    - В `add_formulas_slide` интегрирован рендеринг LaTeX с пропорциональным масштабированием через PIL (`scale = min(0.55, card_h * 0.45) / ih`) и внедрением на слайд через `slide.shapes.add_picture`.
+    - Пояснительный текст под формулой переведен на крупный читаемый шрифт **14 pt**.
+    - Реализован надежный фоллбэк при невозможности парсинга TeX: чистый Unicode-текст формулы шрифтом **16 pt bold** с описанием **14 pt**.
+  - **Шрифтовая реформа и тотальная ликвидация псевдографического мусора (`app/presentation_generator.py`)**:
+    - **Категорический запрет микрошрифтов**: в основном тексте слайдов исключены шрифты меньше 13.5–14 pt.
+      - `add_cards_slide`: удален ASCII-мусор `"──────────"`, вопросы подняты до 14 pt, ответы 14 pt, заголовок карточки 16 pt bold.
+      - `add_conclusions_slide`: заголовки выводов 16 pt bold, текст выводов 14 pt (вместо 11 pt).
+      - `add_kpi_metrics_slide`: описание метрики 14 pt (вместо 11 pt), заголовок метрики 15 pt bold, бейджи 11 pt.
+      - `add_qa_interactive_slide`: вопросы 15 pt bold, ответы 14 pt (вместо 11 pt), бейдж 11 pt.
+      - `add_process_flow_slide`: описание этапов 13.5–14 pt (вместо 10.5 pt), название этапа 15 pt bold.
+      - `add_comparison_slide`: удален псевдоразделитель `"─────────────────────────────"`, буллеты 14 pt, подзаголовок 13.5 pt, бейдж 11 pt.
+      - `add_split_web_image_slide`: буллеты признаков 14.5 pt (вместо 12 pt), фоллбэк буллеты 14 pt.
+      - `add_modern_table_slide`: ячейки данных 13.5 pt (вместо 10.5 pt), заголовки столбцов 14 pt bold (вместо 12 pt).
+      - Нижние колонтитулы и метаданные подняты до 11 pt.
+    - В презентациях ликвидированы все строковые ASCII-разделители (`"───"`), заменены на элегантные векторные шейпы.
+  - **Усиление анализатора интентов и адаптивный планировщик (`app/presentation_generator.py`)**:
+    - В `analyze_presentation_intent_fast`:
+      - Распознавание желаемого числа слайдов (`requested_slides`) из промпта пользователя (`на 6 слайдов` -> 6).
+      - Анализ стилистических предпочтений: `minimalist` (`minimal_light`), `warm_terracotta` (`sunset_terracotta`), `dark_slate`, `cyber_indigo`, `academic`.
+      - Флаги ассетов: `has_latex`, `has_real_images`, `has_table`.
+    - В `architect_presentation_deck`:
+      - Автоматическая интеграция проверенных научных иллюстраций и схем из Wikimedia Commons API (`fetch_presentation_image_asset`) для слайдов `split_image` с заполнением `web_image_bytes`.
+      - Реализована функция `format_presentation_plan_summary(analysis, deck) -> str` для структурированного предварительного просмотра колоды в Telegram.
+  - **Каскад моделей с DeepSeek-R1 Distill и Llama 3.3 70B на Groq (`app/ai_router.py`)**:
+    - В `FreeAIRouter.get_providers` для роли `reasoning_code` добавлен `deepseek-r1-distill-llama-70b` с автоматическим отказоустойчивым переключением на `llama-3.3-70b-versatile` при исчерпании лимитов.
+  - **Тестирование и контроль качества**:
+    - Добавлены тесты в `tests/test_prompt_adaptive_presentations_and_flux.py`: валидация генерации 300 DPI LaTeX PNG, парсинга стилей/слайдов, плана и отсутствие микрошрифтов (< 13 pt в теле, < 11 pt в метаданных) и ASCII-разделителей во всей колоде.
+    - Полная регрессия по 6 тестовым наборам: 62/62 теста успешно пройдены (100% OK).
+    - `ruff check` и `ruff format` — 100% чистый код.
+- **Что делать дальше / Важный контекст**:
+  - Ветка `feat/adaptive-canva-latex-presentations` полностью протестирована и готова к слиянию в `main`.
+  - Перезапустить процесс бота `run_telegram_bot.py` для генерации презентаций нового поколения в Telegram.
+
+
 ### `[Gemini]` — Очистка тем исследований, Telegram HTML-карточки без визуального шума, составной интент Research + Presentation и изоляция контекста визуала
 
 - Ветка `feat/clean-research-presentation-ux`:

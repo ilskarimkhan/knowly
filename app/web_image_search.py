@@ -63,6 +63,8 @@ def parse_wikimedia_results(
     data: dict, min_width: int = MIN_WIDTH, min_height: int = MIN_HEIGHT
 ) -> list[dict]:
     """Parses Wikimedia Commons API JSON response into verified image candidate dictionaries."""
+    from app.media_orchestrator import normalize_wikimedia_thumb_url, passes_media_stage12_filter
+
     results = []
     pages = data.get("query", {}).get("pages", {})
     if not isinstance(pages, dict):
@@ -77,16 +79,20 @@ def parse_wikimedia_results(
             continue
 
         info = image_info_list[0]
-        raw_url = info.get("thumburl") or info.get("url")
+        raw_url = normalize_wikimedia_thumb_url(
+            str(info.get("thumburl") or info.get("url") or ""), width=1280
+        )
         url = safe_image_url(raw_url)
         width = info.get("thumbwidth") or info.get("width", 0)
         height = info.get("thumbheight") or info.get("height", 0)
         mime = info.get("mime", "image/jpeg")
 
-        # Skip files that are not raster images, or are too small
+        # Skip files that are not raster images, are too small, or have foreign/junk tags
         if not url or mime not in ("image/jpeg", "image/png", "image/webp"):
             continue
         if width < min_width or height < min_height:
+            continue
+        if not passes_media_stage12_filter(f"{title} {url}", "", "ru", visual_kind="diagram"):
             continue
 
         desc_url = safe_image_url(info.get("descriptionurl", "")) or url
@@ -287,7 +293,7 @@ def normalize_image_query(query: str) -> list[str]:
 
 
 async def search_web_images(query: str, count: int = 3) -> list[dict]:
-    """Multi-provider image search: queries Tavily/Google first, falling back to Wikimedia Commons."""
+    """Multi-provider image search: Tavily/Google/MediaOrchestrator -> Wikimedia Commons."""
     clean_query = query.strip()
     if not clean_query:
         return []
@@ -304,7 +310,39 @@ async def search_web_images(query: str, count: int = 3) -> list[dict]:
         if results:
             return results
 
-        # 3. Always fallback to Wikimedia Commons (reliable, educational, no keys required)
+    # 3. Try Unified Media Orchestrator (PubChem + Wikipedia REST + Wikimedia 1280px + Openverse + cache)
+    try:
+        from app.media_orchestrator import search_verified_images
+
+        verified = await search_verified_images(
+            variants[:3],
+            visual_kind="photo"
+            if any(w in clean_query.lower() for w in ("фото", "реальное", "photo", "портрет"))
+            else "diagram",
+            language="ru",
+            topic=clean_query,
+            count=count,
+            enable_vision=False,
+        )
+        if verified:
+            return [
+                {
+                    "url": a.url,
+                    "title": a.title,
+                    "width": a.width,
+                    "height": a.height,
+                    "mime": "image/png",
+                    "source": a.source_name,
+                    "source_url": a.source_url or a.url,
+                    "_cached_png_bytes": a.png_bytes,
+                }
+                for a in verified
+            ]
+    except Exception as exc:
+        logger.debug("MediaOrchestrator image bridge skipped: %s", exc)
+
+    # 4. Direct Wikimedia Commons fallback
+    for variant in variants:
         results = await search_wikimedia_commons(variant, count)
         if results:
             return results
@@ -339,8 +377,12 @@ async def download_verified_image(
 
     raw_bytes = bytearray()
     current_url = valid_url
+    from app.media_orchestrator import normalize_wikimedia_thumb_url
+
+    current_url = normalize_wikimedia_thumb_url(current_url, width=1280)
+    retried_960 = False
     async with httpx.AsyncClient(timeout=timeout_seconds, follow_redirects=False) as client:
-        for _ in range(4):
+        for _ in range(5):
             async with client.stream("GET", current_url, headers=headers) as resp:
                 if resp.status_code in (301, 302, 303, 307, 308):
                     location = resp.headers.get("location") or resp.headers.get("Location")
@@ -351,6 +393,16 @@ async def download_verified_image(
                         raise ValueError(f"Blocked unsafe redirect URL: {location}")
                     current_url = next_url
                     continue
+                if (
+                    resp.status_code in (400, 404)
+                    and not retried_960
+                    and "wikimedia.org" in current_url
+                ):
+                    retried_960 = True
+                    alt_url = normalize_wikimedia_thumb_url(current_url, width=960)
+                    if alt_url != current_url:
+                        current_url = alt_url
+                        continue
                 if resp.status_code != 200:
                     raise ValueError(f"Failed to fetch image: HTTP {resp.status_code}")
 

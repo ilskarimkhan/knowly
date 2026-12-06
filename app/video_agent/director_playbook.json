@@ -1,0 +1,31 @@
+{
+  "playbooks": {
+    "apple_dont_blink": {
+      "id": "apple_dont_blink",
+      "visual_preset": "apple_obsidian",
+      "font_pair": "apple_precision",
+      "hook_max_sec": 2.2,
+      "min_contrast_switches": 4,
+      "preferred_transitions": ["hard_cut", "zoom_cut", "whip_pan", "zoom_blur", "wipe"],
+      "polarity_arc": ["light", "media", "dark", "dark", "dark", "accent", "media", "light", "dark"]
+    },
+    "anthropic_editorial_launch": {
+      "id": "anthropic_editorial_launch",
+      "visual_preset": "anthropic_editorial",
+      "font_pair": "anthropic_editorial",
+      "hook_max_sec": 2.3,
+      "min_contrast_switches": 4,
+      "preferred_transitions": ["hard_cut", "wipe", "zoom_cut", "whip_pan"],
+      "polarity_arc": ["light", "media", "dark", "light", "dark", "accent", "media", "light", "dark"]
+    },
+    "linear_release": {
+      "id": "linear_release",
+      "visual_preset": "linear_monochrome",
+      "font_pair": "linear_dev",
+      "hook_max_sec": 2.0,
+      "min_contrast_switches": 4,
+      "preferred_transitions": ["hard_cut", "zoom_blur", "whip_pan", "zoom_cut"],
+      "polarity_arc": ["dark", "media", "light", "dark", "dark", "accent", "media", "light", "dark"]
+    }
+  }
+}

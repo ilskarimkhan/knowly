@@ -34,6 +34,9 @@ class IntentType(str, Enum):
     INTEGRATIONS = "integrations"
     PROACTIVE_DIGEST = "proactive_digest"
     NEWS_DIGEST = "news_digest"
+    MEDIA_VIDEO = "media_video"
+    GENERATE_VIDEO = "generate_video"
+    EDIT_ARTIFACT = "edit_artifact"
     PLUGIN_INFO = "plugin_info"
     COMPLEX_AGENTIC = "complex_agentic"
 
@@ -144,16 +147,169 @@ def _extract_schedule_attrs(clean: str) -> dict[str, Any]:
     }
 
 
+_VIDEO_CREATE_PHRASES = (
+    "сделай видео",
+    "создай видео",
+    "сгенерируй видео",
+    "собери видео",
+    "сними видео",
+    "сделай ролик",
+    "создай ролик",
+    "сгенерируй ролик",
+    "собери ролик",
+    "сделай рилс",
+    "создай рилс",
+    "сделай reels",
+    "создай reels",
+    "сделай shorts",
+    "создай shorts",
+    "сделай шортс",
+    "создай шортс",
+    "launch video",
+    "product launch",
+    "лаунч видео",
+    "лаунч-видео",
+    "продукт лаунч",
+    "рекламный ролик",
+    "промо-ролик",
+    "промо ролик",
+    "анимационное видео",
+    "моушн видео",
+    "моушн-видео",
+    "create a video",
+    "generate a video",
+    "make a video",
+    "create video",
+    "generate video",
+    "make a reels",
+    "make a short",
+    "make a promo video",
+)
+
+_VIDEO_CREATE_RX = re.compile(
+    r"\b(?:сделай|создай|сгенерируй|собери|запиши|подготовь|сними|make|create|generate)\b"
+    r".{0,40}\b(?:видео(?:ролик)?|ролик|видос|reels|рилс|shorts|шортс|video)\b"
+)
+
+_VIDEO_CREATE_LEAD_RX = re.compile(
+    r"^\s*(?:пожалуйста[,\s]+)?"
+    r"(?:сделай|создай|сгенерируй|собери|запиши|подготовь|сними|make|create|generate)\b"
+    r".{0,48}\b(?:launch\s+video|product\s+launch|лаунч[- ]?видео|промо[- ]?ролик|рекламн\w*\s+ролик|видео(?:ролик)?|ролик|видос|reels|рилс|shorts|шортс|video)\b"
+)
+
+_STUDY_ARTIFACT_LEAD_RX = re.compile(
+    r"\b(?:сделай|создай|составь|подготовь|напиши|сгенерируй|сформируй|make|create|generate)\b"
+    r".{0,32}\b(?:конспект[а-я]*|презентаци[а-я]*|слайд[а-я]*|pptx|pdf|пдф|docx|xlsx|документ[а-я]*|таблиц[а-я]*|шпаргалк[а-я]*|учебный\s+комплект|study\s+pack)\b"
+)
+
+_VIDEO_SOURCE_REF_RX = re.compile(
+    r"\b(?:по\s+(?:этому\s+)?(?:видео|ролику)|из\s+(?:этого\s+)?(?:видео|ролика)|на\s+основе\s+(?:видео|ролика)|from\s+this\s+video)\b"
+)
+
+_VIDEO_SEARCH_RX = re.compile(
+    r"\b(?:найди|поищи|подбери|посоветуй|покажи|скинь)\b"
+    r".{0,25}\b(?:видео(?:урок[а-я]*)?|ролик|ютуб|youtube)\b"
+)
+
+
+def _is_video_generation_request(low: str) -> bool:
+    if "youtube.com/" in low or "youtu.be/" in low:
+        return False
+    if _VIDEO_SOURCE_REF_RX.search(low):
+        return False
+    if re.match(r"^\s*(?:конспект|презентац|pptx|pdf|docx|xlsx)\b", low):
+        return False
+    if _VIDEO_SEARCH_RX.search(low) and not any(p in low for p in _VIDEO_CREATE_PHRASES):
+        return False
+
+    positions: list[int] = []
+    m_lead = _VIDEO_CREATE_LEAD_RX.search(low)
+    if m_lead:
+        positions.append(m_lead.start())
+    for phrase in _VIDEO_CREATE_PHRASES:
+        idx = low.find(phrase)
+        if idx != -1:
+            positions.append(idx)
+    m_rx = _VIDEO_CREATE_RX.search(low)
+    if m_rx:
+        positions.append(m_rx.start())
+    if not positions:
+        return False
+
+    vid_pos = min(positions)
+    m_study = _STUDY_ARTIFACT_LEAD_RX.search(low)
+    if m_study and m_study.start() <= vid_pos:
+        return False
+    return True
+
+
+def _extract_video_generation_topic(clean: str) -> str:
+    stripped = re.sub(
+        r"^(?:сделай|создай|сгенерируй|собери|запиши|подготовь|сними|make|create|generate)\s+"
+        r"(?:мне\s+|пожалуйста\s+)?"
+        r"(?:(?:a|an)\s+)?"
+        r"(?:(?:коротк[а-я]+|обучающ[а-я]+|рекламн[а-я]+|анимационн[а-я]+|моушн[- ]?графическ[а-я]+|информативн[а-я]+|развлекательн[а-я]+|вертикальн[а-я]+|горизонтальн[а-я]+|продуктов[а-я]*|презентационн[а-я]*|динамичн[а-я]*|эффектн[а-я]*|крут[а-я]*|ярк[а-я]*|стильн[а-я]*|объясняющ[а-я]*|short|educational|promo|launch|product|лаунч|animated)\s+)*"
+        r"(?:видео(?:ролик)?|ролик|reels|рилс|shorts|шортс|video)\s*"
+        r"(?:(?:для\s+(?:reels|рилс|shorts|шортс|tiktok|youtube|ютуб)\s*)?"
+        r"(?:в\s+формате\s+(?:16:9|9:16)\s*)?"
+        r"(?:по\s+теме|на\s+тему|про|о|об|для|about|on|for)\s+)?",
+        "",
+        clean.strip(),
+        flags=re.IGNORECASE,
+    ).strip(" :.,;?!\"'«»")
+    if stripped.lower() in ("видео", "ролик", "video", "reels", "shorts", "рилс", "шортс", ""):
+        return ""
+    return stripped[:180]
+
+
+_EDIT_HISTORY_OR_ROLLBACK_PHRASES = (
+    "история версий",
+    "историю версий",
+    "истории версий",
+    "покажи версии",
+    "какие версии",
+    "список версий",
+    "откати версию",
+    "откати назад",
+    "верни прошлую версию",
+    "верни предыдущую версию",
+    "верни версию",
+    "отмени последнюю правку",
+    "отмени правку",
+    "rollback",
+)
+
+_EDIT_ARTIFACT_PATTERNS = (
+    re.compile(
+        r"\b(?:переделай|измени|обнови|поменяй|удали|убери|сократи|дополни|исправь|добавь)\b.{0,32}\bслайд[а-я]*\b"
+    ),
+    re.compile(
+        r"\bслайд[а-я]*\s*(?:№|#)?\d+\b.{0,28}\b(?:переделай|измени|удали|сократи|обнови)\b"
+    ),
+    re.compile(
+        r"\b(?:пересними|переделай|измени|обнови|поменяй|удали|убери|добавь|сократи)\b.{0,32}\bсцен[а-я]*\b"
+    ),
+    re.compile(r"\b(?:смени|поменяй|измени|переключи)\b.{0,22}\bголос[а-я]*\b"),
+    re.compile(
+        r"\b(?:убери|выключи|включи|отключи)\b.{0,22}\b(?:субтитр[а-я]*|фонов\w*\s+музык[а-я]*|музык[а-я]*)\b"
+    ),
+    re.compile(
+        r"\b(?:сократи|упрости|дополни|переделай|исправь)\b.{0,24}\b(?:конспект|документ|презентац|аудио)\b"
+    ),
+)
+
+
+def _is_artifact_edit_request(low: str) -> bool:
+    if any(w in low for w in ("перекрась", "на этом фото", "поезд", "вектор")):
+        return False
+    if any(p in low for p in _EDIT_HISTORY_OR_ROLLBACK_PHRASES):
+        return True
+    if any(w in low for w in ("другой голос", "голос на женск", "голос на мужск")):
+        return True
+    return any(rx.search(low) for rx in _EDIT_ARTIFACT_PATTERNS)
+
+
 def _detect_subject(low: str) -> str:
-    try:
-        from app.study_notes import detect_subject_from_topic
-
-        subj = detect_subject_from_topic(low)
-        if subj and subj != "Общее":
-            return subj
-    except Exception:
-        pass
-
     for prefix, label in (
         ("математик", "Математика"),
         ("алгебр", "Математика"),
@@ -163,9 +319,14 @@ def _detect_subject(low: str) -> str:
         ("кинематик", "Физика"),
         ("ньютон", "Физика"),
         ("биолог", "Биология"),
+        ("фотосинтез", "Биология"),
+        ("клеточн", "Биология"),
         ("хим", "Химия"),
         ("информатик", "Информатика"),
         ("истор", "История"),
+        ("психолог", "Психология"),
+        ("фокусир", "Психология"),
+        ("памят", "Психология"),
         ("язык", "Языки"),
         ("англ", "Языки"),
     ):
@@ -177,41 +338,71 @@ def _detect_subject(low: str) -> str:
 
 
 def clean_research_topic(raw_text: str) -> str:
-    """Strips conversational boilerplate, action requests, formats and prepositions,
-    leaving the pure educational/scientific topic.
-    e.g. 'Сделай комплексное исследование и презентацию по теме Фотосинтез и клеточное дыхание'
-    -> 'Фотосинтез и клеточное дыхание'
+    """Strips conversational boilerplate, action requests, formats, slide counts,
+    style wrappers, and talk prepositions, leaving the pure educational/scientific topic.
+    e.g. 'Сделай презентацию на 6 слайдов в минималистичном стиле по квантовой физике'
+    -> 'Квантовая физика'
+    e.g. 'Сделай презентацию в очень дизайнерском стиле по выступлению на тему Как фокусироваться'
+    -> 'Как фокусироваться'
     """
     if not raw_text:
         return ""
     topic = raw_text.strip()
     topic = re.sub(
-        r"^(?:пожалуйста\s+)?(?:сделай|создай|составь|подготовь|напиши|сгенерируй|проведи|выполни|организуй|покажи|дай|исследуй|расскажи)\s+",
+        r"^(?:пожалуйста\s+)?(?:сделай|создай|составь|подготовь|напиши|сгенерируй|проведи|выполни|организуй|покажи|дай|исследуй|расскажи|нарисуй|собери|оформи)\s+",
         "",
         topic,
         flags=re.IGNORECASE,
     )
+    # 2. Slide / page counts FIRST (e.g. "на 6 слайдов", "из 10 слайдов", "6 слайдов", "на 8 страниц")
     topic = re.sub(
-        r"\b(?:комплексн[а-я]*|глубок[а-я]*|подробн[а-я]*|полн[а-я]*|научн[а-я]*|академическ[а-я]*)\s+",
-        "",
-        topic,
-        flags=re.IGNORECASE,
-    )
-    topic = re.sub(
-        r"\b(?:исследовани[ея]|ресерч|презентаци[юя]|слайд[ыа-я]*|конспект[а-я]*|отч[её]т[а-я]*|доклад[а-я]*)\b",
+        r"\b(?:на|из)?\s*\d+\s*(?:слайд[а-я]*|страниц[а-я]*|стр)\b",
         " ",
         topic,
         flags=re.IGNORECASE,
     )
+    # 3. Modifiers and format words
+    topic = re.sub(
+        r"\b(?:комплексн[а-я]*|глубок[а-я]*|подробн[а-я]*|полн[а-я]*|научн[а-я]*|академическ[а-я]*|красив[а-я]*|классн[а-я]*)\s+",
+        "",
+        topic,
+        flags=re.IGNORECASE,
+    )
+    topic = re.sub(
+        r"\b(?:исследовани[ея]|ресерч|презентаци[юя]|слайд[ыа-я]*|конспект[а-я]*|суперконспект[а-я]*|оқулық[а-я]*|учебник[а-я]*|пособи[ея]|методичк[уа]|отч[её]т[а-я]*|доклад[а-я]*|стать[юя]|шпаргалк[уа]|памятк[уа]|материал[ыа-я]*)\b",
+        " ",
+        topic,
+        flags=re.IGNORECASE,
+    )
+    # Style descriptions (e.g. "в минималистичном стиле", "в очень дизайнерском стиле", "в светлом стиле")
+    topic = re.sub(
+        r"\bв\s+(?:очень\s+)?(?:минималистичн[а-я]*|дизайнерск[а-я]*|современн[а-я]*|строг[а-я]*|темн[а-я]*|светл[а-я]*|академическ[а-я]*|бизнес|премиум|ярк[а-я]*|стильн[а-я]*)\s+стиле\b",
+        " ",
+        topic,
+        flags=re.IGNORECASE,
+    )
+    topic = re.sub(r"\bстил[еья]\s+[а-я]+\b", " ", topic, flags=re.IGNORECASE)
+    # Speech / presentation context (e.g. "по выступлению", "для выступления", "для доклада", "к уроку")
+    topic = re.sub(
+        r"\b(?:по|для|к|на)\s+(?:выступлени[юя]|вебинар[а-я]*|доклад[а-я]*|урок[а-я]*|лекци[юя]|заняти[ея]|семинар[а-я]*)\b",
+        " ",
+        topic,
+        flags=re.IGNORECASE,
+    )
+    # Leading connectors and topic prepositions
     topic = re.sub(r"^\s*(?:и\s+|а\s+также\s+|с\s+)", "", topic, flags=re.IGNORECASE)
-    topic = re.sub(r"^\s*(?:по\s+теме|на\s+тему|по|про|о|об)\s+", "", topic, flags=re.IGNORECASE)
+    topic = re.sub(r"\b(?:по\s+теме|на\s+тему|про|по|о|об)\b:?", " ", topic, flags=re.IGNORECASE)
+    # Formats and file extensions
     topic = re.sub(
-        r"\b(?:в\s+формате|в\s+виде|в\s+pptx|в\s+pdf|в\s+пдф|в\s+docx|в\s+xlsx|pptx|pdf|пдф|docx|xlsx)\b",
+        r"\b(?:в\s+формате|в\s+виде|в\s+pptx|в\s+pdf|в\s+пдф|в\s+docx|в\s+xlsx|pptx|powerpoint|pdf|пдф|docx|xlsx|html|mp3)\b",
         " ",
         topic,
         flags=re.IGNORECASE,
     )
-    topic = re.sub(r"\s+", " ", topic).strip(" :.,;!?\"'»«")
+    topic = re.sub(r"\s+", " ", topic).strip(" :.,;!?\"'»«-")
+    # Normalize common dative/prepositional endings to nominative
+    topic = re.sub(r"\b([а-яё]+)ой\s+([а-яё]+)(?:е|а)\b", r"\1ая \2а", topic, flags=re.IGNORECASE)
+    topic = re.sub(r"\b([а-яё]+)ому\s+([а-яё]+)ю\b", r"\1ое \2е", topic, flags=re.IGNORECASE)
     if topic:
         topic = topic[:1].upper() + topic[1:]
     return topic or raw_text.strip()[:100]
@@ -234,6 +425,18 @@ def _is_external_export_phrase(low: str) -> bool:
             low,
         )
     )
+
+
+def extract_strict_study_topic(raw_text: str) -> str:
+    """Returns empty string when query only contains artifact request/pronouns with no concrete topic."""
+    if not raw_text:
+        return ""
+    from app.session_context import is_placeholder_topic
+
+    cleaned = clean_research_topic(raw_text)
+    if is_placeholder_topic(cleaned) or is_placeholder_topic(raw_text):
+        return ""
+    return cleaned
 
 
 def _extract_study_artifact_attrs(clean: str) -> dict[str, Any]:
@@ -294,31 +497,16 @@ def _extract_study_artifact_attrs(clean: str) -> dict[str, Any]:
     else:
         fmt = "pdf"
 
-    topic = re.sub(
-        r"^(?:пожалуйста\s+)?(?:сделай|создай|составь|подготовь|напиши|сгенерируй|озвучь)\s+",
-        "",
-        clean,
-        flags=re.IGNORECASE,
-    )
-    topic = re.sub(
-        r"\b(?:презентаци[юя]|конспект[а-я]*|шпаргалк[уа]|памятк[уа]|интерактивн[а-я]*|"
-        r"расчетн[а-я]*|расчётн[а-я]*|таблиц[уа]|чек[- ]?лист[а-я]*|список\s+дел|"
-        r"аудио[- ]?урок[а-я]*|аудиоконспект[а-я]*|"
-        r"в\s+формате|в|pptx|powerpoint|pdf|пдф|docx|word|ворд|xlsx|excel|эксель|html|mp3|мп3)\b",
-        " ",
-        topic,
-        flags=re.IGNORECASE,
-    )
-    topic = re.sub(r"^\s*(?:по\s+теме|по|про|о|об|на\s+тему)\s+", "", topic, flags=re.IGNORECASE)
-    topic = re.sub(r"\s+", " ", topic).strip(" :.,;!?")
-    if not topic:
-        topic = clean[:100]
+    topic = extract_strict_study_topic(clean)
+    detected_subj = _detect_subject(low)
+    if detected_subj == "Общее":
+        detected_subj = ""
 
     return {
         "format": fmt,
         "table_type": table_type,
         "topic": topic[:120],
-        "subject": _detect_subject(low),
+        "subject": detected_subj,
         "raw_query": clean,
     }
 
@@ -534,6 +722,24 @@ def extract_deterministic_intent(
     # 1. Complex multi-step agentic signals (both URL and non-URL compound requests!)
     m_url = re.search(r"https?://[^\s,;)»\"]+", clean)
     has_url = m_url is not None
+    is_video_gen = _is_video_generation_request(low)
+    has_explicit_multi_step_with_video = has_url or any(
+        c in low
+        for c in (
+            "и составь конспект",
+            "и сделай презентаци",
+            "и проведи исследование",
+            "и добавь в календарь",
+            "и запланируй",
+            "и спланируй",
+            "и что повторить",
+            "и начни разбор",
+            "а потом ",
+            "а затем ",
+            "сначала ",
+        )
+    )
+    is_pure_video_gen = is_video_gen and not has_explicit_multi_step_with_video
     has_compound_connector = any(
         conj in low
         for conj in (
@@ -557,7 +763,9 @@ def extract_deterministic_intent(
         )
     )
     distinct_buckets = _count_distinct_action_buckets(low, has_url)
-    if distinct_buckets >= 2 or (has_compound_connector and distinct_buckets >= 1):
+    if not is_pure_video_gen and (
+        distinct_buckets >= 2 or (has_compound_connector and distinct_buckets >= 1)
+    ):
         clean_top = clean_research_topic(clean)
         return StructuredIntent(
             intent=IntentType.COMPLEX_AGENTIC,
@@ -607,7 +815,7 @@ def extract_deterministic_intent(
         )
 
     # 2.1. External integrations & plugins intent (YouTube, Unity, Teams, Instagram, IoT devices)
-    if any(
+    if not is_pure_video_gen and any(
         kw in low
         for kw in (
             "youtube.com",
@@ -715,7 +923,7 @@ def extract_deterministic_intent(
         )
     )
 
-    if is_mod:
+    if not is_pure_video_gen and is_mod:
         attrs: dict[str, Any] = {"raw_query": clean}
         if color_val:
             attrs["color"] = color_val
@@ -909,6 +1117,35 @@ def extract_deterministic_intent(
             requires_agentic_loop=False,
         )
 
+    # 9a. Surgical Dirty-Node Artifact Edits & Version Rollback
+    if not is_pure_video_gen and _is_artifact_edit_request(low):
+        return StructuredIntent(
+            intent=IntentType.EDIT_ARTIFACT,
+            confidence=0.95,
+            attributes={"instruction": clean, "raw_query": clean},
+            is_modification=True,
+            requires_agentic_loop=False,
+        )
+
+    # 9b. Video Generation Pipeline (16:9 & 9:16, 8 genres)
+    if is_video_gen:
+        from app.video_schema import detect_video_intent_defaults
+
+        defaults = detect_video_intent_defaults(clean)
+        vid_topic = _extract_video_generation_topic(clean)
+        return StructuredIntent(
+            intent=IntentType.GENERATE_VIDEO,
+            confidence=0.94,
+            attributes={
+                "topic": vid_topic,
+                "style": defaults["style"],
+                "aspect_ratio": defaults["aspect_ratio"],
+                "language": defaults["language"],
+                "raw_query": clean,
+            },
+            requires_agentic_loop=False,
+        )
+
     # 10. Study Artifacts (PPTX, PDF, DOCX, HTML, XLSX, MP3 Audio, Study Pack ZIP)
     is_research_request = any(
         kw in low
@@ -939,6 +1176,15 @@ def extract_deterministic_intent(
             "pptx",
             "powerpoint",
             "конспект",
+            "суперконспект",
+            "оқулық",
+            "учебник",
+            "пособие",
+            "методичка",
+            "тжб",
+            "соч",
+            "бжб",
+            "сор",
             "шпаргалк",
             "памятк",
             "docx",
@@ -974,7 +1220,7 @@ def extract_deterministic_intent(
             requires_agentic_loop=False,
         )
 
-    # 11. Visual generation (diagram / 2D / photo / scheme)
+    # 11. Visual generation (diagram / 2D / photo / scheme / web image search)
     if any(
         kw in low
         for kw in (
@@ -989,6 +1235,15 @@ def extract_deterministic_intent(
             "инфографик",
             "фото с объяснением",
             "сделай фото поезда",
+            "найди фото",
+            "скинь фото",
+            "покажи фото",
+            "найди картинку",
+            "скинь картинку",
+            "покажи картинку",
+            "найди изображение",
+            "найди схему",
+            "покажи схему",
             "рисунок",
             "векторы кинематики",
         )
@@ -1008,7 +1263,12 @@ def extract_deterministic_intent(
         )
 
     # 12. Socratic tutoring / problem solving
-    if any(
+    is_pure_conceptual_explanation = (
+        bool(re.match(r"^(?:объясни|расскажи|что\s+такое)\b", low))
+        and "задач" not in low
+        and not re.search(r"\d", low)
+    )
+    if not is_pure_conceptual_explanation and any(
         kw in low
         for kw in (
             "помоги решить",
@@ -1080,6 +1340,47 @@ def extract_deterministic_intent(
                 "topic": clean_top,
                 "subject": _detect_subject(low),
                 "export_format": export_fmt,
+            },
+            requires_agentic_loop=False,
+        )
+
+    # 15. Educational Video Search & Recommendation
+    if any(
+        kw in low
+        for kw in (
+            "найди видео",
+            "поищи видео",
+            "покажи видео",
+            "скинь видео",
+            "подбери видео",
+            "посоветуй видео",
+            "видеоурок",
+            "видео урок",
+            "видео про ",
+            "видео по ",
+            "ролик про ",
+            "ролик по ",
+            "ютуб про ",
+            "ютуб по ",
+        )
+    ) or (
+        ("youtube.com/" in low or "youtu.be/" in low)
+        and "конспект" not in low
+        and "презентац" not in low
+    ):
+        vid_topic = re.sub(
+            r"^(?:найди|поищи|покажи|скинь|подбери|посоветуй)\s+(?:обучающ[а-я]*\s+)?(?:видео(?:урок[и]?)?|ролик[и]?|ютуб)\s*(?:по|про|о|об|на\s+тему)?\s*",
+            "",
+            clean,
+            flags=re.IGNORECASE,
+        ).strip(" :.,;?")
+        return StructuredIntent(
+            intent=IntentType.MEDIA_VIDEO,
+            confidence=0.91,
+            attributes={
+                "topic": (vid_topic or clean)[:120],
+                "subject": "" if _detect_subject(low) == "Общее" else _detect_subject(low),
+                "raw_query": clean,
             },
             requires_agentic_loop=False,
         )

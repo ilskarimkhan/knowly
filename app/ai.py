@@ -286,9 +286,16 @@ class AI:
                     )
             if response.status_code == 429:
                 try:
-                    from app.ai_router import ai_router
+                    from app.ai_router import get_ai_router
 
-                    result = await ai_router.chat_structured(schema, text, system_prompt=system)
+                    logging.getLogger("knowly.performance").info(
+                        "ai_fallback_activated primary_provider=%s purpose=%s",
+                        provider,
+                        purpose,
+                    )
+                    result = await get_ai_router().chat_structured(
+                        schema, text, system_prompt=system, role="reasoning_code"
+                    )
                     status = "ok"
                     return result
                 except Exception:

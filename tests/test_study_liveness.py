@@ -23,6 +23,9 @@ class StudyLiveness(unittest.IsolatedAsyncioTestCase):
     asyncTearDown = fixtures.AgentSecurity.asyncTearDown
 
     async def asyncSetUp(self):
+        # Pre-import app.main before any SQL barrier runs so cold router import does not stall the event loop.
+        import app.main  # noqa: F401
+
         await fixtures.StudyPackSecurity.asyncSetUp(self)
         self.chunk = str(uuid4())
         with db(write=True) as c:

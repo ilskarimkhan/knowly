@@ -10,22 +10,29 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import html
 import logging
+import os
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.agentic_engine import (
     CompareOptionsMCDATool,
     CuratedNewsDigestTool,
+    EditArtifactTool,
     FsrsReviewTool,
     GenerateStudyArtifactTool,
+    GenerateVideoTool,
     IntegrationsHubTool,
     ManageTasksTool,
     ProactiveDigestTool,
     ResearchTopicTool,
+    SearchEducationalVideosTool,
     StageTaskProposalTool,
     WebWatchTargetTool,
     consume_staged_proposal,
@@ -41,6 +48,7 @@ from app.session_context import (
     get_active_visual,
     get_session_summary_for_llm,
     get_socratic_state,
+    get_user_session,
     record_visual_artifact,
     reset_socratic_state,
 )
@@ -72,6 +80,121 @@ class OrchestratorResult:
             "action_type": self.action_type,
             "metadata": self.metadata,
         }
+
+
+_VIDEO_ATTACHMENT_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".mp4", ".mov", ".webm"}
+
+
+def _collect_recent_video_attachments(user_id: str, max_age_sec: float = 1800.0) -> list[str]:
+    """Returns recently uploaded local image/video paths for the user's video brief."""
+    try:
+        sess = get_user_session(user_id)
+        now = time.time()
+        found: list[str] = []
+        for ref in reversed(getattr(sess, "uploaded_files", []) or []):
+            p_str = str(getattr(ref, "path", "") or "").strip()
+            if not p_str:
+                continue
+            p = Path(p_str)
+            if p.suffix.lower() not in _VIDEO_ATTACHMENT_EXTS:
+                continue
+            ts = float(getattr(ref, "uploaded_at", 0.0) or 0.0)
+            if ts and (now - ts) > max_age_sec:
+                continue
+            if p.is_file() and p_str not in found:
+                found.append(p_str)
+                if len(found) >= 4:
+                    break
+        return found
+    except Exception:
+        return []
+
+
+def _build_launch_video_result(
+    user_id: str,
+    report: Any,
+    spec: Any,
+    mp4_bytes: bytes,
+    *,
+    edited_scene_index: int | None = None,
+) -> OrchestratorResult:
+    """Saves last rendered video metadata/manifest for quick scene edits and formats Telegram reply."""
+    from app.telegram_ui import button, inline
+    from app.video_agent.intake import save_last_rendered_video
+
+    prod_name = str(getattr(spec, "productName", "") or "Product")
+    aspect_ratio = str(getattr(spec, "aspectRatio", "") or "16:9")
+    scenes_summary: list[dict[str, Any]] = []
+
+    props_str = str(getattr(report, "props_path", "") or "").strip()
+    if props_str and Path(props_str).is_file():
+        try:
+            from app.video_agent.schemas import BespokeRenderManifest
+
+            mf = BespokeRenderManifest.model_validate_json(
+                Path(props_str).read_text(encoding="utf-8")
+            )
+            prod_name = mf.storyboard.topic_summary.split("—")[0].strip() or prod_name
+            if getattr(spec, "productName", ""):
+                prod_name = str(spec.productName)
+            aspect_ratio = mf.aspect_ratio or aspect_ratio
+            scenes_summary = [
+                {
+                    "index": idx + 1,
+                    "title": sc.title,
+                    "headline": sc.headline,
+                    "subline": sc.subline,
+                    "primitive": sc.kinetic_primitive,
+                }
+                for idx, sc in enumerate(mf.storyboard.scenes)
+            ]
+        except Exception:
+            pass
+
+    if not scenes_summary:
+        for idx, sc in enumerate(getattr(spec, "scenes", []) or []):
+            scenes_summary.append(
+                {
+                    "index": idx + 1,
+                    "title": str(getattr(sc, "id", "") or f"Сцена {idx + 1}"),
+                    "headline": str(getattr(sc, "headline", "") or ""),
+                    "subline": str(getattr(sc, "subline", "") or ""),
+                    "primitive": str(getattr(sc, "type", "") or ""),
+                }
+            )
+
+    if props_str:
+        save_last_rendered_video(
+            user_id,
+            manifest_path=props_str,
+            product_name=prod_name,
+            aspect_ratio=aspect_ratio,
+            scenes=scenes_summary,
+        )
+
+    safe_prod = re.sub(r"[^A-Za-z0-9_-]+", "_", prod_name).strip("_") or "Product"
+    ratio_tag = "9x16" if aspect_ratio == "9:16" else ("1x1" if aspect_ratio == "1:1" else "16x9")
+    title_line = (
+        f"✏️ <b>Сцена #{edited_scene_index} для «{html.escape(prod_name)}» обновлена!</b>"
+        if edited_scene_index is not None
+        else f"🎬 <b>Product Launch видео для «{html.escape(prod_name)}» готово!</b>"
+    )
+    caption = (
+        f"{title_line}\n"
+        f"• Формат: <code>{report.width}×{report.height}</code> "
+        f"(<code>{report.fps:.0f} fps</code>, <code>{report.vcodec}/{report.pix_fmt}</code>)\n"
+        f"• Длительность: <code>{report.duration_sec:.1f}с</code> • QA итераций: <code>{report.qa_iterations}</code>"
+    )
+    kb = inline([button("✏️ Править сцену", "video_edit_scenes")])
+    return OrchestratorResult(
+        text=caption,
+        reply_markup=kb,
+        file_bytes=mp4_bytes,
+        filename=f"{safe_prod}_Launch_{ratio_tag}.mp4",
+        format="mp4",
+        action_type="generate_video",
+        metadata={**report.model_dump(), "parse_mode": "HTML"},
+    )
 
 
 def _active_visual_to_dict(user_id: str) -> dict[str, Any] | None:
@@ -152,15 +275,137 @@ def _parse_deadline_str(deadline_raw: str, timezone_name: str | ZoneInfo = "UTC"
     return candidate
 
 
-async def _fast_chat_reply(text: str, recent_context: str = "") -> str:
-    """Generates a concise, helpful Russian academic reply via fast NLU provider with safe fallback."""
+_TRIVIAL_CHAT_RE = re.compile(
+    r"^(?:привет|здравствуй(?:те)?|хай|салют|с[әа]лем|hello|hi|спасибо|благодарю|ок|ладно|понял|понятно|круто|супер|класс|хорошо|давай|ясно|как\s+дела|что\s+ты\s+умеешь|помощь|help)\b[?!.,\s]*$",
+    re.IGNORECASE,
+)
+
+
+def _should_fetch_web_grounding(query: str) -> bool:
+    clean = str(query or "").strip()
+    if len(clean) < 10 or _TRIVIAL_CHAT_RE.match(clean):
+        return False
+    low = clean.lower()
+    if "?" in clean:
+        return True
+    return any(
+        kw in low
+        for kw in (
+            "кто такой",
+            "кто такая",
+            "кто открыл",
+            "кто изобр",
+            "что такое",
+            "что означает",
+            "когда ",
+            "в каком году",
+            "почему ",
+            "зачем ",
+            "как работает",
+            "как устроен",
+            "как происходит",
+            "в чём разница",
+            "в чем разница",
+            "чем отличается",
+            "какие причины",
+            "какие последствия",
+            "расскажи про",
+            "объясни",
+            "столица",
+            "закон ",
+            "теорем",
+            "формул",
+            "принцип ",
+            "эффект ",
+            "определени",
+            "факты ",
+            "актуальн",
+            "процесс ",
+            "цикл ",
+            "истори",
+            "климат",
+            "фотосинтез",
+        )
+    )
+
+
+async def _fetch_fast_wiki_grounding(query: str) -> str:
+    """Backward-compatible wrapper returning plain factual grounding text."""
+    text, _ = await _fetch_fast_web_grounding(query)
+    return text
+
+
+async def _fetch_fast_web_grounding(
+    query: str, language: str = "ru"
+) -> tuple[str, list[dict[str, str]]]:
+    """Multi-source factual web grounding (Wikipedia + OpenAlex + arXiv + keyed search) for chat."""
+    if os.getenv("KNOWLY_OFFLINE") == "1":
+        return "", []
+    clean = str(query or "").strip()
+    if not _should_fetch_web_grounding(clean):
+        return "", []
+
+    try:
+        from app.media_orchestrator import search_educational_web
+
+        hits = await asyncio.wait_for(
+            search_educational_web(clean, language=language, max_results=3),
+            timeout=3.2,
+        )
+        if not hits:
+            return "", []
+        lines: list[str] = [
+            "Проверенные источники для ответа (ссылайся в тексте как [1], [2] рядом с фактами):"
+        ]
+        src_refs: list[dict[str, str]] = []
+        for idx, s in enumerate(hits, 1):
+            lines.append(f"[{idx}] {s.title} ({s.domain}): {s.snippet[:320]}")
+            src_refs.append({"title": s.title[:65], "url": s.url, "domain": s.domain})
+        return "\n".join(lines), src_refs
+    except Exception:
+        return "", []
+
+
+async def _fast_chat_reply_rich(
+    text: str,
+    recent_context: str = "",
+    messages: list[dict[str, str]] | None = None,
+    user_id: str = "",
+) -> tuple[str, list[dict[str, str]]]:
+    """Generates a grounded academic chat reply with clickable citations and structured sources."""
     try:
         from app.ai_router import FreeAIRouter
+        from app.handbook_i18n import detect_document_language
+        from app.session_context import (
+            get_conversation_messages_for_llm,
+            get_session_summary_for_llm,
+            get_user_session,
+        )
 
         router = FreeAIRouter()
+        eff_context = recent_context
+        eff_messages = messages
+        lang = detect_document_language(text)
+        if user_id:
+            session = get_user_session(user_id)
+            if (
+                lang == "ru"
+                and session.user_profile
+                and session.user_profile.preferred_language in ("kz", "en")
+            ):
+                lang = session.user_profile.preferred_language
+            if not eff_context:
+                eff_context = get_session_summary_for_llm(user_id, include_turns=False)
+            if eff_messages is None:
+                eff_messages = get_conversation_messages_for_llm(user_id, limit=8)
+
+        grounding_text, grounding_sources = await _fetch_fast_web_grounding(text, language=lang)
+
         sys_prompt = (
             "Ты — Knowly, доброжелательный и точный учебный ИИ-помощник.\n"
-            "Отвечай на грамотном русском языке без лишней воды и англицизмов.\n"
+            "Отвечай на грамотном русском языке (или на языке вопроса) без лишней воды, опираясь на историю диалога и профиль ученика.\n"
+            "Если пользователь ссылается на предыдущий вопрос, загруженный файл или просит уточнить — продолжай контекст.\n"
+            "Если ниже переданы проверенные источники [1], [2] — встраивай ссылки [1], [2] в утверждения ответа и НЕ придумывай несуществующие URL.\n"
             "ПРАВИЛА ОФОРМЛЕНИЯ ТЕКСТА И ФОРМУЛ ДЛЯ TELEGRAM:\n"
             "• **Жирный шрифт** для названий законов, определений и акцентов.\n"
             "• _Курсив_ для физического смысла, условий и пояснений (например: _где v = 0 на вершине_).\n"
@@ -169,16 +414,46 @@ async def _fast_chat_reply(text: str, recent_context: str = "") -> str:
             "• Используй символы: ², ³, √, ≈, ·, ±, °, ₀, ₁, ₂, ½, Δ, π, α, β.\n"
             "• Категорически запрещено писать сырой LaTeX-код (\\frac, \\sqrt, \\approx, $, $$, {, }, \\)."
         )
-        if recent_context:
-            sys_prompt += f"\n\n{recent_context}"
-        reply = await asyncio.wait_for(
-            router.chat_or_code(text, system_prompt=sys_prompt, temperature=0.3, role="fast_nlu"),
-            timeout=3.5,
-        )
+        if eff_context:
+            sys_prompt += f"\n\n{eff_context}"
+        if grounding_text:
+            sys_prompt += f"\n\n{grounding_text}"
+
+        reply = ""
+        try:
+            reply = await asyncio.wait_for(
+                router.chat_or_code(
+                    text,
+                    system_prompt=sys_prompt,
+                    temperature=0.3,
+                    role="fast_nlu",
+                    messages=eff_messages,
+                ),
+                timeout=8.0,
+            )
+        except Exception as fast_err:
+            _log.debug("fast_nlu chat fallback to reasoning_code: %s", fast_err)
+            reply = await asyncio.wait_for(
+                router.chat_or_code(
+                    text,
+                    system_prompt=sys_prompt,
+                    temperature=0.3,
+                    role="reasoning_code",
+                    messages=eff_messages,
+                ),
+                timeout=8.0,
+            )
         if reply and reply.strip():
             from app.telegram_format import _math
 
-            return _math(reply.strip())
+            formatted = _math(reply.strip())
+            if grounding_sources:
+                src_lines = [
+                    f"• [{idx}] [{s['title']}]({s['url']}) — _{s['domain']}_"
+                    for idx, s in enumerate(grounding_sources[:3], 1)
+                ]
+                formatted += "\n\n🔗 **Источники:**\n" + "\n".join(src_lines)
+            return formatted, grounding_sources
     except Exception as exc:
         _log.debug("Fast chat LLM fallback triggered: %s", exc)
 
@@ -186,7 +461,175 @@ async def _fast_chat_reply(text: str, recent_context: str = "") -> str:
         "👋 Привет! Я учебный агент **Knowly**.\n\n"
         "Я могу помочь разобрать задачу по шагам, построить точную 2D-схему или конспект 300 DPI, "
         "провести исследование с источниками, сравнить варианты (MCDA) или поставить расписание на мониторинг."
+    ), []
+
+
+async def _fast_chat_reply(
+    text: str,
+    recent_context: str = "",
+    messages: list[dict[str, str]] | None = None,
+    user_id: str = "",
+) -> str:
+    """Backward-compatible wrapper returning formatted chat reply string."""
+    reply_text, _ = await _fast_chat_reply_rich(
+        text=text,
+        recent_context=recent_context,
+        messages=messages,
+        user_id=user_id,
     )
+    return reply_text
+
+
+def build_chat_followup_markup(
+    topic: str = "",
+    *,
+    include_visual: bool = True,
+    include_video: bool = True,
+    include_quiz: bool = True,
+) -> dict[str, Any]:
+    """Builds compact contextual quick-action buttons below substantive chat replies."""
+    from app.telegram_ui import button, inline
+
+    rows: list[list[dict[str, str]]] = [
+        [button("📄 Конспект (PDF)", "cq:pdf"), button("📊 Презентация 16:9", "cq:pptx")]
+    ]
+    row2: list[dict[str, str]] = []
+    if include_visual:
+        row2.append(button("🖼 Схема / фото", "cq:visual"))
+    if include_video:
+        row2.append(button("🎬 Видеоурок", "cq:video"))
+    if row2:
+        rows.append(row2)
+    if include_quiz:
+        rows.append([button("🧠 Мини-тест по теме", "cq:quiz")])
+    return inline(*rows)
+
+
+def resolve_chat_quick_prompt(user_id: str, action_key: str) -> tuple[str | None, str]:
+    """Resolves a quick-action button click into a focused follow-up prompt using session memory."""
+    from app.session_context import (
+        _extract_topic_candidate_from_turn,
+        get_user_session,
+        is_placeholder_topic,
+    )
+
+    session = get_user_session(user_id)
+    topic = str(session.user_profile.current_focus_topic or "").strip()
+    if not topic or is_placeholder_topic(topic):
+        for turn in reversed(session.recent_turns):
+            t_top = str(turn.get("topic") or "").strip()
+            if t_top and not is_placeholder_topic(t_top):
+                topic = t_top
+                break
+            if turn.get("role") == "user":
+                cand = _extract_topic_candidate_from_turn(str(turn.get("text") or ""))
+                if cand:
+                    topic = cand
+                    break
+
+    if (
+        not topic
+        and session.active_document
+        and not is_placeholder_topic(session.active_document.topic)
+    ):
+        topic = session.active_document.topic
+    if not topic and session.uploaded_files:
+        uf = session.uploaded_files[-1]
+        topic = re.sub(r"[_-]+", " ", os.path.splitext(uf.filename)[0]).strip() or uf.filename
+
+    clean_key = (action_key or "").strip().lower()
+    if not topic:
+        return None, ""
+
+    prompts = {
+        "pdf": f"Сделай подробный конспект по теме «{topic}» в формате pdf",
+        "pptx": f"Сделай презентацию по теме «{topic}» в формате pptx",
+        "visual": f"Покажи наглядную схему по теме «{topic}»",
+        "video": f"Найди видеоурок по теме «{topic}»",
+        "genvideo": f"Сделай короткое обучающее видео по теме «{topic}»",
+        "quiz": f"Задай 3 вопроса для самопроверки с ответами в конце по теме «{topic}»",
+    }
+    return prompts.get(clean_key), topic
+
+
+def _handle_memory_or_context_command(user_id: str, clean_text: str) -> OrchestratorResult | None:
+    """Handles explicit memory inspection, saving, and context-reset directives."""
+    from app.session_context import (
+        clear_conversation_context,
+        extract_and_update_user_memory,
+        format_user_memory_summary,
+    )
+
+    low = clean_text.lower().strip()
+    if re.match(
+        r"^(?:/memory|/память|что\s+ты(?:\s+обо\s+мне)?\s+помнишь|что\s+в\s+(?:моей\s+)?памяти|покажи\s+память|что\s+ты\s+запомнил)\b[?!.]*$",
+        low,
+    ):
+        return OrchestratorResult(
+            text=format_user_memory_summary(user_id),
+            action_type="memory_info",
+        )
+
+    if re.match(
+        r"^(?:/clear_context|/clear|/reset_context|(?:очисти|сбрось|забудь)\s+(?:контекст|диалог|историю|память|вс[её])(?:\s+полностью)?|новая\s+тема|начн[её]м\s+с\s+нуля)\b[?!.]*$",
+        low,
+    ):
+        wipe_facts = any(w in low for w in ("полностью", "память", "профиль", "забудь вс", "факты"))
+        clear_conversation_context(user_id, clear_facts=wipe_facts)
+        msg = (
+            "🧹 Контекст диалога и сохранённые факты профиля полностью очищены."
+            if wipe_facts
+            else "🧹 Контекст текущего диалога сброшен. Готов к новой теме! (Профиль учёбы сохранён.)"
+        )
+        return OrchestratorResult(
+            text=msg, action_type="memory_clear", metadata={"wiped_facts": wipe_facts}
+        )
+
+    if re.match(r"^(?:пожалуйста\s+)?(?:запомни|учти|сохрани(?:\s+в\s+памяти)?)\b", low):
+        saved = extract_and_update_user_memory(user_id, clean_text)
+        if saved:
+            return OrchestratorResult(
+                text="🧠 Запомнил и учту в дальнейших ответах и конспектах:\n"
+                + "\n".join(f"• {item}" for item in saved),
+                action_type="memory_save",
+                metadata={"saved": saved},
+            )
+    return None
+
+
+def _finalize_turn_memory(
+    user_id: str,
+    user_text: str,
+    result: OrchestratorResult,
+) -> OrchestratorResult:
+    """Records both user turn and assistant reply into durable session memory."""
+    if not user_text or result.action_type in ("memory_clear",):
+        return result
+    from app.session_context import record_conversation_turn
+
+    meta = result.metadata or {}
+    turn_topic = str(meta.get("topic") or meta.get("title") or meta.get("entity") or "").strip()
+    if turn_topic.lower() in ("общее", "учебная тема", "general"):
+        turn_topic = ""
+    try:
+        record_conversation_turn(
+            user_id,
+            "user",
+            user_text,
+            topic=turn_topic,
+            action_type=result.action_type,
+        )
+        if result.text:
+            record_conversation_turn(
+                user_id,
+                "assistant",
+                result.text,
+                topic=turn_topic,
+                action_type=result.action_type,
+            )
+    except Exception as exc:
+        _log.debug("Turn memory persistence skipped: %s", exc)
+    return result
 
 
 async def process_user_request(
@@ -204,6 +647,38 @@ async def process_user_request(
             text="Отправьте вопрос, задачу или тему для разбора.",
             action_type="chat",
         )
+    res = await _process_user_request_inner(
+        clean_text=clean_text,
+        user_id=user_id,
+        channel=channel,
+        session_ctx=session_ctx,
+        preclassified=preclassified,
+        on_status=on_status,
+    )
+    return _finalize_turn_memory(user_id=user_id, user_text=clean_text, result=res)
+
+
+async def _process_user_request_inner(
+    clean_text: str,
+    user_id: str,
+    channel: str = "telegram",
+    session_ctx: dict[str, Any] | None = None,
+    preclassified: StructuredIntent | None = None,
+    on_status: Any = None,
+) -> OrchestratorResult:
+    from app.session_context import (
+        consume_pending_clarification,
+        extract_and_update_user_memory,
+        get_conversation_messages_for_llm,
+        get_pending_clarification,
+        set_pending_clarification,
+    )
+
+    mem_cmd_res = _handle_memory_or_context_command(user_id, clean_text)
+    if mem_cmd_res is not None:
+        return mem_cmd_res
+
+    extract_and_update_user_memory(user_id, clean_text)
 
     # 0. Active Socratic Tutoring Fast-Path (<50ms) with Smart Escape
     soc_state = get_socratic_state(user_id)
@@ -230,9 +705,167 @@ async def process_user_request(
             )
 
     active_vis_dict = _active_visual_to_dict(user_id)
-    recent_summary = get_session_summary_for_llm(user_id)
+    recent_summary = get_session_summary_for_llm(user_id, include_turns=True)
     if session_ctx and session_ctx.get("recent_context"):
         recent_summary = f"{recent_summary}\n{session_ctx['recent_context']}".strip()
+
+    # 0.4 Active Product Launch Video Intake Session Gate (analyze -> clarify -> approve -> render)
+    if preclassified is None:
+        from app.video_agent.intake import (
+            has_active_intake_session,
+            mark_session_done,
+            process_intake_message,
+        )
+        from app.video_agent.schemas import IntakeSessionState
+
+        if has_active_intake_session(user_id):
+            recent_atts = _collect_recent_video_attachments(user_id)
+            intake_res = await process_intake_message(
+                user_id, clean_text, attachments=recent_atts or None
+            )
+            if intake_res.should_render:
+                from app.video_agent.pipeline import render_product_launch_video
+
+                report, spec, mp4_bytes = await render_product_launch_video(
+                    intake_res.brief,
+                    plan=intake_res.plan,
+                    user_id=user_id,
+                    on_status=on_status,
+                )
+                mark_session_done(user_id)
+                return _build_launch_video_result(user_id, report, spec, mp4_bytes)
+            if intake_res.state == IntakeSessionState.DONE:
+                return OrchestratorResult(
+                    text=intake_res.reply_text,
+                    action_type="clarify_cancelled",
+                    metadata={"parse_mode": "HTML"},
+                )
+            from app.telegram_ui import button, inline
+
+            kb = (
+                inline(
+                    [
+                        button("🚀 Запустить рендер", "video_intake_approve"),
+                        button("✖️ Отмена / заново", "video_intake_cancel"),
+                    ]
+                )
+                if intake_res.state == IntakeSessionState.AWAITING_PLAN_APPROVAL
+                else inline([button("✖️ Отмена / заново", "video_intake_cancel")])
+            )
+            return OrchestratorResult(
+                text=intake_res.reply_text,
+                reply_markup=kb,
+                action_type="video_intake",
+                metadata={
+                    "state": intake_res.state.value,
+                    "session_id": intake_res.session_id,
+                    "parse_mode": "HTML",
+                },
+            )
+
+    # 0.45 Single-Scene Post-Edit on last rendered launch video
+    if preclassified is None:
+        from app.video_agent.intake import (
+            get_last_rendered_video,
+            parse_video_scene_patch_request,
+        )
+
+        last_render = get_last_rendered_video(user_id)
+        manifest_str = str((last_render or {}).get("manifest_path") or "")
+        if last_render and manifest_str and Path(manifest_str).is_file():
+            max_sc = max(1, len(last_render.get("scenes") or []) or 12)
+            patch_req = parse_video_scene_patch_request(clean_text, max_scenes=max_sc)
+            if patch_req is not None:
+                from app.video_agent.pipeline import patch_rendered_video_scene
+                from app.video_agent.schemas import VideoTimelineSpec
+
+                rep, mp4_bytes = await patch_rendered_video_scene(
+                    Path(manifest_str),
+                    patch_req.scene_index,
+                    new_headline=patch_req.new_headline,
+                    new_subline=patch_req.new_subline,
+                    new_broll_query=patch_req.new_broll_query,
+                    on_status=on_status,
+                )
+                dummy_spec = VideoTimelineSpec(
+                    jobId=rep.job_id,
+                    productName=str(last_render.get("product_name") or "Product"),
+                    aspectRatio=str(last_render.get("aspect_ratio") or "16:9"),
+                    scenes=[],
+                )
+                return _build_launch_video_result(
+                    user_id,
+                    rep,
+                    dummy_spec,
+                    mp4_bytes,
+                    edited_scene_index=patch_req.scene_index,
+                )
+
+    # 0.5 Pending Clarification Slot (single-turn topic follow-up)
+    if preclassified is None:
+        pending = get_pending_clarification(user_id)
+        if pending and pending.get("intent") in ("study_artifact", "generate_video"):
+            pend_intent = str(pending.get("intent") or "study_artifact")
+            low_p = clean_text.lower()
+            if any(w in low_p for w in ("отмена", "отмени", "не надо", "отбой", "cancel")):
+                consume_pending_clarification(user_id)
+                return OrchestratorResult(
+                    text="👌 Хорошо, отменил создание материала. Напиши новый вопрос или тему.",
+                    action_type="clarify_cancelled",
+                )
+            det_follow = await classify_intent_fast(
+                clean_text, recent_context=recent_summary, active_visual=active_vis_dict
+            )
+            if (
+                det_follow.intent in (IntentType.CHAT, IntentType.SOCRATIC_STEP)
+                and "?" not in clean_text
+                and not any(w in low_p for w in ("реши", "задач", "помоги"))
+                and not clean_text.startswith("/")
+            ):
+                consume_pending_clarification(user_id)
+                cleaned_reply_topic = re.sub(
+                    r"^(?:по\s+теме|на\s+тему|про|по|о|об)\s+",
+                    "",
+                    clean_text,
+                    flags=re.IGNORECASE,
+                ).strip(" :.,;!?")
+                resolved_reply = (cleaned_reply_topic or clean_text)[:120]
+                if pend_intent == "generate_video":
+                    preclassified = StructuredIntent(
+                        intent=IntentType.GENERATE_VIDEO,
+                        confidence=0.98,
+                        attributes={
+                            "topic": resolved_reply,
+                            "style": pending.get("style"),
+                            "aspect_ratio": pending.get("aspect_ratio"),
+                            "language": pending.get("language") or "",
+                            "raw_query": f"Сделай видео про {clean_text}",
+                        },
+                        requires_agentic_loop=False,
+                    )
+                else:
+                    pend_fmt = str(pending.get("format") or "pdf")
+                    from app.reflex_gate import _detect_subject
+
+                    preclassified = StructuredIntent(
+                        intent=IntentType.STUDY_ARTIFACT,
+                        confidence=0.98,
+                        attributes={
+                            "format": pend_fmt,
+                            "topic": resolved_reply,
+                            "subject": pending.get("subject")
+                            or (
+                                _detect_subject(clean_text.lower())
+                                if _detect_subject(clean_text.lower()) != "Общее"
+                                else ""
+                            ),
+                            "raw_query": f"Сделай {pend_fmt} по теме {clean_text}",
+                        },
+                        requires_agentic_loop=False,
+                    )
+            else:
+                consume_pending_clarification(user_id)
+                preclassified = det_follow
 
     # 1. Level 1: Reflex Gate (<250ms semantic classification)
     structured = preclassified or await classify_intent_fast(
@@ -360,7 +993,55 @@ async def process_user_request(
             code=code_or_src if track == "code" else prev_code,
             caption=caption,
         )
-        color = structured.attributes.get("color", "")
+        vis_art_id = ""
+        vis_ver_num = 1
+        try:
+            from app import artifact_store
+
+            vis_spec = {
+                "title": topic,
+                "topic": topic,
+                "subject": subject,
+                "entity": entity,
+                "track": track,
+                "code": code_or_src if track == "code" else prev_code,
+                "caption": caption,
+            }
+            existing_vis = (
+                artifact_store.get_latest_artifact_for_user(user_id, artifact_type="image")
+                if is_mod
+                else None
+            )
+            if existing_vis:
+                ver_v = artifact_store.append_version(
+                    artifact_id=existing_vis.artifact_id,
+                    user_id=user_id,
+                    edit_instruction=clean_text,
+                    spec=vis_spec,
+                    output_bytes=img_bytes,
+                    output_filename="diagram.png",
+                    output_mime="image/png",
+                    metadata={"entity": entity, "track": track},
+                )
+                vis_art_id = existing_vis.artifact_id
+                vis_ver_num = ver_v.version_num
+            else:
+                art_v = artifact_store.create_artifact(
+                    user_id=user_id,
+                    artifact_type="image",
+                    title=topic,
+                    root_prompt=clean_text,
+                    spec=vis_spec,
+                    output_bytes=img_bytes,
+                    output_filename="diagram.png",
+                    output_mime="image/png",
+                    metadata={"entity": entity, "track": track},
+                )
+                vis_art_id = art_v.artifact_id
+                vis_ver_num = 1
+        except Exception:
+            pass
+        color = structured.attributes.get("color_hex") or structured.attributes.get("color", "")
         action_name = "modify_visual" if is_mod else "generate_visual"
         return OrchestratorResult(
             text=caption,
@@ -374,6 +1055,7 @@ async def process_user_request(
                 "color": color,
                 "track": track,
                 "is_modification": is_mod,
+                **({"artifact_id": vis_art_id, "version_num": vis_ver_num} if vis_art_id else {}),
             },
         )
 
@@ -393,6 +1075,11 @@ async def process_user_request(
         topic_arg = (
             structured.attributes.get("topic") or structured.attributes.get("query") or clean_text
         )
+        if on_status:
+            try:
+                await on_status(f"Провожу глубокое исследование по теме «{topic_arg}»...")
+            except Exception:
+                pass
         res = await ResearchTopicTool().execute(
             {
                 "topic": topic_arg,
@@ -400,6 +1087,7 @@ async def process_user_request(
                 "export_format": export_fmt,
             },
             user_id=user_id,
+            on_status=on_status,
         )
         return OrchestratorResult(
             text=res.output,
@@ -463,14 +1151,69 @@ async def process_user_request(
         )
 
     if intent == IntentType.STUDY_ARTIFACT:
+        from app.session_context import get_user_session, resolve_study_artifact_context
+
         fmt = structured.attributes.get("format", "pdf")
+        resolved = resolve_study_artifact_context(
+            raw_query=clean_text,
+            extracted_topic=str(structured.attributes.get("topic") or ""),
+            fmt=fmt,
+            user_id=user_id,
+            extracted_subject=str(structured.attributes.get("subject") or ""),
+        )
+        if resolved.get("needs_clarification"):
+            if resolved.get("reason") == "missing_file":
+                return OrchestratorResult(
+                    text=(
+                        "📎 Я не вижу загруженного файла в этом чате.\n"
+                        "Отправь файл (PDF, DOCX, PPTX, TXT или фото) прямо сюда или напиши тему текстом!"
+                    ),
+                    action_type="clarify_topic",
+                    metadata={"reason": "missing_file", "format": fmt},
+                )
+            set_pending_clarification(
+                user_id,
+                {
+                    "intent": "study_artifact",
+                    "format": fmt,
+                    "subject": resolved.get("subject") or "",
+                },
+            )
+            fmt_labels = {
+                "pdf": "конспект (PDF)",
+                "pptx": "презентацию (PPTX)",
+                "docx": "документ (DOCX)",
+                "xlsx": "таблицу (XLSX)",
+                "html": "веб-конспект (HTML)",
+                "audio": "аудио-урок (MP3)",
+                "bundle": "учебный комплект (ZIP)",
+            }
+            fmt_label = fmt_labels.get(fmt, f"материал ({fmt.upper()})")
+            from app.telegram_ui import button, inline
+
+            return OrchestratorResult(
+                text=(
+                    f"📝 **По какой теме сделать {fmt_label}?**\n"
+                    "Напиши название темы (и класс при желании), например: *«Термодинамика 10 класс»*, или просто прикрепи файл."
+                ),
+                reply_markup=inline([button("✖️ Отмена", "clarify_cancel")]),
+                action_type="clarify_topic",
+                metadata={"reason": "missing_topic", "format": fmt},
+            )
+
+        prof = get_user_session(user_id).user_profile
         res = await GenerateStudyArtifactTool().execute(
             {
-                "topic": structured.attributes.get("topic") or clean_text,
+                "raw_query": clean_text,
+                "topic": resolved["topic"],
                 "format": fmt,
-                "subject": structured.attributes.get("subject", "Общее"),
+                "subject": resolved.get("subject") or "",
+                "teacher_context": resolved.get("context_notes") or "",
+                "user_files": resolved.get("user_files") or None,
+                **({"grade": prof.grade} if prof and prof.grade else {}),
             },
             user_id=user_id,
+            on_status=on_status,
         )
         return OrchestratorResult(
             text=res.output,
@@ -545,13 +1288,199 @@ async def process_user_request(
             metadata=res.metadata,
         )
 
-    reply_text = structured.direct_reply or await _fast_chat_reply(
-        clean_text, recent_context=recent_summary
+    if intent == IntentType.EDIT_ARTIFACT:
+        res = await EditArtifactTool().execute(
+            {"instruction": clean_text},
+            user_id=user_id,
+            on_status=on_status,
+        )
+        return OrchestratorResult(
+            text=res.output,
+            reply_markup=res.reply_markup,
+            file_bytes=res.file_bytes,
+            filename=res.filename,
+            format=str((res.metadata or {}).get("format") or "text"),
+            action_type="edit_artifact",
+            metadata=res.metadata,
+        )
+
+    if intent == IntentType.GENERATE_VIDEO:
+        from app.session_context import get_user_session, resolve_study_artifact_context
+        from app.telegram_ui import button, inline
+
+        attrs = structured.attributes or {}
+        if attrs.get("style") == "launch_video":
+            from app.video_agent.intake import mark_session_done, process_intake_message
+
+            recent_atts = _collect_recent_video_attachments(user_id)
+            intake_res = await process_intake_message(
+                user_id, clean_text, attachments=recent_atts or None
+            )
+            if intake_res.should_render:
+                from app.video_agent.pipeline import render_product_launch_video
+
+                report, spec, mp4_bytes = await render_product_launch_video(
+                    intake_res.brief,
+                    plan=intake_res.plan,
+                    user_id=user_id,
+                    on_status=on_status,
+                )
+                mark_session_done(user_id)
+                return _build_launch_video_result(user_id, report, spec, mp4_bytes)
+            kb = (
+                inline(
+                    [
+                        button("🚀 Запустить рендер", "video_intake_approve"),
+                        button("✖️ Отмена / заново", "video_intake_cancel"),
+                    ]
+                )
+                if intake_res.state == IntakeSessionState.AWAITING_PLAN_APPROVAL
+                else inline([button("✖️ Отмена / заново", "video_intake_cancel")])
+            )
+            return OrchestratorResult(
+                text=intake_res.reply_text,
+                reply_markup=kb,
+                action_type="video_intake",
+                metadata={
+                    "state": intake_res.state.value,
+                    "session_id": intake_res.session_id,
+                    "parse_mode": "HTML",
+                },
+            )
+
+        raw_vid_topic = str(attrs.get("topic") or "").strip()
+        resolved = resolve_study_artifact_context(
+            raw_query=clean_text,
+            extracted_topic=raw_vid_topic,
+            fmt="mp4",
+            user_id=user_id,
+        )
+        if resolved.get("needs_clarification"):
+            set_pending_clarification(
+                user_id,
+                {
+                    "intent": "generate_video",
+                    "style": attrs.get("style"),
+                    "aspect_ratio": attrs.get("aspect_ratio"),
+                    "language": attrs.get("language") or "",
+                },
+            )
+            return OrchestratorResult(
+                text=(
+                    "🎬 **По какой теме сделать видео?**\n"
+                    "Напиши тему или идею ролика (например: *«Как работает фотосинтез»* или *«Рекламный Reels для курса Python»*), либо прикрепи файл."
+                ),
+                reply_markup=inline([button("✖️ Отмена", "clarify_cancel")]),
+                action_type="clarify_topic",
+                metadata={"reason": "missing_topic", "format": "mp4"},
+            )
+
+        prof = get_user_session(user_id).user_profile
+        lang = str(
+            attrs.get("language")
+            or (prof.preferred_language if prof and prof.preferred_language else "")
+        )
+        video_prompt = str(attrs.get("raw_query") or clean_text)
+        res = await GenerateVideoTool().execute(
+            {
+                "prompt": video_prompt,
+                "topic": resolved.get("topic") or raw_vid_topic,
+                "style": attrs.get("style"),
+                "aspect_ratio": attrs.get("aspect_ratio"),
+                "language": lang,
+                "quality": "fast",
+                "user_files": resolved.get("user_files") or None,
+            },
+            user_id=user_id,
+            on_status=on_status,
+        )
+        return OrchestratorResult(
+            text=res.output,
+            reply_markup=res.reply_markup,
+            file_bytes=res.file_bytes,
+            filename=res.filename,
+            format="mp4",
+            action_type="generate_video",
+            metadata=res.metadata,
+        )
+
+    if intent == IntentType.MEDIA_VIDEO:
+        from app.session_context import _extract_topic_candidate_from_turn, get_user_session
+
+        prof = get_user_session(user_id).user_profile
+        lang = (
+            prof.preferred_language
+            if prof and prof.preferred_language in ("ru", "kz", "en")
+            else "ru"
+        )
+        vid_topic = (
+            structured.attributes.get("topic")
+            or _extract_topic_candidate_from_turn(clean_text)
+            or clean_text
+        )
+        res = await SearchEducationalVideosTool().execute(
+            {
+                "topic": vid_topic,
+                "subject": structured.attributes.get("subject", ""),
+                "language": lang,
+            },
+            user_id=user_id,
+        )
+        kb = res.reply_markup or build_chat_followup_markup(
+            vid_topic, include_video=False, include_quiz=False
+        )
+        return OrchestratorResult(
+            text=res.output,
+            reply_markup=kb,
+            action_type="media_video",
+            metadata={**(res.metadata or {}), "topic": vid_topic},
+        )
+
+    chat_sources: list[dict[str, str]] = []
+    if structured.direct_reply:
+        reply_text = structured.direct_reply
+    else:
+        chat_summary = get_session_summary_for_llm(user_id, include_turns=False)
+        if session_ctx and session_ctx.get("recent_context"):
+            chat_summary = f"{chat_summary}\n{session_ctx['recent_context']}".strip()
+        history_msgs = get_conversation_messages_for_llm(user_id, limit=8)
+        reply_text, chat_sources = await _fast_chat_reply_rich(
+            clean_text,
+            recent_context=chat_summary,
+            messages=history_msgs,
+            user_id=user_id,
+        )
+
+    from app.session_context import _extract_topic_candidate_from_turn, get_user_session
+
+    chat_topic = ""
+    if not _TRIVIAL_CHAT_RE.match(clean_text):
+        chat_topic = _extract_topic_candidate_from_turn(clean_text)
+    if chat_topic and any(
+        w in chat_topic.lower() for w in ("вопрос", "самопровер", "тест по теме")
+    ):
+        chat_topic = str(get_user_session(user_id).user_profile.current_focus_topic or "")
+
+    reply_kb = None
+    is_substantive = bool(
+        (chat_topic or chat_sources or len(reply_text) >= 150)
+        and not _TRIVIAL_CHAT_RE.match(clean_text)
+        and not structured.direct_reply
+        and "вопрос" not in clean_text.lower()[:30]
     )
+    if is_substantive:
+        reply_kb = build_chat_followup_markup(chat_topic)
+
     return OrchestratorResult(
         text=reply_text,
+        reply_markup=reply_kb,
         action_type="chat",
-        metadata={"confidence": structured.confidence, "channel": channel},
+        metadata={
+            "confidence": structured.confidence,
+            "channel": channel,
+            **({"topic": chat_topic} if chat_topic else {}),
+            **({"sources": chat_sources} if chat_sources else {}),
+        },
     )
 
 
@@ -773,13 +1702,27 @@ async def orchestrate_telegram_turn(
     if not clean:
         return None
 
-    # 1. Personal document search always delegates to private RAG engine (agent.chat)
+    # 1. Personal document search & consent-guarded Brave commands delegate to worker paths
     if re.search(
         r"\b(?:в|по)\s+мо(?:их|им)\s+(?:материал[а-я]*|документ[а-я]*|файл[а-я]*|запис[а-я]*)",
         clean,
         re.IGNORECASE,
     ):
         return None
+
+    from app.web_search import intent as web_search_intent
+
+    if web_search_intent(clean) is not None:
+        return None
+
+    # 1.5 Explicit memory commands or pending clarification flow
+    from app.session_context import get_pending_clarification
+
+    if _handle_memory_or_context_command(user_id, clean) is not None or get_pending_clarification(
+        user_id
+    ):
+        res = await process_user_request(clean, user_id=user_id, channel="telegram")
+        return _pack_telegram_envelope(res, clean)
 
     # 2. Active Socratic fast-path BEFORE NLU call (with Smart Escape)
     soc_state = get_socratic_state(user_id)

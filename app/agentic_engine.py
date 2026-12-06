@@ -116,6 +116,14 @@ class ToolResult:
     reply_markup: dict[str, Any] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def is_success(self) -> bool:
+        return bool(
+            self.file_bytes
+            or self.media_bytes
+            or (self.output and not self.output.startswith("Ошибка:"))
+        )
+
 
 @dataclass
 class AgenticResult:
@@ -163,7 +171,9 @@ class AgentTool:
     description: str = "Base tool description"
     parameters: dict[str, Any] = {"type": "object", "properties": {}}
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None
+    ) -> ToolResult:
         raise NotImplementedError
 
 
@@ -186,7 +196,9 @@ class ResearchTopicTool(AgentTool):
         "required": ["topic"],
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         raw_top = args.get("topic", "") or "Учебная тема"
         subject = args.get("subject", "Общее")
         export_fmt = args.get("export_format") or args.get("format", "")
@@ -248,7 +260,9 @@ class RenderTextbookInfographicTool(AgentTool):
         "required": ["topic"],
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         topic = args.get("topic", "") or "Учебная схема"
         entity = args.get("entity", "")
         color = args.get("color", "")
@@ -298,7 +312,9 @@ class WebWatchTargetTool(AgentTool):
         "required": ["url"],
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         from app.ssrf_guard import async_validate_public_http_url
 
         raw_url = str(args.get("url") or "").strip()
@@ -362,7 +378,9 @@ class CompareOptionsMCDATool(AgentTool):
         "required": ["query"],
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         query = args.get("query", "") or "Сравнение вариантов"
         cat = args.get("category", "auto")
         try:
@@ -412,7 +430,9 @@ class StageTaskProposalTool(AgentTool):
         "required": ["title"],
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         title = str(args.get("title") or "Учебная задача").strip()[:100]
         subject = str(args.get("subject") or "Общее").strip()[:60]
         try:
@@ -511,29 +531,105 @@ class GenerateStudyArtifactTool(AgentTool):
         "required": ["topic", "format"],
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None
+    ) -> ToolResult:
+        import os
+
         from app.db import db
-        from app.document_export import export_docx, export_html, export_pdf
+        from app.document_export import export_docx, export_html
         from app.infographics import generate_infographic_png, generate_infographic_svg
         from app.presentation_generator import generate_presentation
-        from app.session_context import record_audio_artifact, record_document_artifact
+        from app.session_context import (
+            get_recent_uploaded_files,
+            get_user_session,
+            record_audio_artifact,
+            record_document_artifact,
+        )
         from app.sheets_generator import export_xlsx
         from app.study_notes import generate_deep_study_notes, generate_study_notes, translit
         from app.telegram_ui import button, inline
 
         eff_user = user_id or "default_user"
         topic = str(args.get("topic") or "Учебная тема").strip()[:120]
-        subject = str(args.get("subject") or "Общее").strip()[:60]
-        if subject in ("Общее", "", None):
-            from app.study_notes import detect_subject_from_topic
+        raw_query = str(args.get("raw_query") or topic).strip()[:600]
+        user_files = args.get("user_files") or None
+        teacher_context = str(args.get("teacher_context") or "").strip()[:2600]
+        session = get_user_session(eff_user)
+        prof = getattr(session, "user_profile", None)
+        try:
+            eff_grade = int(args.get("grade") or (prof.grade if prof and prof.grade else 10) or 10)
+        except Exception:
+            eff_grade = 10
+        eff_grade = max(1, min(eff_grade, 12))
+        if not user_files:
+            recent_uploads = get_recent_uploaded_files(eff_user, max_age_sec=1800.0)
+            valid_paths = [f.path for f in recent_uploads if f.path and os.path.exists(f.path)]
+            if valid_paths:
+                user_files = valid_paths[-3:]
+            if recent_uploads and not teacher_context:
+                snips = [
+                    f"Файл «{f.filename}»: {f.preview_text[:900]}"
+                    for f in recent_uploads[-2:]
+                    if f.preview_text
+                ]
+                if snips:
+                    teacher_context = "\n".join(snips)[:2400]
+        subject = str(args.get("subject") or "").strip()[:60]
+        if subject in ("Общее", "General", "None", "null"):
+            subject = ""
 
-            subject = detect_subject_from_topic(topic)
+        if os.getenv("KNOWLY_OFFLINE") != "1":
+            m_yt = re.search(
+                r"https?://(?:www\.)?(?:youtube\.com/(?:watch\?[^\s]*v=|shorts/)|youtu\.be/)[A-Za-z0-9_-]{11}[^\s]*",
+                f"{raw_query} {teacher_context}",
+            )
+            if m_yt:
+                try:
+                    from app.media_orchestrator import fetch_youtube_transcript_or_summary
+
+                    yt_info = await fetch_youtube_transcript_or_summary(m_yt.group(0))
+                    if yt_info:
+                        if not topic or "youtube" in topic.lower() or "youtu.be" in topic.lower():
+                            topic = yt_info["title"][:120]
+                        yt_block = (
+                            f"Источник (видеоурок): «{yt_info['title']}» (канал: {yt_info['channel']}, {yt_info['url']})\n"
+                            + (
+                                f"Расшифровка/субтитры видео:\n{yt_info['transcript'][:2000]}"
+                                if yt_info.get("transcript")
+                                else ""
+                            )
+                        ).strip()
+                        teacher_context = (
+                            f"{teacher_context}\n{yt_block}".strip()[:2600]
+                            if teacher_context
+                            else yt_block[:2600]
+                        )
+                except Exception:
+                    pass
+
         fmt = str(args.get("format") or "pdf").strip().lower()
 
+        if on_status:
+            try:
+                await on_status(
+                    f"Проектирую учебные материалы по теме «{topic}» ({fmt.upper()})..."
+                )
+            except Exception:
+                pass
+
         if fmt in ("bundle", "pack", "zip"):
+            from app.handbook_i18n import detect_document_language
             from app.study_pack import build_study_pack_bundle
 
-            res_pack = await build_study_pack_bundle(topic=topic, subject=subject, user_id=eff_user)
+            pack_lang = detect_document_language(raw_query or topic)
+            res_pack = await build_study_pack_bundle(
+                topic=topic,
+                subject=subject,
+                user_id=eff_user,
+                user_files=user_files,
+                language=pack_lang,
+            )
             record_document_artifact(
                 user_id=eff_user,
                 doc_id=res_pack.zip_filename,
@@ -543,18 +639,183 @@ class GenerateStudyArtifactTool(AgentTool):
                 summary=res_pack.summary_text[:140],
                 format="zip",
             )
+            pack_art_id = ""
+            try:
+                from app import artifact_store
+
+                pack_art = artifact_store.create_artifact(
+                    user_id=eff_user,
+                    artifact_type="study_pack",
+                    title=f"Учебный комплект: {topic}",
+                    root_prompt=raw_query or topic,
+                    spec={
+                        "topic": topic,
+                        "subject": subject,
+                        "language": pack_lang,
+                        "items_count": len(res_pack.items),
+                    },
+                    output_bytes=res_pack.zip_bytes,
+                    output_filename=res_pack.zip_filename,
+                    output_mime="application/zip",
+                    metadata={"topic": topic, "format": "zip", "items_count": len(res_pack.items)},
+                )
+                pack_art_id = pack_art.artifact_id
+            except Exception:
+                pass
             return ToolResult(
                 name=self.name,
                 output=res_pack.summary_text,
                 file_bytes=res_pack.zip_bytes,
                 filename=res_pack.zip_filename,
-                metadata={"topic": topic, "format": "zip", "items_count": len(res_pack.items)},
+                metadata={
+                    "topic": topic,
+                    "format": "zip",
+                    "items_count": len(res_pack.items),
+                    **({"artifact_id": pack_art_id, "version_num": 1} if pack_art_id else {}),
+                },
             )
 
-        if fmt not in ("pdf", "docx", "html", "pptx", "xlsx", "audio", "presentation_pdf"):
+        if fmt not in (
+            "pdf",
+            "docx",
+            "html",
+            "pptx",
+            "xlsx",
+            "audio",
+            "presentation_pdf",
+            "handbook_pdf",
+            "soch_pdf",
+            "uchebnik_pdf",
+        ):
             fmt = "pdf"
 
         import os
+        import uuid
+
+        if (
+            fmt in ("pdf", "handbook_pdf", "soch_pdf", "uchebnik_pdf")
+            and os.getenv("KNOWLY_OFFLINE") != "1"
+        ):
+            from app.handbook_i18n import detect_document_language, normalize_topic_title
+            from app.handbook_pipeline import generate_complete_handbook_pipeline
+
+            doc_lang = detect_document_language(raw_query or topic)
+            if (
+                doc_lang == "ru"
+                and prof
+                and getattr(prof, "preferred_language", "") in ("kz", "en")
+                and "на русском" not in raw_query.lower()
+            ):
+                doc_lang = prof.preferred_language
+            clean_topic = normalize_topic_title(topic, language=doc_lang)
+            if on_status:
+                try:
+                    await on_status(
+                        f"📚 Запускаю интеллектуальный агент академических конспектов: «{clean_topic}»..."
+                    )
+                except Exception:
+                    pass
+
+            short_slug = ""
+            resolved_subject = subject
+            resolved_title = clean_topic
+            summary_blurb = f"Структурированный академический конспект по теме «{clean_topic}»."
+            try:
+                pipe_res = await generate_complete_handbook_pipeline(
+                    topic=clean_topic,
+                    subject=subject,
+                    grade=eff_grade,
+                    language=doc_lang,
+                    teacher_context=teacher_context,
+                    on_status=on_status,
+                    raw_query=raw_query,
+                    user_files=user_files,
+                )
+                if isinstance(pipe_res, tuple):
+                    if len(pipe_res) >= 3 and isinstance(pipe_res[2], dict):
+                        file_bytes, short_slug, hb_meta = pipe_res[0], pipe_res[1], pipe_res[2]
+                        resolved_subject = hb_meta.get("subject_name") or resolved_subject
+                        resolved_title = hb_meta.get("topic_title") or resolved_title
+                        summary_blurb = hb_meta.get("summary_text") or summary_blurb
+                    else:
+                        file_bytes, short_slug = pipe_res[0], pipe_res[1]
+                else:
+                    file_bytes = pipe_res
+            except Exception as pipe_err:
+                _log.exception(
+                    "[GenerateStudyArtifactTool] Complete handbook pipeline failed: %s",
+                    pipe_err,
+                )
+                raise RuntimeError(
+                    f"Ошибка генерации академического пособия по теме «{clean_topic}»: {pipe_err}"
+                ) from pipe_err
+
+            clean_hb_name = short_slug or translit(resolved_title)
+            prefix = "Uchebnik" if doc_lang != "kz" else "Oqulyq"
+            filename = f"{prefix}_{clean_hb_name}.pdf"
+            doc_id = f"hb_{uuid.uuid4().hex[:10]}"
+            eff_subject = resolved_subject or "Академический курс"
+            record_document_artifact(
+                user_id=eff_user,
+                doc_id=doc_id,
+                title=resolved_title,
+                topic=resolved_title,
+                subject=eff_subject,
+                summary=summary_blurb,
+                format="pdf",
+            )
+            hb_art_id = ""
+            try:
+                from app import artifact_store
+
+                hb_art = artifact_store.create_artifact(
+                    user_id=eff_user,
+                    artifact_type="handbook",
+                    title=resolved_title,
+                    root_prompt=raw_query or topic,
+                    spec={
+                        "title": resolved_title,
+                        "topic": resolved_title,
+                        "subject": eff_subject,
+                        "language": doc_lang,
+                        "grade": eff_grade,
+                        "summary": summary_blurb,
+                        "format": "pdf",
+                    },
+                    output_bytes=file_bytes or None,
+                    output_filename=filename,
+                    output_mime="application/pdf",
+                    metadata={"document_id": doc_id, "format": "pdf", "subject": eff_subject},
+                )
+                hb_art_id = hb_art.artifact_id
+            except Exception:
+                pass
+            label = (
+                f"📚 **{'Академический конспект' if doc_lang != 'kz' else 'Академиялық оқулық'}: "
+                f"{resolved_title} ({eff_subject})**"
+            )
+            markup = inline([button("📎 Документы", "documents")])
+            output = f"{label}\n\n{summary_blurb}\n\n📎 Файл: `{filename}`"
+            return ToolResult(
+                name=self.name,
+                output=output,
+                file_bytes=file_bytes or None,
+                filename=filename,
+                reply_markup=markup,
+                metadata={
+                    "document_id": doc_id,
+                    "format": "pdf",
+                    "title": resolved_title,
+                    "subject": eff_subject,
+                    **({"artifact_id": hb_art_id, "version_num": 1} if hb_art_id else {}),
+                },
+            )
+
+        if not subject:
+            from app.intent_director import detect_fallback_blueprint
+
+            fb_bp = detect_fallback_blueprint(raw_query=topic, user_subject="")
+            subject = fb_bp.subject_display or "Естествознание"
 
         structured_data = (
             None
@@ -613,58 +874,189 @@ class GenerateStudyArtifactTool(AgentTool):
 
         file_bytes: bytes = b""
         filename = f"Konspekt_{clean_name}.{fmt}"
-        if fmt == "pdf":
-            png_img = await _safe_png()
-            file_bytes = await asyncio.to_thread(export_pdf, meta, png_img)
-            filename = f"Konspekt_{clean_name}.pdf"
-            label = f"📄 **PDF-конспект: {notes['title']}**"
+        if fmt in ("pdf", "handbook_pdf", "soch_pdf", "uchebnik_pdf"):
+            from app.handbook_i18n import detect_document_language, normalize_topic_title
+            from app.handbook_pipeline import generate_complete_handbook_pipeline
+
+            doc_lang = detect_document_language(topic)
+            clean_topic = normalize_topic_title(topic, language=doc_lang)
+            if on_status:
+                try:
+                    await on_status(
+                        f"📚 Запускаю академический пайплайн пособия (LaTeX/KaTeX): «{clean_topic}»..."
+                    )
+                except Exception:
+                    pass
+
+            short_slug = ""
+            if os.getenv("KNOWLY_OFFLINE") == "1":
+                from app.document_export import export_super_handbook_pdf
+                from app.study_notes import generate_fallback_super_handbook
+
+                hb = generate_fallback_super_handbook(clean_topic, eff_subject)
+                file_bytes = await asyncio.to_thread(export_super_handbook_pdf, hb)
+            else:
+                try:
+                    pipe_res = await generate_complete_handbook_pipeline(
+                        topic=clean_topic,
+                        subject=eff_subject,
+                        grade=10,
+                        language=doc_lang,
+                        on_status=on_status,
+                    )
+                    if isinstance(pipe_res, tuple):
+                        file_bytes, short_slug = pipe_res
+                    else:
+                        file_bytes = pipe_res
+                except Exception as pipe_err:
+                    _log.exception(
+                        "[GenerateStudyArtifactTool] Complete handbook pipeline failed: %s",
+                        pipe_err,
+                    )
+                    raise RuntimeError(
+                        f"Ошибка генерации академического пособия по теме «{clean_topic}»: {pipe_err}"
+                    ) from pipe_err
+
+            clean_hb_name = short_slug or translit(clean_topic)
+            prefix = "Uchebnik" if doc_lang == "ru" else "Oqulyq"
+            filename = f"{prefix}_{clean_hb_name}.pdf"
+            label = f"📚 **{'Учебное пособие (СОЧ/ТЖБ)' if doc_lang == 'ru' else 'Оқулық (ТЖБ/СОЧ)'}: {clean_topic}**"
         elif fmt == "docx":
+            if user_files:
+                try:
+                    from app.visual_orchestrator import extract_user_assets
+
+                    meta["visuals"] = [
+                        {"png_bytes": ua["png_bytes"], "caption": ua.get("caption", "")}
+                        for ua in extract_user_assets(user_files)[:2]
+                        if ua.get("png_bytes")
+                    ]
+                except Exception:
+                    pass
+            if os.getenv("KNOWLY_OFFLINE") != "1":
+                try:
+                    from app.handbook_i18n import detect_document_language
+                    from app.media_orchestrator import resolve_media_bundle
+
+                    d_lang = detect_document_language(raw_query or topic)
+                    mb = await resolve_media_bundle(
+                        topic,
+                        subject=eff_subject,
+                        language=d_lang,
+                        image_count=1,
+                        video_count=2,
+                        web_count=3,
+                    )
+                    if mb.images and mb.images[0].png_bytes:
+                        meta["web_image_bytes"] = mb.images[0].png_bytes
+                        meta["web_image_caption"] = (
+                            f"{mb.images[0].title[:70]} · {mb.images[0].attribution}"
+                        )
+                    if mb.videos:
+                        meta["videos"] = [
+                            {
+                                "title": v.title,
+                                "url": v.url,
+                                "channel": v.channel,
+                                "duration": v.duration_text,
+                            }
+                            for v in mb.videos
+                        ]
+                    if mb.web_sources:
+                        meta["web_sources"] = [
+                            {"title": s.title, "url": s.url, "domain": s.domain}
+                            for s in mb.web_sources
+                        ]
+                except Exception:
+                    pass
             png_img = await _safe_png()
             file_bytes = await asyncio.to_thread(export_docx, meta, png_img)
             filename = f"Konspekt_{clean_name}.docx"
             label = f"📝 **Конспект Word (.docx): {notes['title']}**"
         elif fmt in ("pptx", "presentation_pdf"):
+            if on_status:
+                try:
+                    await on_status(
+                        f"🧠 ИИ проектирует слайды презентации 16:9 по теме «{topic}»..."
+                    )
+                except Exception:
+                    pass
+            from app.handbook_i18n import detect_document_language
             from app.presentation_generator import (
                 architect_presentation_deck,
                 export_presentation_pdf,
+                fetch_presentation_image_asset,
                 generate_presentation,
             )
 
-            deck_analysis = await architect_presentation_deck(topic, subject=subject)
-            meta.update({k: v for k, v in deck_analysis.items() if k not in meta or not meta[k]})
-            if not meta.get("web_image_bytes") and subject in (
-                "Биология",
-                "Химия",
-                "История",
-                "География",
-                "Информатика",
-                "Искусство",
+            prs_lang = detect_document_language(raw_query or topic)
+            if (
+                prs_lang == "ru"
+                and prof
+                and getattr(prof, "preferred_language", "") in ("kz", "en")
+                and "на русском" not in (raw_query or "").lower()
             ):
-                try:
-                    from app.web_image_search import download_verified_image, search_web_image
+                prs_lang = prof.preferred_language
 
-                    search_q = (
-                        meta.get("search_image_query") or f"{topic} схема структура иллюстрация"
+            deck_analysis = await architect_presentation_deck(
+                topic,
+                subject=subject,
+                user_files=user_files,
+                language=prs_lang,
+            )
+            # Authoritative deck override: bespoke LLM deck MUST override template fields
+            meta["slides"] = deck_analysis.get("slides") or meta.get("slides")
+            for key in (
+                "title",
+                "subject",
+                "theme",
+                "primary_hex",
+                "accent_hex",
+                "web_image_bytes",
+                "videos",
+            ):
+                if deck_analysis.get(key):
+                    meta[key] = deck_analysis[key]
+            for k, v in deck_analysis.items():
+                if k not in meta or not meta[k]:
+                    meta[k] = v
+
+            prs_title = meta.get("title") or notes["title"]
+            prs_clean_name = translit(prs_title)
+
+            if on_status:
+                try:
+                    await on_status("🔍 Проверяю научные иллюстрации, графики и видеоресурсы...")
+                except Exception:
+                    pass
+
+            has_per_slide_images = any(
+                isinstance(sl, dict) and sl.get("image_bytes") for sl in (meta.get("slides") or [])
+            )
+            if not has_per_slide_images and not meta.get("web_image_bytes"):
+                try:
+                    img_b = await fetch_presentation_image_asset(
+                        topic, subject=subject, language=prs_lang
                     )
-                    imgs = await search_web_image(search_q, count=1)
-                    if imgs:
-                        img_b, _, _ = await download_verified_image(
-                            imgs[0]["url"], timeout_seconds=4.0
-                        )
-                        if img_b:
-                            meta["web_image_bytes"] = img_b
-                            meta["web_image_caption"] = imgs[0].get("title", topic)
+                    if img_b:
+                        meta["web_image_bytes"] = img_b
+                        meta["web_image_caption"] = topic
                 except Exception:
                     pass
             png_img = await _safe_png()
+            if on_status:
+                try:
+                    await on_status("🎨 Верстаю слайды презентации в высоком разрешении...")
+                except Exception:
+                    pass
             if fmt == "presentation_pdf":
                 file_bytes = await asyncio.to_thread(export_presentation_pdf, meta, png_img)
-                filename = f"Prezentatsiya_{clean_name}.pdf"
-                label = f"📊 **Слайд-дек в PDF (16:9): {notes['title']}**"
+                filename = f"Prezentatsiya_{prs_clean_name}.pdf"
+                label = f"📊 **Слайд-дек в PDF (16:9): {prs_title}**"
             else:
                 file_bytes = await asyncio.to_thread(generate_presentation, meta, png_img)
-                filename = f"Prezentatsiya_{clean_name}.pptx"
-                label = f"📊 **Презентация PowerPoint (.pptx): {notes['title']}**"
+                filename = f"Prezentatsiya_{prs_clean_name}.pptx"
+                label = f"📊 **Презентация PowerPoint (.pptx): {prs_title}**"
         elif fmt == "xlsx":
             table_type = str(args.get("table_type") or meta.get("table_type") or "auto")
             file_bytes = await asyncio.to_thread(export_xlsx, meta, table_type=table_type)
@@ -675,6 +1067,53 @@ class GenerateStudyArtifactTool(AgentTool):
                 filename = f"Tablitsa_{clean_name}.xlsx"
                 label = f"📈 **Расчётная таблица Excel (.xlsx): {notes['title']}**"
         elif fmt == "html":
+            if user_files:
+                try:
+                    from app.visual_orchestrator import extract_user_assets
+
+                    meta["visuals"] = [
+                        {"png_bytes": ua["png_bytes"], "caption": ua.get("caption", "")}
+                        for ua in extract_user_assets(user_files)[:2]
+                        if ua.get("png_bytes")
+                    ]
+                except Exception:
+                    pass
+            if os.getenv("KNOWLY_OFFLINE") != "1":
+                try:
+                    from app.handbook_i18n import detect_document_language
+                    from app.media_orchestrator import resolve_media_bundle
+
+                    d_lang = detect_document_language(raw_query or topic)
+                    mb = await resolve_media_bundle(
+                        topic,
+                        subject=eff_subject,
+                        language=d_lang,
+                        image_count=1,
+                        video_count=2,
+                        web_count=3,
+                    )
+                    if mb.images and mb.images[0].png_bytes:
+                        meta["web_image_bytes"] = mb.images[0].png_bytes
+                        meta["web_image_caption"] = (
+                            f"{mb.images[0].title[:70]} · {mb.images[0].attribution}"
+                        )
+                    if mb.videos:
+                        meta["videos"] = [
+                            {
+                                "title": v.title,
+                                "url": v.url,
+                                "channel": v.channel,
+                                "duration": v.duration_text,
+                            }
+                            for v in mb.videos
+                        ]
+                    if mb.web_sources:
+                        meta["web_sources"] = [
+                            {"title": s.title, "url": s.url, "domain": s.domain}
+                            for s in mb.web_sources
+                        ]
+                except Exception:
+                    pass
             svg_img = await _safe_svg()
             html_str = await asyncio.to_thread(export_html, meta, svg_img)
             file_bytes = html_str.encode("utf-8")
@@ -722,6 +1161,49 @@ class GenerateStudyArtifactTool(AgentTool):
                 else inline([button("📎 Документы", "documents")])
             )
 
+        art_id = ""
+        try:
+            from app import artifact_store
+            from app.artifact_editor import _FORMAT_TO_MIME, sanitize_spec_for_storage
+
+            if fmt in ("pptx", "presentation_pdf"):
+                art_type = "presentation"
+            elif fmt in ("pdf", "handbook_pdf", "soch_pdf", "uchebnik_pdf"):
+                art_type = "handbook"
+            elif fmt == "audio":
+                art_type = "audio"
+            else:
+                art_type = "document"
+
+            spec_src = dict(meta)
+            spec_src["format"] = fmt
+            if fmt == "audio":
+                spec_src.setdefault("voice", "ru-RU-DmitryNeural")
+            if fmt == "xlsx":
+                spec_src.setdefault(
+                    "table_type", str(args.get("table_type") or meta.get("table_type") or "auto")
+                )
+            clean_spec, manifest = sanitize_spec_for_storage(spec_src)
+            art_rec = artifact_store.create_artifact(
+                user_id=eff_user,
+                artifact_type=art_type,
+                title=notes["title"],
+                root_prompt=raw_query or topic,
+                spec=clean_spec,
+                assets_manifest=manifest,
+                output_bytes=file_bytes or None,
+                output_filename=filename,
+                output_mime=_FORMAT_TO_MIME.get(fmt, "application/octet-stream"),
+                metadata={
+                    "document_id": notes["document_id"],
+                    "format": fmt,
+                    "subject": eff_subject,
+                },
+            )
+            art_id = art_rec.artifact_id
+        except Exception:
+            pass
+
         output = f"{label}\n\n{notes['summary_text']}\n\n📎 Файл: `{filename}`"
         return ToolResult(
             name=self.name,
@@ -734,6 +1216,210 @@ class GenerateStudyArtifactTool(AgentTool):
                 "format": fmt,
                 "title": notes["title"],
                 "subject": eff_subject,
+                **({"artifact_id": art_id, "version_num": 1} if art_id else {}),
+            },
+        )
+
+
+_VIDEO_STYLE_LABELS: dict[str, str] = {
+    "educational": "Обучающее видео",
+    "breakdown": "Подробный разбор",
+    "informative": "Информативный обзор",
+    "story": "Сторителлинг",
+    "motion_graphics": "Анимация / Motion Graphics",
+    "ad": "Рекламный / промо-ролик",
+    "launch_video": "Launch Video (анонс)",
+    "entertainment": "Развлекательный ролик",
+}
+
+
+class GenerateVideoTool(AgentTool):
+    name = "generate_video"
+    description = (
+        "Generates complete MP4 videos (16:9 or 9:16) with voiceover, synchronized subtitles, "
+        "motion graphics, diagrams, charts, verified/AI visuals, and background music across 8 styles "
+        "(educational, breakdown, informative, story, motion_graphics, ad, launch_video, entertainment)."
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "prompt": {"type": "string", "description": "User prompt or detailed video brief"},
+            "topic": {"type": "string", "description": "Main video topic (optional)"},
+            "style": {
+                "type": "string",
+                "enum": list(_VIDEO_STYLE_LABELS.keys()),
+                "description": "Video genre/style preset",
+            },
+            "aspect_ratio": {
+                "type": "string",
+                "enum": ["16:9", "9:16"],
+                "description": "Target aspect ratio (16:9 landscape or 9:16 Reels/Shorts)",
+            },
+            "language": {"type": "string", "description": "Target narration language (ru, en, kk)"},
+            "voice": {"type": "string", "description": "Optional voice preset or Edge-TTS voice"},
+            "quality": {"type": "string", "enum": ["fast", "hd"], "default": "fast"},
+            "user_files": {
+                "type": "array",
+                "items": {"type": "object"},
+                "description": "Optional user files attached in context",
+            },
+        },
+        "required": ["prompt"],
+    }
+
+    async def execute(
+        self,
+        args: dict[str, Any],
+        user_id: str = "default_user",
+        on_status=None,
+    ) -> ToolResult:
+        from app.telegram_ui import button, inline
+        from app.video_orchestrator import generate_video_artifact
+
+        raw_prompt = str(args.get("prompt") or args.get("topic") or "").strip()
+        if not raw_prompt:
+            return ToolResult(name=self.name, output="Укажи тему или идею для создания видео.")
+
+        stage_labels = {
+            "storyboard": "🎬 Пишу сценарий и раскадровку видео...",
+            "tts": "🎙 Озвучиваю сцены и синхронизирую субтитры...",
+            "scenes": "🎨 Рендерю сцены, графику и визуалы...",
+            "assembly": "🎞 Склеиваю видео, свожу фоновую музыку и вшиваю субтитры...",
+            "saving": "💾 Сохраняю версию артефакта и готовлю файл...",
+        }
+
+        async def _progress(stage: str, pct: int) -> None:
+            if on_status is None:
+                return
+            msg = stage_labels.get(stage, f"🎬 Обработка видео ({pct}%)...")
+            try:
+                maybe = on_status(msg)
+                if hasattr(maybe, "__await__"):
+                    await maybe
+            except Exception:
+                pass
+
+        res = await generate_video_artifact(
+            raw_prompt,
+            user_id=user_id or "default_user",
+            style=args.get("style"),
+            aspect_ratio=args.get("aspect_ratio"),
+            language=str(args.get("language") or ""),
+            voice=str(args.get("voice") or ""),
+            quality=str(args.get("quality") or "fast"),
+            max_size_mb=45.0,
+            user_files=args.get("user_files"),
+            progress_callback=_progress if on_status else None,
+        )
+
+        with open(res.output_path, "rb") as fh:
+            mp4_bytes = fh.read()
+
+        slug = re.sub(r"[^A-Za-z0-9_\-]+", "_", res.title)[:42].strip("_") or "Knowly_Video"
+        filename = f"Knowly_{slug}_{res.aspect_ratio.replace(':', 'x')}.mp4"
+        style_label = _VIDEO_STYLE_LABELS.get(res.style, res.style)
+        dur_sec = max(1, round(res.duration_ms / 1000.0))
+
+        lines = [
+            f"🎬 **Видео готово: {res.title}**",
+            f"• Формат: **{style_label}** (`{res.aspect_ratio}`, {res.width}×{res.height})",
+            f"• Длительность: **{dur_sec} сек** ({res.scene_count} сцен, субтитры вшиты)",
+            f"• Артефакт: `{res.artifact_id}` (`v{res.version_num}`)",
+        ]
+        if res.media_attributions:
+            lines.append(f"• Источники медиа: {', '.join(res.media_attributions[:4])}")
+        lines.append("\n💡 Можешь попросить переделать конкретную сцену или сменить голос!")
+
+        quick_kb = inline(
+            [button("📄 Конспект (PDF)", "cq:pdf"), button("📊 Презентация 16:9", "cq:pptx")]
+        )
+        return ToolResult(
+            name=self.name,
+            output="\n".join(lines),
+            reply_markup=quick_kb,
+            file_bytes=mp4_bytes,
+            filename=filename,
+            metadata={
+                "format": "mp4",
+                "artifact_id": res.artifact_id,
+                "version_num": res.version_num,
+                "width": res.width,
+                "height": res.height,
+                "duration_sec": dur_sec,
+                "style": res.style,
+                "aspect_ratio": res.aspect_ratio,
+                "subtitles_srt_path": res.subtitles_srt_path,
+                "subtitles_ass_path": res.subtitles_ass_path,
+                "qa_report": res.qa_report,
+                "topic": res.title,
+            },
+        )
+
+
+class EditArtifactTool(AgentTool):
+    name = "edit_artifact"
+    description = (
+        "Surgically edits a previously generated artifact (presentation slide, video scene/voice/subtitles/aspect, "
+        "study note/document, audio lesson) with dirty-node caching, lists version history, or rolls back to a prior version."
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "instruction": {
+                "type": "string",
+                "description": "Edit, rollback, or version-history instruction (e.g. 'переделай 3-й слайд', 'смени голос', 'верни версию 1')",
+            },
+            "artifact_id": {
+                "type": "string",
+                "description": "Optional target artifact ID (art_...)",
+            },
+        },
+        "required": ["instruction"],
+    }
+
+    async def execute(
+        self,
+        args: dict[str, Any],
+        user_id: str = "default_user",
+        on_status=None,
+    ) -> ToolResult:
+        from app.artifact_editor import edit_artifact_surgically
+        from app.telegram_ui import button, inline
+
+        instruction = str(args.get("instruction") or "").strip()
+        artifact_id = str(args.get("artifact_id") or "").strip()
+        if not instruction:
+            return ToolResult(
+                name=self.name, output="Уточни, что именно нужно изменить в результате."
+            )
+
+        ed = await edit_artifact_surgically(
+            user_id=user_id or "default_user",
+            instruction=instruction,
+            artifact_id=artifact_id,
+            on_status=on_status,
+        )
+        kb = (
+            inline(
+                [button("📄 Конспект (PDF)", "cq:pdf"), button("📊 Презентация 16:9", "cq:pptx")]
+            )
+            if ed.file_bytes
+            else None
+        )
+        return ToolResult(
+            name=self.name,
+            output=ed.summary_text,
+            reply_markup=kb,
+            file_bytes=ed.file_bytes,
+            filename=ed.filename,
+            metadata={
+                **ed.metadata,
+                "artifact_id": ed.artifact_id,
+                "artifact_type": ed.artifact_type,
+                "version_num": ed.version_num,
+                "reused_nodes": ed.reused_nodes,
+                "dirty_nodes": ed.dirty_nodes,
+                "format": ed.output_format,
             },
         )
 
@@ -757,7 +1443,9 @@ class ManageTasksTool(AgentTool):
         "required": ["operation"],
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         from app.chat_actions import task_matches
         from app.db import db
         from app.telegram_ui import button, inline
@@ -861,7 +1549,9 @@ class FsrsReviewTool(AgentTool):
     )
     parameters = {"type": "object", "properties": {}}
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         from app.db import db
         from app.learning import due_fsrs_review_summary
         from app.telegram_ui import button, inline
@@ -921,7 +1611,9 @@ class SocraticTutorTool(AgentTool):
         "required": ["problem_text"],
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         from app.socratic_tutor import handle_socratic_turn
 
         eff_user = user_id or "default_user"
@@ -969,7 +1661,9 @@ class IntegrationsHubTool(AgentTool):
         },
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         from app.auth_hub import list_user_integrations
         from app.db import db
         from app.google_connector import is_google_connected
@@ -1176,7 +1870,9 @@ class ProactiveDigestTool(AgentTool):
         },
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         from app.db import db
         from app.followup_engine import build_evening_digest
         from app.proactive_agent import build_morning_briefing
@@ -1209,7 +1905,9 @@ class CuratedNewsDigestTool(AgentTool):
         },
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         from app.db import db
         from app.news import CuratedNewsStore, rank_news_for_user
         from app.telegram_ui import button, inline
@@ -1324,7 +2022,9 @@ class UniversalMCPTool(AgentTool):
         "required": ["tool_name"],
     }
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         tool_name = args.get("tool_name", "")
         call_args = args.get("arguments", {})
         try:
@@ -1356,7 +2056,9 @@ class PluginAgentTool(AgentTool):
         self.parameters = mcp_def.input_schema or {"type": "object", "properties": {}}
         self.server_name = mcp_def.server_name
 
-    async def execute(self, args: dict[str, Any], user_id: str = "") -> ToolResult:
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
         try:
             from app.universal_plugins import global_plugin_registry
 
@@ -1848,12 +2550,31 @@ class AgenticEngine:
             )
 
         max_steps = max(1, min(max_steps, 3))
-        messages: list[dict[str, str]] = [
+        merged_context = context
+        history_msgs: list[dict[str, str]] = []
+        if user_id:
+            from app.session_context import (
+                get_conversation_messages_for_llm,
+                get_session_summary_for_llm,
+            )
+
+            if not merged_context:
+                merged_context = get_session_summary_for_llm(user_id, include_turns=False)
+            history_msgs = get_conversation_messages_for_llm(user_id, limit=4)
+
+        messages: list[dict[str, str]] = []
+        for hm in history_msgs:
+            if hm.get("content", "").strip() == user_query.strip():
+                continue
+            messages.append(hm)
+        messages.append(
             {
                 "role": "user",
-                "content": f"Context: {context}\nRequest: {user_query}" if context else user_query,
+                "content": f"Context: {merged_context}\nRequest: {user_query}"
+                if merged_context
+                else user_query,
             }
-        ]
+        )
 
         accumulated_photo: bytes | None = None
         accumulated_photo_filename: str = ""
@@ -2256,6 +2977,139 @@ class MultiAgentCollaborativePipeline:
         return res
 
 
+class SearchEducationalVideosTool(AgentTool):
+    name = "search_educational_videos"
+    description = "Searches verified educational YouTube videos for any topic and extracts captions when a YouTube URL is provided."
+    parameters = {
+        "type": "object",
+        "properties": {
+            "topic": {"type": "string", "description": "Educational topic or video query"},
+            "subject": {"type": "string", "description": "Subject domain"},
+            "language": {"type": "string", "description": "ru | kz | en"},
+        },
+        "required": ["topic"],
+    }
+
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
+        from app.media_orchestrator import (
+            fetch_youtube_transcript_or_summary,
+            search_educational_videos,
+        )
+
+        topic = str(args.get("topic") or "").strip()
+        subject = str(args.get("subject") or "").strip()
+        lang = str(args.get("language") or "ru").strip() or "ru"
+        if "youtube.com/" in topic or "youtu.be/" in topic:
+            info = await fetch_youtube_transcript_or_summary(topic)
+            if info:
+                preview = (
+                    info.get("transcript") or "Субтитры недоступны; можно открыть ролик по ссылке."
+                )
+                return ToolResult(
+                    name=self.name,
+                    output=(
+                        f"🎬 **Видео:** [{info['title']}]({info['url']})\n"
+                        f"📺 Канал: {info['channel']}\n\n"
+                        f"📝 Конспект/фрагмент расшифровки:\n{preview[:900]}"
+                    ),
+                    metadata={"video": info},
+                )
+
+        videos = await search_educational_videos(
+            topic, language=lang, subject=subject, max_results=3
+        )
+        if not videos:
+            return ToolResult(
+                name=self.name,
+                output=(
+                    f"🎬 Не удалось получить онлайн-список видео по теме «{topic}» "
+                    "(проверьте подключение или уточните запрос)."
+                ),
+                metadata={"topic": topic, "videos": []},
+            )
+        lines = [f"🎬 **Подборка видеоматериалов по теме «{topic}»:**"]
+        for i, v in enumerate(videos, 1):
+            dur = f" · `{v.duration_text}`" if v.duration_text else ""
+            lines.append(f"{i}. [{v.title}]({v.url}) — *{v.channel}*{dur}")
+        lines.append(
+            "\n💡 Напиши *«сделай конспект по этому видео»* и вставь ссылку, чтобы получить PDF по субтитрам."
+        )
+        from app.telegram_ui import button, inline
+
+        quick_kb = inline(
+            [button("📄 Конспект (PDF)", "cq:pdf"), button("📊 Презентация 16:9", "cq:pptx")],
+            [button("🧠 Мини-тест", "cq:quiz")],
+        )
+        return ToolResult(
+            name=self.name,
+            output="\n".join(lines),
+            reply_markup=quick_kb,
+            metadata={"topic": topic, "videos": [v.__dict__ for v in videos]},
+        )
+
+
+class SearchVerifiedMediaTool(AgentTool):
+    name = "search_verified_media"
+    description = (
+        "Searches verified educational web images (PubChem, Wikipedia, Wikimedia Commons, Openverse) "
+        "and authoritative web sources (Wikipedia, OpenAlex, arXiv) with attribution."
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "Search query for images and sources"},
+            "visual_kind": {"type": "string", "enum": ["diagram", "map", "photo"]},
+            "language": {"type": "string"},
+        },
+        "required": ["query"],
+    }
+
+    async def execute(
+        self, args: dict[str, Any], user_id: str = "", on_status: Any = None, **kwargs: Any
+    ) -> ToolResult:
+        from app.media_orchestrator import resolve_media_bundle
+
+        q = str(args.get("query") or "").strip()
+        vkind = str(args.get("visual_kind") or "diagram").strip()
+        lang = str(args.get("language") or "ru").strip() or "ru"
+        bundle = await resolve_media_bundle(
+            q, language=lang, visual_kind=vkind, image_count=1, video_count=1, web_count=3
+        )
+        lines: list[str] = [f"🔎 **Найденные материалы по запросу «{q}»:**"]
+        if bundle.web_sources:
+            for i, src in enumerate(bundle.web_sources, 1):
+                lines.append(
+                    f"[{i}] [{src.title}]({src.url}) — *{src.domain}*\n> {src.snippet[:200]}"
+                )
+        if bundle.videos:
+            v = bundle.videos[0]
+            lines.append(f"\n🎬 Видео: [{v.title}]({v.url}) ({v.channel})")
+        photo_bytes = bundle.images[0].png_bytes if bundle.images else None
+        if bundle.images:
+            lines.append(f"\n🖼 {bundle.images[0].attribution}")
+        from app.telegram_ui import button, inline
+
+        quick_kb = inline(
+            [button("📄 Конспект (PDF)", "cq:pdf"), button("📊 Презентация 16:9", "cq:pptx")],
+            [button("🎬 Видеоуроки", "cq:video")],
+        )
+        return ToolResult(
+            name=self.name,
+            output="\n".join(lines),
+            reply_markup=quick_kb,
+            photo_bytes=photo_bytes,
+            photo_filename="media_asset.png" if photo_bytes else None,
+            metadata={
+                "topic": q,
+                "sources_count": len(bundle.web_sources),
+                "has_image": bool(photo_bytes),
+                "videos_count": len(bundle.videos),
+            },
+        )
+
+
 _DEFAULT_ENGINE: AgenticEngine | None = None
 
 
@@ -2270,12 +3124,16 @@ def get_default_engine() -> AgenticEngine:
         engine.register_tool(CompareOptionsMCDATool())
         engine.register_tool(StageTaskProposalTool())
         engine.register_tool(GenerateStudyArtifactTool())
+        engine.register_tool(GenerateVideoTool())
+        engine.register_tool(EditArtifactTool())
         engine.register_tool(ManageTasksTool())
         engine.register_tool(FsrsReviewTool())
         engine.register_tool(SocraticTutorTool())
         engine.register_tool(IntegrationsHubTool())
         engine.register_tool(ProactiveDigestTool())
         engine.register_tool(CuratedNewsDigestTool())
+        engine.register_tool(SearchEducationalVideosTool())
+        engine.register_tool(SearchVerifiedMediaTool())
         engine.register_tool(UniversalMCPTool())
 
         try:
