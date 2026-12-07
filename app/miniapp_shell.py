@@ -640,11 +640,13 @@ main{min-width:0}
     <div class="sidebar-section-title">Инструменты</div>
     <button data-view="documents" class="sidebar-link" aria-pressed="false"><span class="sidebar-icon">▤</span>Материалы</button>
     <button data-view="messages" class="sidebar-link" aria-pressed="false"><span class="sidebar-icon">💬</span>Сообщения канала</button>
+    <button data-view="chats" class="sidebar-link" aria-pressed="false"><span class="sidebar-icon">🛡</span>Права чатов</button>
     <button data-view="schedule" class="sidebar-link" aria-pressed="false"><span class="sidebar-icon">⏰</span>Учебное время</button>
     <button data-view="cards" class="sidebar-link" aria-pressed="false"><span class="sidebar-icon">🗂</span>Повторение</button>
     <button data-view="events" class="sidebar-link" aria-pressed="false"><span class="sidebar-icon">📅</span>Календарь</button>
     <button data-view="drafts" class="sidebar-link" aria-pressed="false"><span class="sidebar-icon">📝</span>Черновики</button>
     <div class="sidebar-section-title">Система</div>
+    <button data-view="onboarding" class="sidebar-link" aria-pressed="false"><span class="sidebar-icon">🚀</span>Подключение бота</button>
     <button data-view="settings" class="sidebar-link" aria-pressed="false"><span class="sidebar-icon">⚙️</span>Настройки</button>
   </div>
 </aside>
@@ -1430,10 +1432,107 @@ async function downloadPlan(ticket){
   if(typeof URL.createObjectURL!=='function')throw new Error('Этот клиент не поддерживает скачивание. Откройте приложение в браузере.');
   const url=URL.createObjectURL(blob);try{const link=document.createElement('a');link.href=url;link.download='knowly-plan.ics';document.body.append(link);link.click();link.remove();status.textContent='Файл подготовлен. Если загрузка не началась, откройте приложение в браузере.'}finally{setTimeout(()=>URL.revokeObjectURL(url),30000)}
 }
-async function show(ticket=++navVersion){content.replaceChildren();updateProposalBadge();document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===view)));const moreNav=document.querySelector('#more-nav');if(moreNav)moreNav.dataset.active=String(!['tasks','proposals','plan','documents'].includes(view));const headings={tasks:['Задачи','Текущие задания и учебный список'],proposals:['Предложения','Проверьте задания перед подтверждением'],plan:['Учебный план','Расписание и свободные окна'],documents:['Материалы','Конспекты, документы и файлы'],messages:['Сообщения канала','Недавние сообщения подключённого источника'],schedule:['Учебное время','Настройте доступные часы для занятий'],drafts:['Черновики','Подготовленные ответы для отправки'],cards:['Повторение','Интервальное повторение карточек'],events:['Календарь','Учебные события и расписание'],settings:['Настройки','Подключения и разрешения']};const heading=headings[view]||headings.tasks;document.querySelector('.intro h1').textContent=heading[0];document.querySelector('.intro p').textContent=heading[1];status.textContent='';if(!state){status.textContent='Загружаем…';return}if(view==='plan'){status.textContent='Загружаем план…';try{const plan=await call('/plan');if(ticket!==navVersion)return;status.textContent='Часовой пояс: '+plan.timezone;planHorizonPanel(ticket);const exportCard=base('План в календаре');exportCard.append(element('div','Скачайте снимок недели в .ics. Изменения в Knowly не обновят импортированный календарь автоматически.','meta'),button('Скачать календарь',()=>action(()=>downloadPlan(ticket))));for(const day of plan.days){let c=base(day.plan_date);if(day.daily_metrics){const m=day.daily_metrics;c.append(element('div','Занятия: '+m.scheduled_minutes+' мин · свободные окна: '+m.free_minutes+' мин'+(m.is_overloaded?' · ⚠️ день перегружен':''),'meta'))}if(!day.steps.length)c.append(element('div','Нет запланированных шагов','muted'));for(const step of day.steps){let from=new Date(step.start).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:plan.timezone}),to=new Date(step.end).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:plan.timezone});let chunkLabel='';if(step.total_chunks_estimated&&step.total_chunks_estimated>1){chunkLabel=' (часть '+step.chunk_index+'/'+step.total_chunks_estimated+(step.is_continuation?' · продолжение':'')+')'}c.append(element('div',from+'–'+to+' · '+step.title+chunkLabel))}if(day.unscheduled&&day.unscheduled.length){for(const u of day.unscheduled){c.append(element('div','⚠️ Не размещено: '+(u.title||'Задача')+' ('+(u.explanation||u.reason)+')','meta'))}}}if(plan.unplanned_count){let warning=base('Остаток на последний день недели');warning.append(element('div','Планировщик не разместил это время в последний день. Часть задач может быть запланирована на другие дни или иметь более поздний срок. Проверьте план, учебные окна и дедлайны.','meta'));for(const item of plan.unplanned){warning.append(element('div',item.title+' · осталось '+item.remaining_minutes+' мин'+(item.explanation?' · '+item.explanation:(item.reason==='deadline_passed'?' · срок прошёл':''))))}if(plan.unplanned_count>plan.unplanned.length)warning.append(element('div','Показано '+plan.unplanned.length+' из '+plan.unplanned_count,'meta'))}}catch(e){if(ticket===navVersion)status.textContent=e.message}return}
+async function showChatPermissions(ticket){
+  status.textContent='Загружаем права чатов…';
+  try{
+    const [chatsRes,draftsRes]=await Promise.all([call('/chats'),call('/chats/drafts',{status:'pending'})]);
+    if(ticket!==navVersion)return;
+    const chats=chatsRes.chats||[],drafts=draftsRes.drafts||[],badges=chatsRes.badges||{off:'🚫 Off',read_only:'👁 Read-Only',draft_approve:'📝 Draft & Approve',auto_reply:'🤖 Auto-Reply'};
+    status.textContent='Чаты: '+chats.length+' · черновики: '+drafts.length;
+    const intro=base('Доступ по чатам (строго opt-in)');
+    intro.append(element('div','Новые группы и диалоги всегда создаются в режиме 🚫 Off. В Draft & Approve и Auto-Reply модель видит только сообщения этого чата.','meta'));
+    if(!chats.length)intro.append(element('div','Подключённых чатов пока нет. Добавьте бота в группу и разрешите чтение.','muted'));
+    for(const ch of chats){
+      const card=base(ch.chat_title||ch.chat_id);
+      const tagRow=element('div','','card-tag-row');
+      tagRow.append(element('span',badges[ch.chat_mode]||ch.chat_mode,'status-tag active'),element('span',ch.platform||'telegram','duration-tag'));
+      card.prepend(tagRow);
+      card.append(element('div','ID: '+ch.chat_id+' · тема: '+(ch.reply_scope||'schedule_and_tasks')+' · лимит автоответов: '+(ch.max_replies_per_hour??3)+'/ч','meta'));
+      const row=element('div','','actions');
+      for(const mode of ['off','read_only','draft_approve','auto_reply']){
+        const btn=button((ch.chat_mode===mode?'✅ ':'')+(badges[mode]||mode),()=>action(async()=>{
+          await call('/chats/permission',{chat_id:ch.chat_id,chat_mode:mode,platform:ch.platform||'telegram',chat_title:ch.chat_title||ch.chat_id});
+          await show();
+          status.textContent='Режим обновлён: '+(badges[mode]||mode);
+        }),ch.chat_mode===mode?'primary':'');
+        row.append(btn);
+      }
+      card.append(row);
+    }
+    const draftsCard=base('Черновики ответов (Draft & Approve)');
+    if(!drafts.length)draftsCard.append(element('div','Ожидающих подтверждения черновиков нет.','muted'));
+    for(const dr of drafts){
+      const dBox=element('div','','card');
+      dBox.append(element('strong',(dr.chat_title||dr.chat_id)+' · '+(dr.trigger_sender||'Участник')));
+      dBox.append(element('div','Вопрос: '+(dr.trigger_text||''),'meta'));
+      const form=element('div','','form'),label=element('label','Текст ответа');
+      const editor=document.createElement('textarea');editor.rows=3;editor.value=dr.draft_text||'';
+      label.append(editor);form.append(label);
+      const dRow=element('div','','actions');
+      dRow.append(button('✅ Отправить',()=>action(async()=>{
+        const edited=editor.value.trim();
+        await call('/chats/draft/approve',{draft_id:dr.id,edited_text:edited||null});
+        await show();
+        status.textContent='Черновик подтверждён.';
+      }),'primary'));
+      dRow.append(button('❌ Отклонить',()=>action(async()=>{
+        await call('/chats/draft/reject',{draft_id:dr.id});
+        await show();
+        status.textContent='Черновик отклонён.';
+      })));
+      form.append(dRow);dBox.append(form);draftsCard.append(dBox);
+    }
+  }catch(e){
+    if(ticket===navVersion)status.textContent=e.message;
+  }
+}
+async function showByobOnboarding(ticket){
+  status.textContent='Загружаем статус подключения…';
+  try{
+    const ob=await call('/onboarding/byob');
+    if(ticket!==navVersion)return;
+    status.textContent=ob.ready_for_first_plan?'Бот готов к работе':'Настройка своего бота (BYOB)';
+    const summary=base('Guided BYOB-онбординг');
+    summary.append(element('div',ob.ready_for_first_plan?'Все ключевые шаги пройдены — можно собирать первый учебный план.':'Выполните шаги ниже без ручных команд разработчика:','meta'));
+    for(const st of (ob.steps||[])){
+      const sRow=element('div','','card-tag-row');
+      const badgeText=st.status==='done'?'✅ Готово':(st.status==='blocked'?'⛔ Заблокировано':'⏳ Требует действия');
+      sRow.append(element('span',badgeText,st.status==='done'?'status-tag done':'status-tag active'),element('strong',st.title));
+      summary.append(sRow,element('div',st.detail||'','meta'));
+      for(const diag of (st.diagnostics||[]))summary.append(element('div','• '+diag,'muted'));
+    }
+    const tokenCard=base('Токен @BotFather и проверка Webhook');
+    const form=element('div','','form'),tokLbl=element('label','Токен Telegram-бота (123456:ABC...)'),tokInp=document.createElement('input');
+    tokInp.type='password';tokInp.placeholder='Вставьте новый токен из @BotFather';tokLbl.append(tokInp);
+    form.append(tokLbl);
+    const diagBox=element('div','','meta');
+    const btnRow=element('div','','actions');
+    btnRow.append(button('Сохранить токен',()=>action(async()=>{
+      if(!tokInp.value.trim()){status.textContent='Введите токен бота.';return}
+      await call('/onboarding/byob/credentials',{bot_token:tokInp.value.trim()});
+      tokInp.value='';await show();status.textContent='Токен зашифрован и сохранён.';
+    }),'primary'));
+    btnRow.append(button('Проверить токен и webhook',()=>action(async()=>{
+      const res=await call('/onboarding/byob/verify');
+      diagBox.textContent=res.diagnostic||'Проверка завершена.';
+      status.textContent=res.ok?'Webhook подтверждён':'Диагностика обновлена';
+    })));
+    btnRow.append(button('Создать код привязки',()=>action(async()=>{
+      const lk=await call('/onboarding/byob/link-code');
+      diagBox.textContent='Отправьте боту в ЛС: '+lk.command+' (действует '+Math.round((lk.expires_in_seconds||600)/60)+' мин)';
+      status.textContent='Код привязки создан.';
+    })));
+    form.append(btnRow,diagBox);tokenCard.append(form);
+  }catch(e){
+    if(ticket===navVersion)status.textContent=e.message;
+  }
+}
+async function show(ticket=++navVersion){content.replaceChildren();updateProposalBadge();document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===view)));const moreNav=document.querySelector('#more-nav');if(moreNav)moreNav.dataset.active=String(!['tasks','proposals','plan','documents'].includes(view));const headings={tasks:['Задачи','Текущие задания и учебный список'],proposals:['Предложения','Проверьте задания перед подтверждением'],plan:['Учебный план','Расписание и свободные окна'],documents:['Материалы','Конспекты, документы и файлы'],messages:['Сообщения канала','Недавние сообщения подключённого источника'],chats:['Права чатов','Режимы доступа и черновики ответов'],onboarding:['Подключение бота','Пошаговая настройка своего бота (BYOB)'],schedule:['Учебное время','Настройте доступные часы для занятий'],drafts:['Черновики','Подготовленные ответы для отправки'],cards:['Повторение','Интервальное повторение карточек'],events:['Календарь','Учебные события и расписание'],settings:['Настройки','Подключения и разрешения']};const heading=headings[view]||headings.tasks;document.querySelector('.intro h1').textContent=heading[0];document.querySelector('.intro p').textContent=heading[1];status.textContent='';if(!state){status.textContent='Загружаем…';return}if(view==='plan'){status.textContent='Загружаем план…';try{const plan=await call('/plan');if(ticket!==navVersion)return;status.textContent='Часовой пояс: '+plan.timezone;planHorizonPanel(ticket);const exportCard=base('План в календаре');exportCard.append(element('div','Скачайте снимок недели в .ics. Изменения в Knowly не обновят импортированный календарь автоматически.','meta'),button('Скачать календарь',()=>action(()=>downloadPlan(ticket))));for(const day of plan.days){let c=base(day.plan_date);if(day.daily_metrics){const m=day.daily_metrics;c.append(element('div','Занятия: '+m.scheduled_minutes+' мин · свободные окна: '+m.free_minutes+' мин'+(m.is_overloaded?' · ⚠️ день перегружен':''),'meta'))}if(!day.steps.length)c.append(element('div','Нет запланированных шагов','muted'));for(const step of day.steps){let from=new Date(step.start).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:plan.timezone}),to=new Date(step.end).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:plan.timezone});let chunkLabel='';if(step.total_chunks_estimated&&step.total_chunks_estimated>1){chunkLabel=' (часть '+step.chunk_index+'/'+step.total_chunks_estimated+(step.is_continuation?' · продолжение':'')+')'}c.append(element('div',from+'–'+to+' · '+step.title+chunkLabel))}if(day.unscheduled&&day.unscheduled.length){for(const u of day.unscheduled){c.append(element('div','⚠️ Не размещено: '+(u.title||'Задача')+' ('+(u.explanation||u.reason)+')','meta'))}}}if(plan.unplanned_count){let warning=base('Остаток на последний день недели');warning.append(element('div','Планировщик не разместил это время в последний день. Часть задач может быть запланирована на другие дни или иметь более поздний срок. Проверьте план, учебные окна и дедлайны.','meta'));for(const item of plan.unplanned){warning.append(element('div',item.title+' · осталось '+item.remaining_minutes+' мин'+(item.explanation?' · '+item.explanation:(item.reason==='deadline_passed'?' · срок прошёл':''))))}if(plan.unplanned_count>plan.unplanned.length)warning.append(element('div','Показано '+plan.unplanned.length+' из '+plan.unplanned_count,'meta'))}}catch(e){if(ticket===navVersion)status.textContent=e.message}return}
 if(view==='schedule'){await showSchedule(ticket);return}
 if(view==='documents'){youtubeMetadataCard(ticket);await showDocuments(ticket);return}
 if(view==='events'){await showCalendars(ticket);return}
+if(view==='chats'){await showChatPermissions(ticket);return}
+if(view==='onboarding'){await showByobOnboarding(ticket);return}
 if(view==='settings'){
   status.textContent='Загружаем настройки…';
   try{

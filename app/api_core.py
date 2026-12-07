@@ -231,6 +231,27 @@ async def get_source_status(source_id: str, user=Depends(owner)):
     return await run(work)
 
 
+@router.get("/api/sources/{source_id}/onboarding")
+async def get_source_onboarding(source_id: str, user=Depends(owner)):
+    """Returns guided BYOB onboarding steps and real diagnostics for a source."""
+
+    def work():
+        from app.byob_onboarding import build_byob_onboarding_status
+
+        with db(read_only=True) as c:
+            return build_byob_onboarding_status(c, user, source_id)
+
+    return await run(work)
+
+
+@router.post("/api/sources/{source_id}/verify-webhook")
+async def verify_source_webhook(source_id: str, user=Depends(owner)):
+    """Verifies bot token format and webhook readiness (live or offline diagnostic)."""
+    from app.byob_onboarding import verify_byob_webhook
+
+    return await verify_byob_webhook(user, source_id)
+
+
 class SourceUpdate(Model):
     allowed_channels: list[str] = Field(max_length=100)
     enabled: bool = True

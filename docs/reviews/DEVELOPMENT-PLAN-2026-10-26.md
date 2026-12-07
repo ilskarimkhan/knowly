@@ -127,11 +127,13 @@ source/doc path, tables/scans, missing fields, updates, negatives и adversarial
 - Показывать состояния received/processing/needs_review/failed и безопасный
   retry. Ошибка не исчезает без результата и не повторяет applied side effects.
 
-**Gate C:** 8 из 10 новых подходящих участников как proposed early target
+**Gate C (технический контур закрыт, продуктовая приёмка с живыми пользователями — на этапе пилота):** 8 из 10 новых подходящих участников как proposed early target
 самостоятельно доходят до первого проверенного плана. Медиана time-to-first-value
 ≤5 минут — рабочая цель; отдельно записывать BYOB-настройку и ежедневное использование.
 Если BYOB неизбежно дольше, зафиксировать честный отдельный setup baseline и
 сокращать повторяющиеся действия; не исключать бросивших onboarding из знаменателя.
+
+*(Закрыто в backend и Mini App: единая сверка миграций и RLS в `app/migrate.py` + `supabase/migrations/20261207010000_brain_artifacts_and_memory.sql` + `app/schema_guard.py`; общий guided BYOB onboarding `app/byob_onboarding.py`; управление правами чатов `/api/chats` + `Draft & Approve` в `app/miniapp.py` и `app/miniapp_shell.py`; сквозной офлайн E2E-тест в `tests/test_gate_c_end_to_end_flow.py`.)*
 
 ## Этап 4. Производительность и эксплуатация — 3–6 дней, частично параллельно
 
