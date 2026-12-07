@@ -38,6 +38,23 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Gate C: Консолидация миграций БД, BYOB-онбординг и права чатов в Telegram Mini App (ветка `feat/gate-c-end-to-end-flow`)
+
+- Ветка `feat/chat-permissions-and-replies` (`e84717e`) влита в `main` (`8050d7a`), от `main` создана ветка `feat/gate-c-end-to-end-flow`:
+  - **1. Консолидация миграций БД и `schema_guard` (`supabase/migrations/20261207010000_brain_artifacts_and_memory.sql`, `docs/migrations/003_brain_artifacts_and_memory.sql`, `app/schema_guard.py`, `app/migrate.py`)**:
+    - Синхронизированы недостававшие таблицы `user_memory_facts`, `media_asset_cache`, `artifacts`, `artifact_versions` (вместе с RLS и политикой `knowly_backend_only`), а также добавлены `artifact_versions`, `artifacts`, `user_memory_facts` и `telegram_business_collection_consent` в `ERASURE_TABLES`.
+    - `app/migrate.py` расширен валидатором паритета `validate_migration_files`, `apply_migrations(..., dry_run=...)` и CLI-флагами `--check` / `--dry-run` (проверено: `25` файлов миграций, `95` SQLite-таблиц и `97` Postgres-таблиц, `0` расхождений).
+  - **2. Guided BYOB-онбординг (`app/byob_onboarding.py`, `app/api_core.py`, `app/miniapp.py`)**:
+    - Реализован общий модуль `app/byob_onboarding.py` (`build_byob_onboarding_status`, `save_byob_credentials`, `verify_byob_webhook`) с пошаговым чеклистом (`botfather_token`, `webhook_ready`, `private_chat_linked`, `schedule_ready`, `chat_permissions_ready`), безопасным шифрованием токена без эхо-отдачи секретов и честной офлайн-диагностикой.
+    - Добавлены REST-маршруты `GET /api/sources/{source_id}/onboarding`, `POST /api/sources/{source_id}/verify-webhook` и Mini App маршруты `/mini/{source_id}/onboarding/byob*`.
+  - **3. Telegram Mini App (`app/miniapp.py`, `app/miniapp_shell.py`, `docs/openapi.json`)**:
+    - Добавлены маршруты `/mini/{source_id}/chats`, `/chats/permission`, `/chats/drafts`, `/chats/draft/approve`, `/chats/draft/reject`.
+    - В UI Mini App добавлены разделы `🛡 Права чатов` (`showChatPermissions`: 1-клик переключение `Off` / `Read-Only` / `Draft & Approve` / `Auto-Reply` + редактирование/подтверждение/отклонение черновиков) и `🚀 Подключение бота` (`showByobOnboarding`) при сохранении строгого CSP и без `innerHTML`. Обновлён `docs/openapi.json`.
+  - **4. Верификация (`tests/test_gate_c_end_to_end_flow.py`)**:
+    - Добавлены 4 офлайн-теста (паритет и идемпотентность миграций + erasure, API Mini App/REST для чатов/черновиков/BYOB, Node.js проверка синтаксиса JS и DOM-контролов Mini App, полный E2E-цикл: расписание → `read_only` чат → предложение → `apply` → план → `study/record` → `study-station/versions`).
+- **Что делать дальше / Важный контекст**:
+  - Изменения оставлены на ветке `feat/gate-c-end-to-end-flow` (без merge в `main` — готовы к review); при деплое на Supabase необходимо накатить `supabase/migrations/20261207000000_chat_permissions_and_drafts.sql` и `supabase/migrations/20261207010000_brain_artifacts_and_memory.sql`. Дальше по плану — **Этап 4 (Gate D: производительность и эксплуатация)** и пилот с реальными пользователями.
+
 ### `[Gemini]` — Гранулярное управление чатами (`Off` / `Read-Only` / `Draft & Approve` / `Auto-Reply`), изоляция контекста и Telegram UX (ветка `feat/chat-permissions-and-replies`)
 
 - Gate B (`feat/gate-b-extraction-accuracy`, коммит `68c1dca`) предварительно влит в `main` (`c0703ab`) и отправлен в `origin/main`; от `main` создана ветка `feat/chat-permissions-and-replies`:

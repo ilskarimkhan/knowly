@@ -508,6 +508,37 @@ class MiniMessageConfirm(MiniMessageDecision):
     digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class MiniChatPermissionUpdate(RequestData):
+    chat_id: str = Field(min_length=1, max_length=128)
+    chat_mode: Literal["off", "read_only", "draft_approve", "auto_reply"]
+    reply_scope: Literal["schedule_and_tasks", "study_qa", "all_chat_context"] | None = None
+    max_replies_per_hour: int | None = Field(default=None, strict=True, ge=0, le=60)
+    allow_public_notes: bool | None = Field(default=None, strict=True)
+    platform: Literal["telegram", "whatsapp", "ms_teams"] = "telegram"
+    chat_title: str | None = Field(default=None, max_length=200)
+
+
+class MiniChatDraftsRequest(RequestData):
+    status: Literal["pending", "editing", "sent", "rejected", "blocked"] | None = None
+    chat_id: str | None = Field(default=None, max_length=128)
+
+
+class MiniChatDraftApprove(RequestData):
+    draft_id: str = Field(min_length=1, max_length=128)
+    edited_text: str | None = Field(default=None, min_length=1, max_length=4000)
+
+
+class MiniChatDraftReject(RequestData):
+    draft_id: str = Field(min_length=1, max_length=128)
+
+
+class MiniByobCredentials(RequestData):
+    bot_token: str = Field(min_length=10, max_length=200)
+    webhook_secret: str | None = Field(
+        default=None, min_length=32, max_length=200, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+
+
 def authenticate(c, source_id, data):
     from app.runtime import deployment_mode
     from app.telegram_navigation import row_allowed
@@ -3223,6 +3254,217 @@ async def mini_integration_disconnect(source_id: UUID, body: MiniIntegrationDisc
 
             result = disconnect_user_integration(c, user_id=user, provider=body.provider)
             return result
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/chats")
+async def mini_chats_list(source_id: UUID, body: RequestData):
+    def work():
+        from app.chat_access_control import (
+            CHAT_MODES,
+            MODE_BADGES,
+            REPLY_SCOPES,
+            list_chat_permissions,
+        )
+
+        with db(read_only=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            from app.telegram_navigation import access
+
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            chats = list_chat_permissions(user, c=c)
+        return {
+            "chats": chats,
+            "modes": list(CHAT_MODES),
+            "reply_scopes": list(REPLY_SCOPES),
+            "badges": MODE_BADGES,
+        }
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/chats/permission")
+async def mini_chats_update_permission(source_id: UUID, body: MiniChatPermissionUpdate):
+    def work():
+        from app.chat_access_control import set_chat_permission
+        from app.db import revision
+        from app.limits import paired
+        from app.telegram_navigation import access
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            revision(c, user)
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            chat = set_chat_permission(
+                user,
+                body.chat_id,
+                chat_mode=body.chat_mode,
+                reply_scope=body.reply_scope,
+                max_replies_per_hour=body.max_replies_per_hour,
+                allow_public_notes=body.allow_public_notes,
+                chat_title=body.chat_title,
+                platform=body.platform,
+                source_id=str(source_id),
+                owner_chat_id=channel,
+                c=c,
+            )
+            return {"chat": chat}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/chats/drafts")
+async def mini_chats_drafts(source_id: UUID, body: MiniChatDraftsRequest):
+    def work():
+        from app.chat_access_control import list_reply_drafts
+        from app.telegram_navigation import access
+
+        with db(read_only=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            drafts = list_reply_drafts(user, status=body.status, chat_id=body.chat_id, c=c)
+        return {"drafts": drafts}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/chats/draft/approve")
+async def mini_chats_draft_approve(source_id: UUID, body: MiniChatDraftApprove):
+    def work():
+        from app.chat_access_control import approve_reply_draft
+        from app.db import revision
+        from app.limits import paired
+        from app.telegram_navigation import access
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            revision(c, user)
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            sent = approve_reply_draft(user, body.draft_id, edited_text=body.edited_text, c=c)
+            if not sent:
+                raise HTTPException(
+                    404, "Draft not found, already closed, or chat access is currently off"
+                )
+            return {"draft": sent, "approved": True}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/chats/draft/reject")
+async def mini_chats_draft_reject(source_id: UUID, body: MiniChatDraftReject):
+    def work():
+        from app.chat_access_control import reject_reply_draft
+        from app.db import revision
+        from app.limits import paired
+        from app.telegram_navigation import access
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            revision(c, user)
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            rejected = reject_reply_draft(user, body.draft_id, c=c)
+            if not rejected:
+                raise HTTPException(404, "Draft not found or already closed")
+            return {"draft": rejected, "rejected": True}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/onboarding/byob")
+async def mini_byob_onboarding_status(source_id: UUID, body: RequestData):
+    def work():
+        from app.byob_onboarding import build_byob_onboarding_status
+
+        with db(read_only=True) as c:
+            user, _ = authenticate(c, str(source_id), body.init_data)
+            return build_byob_onboarding_status(c, user, str(source_id))
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/onboarding/byob/credentials")
+async def mini_byob_save_credentials(source_id: UUID, body: MiniByobCredentials):
+    def work():
+        from app.byob_onboarding import save_byob_credentials
+        from app.limits import paired
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            from app.telegram_navigation import access
+
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            paired(c, "mini_write", user, 30, 300, seconds=60)
+            return save_byob_credentials(
+                c,
+                user,
+                str(source_id),
+                body.bot_token,
+                webhook_secret=body.webhook_secret,
+            )
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/onboarding/byob/verify")
+async def mini_byob_verify_webhook(source_id: UUID, body: RequestData):
+    def _auth():
+        with db(read_only=True) as c:
+            user, _ = authenticate(c, str(source_id), body.init_data)
+            return user
+
+    user = await run(_auth)
+    from app.byob_onboarding import verify_byob_webhook
+
+    result = await verify_byob_webhook(user, str(source_id))
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/onboarding/byob/link-code")
+async def mini_byob_link_code(source_id: UUID, body: RequestData):
+    def work():
+        from app.db import revision
+        from app.limits import paired
+        from app.service import source_owned
+
+        with db(write=True) as c:
+            user, _ = authenticate(c, str(source_id), body.init_data)
+            revision(c, user)
+            paired(c, "mini_write", user, 30, 300, seconds=60)
+            source = source_owned(c, user, str(source_id))
+            options = c.execute(
+                "SELECT enabled FROM source_options WHERE source_id=? AND user_id=?",
+                (str(source_id), user),
+            ).fetchone()
+            if not options or not options["enabled"]:
+                raise HTTPException(409, "Enable this source before creating a link code")
+            code = secrets.token_urlsafe(24)
+            c.execute(
+                "DELETE FROM link_codes WHERE user_id=? AND platform=?", (user, str(source_id))
+            )
+            c.execute(
+                "INSERT INTO link_codes VALUES(?,?,?,?)",
+                (
+                    hashlib.sha256(code.encode()).hexdigest(),
+                    user,
+                    str(source_id),
+                    time.time() + 600,
+                ),
+            )
+            return {
+                "code": code,
+                "expires_in_seconds": 600,
+                "command": ("/start " if source["platform"] == "telegram" else "/link ") + code,
+            }
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 
