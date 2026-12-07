@@ -38,6 +38,19 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Финализация `main` после Gate A–D и Pre-Flight диагностика (ветка `main`)
+
+- Ветка `feat/gate-d-ops-and-reliability` (`2319ac7`) влита в `main` (`350ada3`); все четыре рубежа (**Gate A** `bd10495`, **Gate B** `c0703ab`, **Gate C** `c75af9d` + права чатов `8050d7a`, **Gate D** `350ada3`) объединены в `main`.
+- Выполнен безопасный **Pre-Flight аудит** (без раскрытия секретов):
+  - В `.env` заданы `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `CEREBRAS_API_KEY`, `OPENROUTER_API_KEY`; `DATABASE_URL`, `SUPABASE_*`, `KNOWLY_ENCRYPTION_KEY`, `KNOWLY_PUBLIC_BASE_URL` и флаги `KNOWLY_*` не заданы (активен локальный SQLite-профиль по умолчанию `work/knowly.db`).
+  - `python -m app.migrate --check` и `--dry-run`: `25` файлов миграций, паритет SQLite (`95` таблиц) и миграций (`97` таблиц) подтверждён; локальная база `work/knowly.db` и свежая SQLite-инициализация проходят `schema_guard.check_erasure_schema`.
+- Выполнены ограниченные smoke-проверки на `main`:
+  - `ruff check app tests tools run_telegram_bot.py` → `All checks passed!`
+  - `KNOWLY_OFFLINE=1 python -m tools.backup_restore_drill` → `BACKUP_RESTORE_DRILL: OK`
+  - `app.worker.serve(once=True)` + `Monitor` heartbeat, FastAPI (`GET /health` → `200`, `GET /ready` → `200`, `GET /api/runtime/diagnostics` → `200`) и мокированные обработчики `run_telegram_bot.py` (`/start`, `/chats`, `chats:mode:...:draft_approve`, `chatdraft:send:...`) отработали без ошибок.
+- **Что делать дальше / Важный контекст**:
+  - Готово к запуску в отдельных терминалах (`uvicorn`, `app.worker`, `run_telegram_bot.py`) и живой приёмке в `@knowlytesting_bot`. Для подключения внешних источников / BYOB или Supabase нужно предварительно задать `KNOWLY_ENCRYPTION_KEY` (Fernet) и `DATABASE_URL` + выполнить `python -m app.migrate`.
+
 ### `[Gemini]` — Gate D: Производительность, Bounded Queues, Operational Readiness и Backup/Restore Drill (`F10–F11`, `F13`, ветка `feat/gate-d-ops-and-reliability`)
 
 - Ветка `feat/gate-c-end-to-end-flow` (`58f2508`) влита в `main` (`c75af9d`), от `main` создана ветка `feat/gate-d-ops-and-reliability`:
