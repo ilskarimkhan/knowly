@@ -80,9 +80,11 @@ async def diagnostics(user=Depends(owner)):
                 "FROM jobs WHERE user_id=? GROUP BY kind,status",
                 (now, now, now, user),
             ).fetchall()
+            from app.queueing import queue_depth_snapshot
             from app.worker_health import status
 
             workers = status(c)
+            queue_depths = queue_depth_snapshot(c)
         jobs = [
             {
                 "kind": row["kind"],
@@ -96,18 +98,32 @@ async def diagnostics(user=Depends(owner)):
             }
             for row in rows
         ]
-        return jobs, workers
+        return jobs, workers, queue_depths
 
     from app import db_metrics
+    from app.db_pool import pool_snapshot
+    from app.ops_alerts import evaluate_alerts, provider_health_snapshot
     from app.queueing import DEFAULTS, limit
 
-    jobs, workers = await run(queue)
+    jobs, workers, queue_depths = await run(queue)
+    db_snap = db_metrics.snapshot()
+    alerts = evaluate_alerts(
+        queues=queue_depths,
+        worker=workers,
+        worker_required=False,
+        db_snapshot=db_snap,
+        providers=provider_health_snapshot(),
+        emit=False,
+    )
     return {
         "jobs": jobs,
         "job_scope": "authenticated_account",
         "blocking": snapshot(),
-        "database": db_metrics.snapshot(),
+        "database": db_snap,
+        "pool": pool_snapshot(),
+        "queue_depths": queue_depths,
         "worker_heartbeat": workers,
+        "alerts": alerts,
         "queue_limits": {
             name: {"account": limit(name), "global": limit(name, True)} for name in DEFAULTS
         },
