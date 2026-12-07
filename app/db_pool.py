@@ -32,6 +32,12 @@ def check(connection):
         ConnectionPool.check_connection(connection)
 
 
+def pool_size():
+    from app.db_policy import number
+
+    return number("KNOWLY_DB_POOL_SIZE", 3, 1, 8, integer=True)
+
+
 def pool_for(url):
     from psycopg.rows import dict_row
     from psycopg_pool import ConnectionPool
@@ -39,7 +45,7 @@ def pool_for(url):
     from app.db_policy import postgres
 
     policy = postgres()
-    maximum = max(1, min(8, int(os.getenv("KNOWLY_DB_POOL_SIZE", "3"))))
+    maximum = pool_size()
     key = os.getpid(), url, maximum, policy
     with _lock:
         if key not in _pools:
@@ -63,6 +69,34 @@ def pool_for(url):
                 open=True,
             )
         return _pools[key]
+
+
+def pool_snapshot():
+    """Returns non-blocking DB pool and timeout configuration plus active pool stats."""
+    from app.db_policy import postgres, sqlite_busy_seconds
+
+    policy = postgres()
+    pid = os.getpid()
+    with _lock:
+        pid_pools = [pool for key, pool in _pools.items() if key[0] == pid]
+    stats = []
+    for pool in pid_pools:
+        try:
+            raw_stats = pool.get_stats()
+            if isinstance(raw_stats, dict):
+                stats.append({k: v for k, v in raw_stats.items() if isinstance(v, (int, float))})
+        except Exception:
+            pass
+    return {
+        "configured_max_size": pool_size(),
+        "pool_timeout_seconds": policy.pool_seconds,
+        "connect_timeout_seconds": policy.connect_seconds,
+        "statement_timeout_ms": policy.statement_ms,
+        "lock_timeout_ms": policy.lock_ms,
+        "sqlite_busy_timeout_seconds": sqlite_busy_seconds(),
+        "active_pools": len(pid_pools),
+        "pool_stats": stats,
+    }
 
 
 def close_pools():

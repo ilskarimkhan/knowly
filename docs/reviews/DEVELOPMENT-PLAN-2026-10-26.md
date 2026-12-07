@@ -159,12 +159,14 @@ source/doc path, tables/scans, missing fields, updates, negatives и adversarial
    Начальные цели private-пилота RPO≤24ч/RTO≤4ч — предложение, требующее бюджета
    и фактического подтверждения, не текущая гарантия.
 
-**Предлагаемый Gate D:** p95 реального tap-to-visible ≤2с, хотя бы 30+ замеров
+**Предлагаемый Gate D (технический контур `F10–F11`, `F13` закрыт в коде; нагрузочное и сетевое измерение p95 выполняется на целевом стенде пилота):** p95 реального tap-to-visible ≤2с, хотя бы 30+ замеров
 разных состояний/сетевых условий; измеренный server component budget отдельно.
 Receipt acknowledgement целится в ≤1с; долгой генерации нужен быстрый progress.
 Health остаётся отзывчивым во время блокировки/нагрузки, worker прогрессирует,
 retries bounded, overload даёт контролируемый отказ. Число одновременных клиентов
 задаётся ожидаемой когортой и тестируется, не обещается без load test.
+
+*(Закрыто в backend и tooling: диагностика и границы пула БД `app/db_pool.py`, `QueueFullError` + `queue_depth_snapshot` `fast`/`compute` в `app/queueing.py`, single-flight JWKS в `app/connectors.py`, обогащённый `/ready` и контур алертов `app/ops_alerts.py` + `app/readiness.py` + `app/api_runtime.py`, воспроизводимый `tools/backup_restore_drill.py` и тесты `tests/test_gate_d_ops_and_reliability.py`.)*
 
 ## Этап 5. Учебные материалы — после стабильного цикла, 3–6 дней плюс разметка
 

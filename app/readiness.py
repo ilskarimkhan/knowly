@@ -4,8 +4,12 @@ import asyncio
 import os
 import time
 
+from app import db_metrics
 from app.blocking import run
 from app.db import db
+from app.db_pool import pool_snapshot
+from app.ops_alerts import evaluate_alerts, provider_health_snapshot
+from app.queueing import queue_depth_snapshot
 from app.runtime import node_role
 from app.worker_health import status
 
@@ -24,18 +28,49 @@ def check():
         with db(read_only=True, initialize=False) as c:
             # Resolve essential tables/columns without scanning user rows or DDL.
             c.execute(
-                "SELECT j.id,t.id,d.id,o.user_id,s.id,p.user_id,g.user_id,q.user_id,l.scope,v.id,r.request_id,a.id "
+                "SELECT j.id,t.id,d.id,o.user_id,s.id,p.user_id,g.user_id,q.user_id,l.scope,"
+                "v.id,r.request_id,a.id,cp.id "
                 "FROM jobs j,tasks t,documents d,artifact_origins o,study_sessions s,"
                 "device_task_progress p,cloud_grants g,queue_turns q,outbound_limits l,"
                 "study_pack_versions v,study_pack_regenerations r,study_pack_attempts a,"
-                "calendar_change_outbox co,calendar_oauth_sessions cs WHERE 1=0"
+                "calendar_change_outbox co,calendar_oauth_sessions cs,chat_permissions cp WHERE 1=0"
             ).fetchall()
             workers = status(c)
+            queues = queue_depth_snapshot(c)
         worker = workers["status"] if required == "1" else "not_required"
+        pool = pool_snapshot()
+        db_snap = db_metrics.snapshot()
+        providers = provider_health_snapshot()
+        alerts = evaluate_alerts(
+            queues=queues,
+            worker=workers,
+            worker_required=(required == "1"),
+            db_snapshot=db_snap,
+            providers=providers,
+            emit=True,
+        )
+        latest = workers.get("latest") or {}
+        instances = workers.get("instances") or {}
         return {
             "status": "ready" if worker in ("ready", "not_required") else "not_ready",
             "database": "ready",
             "worker": worker,
+            "pool": {
+                **pool,
+                "timeout_errors": db_snap["timeout_errors_since_process_start"],
+            },
+            "queues": queues,
+            "worker_heartbeat": {
+                "status": workers["status"],
+                "heartbeat_age_seconds": latest.get("heartbeat_age_seconds")
+                if isinstance(latest, dict)
+                else None,
+                "heartbeat_ttl_seconds": workers.get("heartbeat_ttl_seconds"),
+                "ready_instances": instances.get("ready", 0),
+                "degraded_instances": instances.get("degraded", 0),
+                "stale_instances": instances.get("stale", 0),
+            },
+            "alerts": alerts,
         }
     except Exception:
         return dict(FAILURE)

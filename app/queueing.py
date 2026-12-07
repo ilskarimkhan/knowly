@@ -52,12 +52,66 @@ def limit(name, global_limit=False):
         raise HTTPException(503, "Invalid queue capacity configuration") from None
 
 
+class QueueFullError(HTTPException):
+    """Controlled backpressure exception raised when queue capacity is exhausted."""
+
+
 def capacity_error(name, busy=False):
-    return HTTPException(
+    return QueueFullError(
         429,
         {"code": "QUEUE_BUSY" if busy else "QUEUE_FULL", "queue": name},
         headers={"Retry-After": "1" if busy else "5"},
     )
+
+
+def queue_depth_snapshot(c):
+    """Returns read-only aggregate queue depths and utilization across classes and lanes."""
+    rows = c.execute(
+        "SELECT kind, status, COUNT(*) AS cnt FROM jobs "
+        "WHERE status IN ('pending','running') GROUP BY kind, status"
+    ).fetchall()
+    counts = {name: {"pending": 0, "running": 0} for name in DEFAULTS}
+    for row in rows:
+        name = queue_class(row["kind"])
+        st = row["status"]
+        if st in ("pending", "running"):
+            counts[name][st] += int(row["cnt"])
+
+    classes = {}
+    for name, c_counts in counts.items():
+        active = c_counts["pending"] + c_counts["running"]
+        g_lim = limit(name, True)
+        classes[name] = {
+            "pending": c_counts["pending"],
+            "running": c_counts["running"],
+            "active": active,
+            "global_limit": g_lim,
+            "utilization": round(active / g_lim, 3) if g_lim > 0 else 0.0,
+        }
+
+    def _lane(group_names):
+        p = sum(classes[n]["pending"] for n in group_names)
+        r = sum(classes[n]["running"] for n in group_names)
+        a = p + r
+        lim = sum(classes[n]["global_limit"] for n in group_names)
+        return {
+            "pending": p,
+            "running": r,
+            "active": a,
+            "global_limit": lim,
+            "utilization": round(a / lim, 3) if lim > 0 else 0.0,
+        }
+
+    lanes = {
+        "fast": _lane(("delivery", "control")),
+        "compute": _lane(("work",)),
+        "service": _lane(("service", "erasure")),
+    }
+    return {
+        "classes": classes,
+        "lanes": lanes,
+        "total_active": sum(item["active"] for item in classes.values()),
+    }
 
 
 def is_capacity_error(error):

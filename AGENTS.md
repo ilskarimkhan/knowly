@@ -38,6 +38,22 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Gate D: Производительность, Bounded Queues, Operational Readiness и Backup/Restore Drill (`F10–F11`, `F13`, ветка `feat/gate-d-ops-and-reliability`)
+
+- Ветка `feat/gate-c-end-to-end-flow` (`58f2508`) влита в `main` (`c75af9d`), от `main` создана ветка `feat/gate-d-ops-and-reliability`:
+  - **1. DB Pool и конкурентность (`F10`, `app/db_pool.py`, `app/blocking.py`)**:
+    - Добавлены `pool_size()` (строгий диапазон `1..8`, fail-closed `RuntimeError` при невалидной конфигурации) и `pool_snapshot()` (таймауты, статистика активных пулов без утечки URL и секретов). Подтверждена разгрузка синхронной БД из async-роутеров через `app.blocking.run`.
+  - **2. Bounded Queues и Single-Flight JWKS (`F11`, `app/queueing.py`, `app/connectors.py`)**:
+    - Добавлен `QueueFullError(HTTPException)` (`429 QUEUE_FULL`/`QUEUE_BUSY` с `Retry-After`) и `queue_depth_snapshot(c)` (агрегация по классам и линиям `fast` vs `compute`). Подтверждён single-flight JWKS-рефреш для Teams (`_bot_key`).
+  - **3. Operational Alerts, `/ready` и Backup/Restore Drill (`F13`, `app/ops_alerts.py`, `app/readiness.py`, `app/api_runtime.py`, `tools/backup_restore_drill.py`)**:
+    - Создан `app/ops_alerts.py` (`record_provider_outcome`, `provider_health_snapshot`, `register_alert_hook`, `evaluate_alerts`) с порогами деградации очереди, worker heartbeat, timeout-ошибок БД и серий ошибок провайдеров без PII.
+    - `/ready` и `/api/runtime/operations` обогащены диагностикой `pool`, `queues`, `worker_heartbeat` и `alerts` (при сохранении fail-closed поведения `503`).
+    - Создана CLI-утилита `python -m tools.backup_restore_drill` (WAL-безопасный `sqlite3.backup`, SHA-256 манифест, проверка `integrity_check`, `foreign_key_check`, `check_erasure_schema` и `provenance.allowed` по 15 критичным таблицам → `BACKUP_RESTORE_DRILL: OK`).
+  - **4. Верификация (`tests/test_gate_d_ops_and_reliability.py`)**:
+    - Написаны тесты для `F10` (границы пула, `PoolTimeout -> 503`, `blocking.run` backpressure), `F11` (`QueueFullError`, изоляция `fast` от переполненной `compute`, single-flight JWKS на 20 конкурентных запросах) и `F13` (`/ready`, алерты деградации worker/provider, `backup_restore_drill` и отказ при порче контрольной суммы).
+- **Что делать дальше / Важный контекст**:
+  - Изменения оставлены на ветке `feat/gate-d-ops-and-reliability` (без merge в `main` — готовы к review). Все 4 инженерных Gate (`A`, `B`, `C`, `D`) закрыты в коде и офлайн-проверках; перед запуском закрытого пилота с реальными пользователями остаётся живая инфраструктурная приёмка на целевом сервере (`DATABASE_URL` миграции, HTTPS webhook, реальный worker и замеры p95).
+
 ### `[Gemini]` — Gate C: Консолидация миграций БД, BYOB-онбординг и права чатов в Telegram Mini App (ветка `feat/gate-c-end-to-end-flow`)
 
 - Ветка `feat/chat-permissions-and-replies` (`e84717e`) влита в `main` (`8050d7a`), от `main` создана ветка `feat/gate-c-end-to-end-flow`:
