@@ -22,12 +22,26 @@ dotenv.load_dotenv(ROOT / ".env")
 
 from app.ai_router import FreeAIRouter  # noqa: E402
 from app.brain_orchestrator import apply_staged_proposal, process_user_request  # noqa: E402
+from app.chat_access_control import (  # noqa: E402
+    aprocess_incoming_chat_message,
+    find_chat_owners,
+    get_active_editing_draft,
+    list_chat_permissions,
+    mark_discovery_notified,
+    register_discovered_chat,
+)
 from app.db import db  # noqa: E402
 from app.session_context import (  # noqa: E402
     consume_pending_clarification,
     get_user_session,
     record_conversation_turn,
     record_uploaded_file,
+)
+from app.telegram_chat_controls import (  # noqa: E402
+    format_chats_menu,
+    format_discovery_notification,
+    handle_chat_control_callback,
+    handle_pending_draft_edit_text,
 )
 from app.telegram_format import _math, format_telegram_html  # noqa: E402
 
@@ -329,14 +343,192 @@ async def _ingest_telegram_file(
     return safe_name, preview_text
 
 
+async def _resolve_external_chat_targets(chat_id: str, sender_id: str, *, is_business: bool):
+    """Finds registered Knowly owners for a group/business chat (or linked DM owner fallback)."""
+    owners = find_chat_owners(chat_id, platform="telegram")
+    if owners:
+        return [(str(o["user_id"]), str(o.get("owner_chat_id") or o["user_id"])) for o in owners]
+    with db(read_only=True) as conn:
+        if is_business:
+            rows = conn.execute(
+                "SELECT user_id, owner_chat_id FROM telegram_business_bindings WHERE revoked=0"
+            ).fetchall()
+            if rows:
+                return [(str(r["user_id"]), str(r["owner_chat_id"])) for r in rows]
+        if sender_id:
+            opt_rows = conn.execute(
+                "SELECT user_id, agent_channels FROM source_options WHERE enabled=1"
+            ).fetchall()
+            matched = []
+            for row in opt_rows:
+                try:
+                    chans = json.loads(row["agent_channels"] or "[]")
+                except (TypeError, ValueError):
+                    chans = []
+                if sender_id in chans:
+                    matched.append((str(row["user_id"]), sender_id))
+            if matched:
+                return matched
+    return []
+
+
+async def _handle_external_chat_message(
+    client: httpx.AsyncClient,
+    msg: dict,
+    *,
+    is_business: bool = False,
+) -> None:
+    """Routes group/channel/business messages through strict per-chat access control."""
+    chat = msg.get("chat") or {}
+    chat_id = str(chat.get("id") or "")
+    if not chat_id:
+        return
+    from_obj = msg.get("from") or {}
+    if from_obj.get("is_bot"):
+        return
+    sender_id = str(from_obj.get("id") or "")
+    sender_name = (
+        str(from_obj.get("first_name") or "") or str(from_obj.get("username") or "") or "Участник"
+    )
+    text = (msg.get("text") or msg.get("caption") or "").strip()
+    if not text:
+        return
+    chat_title = str(chat.get("title") or chat.get("first_name") or chat_id)
+    chat_type = "business_private" if is_business else str(chat.get("type") or "group")
+    ext_msg_id = str(msg.get("message_id") or "")
+
+    targets = await _resolve_external_chat_targets(chat_id, sender_id, is_business=is_business)
+    if not targets:
+        return
+
+    for owner_uid, owner_dm_id in targets:
+        res = await aprocess_incoming_chat_message(
+            user_id=owner_uid,
+            chat_id=chat_id,
+            text=text,
+            chat_title=chat_title,
+            chat_type=chat_type,
+            platform="telegram",
+            sender_name=sender_name,
+            sender_id=sender_id,
+            external_message_id=ext_msg_id,
+            owner_chat_id=owner_dm_id,
+        )
+        if (
+            res.status == "discovered_off"
+            and res.owner_notification_text
+            and owner_dm_id.lstrip("-").isdigit()
+        ):
+            await send_smart_message(
+                client,
+                int(owner_dm_id),
+                res.owner_notification_text,
+                reply_markup=res.owner_notification_markup,
+                already_html=True,
+            )
+            mark_discovery_notified(owner_uid, chat_id, platform="telegram")
+            continue
+
+        if res.extracted_proposals and owner_dm_id.lstrip("-").isdigit():
+            for prop in res.extracted_proposals:
+                dl_note = (
+                    f" (срок: <code>{html.escape(str(prop['deadline']))}</code>)"
+                    if prop.get("deadline")
+                    else " (срок не уточнён)"
+                )
+                prop_kb = {
+                    "inline_keyboard": [
+                        [
+                            {
+                                "text": "✅ Добавить в задачи",
+                                "callback_data": f"k:prop:apply:{prop['id']}",
+                            }
+                        ]
+                    ]
+                }
+                await send_smart_message(
+                    client,
+                    int(owner_dm_id),
+                    (
+                        f"📌 <b>Кандидат задачи из чата «{html.escape(chat_title)}»</b>\n"
+                        f"• {html.escape(str(prop['title']))}{dl_note}"
+                    ),
+                    reply_markup=prop_kb,
+                    already_html=True,
+                )
+
+        if (
+            res.status == "draft_created"
+            and res.owner_notification_text
+            and owner_dm_id.lstrip("-").isdigit()
+        ):
+            await send_smart_message(
+                client,
+                int(owner_dm_id),
+                res.owner_notification_text,
+                reply_markup=res.owner_notification_markup,
+                already_html=True,
+            )
+
+        if res.status == "auto_reply_ready" and res.auto_reply_text:
+            payload: dict = {
+                "chat_id": int(chat_id) if chat_id.lstrip("-").isdigit() else chat_id,
+                "text": res.auto_reply_text,
+            }
+            if is_business and msg.get("business_connection_id"):
+                payload["business_connection_id"] = msg["business_connection_id"]
+            await tg_post(client, "sendMessage", json=payload)
+
+
 async def handle_update(client: httpx.AsyncClient, update: dict):
     """Process a single incoming Telegram update."""
     update_id = update.get("update_id", 0)
     logger.debug("Processing update %s", update_id)
 
+    # 0. Handle Bot added to / updated in a Group/Channel (`my_chat_member`)
+    if "my_chat_member" in update:
+        mcm = update["my_chat_member"]
+        chat = mcm.get("chat") or {}
+        new_status = str((mcm.get("new_chat_member") or {}).get("status") or "")
+        from_user = mcm.get("from") or {}
+        if chat.get("type") in ("group", "supergroup", "channel") and new_status in (
+            "member",
+            "administrator",
+        ):
+            owner_id = str(from_user.get("id") or "")
+            if owner_id:
+                perm, should_notify = register_discovered_chat(
+                    owner_id,
+                    str(chat["id"]),
+                    chat_title=str(chat.get("title") or chat["id"]),
+                    chat_type=str(chat.get("type") or "group"),
+                    platform="telegram",
+                    owner_chat_id=owner_id,
+                )
+                if should_notify and owner_id.lstrip("-").isdigit():
+                    notif_text, notif_markup = format_discovery_notification(perm)
+                    await send_smart_message(
+                        client,
+                        int(owner_id),
+                        notif_text,
+                        reply_markup=notif_markup,
+                        already_html=True,
+                    )
+                    mark_discovery_notified(owner_id, str(chat["id"]), platform="telegram")
+        return
+
+    # 0.5. Handle Telegram Business messages via strict per-chat access control
+    if "business_message" in update:
+        await _handle_external_chat_message(client, update["business_message"], is_business=True)
+        return
+
     # 1. Handle Message
     if "message" in update:
         msg = update["message"]
+        chat_type = str(msg.get("chat", {}).get("type") or "private")
+        if chat_type != "private":
+            await _handle_external_chat_message(client, msg, is_business=False)
+            return
         chat_id = msg["chat"]["id"]
         user_id = str(chat_id)
         first_name = msg.get("from", {}).get("first_name", "Студент")
@@ -505,9 +697,20 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                         {"text": "📦 Учебный набор (ZIP)", "callback_data": "quick:pack"},
                         {"text": "🔌 Плагины и MCP-серверы", "callback_data": "quick:plugins"},
                     ],
+                    [
+                        {"text": "💬 Управление чатами", "callback_data": "chats:menu"},
+                    ],
                 ]
             }
             await send_smart_message(client, chat_id, welcome, reply_markup=quick_kb)
+            return
+
+        if text.startswith("/chats"):
+            chats = list_chat_permissions(user_id)
+            chats_text, chats_kb = format_chats_menu(chats)
+            await send_smart_message(
+                client, chat_id, chats_text, reply_markup=chats_kb, already_html=True
+            )
             return
 
         if text.startswith(("/pack", "/bundle")):
@@ -619,6 +822,13 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
 
             clear_intake_session(user_id)
             consume_pending_clarification(user_id)
+            editing = get_active_editing_draft(user_id)
+            if editing:
+                with db(write=True) as conn:
+                    conn.execute(
+                        "UPDATE chat_reply_drafts SET status='pending', updated_at=? WHERE id=? AND user_id=?",
+                        (time.time(), editing["id"], user_id),
+                    )
             await send_smart_message(
                 client,
                 chat_id,
@@ -632,6 +842,17 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
             plugins_text = global_plugin_registry.format_plugins_dashboard()
             kb = global_plugin_registry.get_plugins_inline_keyboard()
             await send_smart_message(client, chat_id, plugins_text, reply_markup=kb)
+            return
+
+        pending_edit = handle_pending_draft_edit_text(user_id, text)
+        if pending_edit:
+            await send_smart_message(
+                client,
+                chat_id,
+                pending_edit["text"],
+                reply_markup=pending_edit.get("reply_markup"),
+                already_html=bool(pending_edit.get("already_html", True)),
+            )
             return
 
         status_msg_id = None
@@ -794,6 +1015,27 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
 
         # Acknowledge button click
         await tg_post(client, "answerCallbackQuery", json={"callback_query_id": cq_id})
+
+        if data.startswith(("chats:", "chatdraft:")):
+
+            async def _send_to_target_chat(target_cid: str, reply_txt: str) -> None:
+                parsed_cid = int(target_cid) if target_cid.lstrip("-").isdigit() else target_cid
+                await tg_post(
+                    client, "sendMessage", json={"chat_id": parsed_cid, "text": reply_txt}
+                )
+
+            ctrl = await handle_chat_control_callback(
+                user_id, data, send_to_chat=_send_to_target_chat
+            )
+            if ctrl:
+                await send_smart_message(
+                    client,
+                    chat_id,
+                    ctrl["text"],
+                    reply_markup=ctrl.get("reply_markup"),
+                    already_html=bool(ctrl.get("already_html", True)),
+                )
+            return
 
         # Quick starter buttons
         if data == "quick:physics":
@@ -1343,7 +1585,12 @@ async def main():
                     params={
                         "offset": offset,
                         "timeout": 20,
-                        "allowed_updates": ["message", "callback_query"],
+                        "allowed_updates": [
+                            "message",
+                            "callback_query",
+                            "my_chat_member",
+                            "business_message",
+                        ],
                     },
                 )
                 if resp.status_code != 200:

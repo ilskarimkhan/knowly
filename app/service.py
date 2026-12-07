@@ -75,8 +75,12 @@ def ingest_message(source_id, body, user):
         options = c.execute(
             "SELECT * FROM source_options WHERE source_id=? AND user_id=?", (source_id, user)
         ).fetchone()
-        if body.channel_id not in json.loads(source["channels"]) or (
-            options and not options["enabled"]
+        from app.chat_access_control import is_chat_explicitly_off
+
+        if (
+            body.channel_id not in json.loads(source["channels"])
+            or (options and not options["enabled"])
+            or is_chat_explicitly_off(c, user, source["platform"], body.channel_id)
         ):
             return {"status": "discarded"}
         ident = str(uuid4())

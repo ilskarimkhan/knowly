@@ -38,6 +38,23 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Гранулярное управление чатами (`Off` / `Read-Only` / `Draft & Approve` / `Auto-Reply`), изоляция контекста и Telegram UX (ветка `feat/chat-permissions-and-replies`)
+
+- Gate B (`feat/gate-b-extraction-accuracy`, коммит `68c1dca`) предварительно влит в `main` (`c0703ab`) и отправлен в `origin/main`; от `main` создана ветка `feat/chat-permissions-and-replies`:
+  - **1. Схема БД и миграции (`app/chat_permissions_schema.py`, `app/db.py`, `app/schema_guard.py`, `supabase/migrations/20261207000000_chat_permissions_and_drafts.sql`, `docs/migrations/002_chat_permissions_and_drafts.sql`)**:
+    - Добавлены 3 изолированные таблицы с индексами, `CHECK`-ограничениями и RLS (`knowly_backend_only`): `chat_permissions` (`chat_mode`: `off`/`read_only`/`draft_approve`/`auto_reply`, по умолчанию строго `off`; `reply_scope`, `max_replies_per_hour`, `allow_public_notes`, `last_auto_reply_at`), `chat_context_messages` и `chat_reply_drafts`.
+    - Все 3 таблицы зарегистрированы в `ERASURE_TABLES` (`app/schema_guard.py`) и авто-инициализируются в локальном SQLite (`app/db.py`).
+  - **2. Конвейер доступа и защита ответов (`app/chat_access_control.py`, `app/chat_reply_agent.py`, `app/brain_orchestrator.py`, `app/service.py`)**:
+    - Реализовано обнаружение новых чатов строго в статусе `off`, жёсткое отбрасывание сообщений в `off`-режиме (и в `app/service.py::ingest_message`), извлечение кандидатов задач через `app/chat_extraction.py` в `brain_proposals` с Gate A `context_origins` (проверяемых в `app/brain_orchestrator.py::apply_staged_proposal`).
+    - Реализован `app/chat_reply_agent.py` с гарантией Zero Cross-Origin Leakage (строго сообщения одного чата `C` и опциональные явно разрешённые публичные заметки), RU/KK/EN-детектором indirect prompt injection и rate-limit / confidence-предохранителями в `auto_reply`.
+  - **3. Telegram UX и REST API (`app/telegram_chat_controls.py`, `run_telegram_bot.py`, `app/api_chat_permissions.py`, `app/main.py`, `docs/openapi.json`)**:
+    - В `run_telegram_bot.py` добавлены обработка `my_chat_member`, `business_message` и групповых чатов, команда `/chats`, кнопка в `/start`, inline-переключение режимов и карточки `Draft & Approve` (`[✅ Отправить]`, `[✏️ Изменить]`, `[❌ Отклонить]`).
+    - В `app/api_chat_permissions.py` добавлены REST-эндпоинты `/api/chats`, `/api/chats/{chat_id}`, `/api/chats/{chat_id}/permission`, `/api/chats/drafts`, `/api/chats/drafts/{draft_id}/approve|reject` и обновлён `docs/openapi.json`.
+  - **4. Верификация (`tests/test_chat_permissions_and_replies.py`)**:
+    - Написаны 7 офлайн-тестов (opt-in `off`, смена режимов через API/Telegram, `read_only` + Gate A отзыв, цикл `Draft & Approve`, indirect prompt injection + Zero Cross-Origin Leakage + tombstones, rate-limit `auto_reply`, полное удаление при `erase_account`); прогнаны `ruff`, `OpenAPI contract` и `KNOWLY_OFFLINE=1 python -m tools.check_backend`.
+- **Что делать дальше / Важный контекст**:
+  - Изменения зафиксированы на ветке `feat/chat-permissions-and-replies` (без самостоятельного merge/push в `main`); при применении в боевую Supabase необходимо накатить `supabase/migrations/20261207000000_chat_permissions_and_drafts.sql`.
+
 ### `[Gemini]` — Gate B: Корпус 240 примеров (RU/KK/EN/mixed), точность извлечения и учёт embeddings (`F08`, `F14–F15`, ветка `feat/gate-b-extraction-accuracy`)
 
 - Ветка `feat/gate-b-extraction-accuracy` (от `main` после merge `bd10495`):

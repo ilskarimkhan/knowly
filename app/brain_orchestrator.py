@@ -1494,9 +1494,13 @@ def apply_staged_proposal(
 
     kind = prop.get("kind")
     if kind == "create_task":
+        from app import provenance
         from app.models import Task
         from app.service import add_task
 
+        prop_origins = prop.get("context_origins")
+        if isinstance(prop_origins, list) and prop_origins:
+            provenance.require(c, user_id, prop_origins)
         try:
             dur = max(5, min(int(prop.get("duration_minutes", 45) or 45), 480))
         except (TypeError, ValueError):
@@ -1510,6 +1514,8 @@ def apply_staged_proposal(
             exam_weight=0.0,
         )
         task_id = add_task(c, user_id, task_obj)
+        if isinstance(prop_origins, list) and prop_origins:
+            provenance.add_origins(c, user_id, "task", task_id, prop_origins)
         return {
             "applied": True,
             "kind": "create_task",

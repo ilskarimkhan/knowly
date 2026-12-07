@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, ValidationError
 from app import (
     api_auth_hub,
     api_calendar,
+    api_chat_permissions,
     api_core,
     api_hooks,
     api_learning,
@@ -169,6 +170,7 @@ for module in (
     api_hooks,
     api_runtime,
     api_telegram_business,
+    api_chat_permissions,
     api_review,
     api_sync,
     api_personal,
