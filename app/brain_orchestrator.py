@@ -402,9 +402,9 @@ async def _fast_chat_reply_rich(
         grounding_text, grounding_sources = await _fetch_fast_web_grounding(text, language=lang)
 
         sys_prompt = (
-            "Ты — Knowly, доброжелательный и точный учебный ИИ-помощник.\n"
-            "Отвечай на грамотном русском языке (или на языке вопроса) без лишней воды, опираясь на историю диалога и профиль ученика.\n"
-            "Если пользователь ссылается на предыдущий вопрос, загруженный файл или просит уточнить — продолжай контекст.\n"
+            "Ты Knowly — толковый учебный напарник, а не сухой бот.\n"
+            "Отвечай на языке пользователя (русский, казахский или английский) сразу по сути, без шаблонных вступлений вроде «Привет! Я Knowly» или «Я понял ваш запрос».\n"
+            "Опирайся на <working_memory>, историю диалога и профиль ученика. Если не хватает одного критичного параметра — задай максимум 1 короткий вопрос.\n"
             "Если ниже переданы проверенные источники [1], [2] — встраивай ссылки [1], [2] в утверждения ответа и НЕ придумывай несуществующие URL.\n"
             "ПРАВИЛА ОФОРМЛЕНИЯ ТЕКСТА И ФОРМУЛ ДЛЯ TELEGRAM:\n"
             "• **Жирный шрифт** для названий законов, определений и акцентов.\n"
@@ -457,11 +457,14 @@ async def _fast_chat_reply_rich(
     except Exception as exc:
         _log.debug("Fast chat LLM fallback triggered: %s", exc)
 
-    return (
-        "👋 Привет! Я учебный агент **Knowly**.\n\n"
-        "Я могу помочь разобрать задачу по шагам, построить точную 2D-схему или конспект 300 DPI, "
-        "провести исследование с источниками, сравнить варианты (MCDA) или поставить расписание на мониторинг."
-    ), []
+    from app.nlu_router import detect_user_language
+
+    fallback_lang = detect_user_language(text)
+    if fallback_lang == "kk":
+        return "Қысқаша сұрағыңды немесе тапсырмаңды жаз — бірге талдап, жоспарлайық.", []
+    if fallback_lang == "en":
+        return "Tell me what topic, task, or chat you want to work on and I'll handle it.", []
+    return "Напиши тему, задачу или вопрос — разберёмся и спланируем.", []
 
 
 async def _fast_chat_reply(
@@ -632,6 +635,482 @@ def _finalize_turn_memory(
     return result
 
 
+_PROPOSAL_YES_RE = re.compile(
+    r"^(?:да|ок|ага|подтверждаю|подтвердить|согласен|иә|жарайды|yes|ok|confirm|apply)[.!?\s]*$",
+    re.IGNORECASE,
+)
+_PROPOSAL_NO_RE = re.compile(
+    r"^(?:нет|отмена|отклони|не\s+надо|жоқ|керек\s+емес|no|cancel|reject)[.!?\s]*$",
+    re.IGNORECASE,
+)
+
+
+def _apply_draft_text_edit(old_text: str, new_text: str, edit_fragment: str) -> str:
+    if new_text:
+        return new_text.strip()[:4000]
+    frag = str(edit_fragment or "").strip()
+    if not frag:
+        return old_text
+    base = str(old_text or "").strip()
+    # Replace time-of-day/hour tokens cleanly when user specifies a time adjustment
+    if re.search(
+        r"\b(?:час\w*|вечер\w*|утр\w*|обед\w*|позже|\d{1,2}[:.]\d{2})\b", frag, re.IGNORECASE
+    ):
+        replaced, count = re.subn(
+            r"\b(?:вечером|утром|днём|днем|после\s+обеда|позже|в\s+\d{1,2}(?::\d{2})?|на\s+[\w\s]+?час\w*)\b",
+            f"в {frag}" if not frag.lower().startswith(("в ", "на ", "at ")) else frag,
+            base,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+        if count > 0:
+            return replaced.strip()[:4000]
+    return f"{base} ({frag})" if base else frag
+
+
+def _find_chat_permission_for_user(
+    c, user_id: str, *, chat_id: str | None = None, chat_query: str = ""
+) -> dict[str, Any] | None:
+    from app.chat_access_control import list_chat_permissions
+
+    perms = list_chat_permissions(user_id, c=c)
+    if not perms:
+        return None
+    if chat_id:
+        for p in perms:
+            if str(p.get("chat_id")) == str(chat_id):
+                return p
+    q = str(chat_query or "").strip().lower()
+    if q:
+        for p in perms:
+            title = str(p.get("chat_title") or "").lower()
+            if q in title or any(tok in title for tok in q.split() if len(tok) >= 3):
+                return p
+    if not chat_id and not q and len(perms) == 1:
+        return perms[0]
+    return None
+
+
+async def _dispatch_chat_moderation(
+    user_id: str,
+    clean_text: str,
+    slots: dict[str, Any],
+    lang: str,
+    *,
+    needs_clarification: bool = False,
+    clarification_question: str = "",
+) -> OrchestratorResult:
+    from app.chat_access_control import (
+        approve_reply_draft,
+        create_owner_reply_draft,
+        get_isolated_chat_context,
+        get_reply_draft,
+        reject_reply_draft,
+        update_reply_draft_text,
+    )
+    from app.db import db
+    from app.session_context import set_pending_clarification, update_working_memory
+    from app.telegram_ui import button, inline
+
+    action = str(slots.get("action") or "")
+    target_chat_id = str(slots.get("chat_id") or "").strip() or None
+    chat_query = str(slots.get("chat_query") or "").strip()
+    draft_id = str(slots.get("draft_id") or "").strip() or None
+
+    if action == "inspect_chat":
+        with db(read_only=True) as c:
+            perm = _find_chat_permission_for_user(
+                c, user_id, chat_id=target_chat_id, chat_query=chat_query
+            )
+            if not perm:
+                return OrchestratorResult(
+                    text="Не нашёл подходящий чат. Уточни название чата или открой настройки в `/chats`.",
+                    action_type="chat_inspect",
+                )
+            chat_title = str(perm.get("chat_title") or perm.get("chat_id"))
+            if perm.get("chat_mode") == "off":
+                return OrchestratorResult(
+                    text=(
+                        f"Для чата «{chat_title}» сейчас включён режим **Off** — сообщения не читаются и не сохраняются.\n"
+                        "Чтобы я мог показывать сводки, переключи режим в `/chats`."
+                    ),
+                    action_type="chat_inspect",
+                    metadata={"chat_id": perm["chat_id"], "blocked_off": True},
+                )
+            msgs, _origins, notes = get_isolated_chat_context(
+                c,
+                user_id=user_id,
+                chat_id=str(perm["chat_id"]),
+                platform=str(perm.get("platform") or "telegram"),
+                limit=8,
+            )
+        update_working_memory(
+            user_id,
+            active_chat_id=str(perm["chat_id"]),
+            active_chat_title=chat_title,
+            current_goal="chat_review",
+        )
+        if not msgs and not notes:
+            return OrchestratorResult(
+                text=f"В чате «{chat_title}» новых сообщений пока нет.",
+                action_type="chat_inspect",
+                metadata={"chat_id": perm["chat_id"], "count": 0},
+            )
+        lines = [f"💬 **Сводка по чату «{chat_title}»:**"]
+        for m in msgs[-5:]:
+            sender = str(m.get("sender_name") or "Участник")
+            txt = str(m.get("text") or "").strip()
+            lines.append(f"• {sender}: {txt[:220]}")
+        if notes:
+            lines.append("\n📌 Заметки этого чата:")
+            for n in notes[:3]:
+                lines.append(f"• {n.get('name')}: {str(n.get('text') or '')[:140]}")
+        return OrchestratorResult(
+            text="\n".join(lines),
+            action_type="chat_inspect",
+            metadata={"chat_id": perm["chat_id"], "count": len(msgs), "topic": chat_title},
+        )
+
+    if action == "draft_reply":
+        reply_body = str(slots.get("reply_text") or "").strip() or clean_text
+        if needs_clarification or (not target_chat_id and not chat_query):
+            set_pending_clarification(
+                user_id,
+                {
+                    "intent": "nlu",
+                    "kind": "chat_moderation_or_reply",
+                    "slot": "target_chat",
+                    "reply_text": reply_body,
+                },
+            )
+            return OrchestratorResult(
+                text=clarification_question or "В какой чат отправить ответ?",
+                action_type="clarify_chat",
+                metadata={"slot": "target_chat"},
+            )
+        with db(read_only=True) as c:
+            perm = _find_chat_permission_for_user(
+                c, user_id, chat_id=target_chat_id, chat_query=chat_query
+            )
+        if not perm:
+            return OrchestratorResult(
+                text="Не нашёл такой чат в подключённых. Проверь название в `/chats`.",
+                action_type="chat_draft",
+            )
+        chat_title = str(perm.get("chat_title") or perm["chat_id"])
+        mode = str(perm.get("chat_mode") or "off")
+        if mode in ("off", "read_only"):
+            return OrchestratorResult(
+                text=(
+                    f"В чате «{chat_title}» сейчас режим **{mode}** — отправка ответов и черновиков отключена.\n"
+                    "Переключи режим на `Draft & Approve` в `/chats`, если хочешь готовить ответы."
+                ),
+                action_type="chat_draft",
+                metadata={"chat_id": perm["chat_id"], "blocked_mode": mode},
+            )
+        draft = create_owner_reply_draft(
+            user_id,
+            str(perm["chat_id"]),
+            reply_body,
+            platform=str(perm.get("platform") or "telegram"),
+            trigger_text=clean_text,
+        )
+        if not draft:
+            return OrchestratorResult(
+                text="Не удалось подготовить черновик ответа.",
+                action_type="chat_draft",
+            )
+        update_working_memory(
+            user_id,
+            active_chat_id=str(perm["chat_id"]),
+            active_chat_title=chat_title,
+            active_draft_id=str(draft["id"]),
+            current_goal="chat_draft",
+        )
+        kb = inline(
+            [
+                button("✅ Отправить", f"chatdraft:approve:{draft['id']}"),
+                button("✖️ Отменить", f"chatdraft:reject:{draft['id']}"),
+            ]
+        )
+        return OrchestratorResult(
+            text=(
+                f"✉️ Черновик ответа в «{chat_title}»:\n"
+                f"«{draft['draft_text']}»\n\n"
+                "Отправлять или подправить текст?"
+            ),
+            reply_markup=kb,
+            action_type="chat_draft",
+            metadata={"draft_id": draft["id"], "chat_id": perm["chat_id"], "status": "pending"},
+        )
+
+    if action in ("edit_draft", "edit_and_send_draft"):
+        if not draft_id:
+            return OrchestratorResult(
+                text="Активного черновика для правки нет.", action_type="chat_draft"
+            )
+        existing = get_reply_draft(user_id, draft_id)
+        if not existing or existing.get("status") not in ("pending", "editing"):
+            update_working_memory(user_id, active_draft_id=None)
+            return OrchestratorResult(
+                text="Этот черновик уже отправлен или отменён.", action_type="chat_draft"
+            )
+        new_full = str(slots.get("new_text") or "").strip()
+        edit_frag = str(slots.get("edit_fragment") or "").strip()
+        updated_text = _apply_draft_text_edit(
+            str(existing.get("draft_text") or ""), new_full, edit_frag
+        )
+        edited = update_reply_draft_text(user_id, draft_id, updated_text)
+        if not edited:
+            return OrchestratorResult(
+                text="Не удалось обновить черновик.", action_type="chat_draft"
+            )
+        if action == "edit_and_send_draft":
+            approved = approve_reply_draft(user_id, draft_id)
+            if not approved:
+                return OrchestratorResult(
+                    text="Черновик обновлён, но отправка заблокирована настройками чата.",
+                    action_type="chat_draft",
+                )
+            update_working_memory(user_id, active_draft_id=None, current_goal=None)
+            return OrchestratorResult(
+                text=f"✅ Отправил в «{approved.get('chat_title') or approved['chat_id']}»: «{approved['draft_text']}»",
+                action_type="chat_draft_sent",
+                metadata={
+                    "draft_id": draft_id,
+                    "send_to_chat": {
+                        "chat_id": approved["chat_id"],
+                        "chat_title": approved.get("chat_title") or "",
+                        "draft_id": draft_id,
+                        "text": approved["draft_text"],
+                        "platform": approved.get("platform") or "telegram",
+                    },
+                },
+            )
+        kb = inline(
+            [
+                button("✅ Отправить", f"chatdraft:approve:{draft_id}"),
+                button("✖️ Отменить", f"chatdraft:reject:{draft_id}"),
+            ]
+        )
+        return OrchestratorResult(
+            text=f"✏️ Обновил черновик для «{edited.get('chat_title') or edited['chat_id']}»:\n«{edited['draft_text']}»\n\nОтправлять?",
+            reply_markup=kb,
+            action_type="chat_draft",
+            metadata={"draft_id": draft_id, "chat_id": edited["chat_id"], "status": "pending"},
+        )
+
+    if action == "approve_draft":
+        if not draft_id:
+            return OrchestratorResult(
+                text="Нет ожидающего черновика для отправки.", action_type="chat_draft"
+            )
+        approved = approve_reply_draft(user_id, draft_id)
+        if not approved:
+            return OrchestratorResult(
+                text="Черновик не найден или чат отключён.", action_type="chat_draft"
+            )
+        update_working_memory(user_id, active_draft_id=None, current_goal=None)
+        return OrchestratorResult(
+            text=f"✅ Отправил в «{approved.get('chat_title') or approved['chat_id']}»: «{approved['draft_text']}»",
+            action_type="chat_draft_sent",
+            metadata={
+                "draft_id": draft_id,
+                "send_to_chat": {
+                    "chat_id": approved["chat_id"],
+                    "chat_title": approved.get("chat_title") or "",
+                    "draft_id": draft_id,
+                    "text": approved["draft_text"],
+                    "platform": approved.get("platform") or "telegram",
+                },
+            },
+        )
+
+    if action == "reject_draft":
+        if not draft_id:
+            return OrchestratorResult(
+                text="Нет активного черновика для отмены.", action_type="chat_draft"
+            )
+        rejected = reject_reply_draft(user_id, draft_id)
+        update_working_memory(user_id, active_draft_id=None, current_goal=None)
+        if not rejected:
+            return OrchestratorResult(text="Черновик уже был закрыт.", action_type="chat_draft")
+        return OrchestratorResult(
+            text="👌 Отменил отправку черновика.",
+            action_type="chat_draft_rejected",
+            metadata={"draft_id": draft_id},
+        )
+
+    return OrchestratorResult(
+        text="Не понял действие с чатом — уточни, пожалуйста.", action_type="chat_draft"
+    )
+
+
+async def _dispatch_reschedule_or_plan(
+    user_id: str,
+    clean_text: str,
+    slots: dict[str, Any],
+    *,
+    needs_clarification: bool = False,
+    clarification_question: str = "",
+    clarification_slot: str = "",
+) -> OrchestratorResult:
+    from app.session_context import set_pending_clarification, update_working_memory
+
+    action = str(slots.get("action") or "postpone_task")
+    if needs_clarification:
+        set_pending_clarification(
+            user_id,
+            {
+                "intent": "nlu",
+                "kind": "reschedule_or_plan",
+                "slot": clarification_slot or "deadline",
+                "action": action,
+                "task_id": slots.get("task_id"),
+                "task_title": slots.get("task_title"),
+                "subject": slots.get("subject"),
+            },
+        )
+        return OrchestratorResult(
+            text=clarification_question or "На какой день и время перенести?",
+            action_type="clarify_deadline",
+            metadata={"slot": clarification_slot or "deadline"},
+        )
+
+    if action == "plan_prep":
+        from app import provenance
+        from app.db import db
+
+        ref_task_id = str(slots.get("task_id") or "").strip()
+        if ref_task_id:
+            with db(read_only=True) as c:
+                origins = provenance.origins_for(c, user_id, "task", ref_task_id)
+                if origins and not provenance.allowed(c, user_id, origins):
+                    return OrchestratorResult(
+                        text="🔒 Источник исходной задачи отозван или удалён — планирование по ней заблокировано.",
+                        action_type="reschedule_blocked",
+                        metadata={"provenance_blocked": True},
+                    )
+        ref_title = str(slots.get("task_title") or "").strip()
+        subj = str(slots.get("subject") or "").strip() or "Общее"
+        prep_title = (
+            f"Подготовка: {ref_title}"
+            if ref_title
+            else (f"Подготовка по предмету {subj}" if subj != "Общее" else clean_text[:90])
+        )
+        res = await StageTaskProposalTool().execute(
+            {
+                "title": prep_title[:100],
+                "subject": subj,
+                "duration_minutes": 45,
+                "deadline": str(slots.get("new_deadline") or "завтра в 19:00"),
+            },
+            user_id=user_id,
+        )
+        prop_id = (res.metadata or {}).get("proposal_id")
+        update_working_memory(
+            user_id,
+            active_proposal_id=prop_id,
+            active_subject=subj if subj != "Общее" else None,
+            current_goal="plan_prep",
+        )
+        return OrchestratorResult(
+            text=res.output,
+            reply_markup=res.reply_markup,
+            action_type="create_task",
+            metadata=res.metadata,
+        )
+
+    res = await ManageTasksTool().execute(
+        {
+            "operation": "postpone",
+            "task_id": str(slots.get("task_id") or ""),
+            "query": str(slots.get("query") or ""),
+            "new_deadline": str(slots.get("new_deadline") or ""),
+        },
+        user_id=user_id,
+    )
+    return OrchestratorResult(
+        text=res.output,
+        reply_markup=res.reply_markup,
+        action_type="manage_tasks",
+        metadata=res.metadata,
+    )
+
+
+async def _dispatch_manage_tasks(
+    user_id: str,
+    clean_text: str,
+    slots: dict[str, Any],
+    *,
+    needs_clarification: bool = False,
+    clarification_question: str = "",
+) -> OrchestratorResult:
+    from app.session_context import set_pending_clarification, update_working_memory
+
+    action = str(slots.get("action") or "list")
+    if action == "create_task":
+        title = str(slots.get("title") or clean_text).strip()[:120]
+        subj = str(slots.get("subject") or "Общее").strip()[:60]
+        deadline_val = str(slots.get("deadline") or "").strip()
+        if needs_clarification or not deadline_val:
+            set_pending_clarification(
+                user_id,
+                {
+                    "intent": "nlu",
+                    "kind": "create_task",
+                    "slot": "deadline",
+                    "title": title,
+                    "subject": subj,
+                },
+            )
+            update_working_memory(
+                user_id,
+                active_task_title=title,
+                active_subject=subj if subj != "Общее" else None,
+                current_goal="create_task",
+            )
+            return OrchestratorResult(
+                text=clarification_question or "На какой день и время поставить дедлайн?",
+                action_type="clarify_deadline",
+                metadata={"slot": "deadline", "title": title, "subject": subj},
+            )
+        res = await StageTaskProposalTool().execute(
+            {"title": title, "subject": subj, "duration_minutes": 45, "deadline": deadline_val},
+            user_id=user_id,
+        )
+        prop_id = (res.metadata or {}).get("proposal_id")
+        update_working_memory(
+            user_id,
+            active_task_title=title,
+            active_proposal_id=prop_id,
+            active_subject=subj if subj != "Общее" else None,
+            current_goal="create_task",
+        )
+        return OrchestratorResult(
+            text=res.output,
+            reply_markup=res.reply_markup,
+            action_type="create_task",
+            metadata=res.metadata,
+        )
+
+    res = await ManageTasksTool().execute(
+        {
+            "operation": action if action in ("list", "complete", "postpone") else "list",
+            "task_id": str(slots.get("task_id") or ""),
+            "subject": str(slots.get("subject") or ""),
+            "query": str(slots.get("query") or ""),
+        },
+        user_id=user_id,
+    )
+    return OrchestratorResult(
+        text=res.output,
+        reply_markup=res.reply_markup,
+        action_type="manage_tasks",
+        metadata=res.metadata,
+    )
+
+
 async def process_user_request(
     text: str,
     user_id: str,
@@ -666,12 +1145,15 @@ async def _process_user_request_inner(
     preclassified: StructuredIntent | None = None,
     on_status: Any = None,
 ) -> OrchestratorResult:
+    from app.nlu_router import aparse_intent_with_nlu
     from app.session_context import (
         consume_pending_clarification,
         extract_and_update_user_memory,
         get_conversation_messages_for_llm,
         get_pending_clarification,
+        get_working_memory,
         set_pending_clarification,
+        update_working_memory,
     )
 
     mem_cmd_res = _handle_memory_or_context_command(user_id, clean_text)
@@ -679,6 +1161,44 @@ async def _process_user_request_inner(
         return mem_cmd_res
 
     extract_and_update_user_memory(user_id, clean_text)
+    wm = get_working_memory(user_id)
+
+    # 0. Fast-path confirmation / rejection for an active staged proposal in WorkingMemory
+    if preclassified is None and wm.active_proposal_id:
+        is_yes = bool(_PROPOSAL_YES_RE.match(clean_text))
+        is_no = bool(_PROPOSAL_NO_RE.match(clean_text))
+        if (is_yes or is_no) and not wm.active_draft_id:
+            from app import provenance
+            from app.db import db
+
+            prop_id = wm.active_proposal_id
+            with db(write=True) as c:
+                if is_yes:
+                    try:
+                        applied = apply_staged_proposal(c, user_id, prop_id)
+                        update_working_memory(user_id, active_proposal_id=None)
+                        if applied:
+                            return OrchestratorResult(
+                                text=str(applied.get("text") or "✅ Подтверждено."),
+                                action_type="proposal_applied",
+                                metadata=applied,
+                            )
+                    except provenance.ProvenanceBlockedError:
+                        update_working_memory(user_id, active_proposal_id=None)
+                        return OrchestratorResult(
+                            text="🔒 Источник задачи отозван или удалён — изменение заблокировано.",
+                            action_type="proposal_blocked",
+                            metadata={"provenance_blocked": True},
+                        )
+                else:
+                    rejected = reject_staged_proposal(c, user_id, prop_id)
+                    update_working_memory(user_id, active_proposal_id=None)
+                    if rejected:
+                        return OrchestratorResult(
+                            text=str(rejected.get("text") or "👌 Предложение отклонено."),
+                            action_type="proposal_rejected",
+                            metadata=rejected,
+                        )
 
     # 0. Active Socratic Tutoring Fast-Path (<50ms) with Smart Escape
     soc_state = get_socratic_state(user_id)
@@ -801,7 +1321,7 @@ async def _process_user_request_inner(
                     edited_scene_index=patch_req.scene_index,
                 )
 
-    # 0.5 Pending Clarification Slot (single-turn topic follow-up)
+    # 0.5 Pending Clarification Slot & Hybrid NLU Router
     if preclassified is None:
         pending = get_pending_clarification(user_id)
         if pending and pending.get("intent") in ("study_artifact", "generate_video"):
@@ -810,7 +1330,7 @@ async def _process_user_request_inner(
             if any(w in low_p for w in ("отмена", "отмени", "не надо", "отбой", "cancel")):
                 consume_pending_clarification(user_id)
                 return OrchestratorResult(
-                    text="👌 Хорошо, отменил создание материала. Напиши новый вопрос или тему.",
+                    text="Ок, отменил создание материала.",
                     action_type="clarify_cancelled",
                 )
             det_follow = await classify_intent_fast(
@@ -866,6 +1386,117 @@ async def _process_user_request_inner(
             else:
                 consume_pending_clarification(user_id)
                 preclassified = det_follow
+
+        if preclassified is None:
+            det_gate = extract_deterministic_intent(clean_text, recent_summary, active_vis_dict)
+            if det_gate.requires_agentic_loop or det_gate.intent in (
+                IntentType.COMPLEX_AGENTIC,
+                IntentType.EDIT_ARTIFACT,
+                IntentType.MODIFY_VISUAL,
+                IntentType.WATCH_WEB,
+                IntentType.INTEGRATIONS,
+            ):
+                preclassified = det_gate
+
+        if preclassified is None:
+            session_turns = get_user_session(user_id).recent_turns
+            nlu_res = await aparse_intent_with_nlu(
+                clean_text,
+                working_memory=wm,
+                recent_turns=session_turns,
+            )
+            slots = dict(nlu_res.extracted_slots or {})
+            if slots.get("clear_pending_clarification"):
+                consume_pending_clarification(user_id)
+                if slots.get("action") == "cancel_pending":
+                    cancel_msgs = {
+                        "kk": "Жарайды, тоқтаттым.",
+                        "en": "Got it, cancelled.",
+                        "ru": "Хорошо, отменил.",
+                    }
+                    return OrchestratorResult(
+                        text=cancel_msgs.get(nlu_res.language, "Хорошо, отменил."),
+                        action_type="clarify_cancelled",
+                    )
+
+            if nlu_res.primary_intent == "clarification_answer" and pending:
+                pend_kind = str(pending.get("kind") or "")
+                if nlu_res.needs_clarification:
+                    return OrchestratorResult(
+                        text=nlu_res.clarification_question or "Уточни, пожалуйста.",
+                        action_type="clarify_slot",
+                        metadata={"slot": nlu_res.clarification_slot},
+                    )
+                consume_pending_clarification(user_id)
+                if pend_kind == "create_task" and slots.get("deadline"):
+                    return await _dispatch_manage_tasks(
+                        user_id,
+                        clean_text,
+                        {
+                            "action": "create_task",
+                            "title": pending.get("title") or clean_text,
+                            "subject": pending.get("subject") or "Общее",
+                            "deadline": slots["deadline"],
+                        },
+                    )
+                if pend_kind == "reschedule_or_plan" and (
+                    slots.get("new_deadline") or slots.get("deadline")
+                ):
+                    return await _dispatch_reschedule_or_plan(
+                        user_id,
+                        clean_text,
+                        {
+                            "action": pending.get("action") or "postpone_task",
+                            "task_id": pending.get("task_id"),
+                            "task_title": pending.get("task_title"),
+                            "subject": pending.get("subject"),
+                            "new_deadline": slots.get("new_deadline") or slots.get("deadline"),
+                        },
+                    )
+                if pend_kind == "chat_moderation_or_reply" and slots.get("chat_query"):
+                    return await _dispatch_chat_moderation(
+                        user_id,
+                        clean_text,
+                        {
+                            "action": "draft_reply",
+                            "chat_query": slots["chat_query"],
+                            "reply_text": pending.get("reply_text") or clean_text,
+                        },
+                        nlu_res.language,
+                    )
+
+            if nlu_res.primary_intent == "chat_moderation_or_reply" and nlu_res.confidence >= 0.85:
+                return await _dispatch_chat_moderation(
+                    user_id,
+                    clean_text,
+                    slots,
+                    nlu_res.language,
+                    needs_clarification=nlu_res.needs_clarification,
+                    clarification_question=nlu_res.clarification_question,
+                )
+
+            if nlu_res.primary_intent == "reschedule_or_plan" and nlu_res.confidence >= 0.85:
+                return await _dispatch_reschedule_or_plan(
+                    user_id,
+                    clean_text,
+                    slots,
+                    needs_clarification=nlu_res.needs_clarification,
+                    clarification_question=nlu_res.clarification_question,
+                    clarification_slot=nlu_res.clarification_slot,
+                )
+
+            if (
+                nlu_res.primary_intent == "manage_tasks"
+                and nlu_res.confidence >= 0.85
+                and slots.get("action") in ("list", "complete", "create_task")
+            ):
+                return await _dispatch_manage_tasks(
+                    user_id,
+                    clean_text,
+                    slots,
+                    needs_clarification=nlu_res.needs_clarification,
+                    clarification_question=nlu_res.clarification_question,
+                )
 
     # 1. Level 1: Reflex Gate (<250ms semantic classification)
     structured = preclassified or await classify_intent_fast(
@@ -953,6 +1584,7 @@ async def _process_user_request_inner(
             subject=subj,
             problem_text=clean_text,
         )
+        update_working_memory(user_id, active_subject=subj or None, current_goal="socratic_study")
         return OrchestratorResult(
             text=socr["text"],
             reply_markup=socr.get("reply_markup"),
@@ -1134,14 +1766,23 @@ async def _process_user_request_inner(
         )
 
     if intent == IntentType.CREATE_TASK:
+        title_val = str(structured.attributes.get("title") or clean_text)
+        subj_val = str(structured.attributes.get("subject", "Общее"))
         res = await StageTaskProposalTool().execute(
             {
-                "title": structured.attributes.get("title") or clean_text,
-                "subject": structured.attributes.get("subject", "Общее"),
+                "title": title_val,
+                "subject": subj_val,
                 "duration_minutes": structured.attributes.get("duration_minutes", 45),
                 "deadline": structured.attributes.get("deadline", "завтра в 18:00"),
             },
             user_id=user_id,
+        )
+        update_working_memory(
+            user_id,
+            active_task_title=title_val[:120],
+            active_proposal_id=(res.metadata or {}).get("proposal_id"),
+            active_subject=subj_val if subj_val != "Общее" else None,
+            current_goal="create_task",
         )
         return OrchestratorResult(
             text=res.output,
@@ -1151,7 +1792,7 @@ async def _process_user_request_inner(
         )
 
     if intent == IntentType.STUDY_ARTIFACT:
-        from app.session_context import get_user_session, resolve_study_artifact_context
+        from app.session_context import resolve_study_artifact_context
 
         fmt = structured.attributes.get("format", "pdf")
         resolved = resolve_study_artifact_context(
@@ -1214,6 +1855,11 @@ async def _process_user_request_inner(
             },
             user_id=user_id,
             on_status=on_status,
+        )
+        update_working_memory(
+            user_id,
+            active_subject=(resolved.get("subject") or "") or None,
+            current_goal="study_artifact",
         )
         return OrchestratorResult(
             text=res.output,
@@ -1305,7 +1951,7 @@ async def _process_user_request_inner(
         )
 
     if intent == IntentType.GENERATE_VIDEO:
-        from app.session_context import get_user_session, resolve_study_artifact_context
+        from app.session_context import resolve_study_artifact_context
         from app.telegram_ui import button, inline
 
         attrs = structured.attributes or {}
@@ -1405,7 +2051,7 @@ async def _process_user_request_inner(
         )
 
     if intent == IntentType.MEDIA_VIDEO:
-        from app.session_context import _extract_topic_candidate_from_turn, get_user_session
+        from app.session_context import _extract_topic_candidate_from_turn
 
         prof = get_user_session(user_id).user_profile
         lang = (
@@ -1451,7 +2097,7 @@ async def _process_user_request_inner(
             user_id=user_id,
         )
 
-    from app.session_context import _extract_topic_candidate_from_turn, get_user_session
+    from app.session_context import _extract_topic_candidate_from_turn
 
     chat_topic = ""
     if not _TRIVIAL_CHAT_RE.match(clean_text):
@@ -1527,6 +2173,15 @@ def apply_staged_proposal(
             from app.pilot_telemetry import record_funnel_event
 
             record_funnel_event(c, user_id, "proposals_confirmed")
+        from app.session_context import update_working_memory
+
+        update_working_memory(
+            user_id,
+            active_task_id=task_id,
+            active_task_title=str(prop.get("title") or ""),
+            active_proposal_id=None,
+            active_subject=str(prop.get("subject") or "") or None,
+        )
         return {
             "applied": True,
             "kind": "create_task",
@@ -1535,9 +2190,14 @@ def apply_staged_proposal(
         }
 
     if kind == "complete_task":
+        from app import provenance
         from app.db import changed, revision
+        from app.session_context import update_working_memory
 
         task_id = str(prop.get("task_id") or "")
+        origins = provenance.origins_for(c, user_id, "task", task_id)
+        if origins:
+            provenance.require(c, user_id, origins)
         row = c.execute(
             "SELECT t.title FROM tasks t JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id "
             "WHERE t.id=? AND t.user_id=?",
@@ -1555,6 +2215,12 @@ def apply_staged_proposal(
         )
         revision(c, user_id)
         changed(c, user_id, "task.completed", task_id)
+        update_working_memory(
+            user_id,
+            active_task_id=task_id,
+            active_task_title=str(row["title"]),
+            active_proposal_id=None,
+        )
         return {
             "applied": True,
             "kind": "complete_task",
@@ -1563,17 +2229,25 @@ def apply_staged_proposal(
         }
 
     if kind == "postpone_task":
+        from app import provenance
         from app.db import changed, revision
+        from app.session_context import update_working_memory
 
         task_id = str(prop.get("task_id") or "")
+        origins = provenance.origins_for(c, user_id, "task", task_id)
+        if origins:
+            provenance.require(c, user_id, origins)
         row = c.execute(
             "SELECT t.title, t.deadline FROM tasks t WHERE t.id=? AND t.user_id=?",
             (task_id, user_id),
         ).fetchone()
         if not row:
             return None
-        cur_dl = _parse_deadline_str(str(row["deadline"] or ""), timezone_name)
-        new_dl = cur_dl + timedelta(days=1)
+        if prop.get("new_deadline"):
+            new_dl = _parse_deadline_str(str(prop["new_deadline"]), timezone_name)
+        else:
+            cur_dl = _parse_deadline_str(str(row["deadline"] or ""), timezone_name)
+            new_dl = cur_dl + timedelta(days=1)
         c.execute(
             "INSERT INTO user_state (user_id, revision) VALUES (?, 0) ON CONFLICT(user_id) DO NOTHING",
             (user_id,),
@@ -1584,11 +2258,18 @@ def apply_staged_proposal(
         )
         revision(c, user_id)
         changed(c, user_id, "task.updated", task_id)
+        update_working_memory(
+            user_id,
+            active_task_id=task_id,
+            active_task_title=str(row["title"]),
+            active_proposal_id=None,
+        )
         return {
             "applied": True,
             "kind": "postpone_task",
             "task_id": task_id,
-            "text": f"📅 Задача «{row['title']}» перенесена на завтра ({new_dl.strftime('%d.%m %H:%M')})!",
+            "deadline": new_dl.isoformat(),
+            "text": f"📅 Задача «{row['title']}» перенесена на {new_dl.strftime('%d.%m %H:%M')}!",
         }
 
     if kind == "web_watch":
@@ -1678,6 +2359,9 @@ def reject_staged_proposal(c, user_id: str, proposal_id: str) -> dict[str, Any] 
         from app.pilot_telemetry import record_funnel_event
 
         record_funnel_event(c, user_id, "proposals_rejected")
+    from app.session_context import update_working_memory
+
+    update_working_memory(user_id, active_proposal_id=None)
     return {
         "rejected": True,
         "proposal_id": proposal_id,

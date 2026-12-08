@@ -38,6 +38,22 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Этап 1: Conversational Brain (`Working Memory`, гибридный `LLM-NLU` и естественный диалог) (ветка `feat/conversational-brain-and-context`)
+
+- Ветка `chore/cleanup-and-structure` (`4591efc`) влита в `main` (`87b80ee`, `--no-ff`), от `main` создана рабочая ветка `feat/conversational-brain-and-context`:
+  - **1. Структурированная `WorkingMemory` и резолвер отсылок (`app/session_context.py`)**:
+    - В `UserSessionContext` добавлен объект `WorkingMemory` (`active_task_id`, `active_task_title`, `active_proposal_id`, `active_chat_id`, `active_chat_title`, `active_draft_id`, `active_subject`, `current_goal`, кольцевой буфер `recent_entities` до 5 сущностей, `pending_clarification`) с сериализацией в `user_session_contexts` и автоматическим сбросом при `clear_conversation_context` и `erase_account`.
+    - Добавлены `get_working_memory`, `update_working_memory`, `clear_working_memory`, XML-блок `<working_memory>` (`format_working_memory_block`), а также детерминированный RU/KK/EN coreference-резолвер `resolve_context_references` («её», «туда», «по этому предмету», «оны», «онда», «it», «there»).
+  - **2. Гибридный `LLM-NLU` роутер и естественный тон (`app/nlu_router.py`, `app/brain_orchestrator.py`, `app/reflex_gate.py`, `app/ai_router.py`, `app/agentic_engine.py`, `app/chat_access_control.py`, `run_telegram_bot.py`)**:
+    - Создан `app/nlu_router.py` со схемой `IntentParseResult`, определением языка `detect_user_language` (RU/KK/EN), парсером естественных дат `parse_natural_deadline` и `aparse_intent_with_nlu` (`FreeAIRouter().chat_structured(..., role="fast_nlu")` в онлайне с fallback на детерминированный парсер).
+    - В `app/brain_orchestrator.py` и `app/agentic_engine.py` (`ManageTasksTool`) встроены: быстрый confirm/reject `active_proposal_id`, однослотовые уточнения со сменой темы/отменой, многошаговый перенос/планирование/закрытие задач с поддержкой `new_deadline` и Gate A `provenance.require` / `origin_tombstones`, естественное управление чатами и черновиками (`Draft & Approve` через `create_owner_reply_draft` с **Zero Cross-Origin Leakage** и отказом в `off`/`read_only`).
+    - Убран канцелярит из системных промптов и fallback-ответов; `run_telegram_bot.py` синхронизирует `WorkingMemory` при доставке карточек в ЛС и отправляет одобренные естественным языком черновики (`send_to_chat`).
+  - **3. Верификация и документация (`tests/test_conversational_context.py`, `docs/ARCHITECTURE_MAP.md`)**:
+    - Добавлены 42 офлайн-теста в `tests/test_conversational_context.py` (WorkingMemory, RU/KK/EN coreference, даты, перенос/подготовка, уточнения и отмена, чат-черновики, Zero Cross-Origin Leakage, tombstones и `erase_account`).
+    - `ruff check` и `ruff format --check` пройдены (`All checks passed!`, `571 files already formatted`); `KNOWLY_OFFLINE=1 python -m tools.check_backend` завершился с кодом 0: `OpenAPI contract: OK`, `Ran 2293 tests in 1849.806s — OK (skipped=319)`, `Desktop smoke PASS`.
+- **Что делать дальше / Важный контекст**:
+  - Ветка `feat/conversational-brain-and-context` готова к review и слиянию в `main` (не влита и не запушена). Следующий шаг по дорожной карте (`docs/ARCHITECTURE_MAP.md`) — Этап 2 (`Personal QR Bridges`: безопасное подключение `PersonalTelegram` / WhatsApp Web к `aprocess_incoming_chat_message` и `aprocess_incoming_chat_attachment`).
+
 ### `[Gemini]` — Очистка наследия и карта архитектуры Knowly (ветка `chore/cleanup-and-structure`)
 
 - Ветка `feat/pilot-multimodal-chats-and-polish` (`415b2dd`) влита в `main` (`606f359`), от `main` создана рабочая ветка `chore/cleanup-and-structure`:

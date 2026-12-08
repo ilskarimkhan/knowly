@@ -7,10 +7,11 @@
 ## 1. Актуальные контуры системы
 
 ### 1.1. Когнитивное ядро (Cognitive Core)
-- `app/brain_orchestrator.py` — единый фасад обработки пользовательских запросов (`process_user_request`, `orchestrate_telegram_turn`) и Human-in-the-Loop подтверждения/отклонения предложений (`apply_staged_proposal`, `reject_staged_proposal`, `handle_proposal_callback`).
+- `app/brain_orchestrator.py` — единый фасад обработки пользовательских запросов (`process_user_request`, `orchestrate_telegram_turn`) и Human-in-the-Loop подтверждения/отклонения предложений (`apply_staged_proposal`, `reject_staged_proposal`, `handle_proposal_callback`), интегрированный с `WorkingMemory` и `aparse_intent_with_nlu`.
+- `app/nlu_router.py` — гибридный структурированный NLU-маршрутизатор (`IntentParseResult`, `aparse_intent_with_nlu`, `parse_intent_deterministic`, `parse_natural_deadline`, `detect_user_language`) для многоходового контекста на RU/KK/EN: в онлайне обращается к `FreeAIRouter().chat_structured(..., role="fast_nlu")` при низкой уверенности, в офлайне/fallback использует детерминированный разбор.
 - `app/reflex_gate.py` — быстрая детерминированная классификация намерений (`classify_intent_fast`, `extract_deterministic_intent`, `IntentType`, `StructuredIntent`), отсеивающая простые команды и диалоговые реплики без лишних LLM-вызовов.
 - `app/agentic_engine.py` — реестр инструментов и многошагового выполнения (`AgentTool`, `ManageTasksTool`, `FsrsReviewTool`, `GenerateStudyArtifactTool`, `WebWatchTargetTool`, `consume_staged_proposal` и др.).
-- `app/session_context.py` — диалоговое состояние пользователя (`UserSessionContext`, `UserMemoryProfile`, `SocraticState`, `UploadedFileRef`, `recent_turns`, `pending_clarification`, `last_artifact_id`) с сериализацией в БД (`user_session_contexts`).
+- `app/session_context.py` — диалоговое состояние пользователя (`UserSessionContext`, `WorkingMemory`, `resolve_context_references`, `format_working_memory_block`, `UserMemoryProfile`, `SocraticState`, `UploadedFileRef`, `recent_turns`, `pending_clarification`, `last_artifact_id`) с сериализацией в БД (`user_session_contexts`).
 - `app/ai_router.py` — маршрутизация провайдеров (`FreeAIRouter`, `get_ai_router`), единые cooldown-окна, Vision (`vision_json`), STT (`speech_to_text`), TTS (`text_to_speech`) и структурированные JSON-ответы с автовосстановлением.
 
 ### 1.2. Контур чатов и приватности (Chats, Provenance & Privacy)
@@ -46,9 +47,9 @@
 
 ## 2. Точки расширения для следующих 2 этапов
 
-### 2.1. Точка расширения №1 — Этап 1: Conversational Brain (`Working Memory` + структурированный `LLM-NLU`)
-- **Базовая точка расширения контекста:** `UserSessionContext` в `app/session_context.py` уже хранит `recent_turns`, `user_profile` (`UserMemoryProfile`), `pending_clarification`, `active_document`, `active_visual` и `last_artifact_ids_by_type` в таблице `user_session_contexts`. На Этапе 1 модель расширяется структурированным блоком `working_memory` (активные сущности диалога, незавершённые слоты, ссылки на выбранные задачи/документы) с сохранением ограничения объёма и очистки через `erase_account`.
-- **Базовая точка маршрутизации:** `classify_intent_fast` (`app/reflex_gate.py`) остаётся быстрым детерминированным слоем; неоднозначные многоходовые запросы и переформулировки маршрутизируются в структурированный `LLM-NLU` слой (через `FreeAIRouter`) внутри `process_user_request` (`app/brain_orchestrator.py`) с обязательным сохранением Gate A проверок `provenance` перед любым чтением документов или изменением расписания.
+### 2.1. Этап 1 (завершён): Conversational Brain (`Working Memory` + структурированный `LLM-NLU`)
+- **Working Memory и coreference (`app/session_context.py`):** в `UserSessionContext` добавлен структурированный объект `WorkingMemory` (`active_task_id`, `active_task_title`, `active_proposal_id`, `active_chat_id`, `active_chat_title`, `active_draft_id`, `active_subject`, `current_goal`, кольцевой буфер `recent_entities` до 5 элементов, `pending_clarification`), XML-блок `<working_memory>` (`format_working_memory_block`) и резолвер местоимений/отсылок `resolve_context_references` для RU/KK/EN с автоматической очисткой через `clear_conversation_context` и `erase_account`.
+- **Гибридный NLU и оркестрация (`app/nlu_router.py`, `app/brain_orchestrator.py`, `app/agentic_engine.py`, `run_telegram_bot.py`):** реализована структурированная схема `IntentParseResult` и гибридный вызов `aparse_intent_with_nlu` (`FreeAIRouter().chat_structured` онлайн + детерминированный RU/KK/EN-парсер и `parse_natural_deadline` офлайн) с поддержкой многошагового переноса/закрытия задач, модерации черновиков чатов (`Draft & Approve` + **Zero Cross-Origin Leakage**), одношаговых уточнений и Gate A `provenance.require` / `origin_tombstones` перед любым чтением и изменением расписания.
 
 ### 2.2. Точка расширения №2 — Этап 2: Personal QR Bridges (`Telegram MTProto QR` + `WhatsApp Web`)
 - **Текущий изолированный каркас:** `app/api_personal.py` (`router` `/api/personal/telegram`) + `app/personal_telegram.py` (`PersonalTelegram`) работают строго на loopback-устройстве (`KNOWLY_NODE_ROLE=device`, `KNOWLY_AUTH_MODE=local`) за явным флагом `KNOWLY_PERSONAL_QR_EXPERIMENT=1` и подписанными соглашениями (`app/personal_consent_signatures.py`).

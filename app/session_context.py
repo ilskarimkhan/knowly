@@ -117,6 +117,82 @@ def _safe_dc_kwargs(cls: type, raw: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in raw.items() if k in allowed}
 
 
+_UNSET = object()
+
+
+@dataclass
+class WorkingMemory:
+    """Compact structured state tracking active conversational objects across turns."""
+
+    active_task_id: str | None = None
+    active_task_title: str | None = None
+    active_proposal_id: str | None = None
+    active_chat_id: str | None = None
+    active_chat_title: str | None = None
+    active_draft_id: str | None = None
+    active_subject: str | None = None
+    current_goal: str | None = None
+    recent_entities: list[dict[str, str]] = field(default_factory=list)
+    pending_clarification: dict[str, Any] | None = None
+    updated_at: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "active_task_id": self.active_task_id,
+            "active_task_title": self.active_task_title,
+            "active_proposal_id": self.active_proposal_id,
+            "active_chat_id": self.active_chat_id,
+            "active_chat_title": self.active_chat_title,
+            "active_draft_id": self.active_draft_id,
+            "active_subject": self.active_subject,
+            "current_goal": self.current_goal,
+            "recent_entities": list(self.recent_entities)[-5:],
+            "pending_clarification": dict(self.pending_clarification)
+            if isinstance(self.pending_clarification, dict)
+            else None,
+            "updated_at": float(self.updated_at or 0.0),
+        }
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> WorkingMemory:
+        if not isinstance(raw, dict):
+            return cls()
+        entities: list[dict[str, str]] = []
+        for item in (raw.get("recent_entities") or [])[-5:]:
+            if isinstance(item, dict) and item.get("kind"):
+                entities.append(
+                    {
+                        "kind": str(item.get("kind") or "")[:32],
+                        "id": str(item.get("id") or "")[:120],
+                        "title": str(item.get("title") or "")[:160],
+                    }
+                )
+        pending = raw.get("pending_clarification")
+        try:
+            updated_at = float(raw.get("updated_at") or 0.0)
+        except Exception:
+            updated_at = 0.0
+        return cls(
+            active_task_id=str(raw["active_task_id"]) if raw.get("active_task_id") else None,
+            active_task_title=str(raw["active_task_title"])
+            if raw.get("active_task_title")
+            else None,
+            active_proposal_id=str(raw["active_proposal_id"])
+            if raw.get("active_proposal_id")
+            else None,
+            active_chat_id=str(raw["active_chat_id"]) if raw.get("active_chat_id") else None,
+            active_chat_title=str(raw["active_chat_title"])
+            if raw.get("active_chat_title")
+            else None,
+            active_draft_id=str(raw["active_draft_id"]) if raw.get("active_draft_id") else None,
+            active_subject=str(raw["active_subject"]) if raw.get("active_subject") else None,
+            current_goal=str(raw["current_goal"]) if raw.get("current_goal") else None,
+            recent_entities=entities[-5:],
+            pending_clarification=dict(pending) if isinstance(pending, dict) else None,
+            updated_at=updated_at,
+        )
+
+
 @dataclass
 class UserSessionContext:
     user_id: str
@@ -131,6 +207,7 @@ class UserSessionContext:
     pending_clarification: dict[str, Any] | None = None
     last_artifact_id: str = ""
     last_artifact_ids_by_type: dict[str, str] = field(default_factory=dict)
+    working_memory: WorkingMemory = field(default_factory=WorkingMemory)
 
 
 # In-memory session registry (fast per-process cache)
@@ -171,6 +248,9 @@ def _serialize_session(session: UserSessionContext) -> str:
         "last_artifact_ids_by_type": {
             str(k): str(v) for k, v in (session.last_artifact_ids_by_type or {}).items()
         },
+        "working_memory": session.working_memory.to_dict()
+        if session.working_memory
+        else WorkingMemory().to_dict(),
     }
     return json.dumps(payload, ensure_ascii=False)
 
@@ -198,6 +278,9 @@ def _deserialize_session(user_id: str, raw_json: str) -> UserSessionContext:
         if isinstance(raw_by_type, dict)
         else {}
     )
+    wm = WorkingMemory.from_dict(data.get("working_memory"))
+    if wm.pending_clarification is None and isinstance(pending, dict):
+        wm.pending_clarification = dict(pending)
     return UserSessionContext(
         user_id=user_id,
         active_visual=VisualArtifact(**_safe_dc_kwargs(VisualArtifact, vis))
@@ -221,6 +304,7 @@ def _deserialize_session(user_id: str, raw_json: str) -> UserSessionContext:
         pending_clarification=pending if isinstance(pending, dict) else None,
         last_artifact_id=str(data.get("last_artifact_id") or ""),
         last_artifact_ids_by_type=by_type,
+        working_memory=wm,
     )
 
 
@@ -567,6 +651,7 @@ def clear_conversation_context(user_id: str, *, clear_facts: bool = False) -> No
     session.uploaded_files = []
     session.recent_documents = []
     session.pending_clarification = None
+    session.working_memory = WorkingMemory()
     session.user_profile.current_focus_topic = ""
     session.user_profile.updated_at = time.time()
     _save_user_session(session)
@@ -625,24 +710,32 @@ def get_recent_uploaded_files(user_id: str, max_age_sec: float = 7200.0) -> list
 def set_pending_clarification(user_id: str, payload: dict[str, Any] | None) -> None:
     """Stores or clears a pending single-turn clarification request."""
     session = get_user_session(user_id or "default_user")
+    if session.working_memory is None:
+        session.working_memory = WorkingMemory()
     if payload is None:
         session.pending_clarification = None
+        session.working_memory.pending_clarification = None
     else:
         stamped = dict(payload)
         stamped.setdefault("created_at", time.time())
         session.pending_clarification = stamped
+        session.working_memory.pending_clarification = dict(stamped)
+    session.working_memory.updated_at = time.time()
     _save_user_session(session)
 
 
 def get_pending_clarification(user_id: str, max_age_sec: float = 900.0) -> dict[str, Any] | None:
     """Returns active pending clarification if not expired."""
     session = get_user_session(user_id or "default_user")
-    pending = session.pending_clarification
+    if session.working_memory is None:
+        session.working_memory = WorkingMemory()
+    pending = session.pending_clarification or session.working_memory.pending_clarification
     if not isinstance(pending, dict):
         return None
     created = float(pending.get("created_at") or 0.0)
     if max_age_sec > 0 and created and (time.time() - created) > max_age_sec:
         session.pending_clarification = None
+        session.working_memory.pending_clarification = None
         _save_user_session(session)
         return None
     return pending
@@ -656,6 +749,249 @@ def consume_pending_clarification(
     if pending is not None:
         set_pending_clarification(user_id, None)
     return pending
+
+
+def get_working_memory(user_id: str) -> WorkingMemory:
+    """Returns the user's structured WorkingMemory, initializing if needed."""
+    session = get_user_session(user_id or "default_user")
+    if session.working_memory is None:
+        session.working_memory = WorkingMemory()
+    if session.working_memory.pending_clarification is None and isinstance(
+        session.pending_clarification, dict
+    ):
+        session.working_memory.pending_clarification = dict(session.pending_clarification)
+    return session.working_memory
+
+
+def _push_recent_entity(wm: WorkingMemory, kind: str, entity_id: str, title: str = "") -> None:
+    clean_id = str(entity_id or "").strip()[:120]
+    clean_title = str(title or "").strip()[:160]
+    if not clean_id and not clean_title:
+        return
+    entry = {"kind": str(kind)[:32], "id": clean_id, "title": clean_title}
+    wm.recent_entities = [
+        e
+        for e in wm.recent_entities
+        if not (e.get("kind") == entry["kind"] and e.get("id") == entry["id"])
+    ]
+    wm.recent_entities.append(entry)
+    wm.recent_entities = wm.recent_entities[-5:]
+
+
+def update_working_memory(
+    user_id: str,
+    *,
+    active_task_id: Any = _UNSET,
+    active_task_title: Any = _UNSET,
+    active_proposal_id: Any = _UNSET,
+    active_chat_id: Any = _UNSET,
+    active_chat_title: Any = _UNSET,
+    active_draft_id: Any = _UNSET,
+    active_subject: Any = _UNSET,
+    current_goal: Any = _UNSET,
+    pending_clarification: Any = _UNSET,
+    record_entity: tuple[str, str, str] | None = None,
+) -> WorkingMemory:
+    """Updates fields in WorkingMemory, maintains the 5-item ring buffer, and persists."""
+    eff_user = user_id or "default_user"
+    session = get_user_session(eff_user)
+    if session.working_memory is None:
+        session.working_memory = WorkingMemory()
+    wm = session.working_memory
+
+    scalar_updates: list[tuple[str, Any]] = [
+        ("active_task_id", active_task_id),
+        ("active_task_title", active_task_title),
+        ("active_proposal_id", active_proposal_id),
+        ("active_chat_id", active_chat_id),
+        ("active_chat_title", active_chat_title),
+        ("active_draft_id", active_draft_id),
+        ("active_subject", active_subject),
+        ("current_goal", current_goal),
+    ]
+    for field_name, value in scalar_updates:
+        if value is not _UNSET:
+            setattr(wm, field_name, str(value).strip()[:160] if value else None)
+
+    if pending_clarification is not _UNSET:
+        if pending_clarification is None:
+            wm.pending_clarification = None
+            session.pending_clarification = None
+        else:
+            stamped = dict(pending_clarification)
+            stamped.setdefault("created_at", time.time())
+            wm.pending_clarification = stamped
+            session.pending_clarification = dict(stamped)
+
+    if record_entity is not None:
+        kind, ent_id, ent_title = record_entity
+        _push_recent_entity(wm, kind, ent_id, ent_title)
+    else:
+        if active_task_id is not _UNSET and wm.active_task_id:
+            _push_recent_entity(wm, "task", wm.active_task_id, wm.active_task_title or "")
+        if active_proposal_id is not _UNSET and wm.active_proposal_id:
+            _push_recent_entity(wm, "proposal", wm.active_proposal_id, wm.active_task_title or "")
+        if active_chat_id is not _UNSET and wm.active_chat_id:
+            _push_recent_entity(wm, "chat", wm.active_chat_id, wm.active_chat_title or "")
+        if active_draft_id is not _UNSET and wm.active_draft_id:
+            _push_recent_entity(wm, "draft", wm.active_draft_id, wm.active_chat_title or "")
+        if active_subject is not _UNSET and wm.active_subject:
+            _push_recent_entity(wm, "subject", wm.active_subject, wm.active_subject)
+
+    wm.updated_at = time.time()
+    _save_user_session(session)
+    return wm
+
+
+def clear_working_memory(user_id: str) -> None:
+    """Clears WorkingMemory for the user while keeping user profile facts intact."""
+    session = get_user_session(user_id or "default_user")
+    session.working_memory = WorkingMemory()
+    session.pending_clarification = None
+    _save_user_session(session)
+
+
+def _xml_escape(val: str) -> str:
+    return (
+        str(val or "")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def format_working_memory_block(wm: WorkingMemory | None) -> str:
+    """Formats WorkingMemory into a compact XML block for LLM prompts."""
+    if wm is None:
+        return ""
+    lines: list[str] = []
+    if wm.active_task_id or wm.active_task_title:
+        title_part = f" ({_xml_escape(wm.active_task_title or '')})" if wm.active_task_title else ""
+        lines.append(
+            f'  <active_task id="{_xml_escape(wm.active_task_id or "")}">{title_part.strip()}</active_task>'
+        )
+    if wm.active_proposal_id:
+        lines.append(f'  <active_proposal id="{_xml_escape(wm.active_proposal_id)}"/>')
+    if wm.active_chat_id or wm.active_chat_title:
+        title_part = _xml_escape(wm.active_chat_title or "")
+        lines.append(
+            f'  <active_chat id="{_xml_escape(wm.active_chat_id or "")}">{title_part}</active_chat>'
+        )
+    if wm.active_draft_id:
+        lines.append(f'  <active_draft id="{_xml_escape(wm.active_draft_id)}"/>')
+    if wm.active_subject:
+        lines.append(f"  <active_subject>{_xml_escape(wm.active_subject)}</active_subject>")
+    if wm.current_goal:
+        lines.append(f"  <current_goal>{_xml_escape(wm.current_goal)}</current_goal>")
+    if wm.pending_clarification and isinstance(wm.pending_clarification, dict):
+        slot = _xml_escape(
+            str(wm.pending_clarification.get("slot") or wm.pending_clarification.get("kind") or "")
+        )
+        if slot:
+            lines.append(f'  <pending_clarification slot="{slot}"/>')
+    if wm.recent_entities:
+        ents = ", ".join(
+            f"{_xml_escape(e.get('kind', ''))}:{_xml_escape(e.get('title') or e.get('id') or '')}"
+            for e in wm.recent_entities[-5:]
+        )
+        if ents:
+            lines.append(f"  <recent_entities>{ents}</recent_entities>")
+    if not lines:
+        return ""
+    return "<working_memory>\n" + "\n".join(lines) + "\n</working_memory>"
+
+
+_TASK_PRONOUN_RE = re.compile(
+    r"(?<![a-zа-яёәіңғүұқөһ])("
+    r"её|ее|его|их|ней|нему|него|"
+    r"эту\s+(?:задачу|лабу|работу|домашку|тему)|"
+    r"это\s+(?:задание|дз|предложение)|"
+    r"ту\s+задачу|"
+    r"оны|осы\s+тапсырманы|осыны|бұны|"
+    r"it|that|this\s+task|that\s+task|that\s+assignment|that\s+proposal"
+    r")(?![a-zа-яёәіңғүұқөһ])",
+    re.IGNORECASE,
+)
+
+_CHAT_PRONOUN_RE = re.compile(
+    r"(?<![a-zа-яёәіңғүұқөһ])("
+    r"туда|там|в\s+этот\s+чат|в\s+тот\s+чат|"
+    r"онда|сол\s+чатқа|осы\s+чатқа|чатқа|"
+    r"there|that\s+chat|this\s+chat"
+    r")(?![a-zа-яёәіңғүұқөһ])",
+    re.IGNORECASE,
+)
+
+_DRAFT_PRONOUN_RE = re.compile(
+    r"(?<![a-zа-яёәіңғүұқөһ])("
+    r"черновик|этот\s+ответ|отправь|отправляй|исправь|поменяй|подправь|не\s+отправляй|"
+    r"жібер|жібере\s+бер|жіберме|жауапты|түзет|"
+    r"the\s+draft|draft|send\s+it|edit\s+it|change\s+it|don't\s+send"
+    r")(?![a-zа-яёәіңғүұқөһ])",
+    re.IGNORECASE,
+)
+
+_SUBJECT_PRONOUN_RE = re.compile(
+    r"(?<![a-zа-яёәіңғүұқөһ])("
+    r"по\s+этому\s+предмету|по\s+нему|по\s+ней|"
+    r"осы\s+пән\s+бойынша|ол\s+пәннен|осы\s+пәннен|"
+    r"for\s+this\s+subject|this\s+subject|that\s+subject|that\s+course"
+    r")(?![a-zа-яёәіңғүұқөһ])",
+    re.IGNORECASE,
+)
+
+
+def resolve_context_references(text: str, wm: WorkingMemory | None) -> dict[str, Any]:
+    """Deterministically resolves RU/KK/EN pronouns and demonstratives against WorkingMemory."""
+    res: dict[str, Any] = {
+        "task_id": None,
+        "task_title": None,
+        "proposal_id": None,
+        "chat_id": None,
+        "chat_title": None,
+        "draft_id": None,
+        "subject": None,
+        "resolved_from_memory": False,
+        "matched_refs": [],
+    }
+    if wm is None or not str(text or "").strip():
+        return res
+    raw = str(text)
+
+    if _TASK_PRONOUN_RE.search(raw):
+        if wm.active_task_id:
+            res["task_id"] = wm.active_task_id
+            res["task_title"] = wm.active_task_title
+            res["resolved_from_memory"] = True
+            res["matched_refs"].append("task")
+        if wm.active_proposal_id:
+            res["proposal_id"] = wm.active_proposal_id
+            res["resolved_from_memory"] = True
+            res["matched_refs"].append("proposal")
+
+    if _CHAT_PRONOUN_RE.search(raw) and wm.active_chat_id:
+        res["chat_id"] = wm.active_chat_id
+        res["chat_title"] = wm.active_chat_title
+        res["resolved_from_memory"] = True
+        res["matched_refs"].append("chat")
+
+    if _DRAFT_PRONOUN_RE.search(raw):
+        if wm.active_draft_id:
+            res["draft_id"] = wm.active_draft_id
+            res["resolved_from_memory"] = True
+            res["matched_refs"].append("draft")
+        if wm.active_chat_id and not res["chat_id"]:
+            res["chat_id"] = wm.active_chat_id
+            res["chat_title"] = wm.active_chat_title
+            res["resolved_from_memory"] = True
+
+    if _SUBJECT_PRONOUN_RE.search(raw) and wm.active_subject:
+        res["subject"] = wm.active_subject
+        res["resolved_from_memory"] = True
+        res["matched_refs"].append("subject")
+
+    return res
 
 
 def extract_and_update_user_memory(user_id: str, text: str) -> list[str]:
@@ -1380,6 +1716,9 @@ def get_session_summary_for_llm(user_id: str, include_turns: bool = True) -> str
         )
 
     extra_blocks = _build_extra_context_blocks(user_id, include_turns=include_turns)
+    wm_block = format_working_memory_block(session.working_memory)
+    if wm_block:
+        extra_blocks = [wm_block, *extra_blocks]
     if not parts and not extra_blocks:
         return ""
     if extra_blocks:
