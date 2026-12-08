@@ -80,11 +80,13 @@ async def diagnostics(user=Depends(owner)):
                 "FROM jobs WHERE user_id=? GROUP BY kind,status",
                 (now, now, now, user),
             ).fetchall()
+            from app.pilot_telemetry import pilot_funnel_snapshot
             from app.queueing import queue_depth_snapshot
             from app.worker_health import status
 
             workers = status(c)
             queue_depths = queue_depth_snapshot(c)
+            pilot_funnel = pilot_funnel_snapshot(c, user)
         jobs = [
             {
                 "kind": row["kind"],
@@ -98,14 +100,14 @@ async def diagnostics(user=Depends(owner)):
             }
             for row in rows
         ]
-        return jobs, workers, queue_depths
+        return jobs, workers, queue_depths, pilot_funnel
 
     from app import db_metrics
     from app.db_pool import pool_snapshot
     from app.ops_alerts import evaluate_alerts, provider_health_snapshot
     from app.queueing import DEFAULTS, limit
 
-    jobs, workers, queue_depths = await run(queue)
+    jobs, workers, queue_depths, pilot_funnel = await run(queue)
     db_snap = db_metrics.snapshot()
     alerts = evaluate_alerts(
         queues=queue_depths,
@@ -124,10 +126,17 @@ async def diagnostics(user=Depends(owner)):
         "queue_depths": queue_depths,
         "worker_heartbeat": workers,
         "alerts": alerts,
+        "pilot_funnel": pilot_funnel,
         "queue_limits": {
             name: {"account": limit(name), "global": limit(name, True)} for name in DEFAULTS
         },
     }
+
+
+@router.get("/operations")
+async def operations(user=Depends(owner)):
+    """Alias for runtime operational and pilot funnel diagnostics."""
+    return await diagnostics(user)
 
 
 class Preferences(Model):

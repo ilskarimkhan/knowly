@@ -532,6 +532,24 @@ class MiniChatDraftReject(RequestData):
     draft_id: str = Field(min_length=1, max_length=128)
 
 
+class MiniChatPublicNotesList(RequestData):
+    chat_id: str | None = Field(default=None, max_length=128)
+    platform: Literal["telegram", "whatsapp", "ms_teams"] = "telegram"
+    include_global: bool = True
+
+
+class MiniChatPublicNoteCreate(RequestData):
+    chat_id: str = Field(default="", max_length=128)
+    title: str = Field(min_length=1, max_length=160)
+    content: str = Field(min_length=1, max_length=4000)
+    platform: Literal["telegram", "whatsapp", "ms_teams"] = "telegram"
+    document_id: str | None = Field(default=None, max_length=128)
+
+
+class MiniChatPublicNoteDelete(RequestData):
+    note_id: str = Field(min_length=1, max_length=128)
+
+
 class MiniByobCredentials(RequestData):
     bot_token: str = Field(min_length=10, max_length=200)
     webhook_secret: str | None = Field(
@@ -3375,6 +3393,81 @@ async def mini_chats_draft_reject(source_id: UUID, body: MiniChatDraftReject):
             if not rejected:
                 raise HTTPException(404, "Draft not found or already closed")
             return {"draft": rejected, "rejected": True}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/chats/public-notes")
+async def mini_chats_public_notes_list(source_id: UUID, body: MiniChatPublicNotesList):
+    def work():
+        from app.chat_access_control import list_chat_public_notes
+        from app.telegram_navigation import access
+
+        with db(read_only=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            notes = list_chat_public_notes(
+                user,
+                chat_id=body.chat_id,
+                platform=body.platform,
+                include_global=body.include_global,
+                c=c,
+            )
+            return {"notes": notes}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/chats/public-notes/add")
+async def mini_chats_public_notes_add(source_id: UUID, body: MiniChatPublicNoteCreate):
+    def work():
+        from app.chat_access_control import add_chat_public_note
+        from app.db import revision
+        from app.limits import paired
+        from app.telegram_navigation import access
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            revision(c, user)
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            try:
+                note = add_chat_public_note(
+                    user,
+                    body.title,
+                    body.content,
+                    chat_id=body.chat_id,
+                    platform=body.platform,
+                    document_id=body.document_id or "",
+                    c=c,
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from None
+            return {"note": note}
+
+    return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
+
+
+@router.post("/mini/{source_id}/chats/public-notes/delete")
+async def mini_chats_public_notes_delete(source_id: UUID, body: MiniChatPublicNoteDelete):
+    def work():
+        from app.chat_access_control import delete_chat_public_note
+        from app.db import revision
+        from app.limits import paired
+        from app.telegram_navigation import access
+
+        with db(write=True) as c:
+            user, channel = authenticate(c, str(source_id), body.init_data)
+            revision(c, user)
+            if not access(c, user, str(source_id), channel):
+                raise HTTPException(403, "Telegram chat is not linked")
+            paired(c, "mini_write", user, 120, 1200, seconds=60)
+            deleted = delete_chat_public_note(user, body.note_id, c=c)
+            if not deleted:
+                raise HTTPException(404, "Public note not found")
+            return {"deleted": True, "note_id": body.note_id}
 
     return JSONResponse(await run(work), headers={"Cache-Control": "private, no-store"})
 

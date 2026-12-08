@@ -7,10 +7,12 @@ chat context, isolated single-chat context loading, and `auto_reply` rate limits
 from __future__ import annotations
 
 import json
+import re
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from difflib import SequenceMatcher
 from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -19,10 +21,25 @@ from app.chat_extraction import extract_candidates
 from app.chat_reply_agent import (
     ReplyDecision,
     agenerate_isolated_reply,
+    detect_prompt_injection,
     generate_isolated_reply,
 )
 from app.db import changed, db, revision
-from app.provenance import document_origin, origin_allowed
+from app.duplicates import deadline_instant, normalize_title
+from app.pilot_telemetry import record_funnel_event
+from app.provenance import (
+    add_origins,
+    document_origin,
+    origin_allowed,
+    origins_for,
+    retire_origin,
+)
+from app.provenance import (
+    allowed as provenance_allowed,
+)
+from app.provenance import (
+    normalize as normalize_origins,
+)
 from app.security import scrub
 
 CHAT_MODES: tuple[str, ...] = ("off", "read_only", "draft_approve", "auto_reply")
@@ -47,6 +64,7 @@ class ChatIngestionResult:
     permission: dict[str, Any]
     stored_message_id: str | None = None
     extracted_proposals: list[dict[str, Any]] = field(default_factory=list)
+    merged_duplicates: list[dict[str, Any]] = field(default_factory=list)
     reply_draft: dict[str, Any] | None = None
     auto_reply_text: str = ""
     owner_notification_text: str = ""
@@ -448,6 +466,138 @@ def set_chat_permission(
         return _row_to_perm(row)
 
 
+def add_chat_public_note(
+    user_id: str,
+    title: str,
+    content: str,
+    *,
+    chat_id: str = "",
+    platform: str = "telegram",
+    document_id: str = "",
+    c=None,
+) -> dict[str, Any]:
+    """Creates a public class note strictly scoped to `chat_id` (or global `''`) after sanitization."""
+    clean_title = scrub(str(title or "")).strip()[:160]
+    clean_content = scrub(str(content or "")).strip()[:4000]
+    if not clean_title or not clean_content:
+        raise ValueError("Note title and content must be non-empty")
+    if detect_prompt_injection(clean_title)[0] or detect_prompt_injection(clean_content)[0]:
+        raise ValueError("Unsafe prompt-injection pattern detected in public note")
+
+    now = time.time()
+    clean_cid = str(chat_id or "").strip()
+    clean_doc_id = str(document_id or "").strip()
+    note_id = str(uuid4())
+    with _conn_ctx(c, write=True) as conn:
+        revision(conn, user_id)
+        if clean_doc_id:
+            doc_row = conn.execute(
+                "SELECT p.ai_allowed FROM documents d "
+                "LEFT JOIN document_policy p ON p.document_id=d.id AND p.user_id=d.user_id "
+                "WHERE d.id=? AND d.user_id=?",
+                (clean_doc_id, user_id),
+            ).fetchone()
+            if not doc_row or doc_row["ai_allowed"] != 1:
+                raise ValueError("Linked document is missing or AI access is disabled")
+            if not provenance_allowed(
+                conn, user_id, origins_for(conn, user_id, "document", clean_doc_id)
+            ):
+                raise ValueError("Linked document origin has been revoked")
+
+        conn.execute(
+            "INSERT INTO chat_public_notes("
+            "id,user_id,platform,chat_id,title,content,document_id,enabled,created_at,updated_at"
+            ") VALUES(?,?,?,?,?,?,?,1,?,?)",
+            (
+                note_id,
+                user_id,
+                platform,
+                clean_cid,
+                clean_title,
+                clean_content,
+                clean_doc_id,
+                now,
+                now,
+            ),
+        )
+        changed(conn, user_id, "chat_public_note.created", note_id)
+        row = conn.execute("SELECT * FROM chat_public_notes WHERE id=?", (note_id,)).fetchone()
+        return _row_to_public_note(row)
+
+
+def _row_to_public_note(row) -> dict[str, Any]:
+    d = dict(row)
+    d["enabled"] = bool(d.get("enabled"))
+    d["scope"] = "chat" if d.get("chat_id") else "global"
+    return d
+
+
+def list_chat_public_notes(
+    user_id: str,
+    *,
+    chat_id: str | None = None,
+    platform: str = "telegram",
+    include_global: bool = True,
+    c=None,
+) -> list[dict[str, Any]]:
+    """Lists enabled public notes allowed for `(user_id, platform, chat_id)` without cross-chat leakage."""
+    with _conn_ctx(c, read_only=True) as conn:
+        if chat_id is None:
+            rows = conn.execute(
+                "SELECT * FROM chat_public_notes WHERE user_id=? AND platform=? AND enabled=1 "
+                "ORDER BY updated_at DESC LIMIT 50",
+                (user_id, platform),
+            ).fetchall()
+        elif include_global:
+            rows = conn.execute(
+                "SELECT * FROM chat_public_notes "
+                "WHERE user_id=? AND platform=? AND enabled=1 AND (chat_id=? OR chat_id='') "
+                "ORDER BY updated_at DESC LIMIT 50",
+                (user_id, platform, str(chat_id)),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM chat_public_notes "
+                "WHERE user_id=? AND platform=? AND enabled=1 AND chat_id=? "
+                "ORDER BY updated_at DESC LIMIT 50",
+                (user_id, platform, str(chat_id)),
+            ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            nid = str(r["id"])
+            if conn.execute(
+                "SELECT 1 FROM origin_tombstones WHERE user_id=? AND origin_kind='chat_public_note' AND origin_id=?",
+                (user_id, nid),
+            ).fetchone():
+                continue
+            doc_id = str(r["document_id"] or "")
+            if doc_id and not provenance_allowed(
+                conn, user_id, origins_for(conn, user_id, "document", doc_id)
+            ):
+                continue
+            out.append(_row_to_public_note(r))
+        return out
+
+
+def delete_chat_public_note(user_id: str, note_id: str, *, c=None) -> bool:
+    """Deletes a public chat note and writes a tombstone to block stale origin reuse."""
+    with _conn_ctx(c, write=True) as conn:
+        row = conn.execute(
+            "SELECT id FROM chat_public_notes WHERE id=? AND user_id=?",
+            (note_id, user_id),
+        ).fetchone()
+        if not row:
+            return False
+        revision(conn, user_id)
+        conn.execute(
+            "DELETE FROM chat_public_notes WHERE id=? AND user_id=?",
+            (note_id, user_id),
+        )
+        retire_origin(conn, user_id, "chat_public_note", note_id)
+        changed(conn, user_id, "chat_public_note.deleted", note_id)
+        return True
+
+
 def is_chat_explicitly_off(c, user_id: str, platform: str, chat_id: str) -> bool:
     """Returns True if `chat_id` is explicitly registered with `chat_mode == 'off'`."""
     row = c.execute(
@@ -508,6 +658,37 @@ def get_isolated_chat_context(
 
     public_notes: list[dict[str, Any]] = []
     if perm["allow_public_notes"] == 1:
+        note_rows = c.execute(
+            "SELECT id, title, content, chat_id, document_id "
+            "FROM chat_public_notes "
+            "WHERE user_id=? AND platform=? AND enabled=1 AND (chat_id=? OR chat_id='') "
+            "ORDER BY updated_at DESC LIMIT 8",
+            (user_id, platform, str(chat_id)),
+        ).fetchall()
+        for nr in note_rows:
+            note_id = str(nr["id"])
+            if c.execute(
+                "SELECT 1 FROM origin_tombstones WHERE user_id=? AND origin_kind='chat_public_note' AND origin_id=?",
+                (user_id, note_id),
+            ).fetchone():
+                continue
+            linked_doc = str(nr["document_id"] or "")
+            if linked_doc:
+                doc_origins = origins_for(c, user_id, "document", linked_doc)
+                if not provenance_allowed(c, user_id, doc_origins):
+                    continue
+                origins_out.append(document_origin(linked_doc))
+            public_notes.append(
+                {
+                    "id": note_id,
+                    "name": str(nr["title"]),
+                    "text": str(nr["content"]),
+                    "kind": "chat_public_note",
+                    "chat_id": str(nr["chat_id"] or ""),
+                    "document_id": linked_doc,
+                }
+            )
+
         doc_rows = c.execute(
             "SELECT d.id, d.name, d.kind, d.text "
             "FROM documents d JOIN document_policy p ON p.document_id=d.id AND p.user_id=d.user_id "
@@ -517,10 +698,10 @@ def get_isolated_chat_context(
         ).fetchall()
         for dr in doc_rows:
             doc_id = str(dr["id"])
-            origin = document_origin(doc_id)
-            if origin_allowed(c, user_id, origin):
+            doc_origins = origins_for(c, user_id, "document", doc_id)
+            if provenance_allowed(c, user_id, doc_origins):
                 public_notes.append(dict(dr))
-                origins_out.append(origin)
+                origins_out.append(document_origin(doc_id))
 
     return messages_out, origins_out, public_notes
 
@@ -603,10 +784,19 @@ def approve_reply_draft(
             if edited_text and str(edited_text).strip()
             else row["draft_text"]
         )
+        was_edited = bool(
+            (edited_text and str(edited_text).strip() and final_text != row["draft_text"])
+            or float(row["updated_at"] or 0.0) > float(row["created_at"] or 0.0)
+        )
         conn.execute(
             "UPDATE chat_reply_drafts SET draft_text=?, status='sent', sent_at=?, updated_at=? "
             "WHERE id=? AND user_id=?",
             (final_text, now, now, draft_id, user_id),
+        )
+        record_funnel_event(
+            conn,
+            user_id,
+            "drafts_edited_and_approved" if was_edited else "drafts_approved",
         )
         updated = conn.execute(
             "SELECT * FROM chat_reply_drafts WHERE id=? AND user_id=?",
@@ -628,6 +818,7 @@ def reject_reply_draft(user_id: str, draft_id: str, *, c=None) -> dict[str, Any]
             "UPDATE chat_reply_drafts SET status='rejected', updated_at=? WHERE id=? AND user_id=?",
             (now, draft_id, user_id),
         )
+        record_funnel_event(conn, user_id, "drafts_rejected")
         updated = conn.execute(
             "SELECT * FROM chat_reply_drafts WHERE id=? AND user_id=?",
             (draft_id, user_id),
@@ -689,11 +880,263 @@ def update_reply_draft_text(
             "WHERE id=? AND user_id=?",
             (clean[:4000], now, draft_id, user_id),
         )
+        record_funnel_event(conn, user_id, "drafts_edited")
         updated = conn.execute(
             "SELECT * FROM chat_reply_drafts WHERE id=? AND user_id=?",
             (draft_id, user_id),
         ).fetchone()
         return _row_to_draft(updated) if updated else None
+
+
+_TASK_FILLER_TOKENS = frozenset(
+    {
+        "сдать",
+        "сделать",
+        "подготовить",
+        "написать",
+        "решить",
+        "напоминаю",
+        "напоминание",
+        "работа",
+        "работу",
+        "работы",
+        "задание",
+        "задания",
+        "дедлайн",
+        "срок",
+        "нужно",
+        "надо",
+        "про",
+        "до",
+        "по",
+        "на",
+        "в",
+        "к",
+        "и",
+        "или",
+        "тапсыру",
+        "жазу",
+        "керек",
+        "бойынша",
+        "submit",
+        "complete",
+        "do",
+        "for",
+        "by",
+        "to",
+        "on",
+        "the",
+        "a",
+    }
+)
+
+_TASK_DATE_STRIP_RE = re.compile(
+    r"(?:\b\d{1,2}[:.]\d{2}\b|\b\d{1,2}\.\d{1,2}(?:\.\d{2,4})?\b|"
+    r"\b(?:январ\w*|феврал\w*|март\w*|апрел\w*|ма[йя]|июн\w*|июл\w*|август\w*|"
+    r"сентябр\w*|октябр\w*|ноябр\w*|декабр\w*|jan\w*|feb\w*|mar\w*|apr\w*|may|"
+    r"jun\w*|jul\w*|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*|қаңтар\w*|ақпан\w*|наурыз\w*|"
+    r"сәуір\w*|мамыр\w*|маусым\w*|шілде\w*|тамыз\w*|қыркүйек\w*|қазан\w*|қараша\w*|желтоқсан\w*)\b|"
+    r"\b(?:сегодня|завтра|послезавтра|today|tomorrow|бүгін|ертең)\b|"
+    r"\b(?:дедлайн\w*|срок\w*|до\s+\d{1,2}|к\s+\d{1,2})\b)",
+    re.IGNORECASE,
+)
+
+
+def _canonical_task_features(title: str, subject: str = "") -> dict[str, Any]:
+    cleaned_title = _TASK_DATE_STRIP_RE.sub(" ", str(title or ""))
+    cleaned_title = re.sub(r"\b\d{1,2}\b(?=\s*$)", " ", cleaned_title).strip()
+    norm = normalize_title(cleaned_title) or normalize_title(title or "")
+    raw_tokens = norm.split()
+    stems: set[str] = set()
+    item_numbers: list[str] = []
+    for tok in raw_tokens:
+        if tok in _TASK_FILLER_TOKENS:
+            continue
+        if re.match(r"^(?:лаб\w*|зертхана\w*|lab\w*)$", tok):
+            stems.add("deliverable:lab")
+        elif re.match(r"^(?:дз|домаш\w*|үй|жұмыс\w*|homework\w*|hw)$", tok):
+            stems.add("deliverable:hw")
+        elif re.match(r"^(?:экзам\w*|емтихан\w*|exam\w*)$", tok):
+            stems.add("deliverable:exam")
+        elif re.match(r"^(?:реферат\w*|эссе|essay)$", tok):
+            stems.add("deliverable:essay")
+        elif re.match(r"^(?:проект\w*|жоба\w*|project\w*)$", tok):
+            stems.add("deliverable:project")
+        elif re.match(r"^(?:практик\w*|семинар\w*|seminar\w*|practice)$", tok):
+            stems.add("deliverable:practice")
+        elif tok.isdigit():
+            item_numbers.append(tok)
+            stems.add(f"num:{tok}")
+        elif len(tok) >= 4:
+            stems.add(tok[:5])
+
+    subj_norm = normalize_title(subject or "")
+    if subj_norm and subj_norm not in ("общее", "general", "жалпы"):
+        for stok in subj_norm.split():
+            if len(stok) >= 4:
+                stems.add(stok[:5])
+
+    return {"norm": norm, "stems": stems, "numbers": tuple(item_numbers)}
+
+
+def _tasks_match_for_dedupe(
+    title_a: str,
+    dl_a: str | None,
+    subj_a: str,
+    title_b: str,
+    dl_b: str | None,
+    subj_b: str,
+) -> bool:
+    fa = _canonical_task_features(title_a, subj_a)
+    fb = _canonical_task_features(title_b, subj_b)
+    if len(fa["norm"]) < 4 or len(fb["norm"]) < 4:
+        return False
+    if fa["numbers"] and fb["numbers"] and set(fa["numbers"]) != set(fb["numbers"]):
+        return False
+
+    dt_a = deadline_instant(dl_a)
+    dt_b = deadline_instant(dl_b)
+    if dt_a and dt_b and abs((dt_a - dt_b).total_seconds()) > 86400:
+        return False
+
+    if fa["norm"] == fb["norm"]:
+        return True
+
+    ratio = SequenceMatcher(None, fa["norm"], fb["norm"], autojunk=False).ratio()
+    union = fa["stems"] | fb["stems"]
+    inter = fa["stems"] & fb["stems"]
+    jaccard = (len(inter) / len(union)) if union else 0.0
+
+    if dt_a and dt_b:
+        return ratio >= 0.68 or (len(inter) >= 2 and jaccard >= 0.50)
+    return ratio >= 0.85 or (len(inter) >= 2 and jaccard >= 0.65)
+
+
+def _find_and_merge_cross_chat_duplicate(
+    conn,
+    *,
+    user_id: str,
+    cand,
+    msg_id: str,
+    chat_id: str,
+    chat_title: str,
+    platform: str,
+    now: float,
+) -> dict[str, Any] | None:
+    """Attaches duplicate chat task extraction to an existing proposal or confirmed task."""
+    new_origin = {"kind": "message", "id": msg_id, "scope": "source"}
+
+    # 1. Check pending staged proposals (`create_task`)
+    pending_rows = conn.execute(
+        "SELECT id, payload_json FROM brain_proposals "
+        "WHERE user_id=? AND kind='create_task' AND status='pending' "
+        "ORDER BY created_at DESC LIMIT 100",
+        (user_id,),
+    ).fetchall()
+    for row in pending_rows:
+        try:
+            payload = json.loads(row["payload_json"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        if not _tasks_match_for_dedupe(
+            cand.title,
+            cand.deadline,
+            cand.subject,
+            str(payload.get("title") or ""),
+            payload.get("deadline"),
+            str(payload.get("subject") or ""),
+        ):
+            continue
+
+        existing_id = str(row["id"])
+        existing_origins = payload.get("context_origins")
+        combined_origins = normalize_origins(
+            (list(existing_origins) if isinstance(existing_origins, list) else []) + [new_origin]
+        )
+        additional = payload.get("additional_sources")
+        if not isinstance(additional, list):
+            additional = []
+        primary_cid = str(payload.get("source_chat_id") or "")
+        primary_mid = str(payload.get("source_message_id") or "")
+        seen_pairs = {(primary_cid, primary_mid)} | {
+            (str(item.get("chat_id") or ""), str(item.get("message_id") or ""))
+            for item in additional
+            if isinstance(item, dict)
+        }
+        if (str(chat_id), str(msg_id)) not in seen_pairs:
+            additional.append(
+                {
+                    "platform": platform,
+                    "chat_id": str(chat_id),
+                    "chat_title": chat_title or str(chat_id),
+                    "message_id": msg_id,
+                    "evidence": cand.evidence,
+                    "seen_at": now,
+                }
+            )
+        payload["context_origins"] = combined_origins
+        payload["additional_sources"] = additional
+        payload["source_count"] = 1 + len(additional)
+        payload["duplicate_merged"] = True
+        if not payload.get("deadline") and cand.deadline:
+            payload["deadline"] = cand.deadline
+            payload["uncertain_deadline"] = bool(cand.uncertain_deadline)
+            payload["uncertain_fields"] = list(cand.uncertain_fields)
+
+        conn.execute(
+            "UPDATE brain_proposals SET payload_json=? WHERE id=? AND user_id=?",
+            (json.dumps(payload, ensure_ascii=False), existing_id, user_id),
+        )
+        add_origins(conn, user_id, "proposal", existing_id, combined_origins)
+        is_cross_chat = bool(primary_cid and str(chat_id) and primary_cid != str(chat_id))
+        if is_cross_chat:
+            record_funnel_event(conn, user_id, "cross_chat_duplicates_merged")
+        return {
+            "merged_into": "proposal",
+            "proposal_id": existing_id,
+            "title": str(payload.get("title") or cand.title),
+            "source_count": int(payload["source_count"]),
+            "additional_chat_title": chat_title or str(chat_id),
+            "cross_chat": is_cross_chat,
+            "context_origins": combined_origins,
+        }
+
+    # 2. Check already confirmed active tasks (`tasks` + `artifact_origins`)
+    task_rows = conn.execute(
+        "SELECT t.id, t.title, t.deadline, t.message_id, d.subject, d.status "
+        "FROM tasks t LEFT JOIN task_details d ON d.task_id=t.id AND d.user_id=t.user_id "
+        "WHERE t.user_id=? AND (d.status IS NULL OR d.status NOT IN ('cancelled','completed')) "
+        "ORDER BY t.deadline LIMIT 200",
+        (user_id,),
+    ).fetchall()
+    for trow in task_rows:
+        if not _tasks_match_for_dedupe(
+            cand.title,
+            cand.deadline,
+            cand.subject,
+            str(trow["title"] or ""),
+            trow["deadline"],
+            str(trow["subject"] or ""),
+        ):
+            continue
+        task_id = str(trow["id"])
+        existing_task_origins = origins_for(conn, user_id, "task", task_id)
+        if not provenance_allowed(conn, user_id, existing_task_origins):
+            continue
+        add_origins(conn, user_id, "task", task_id, [new_origin])
+        record_funnel_event(conn, user_id, "cross_chat_duplicates_merged")
+        return {
+            "merged_into": "task",
+            "task_id": task_id,
+            "title": str(trow["title"] or cand.title),
+            "additional_chat_title": chat_title or str(chat_id),
+            "cross_chat": True,
+            "added_origin": new_origin,
+        }
+
+    return None
 
 
 def _prepare_chat_ingress(
@@ -833,9 +1276,24 @@ def _prepare_chat_ingress(
         # Extract candidate tasks from permitted chats (`read_only`, `draft_approve`, `auto_reply`)
         extraction = extract_candidates(scrubbed_text, reference_datetime=ref_dt, tz_name=tz_name)
         staged_proposals: list[dict[str, Any]] = []
+        merged_duplicates: list[dict[str, Any]] = []
         if not extraction.is_noise and extraction.candidates:
             origins = [{"kind": "message", "id": msg_id, "scope": "source"}]
+            chat_title_eff = str(perm.get("chat_title") or clean_cid)
             for cand in extraction.candidates:
+                merged = _find_and_merge_cross_chat_duplicate(
+                    conn,
+                    user_id=user_id,
+                    cand=cand,
+                    msg_id=msg_id,
+                    chat_id=clean_cid,
+                    chat_title=chat_title_eff,
+                    platform=platform,
+                    now=now,
+                )
+                if merged is not None:
+                    merged_duplicates.append(merged)
+                    continue
                 prop_id = str(uuid4())
                 payload = {
                     "id": prop_id,
@@ -849,9 +1307,11 @@ def _prepare_chat_ingress(
                     "subject": cand.subject,
                     "evidence": cand.evidence,
                     "source_chat_id": clean_cid,
-                    "source_chat_title": perm.get("chat_title") or clean_cid,
+                    "source_chat_title": chat_title_eff,
                     "source_platform": platform,
                     "source_message_id": msg_id,
+                    "source_count": 1,
+                    "additional_sources": [],
                     "context_origins": origins,
                     "created_at": now,
                     "status": "pending",
@@ -861,6 +1321,8 @@ def _prepare_chat_ingress(
                     "VALUES (?, ?, 'create_task', ?, 'pending', ?)",
                     (prop_id, user_id, json.dumps(payload, ensure_ascii=False), now),
                 )
+                add_origins(conn, user_id, "proposal", prop_id, origins)
+                record_funnel_event(conn, user_id, "chat_candidates_extracted")
                 staged_proposals.append(payload)
 
         if perm["chat_mode"] == "read_only":
@@ -871,6 +1333,7 @@ def _prepare_chat_ingress(
                     permission=perm,
                     stored_message_id=msg_id,
                     extracted_proposals=staged_proposals,
+                    merged_duplicates=merged_duplicates,
                 )
             }
 
@@ -883,6 +1346,7 @@ def _prepare_chat_ingress(
             "msg_id": msg_id,
             "scrubbed_text": scrubbed_text,
             "staged_proposals": staged_proposals,
+            "merged_duplicates": merged_duplicates,
             "chat_messages": chat_messages,
             "context_origins": context_origins,
             "public_notes": public_notes,
@@ -905,6 +1369,7 @@ def _finalize_reply_decision(
     msg_id = prepared["msg_id"]
     scrubbed_text = prepared["scrubbed_text"]
     staged_proposals = prepared["staged_proposals"]
+    merged_duplicates = prepared.get("merged_duplicates") or []
     chat_mode = perm["chat_mode"]
 
     if not decision.should_reply:
@@ -914,6 +1379,7 @@ def _finalize_reply_decision(
             permission=perm,
             stored_message_id=msg_id,
             extracted_proposals=staged_proposals,
+            merged_duplicates=merged_duplicates,
             blocked_reason=decision.reason,
         )
 
@@ -950,6 +1416,7 @@ def _finalize_reply_decision(
                     now,
                 ),
             )
+            record_funnel_event(conn, user_id, "drafts_created")
             draft_row = conn.execute(
                 "SELECT * FROM chat_reply_drafts WHERE id=?", (draft_id,)
             ).fetchone()
@@ -963,6 +1430,7 @@ def _finalize_reply_decision(
                 permission=perm,
                 stored_message_id=msg_id,
                 extracted_proposals=staged_proposals,
+                merged_duplicates=merged_duplicates,
                 reply_draft=draft,
                 owner_notification_text=card_text,
                 owner_notification_markup=card_markup,
@@ -976,6 +1444,7 @@ def _finalize_reply_decision(
                 permission=perm,
                 stored_message_id=msg_id,
                 extracted_proposals=staged_proposals,
+                merged_duplicates=merged_duplicates,
                 blocked_reason="low_confidence",
             )
 
@@ -1007,6 +1476,7 @@ def _finalize_reply_decision(
                     now,
                 ),
             )
+            record_funnel_event(conn, user_id, "auto_replies_rate_limited")
             draft_row = conn.execute(
                 "SELECT * FROM chat_reply_drafts WHERE id=?", (draft_id,)
             ).fetchone()
@@ -1016,6 +1486,7 @@ def _finalize_reply_decision(
                 permission=perm,
                 stored_message_id=msg_id,
                 extracted_proposals=staged_proposals,
+                merged_duplicates=merged_duplicates,
                 reply_draft=_row_to_draft(draft_row),
                 rate_limited=True,
                 blocked_reason="rate_limit_exceeded",
@@ -1051,6 +1522,7 @@ def _finalize_reply_decision(
             "UPDATE chat_permissions SET last_auto_reply_at=?, updated_at=? WHERE id=?",
             (now, now, perm["id"]),
         )
+        record_funnel_event(conn, user_id, "auto_replies_sent")
         draft_row = conn.execute(
             "SELECT * FROM chat_reply_drafts WHERE id=?", (draft_id,)
         ).fetchone()
@@ -1060,6 +1532,7 @@ def _finalize_reply_decision(
             permission=perm,
             stored_message_id=msg_id,
             extracted_proposals=staged_proposals,
+            merged_duplicates=merged_duplicates,
             reply_draft=_row_to_draft(draft_row),
             auto_reply_text=decision.reply_text,
         )
@@ -1179,3 +1652,10 @@ async def aprocess_incoming_chat_message(
         prepared=prepared,
         decision=decision,
     )
+
+
+from app.chat_attachments import (  # noqa: E402, F401
+    aprocess_incoming_chat_attachment,
+    check_chat_attachment_permission,
+    process_incoming_chat_attachment,
+)

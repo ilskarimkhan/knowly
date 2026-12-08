@@ -8,10 +8,13 @@ from typing import Any, Awaitable, Callable
 from app.chat_access_control import (
     CHAT_MODES,
     MODE_BADGES,
+    add_chat_public_note,
     approve_reply_draft,
+    delete_chat_public_note,
     get_active_editing_draft,
     get_chat_permission_by_id,
     list_chat_permissions,
+    list_chat_public_notes,
     reject_reply_draft,
     set_chat_permission,
     start_editing_reply_draft,
@@ -19,6 +22,7 @@ from app.chat_access_control import (
 )
 
 SendToChatFn = Callable[[str, str], Awaitable[Any]]
+_PENDING_PUBLIC_NOTE_ADD: dict[str, str] = {}
 
 
 def _inline(*rows: list[dict[str, str]]) -> dict[str, Any]:
@@ -106,10 +110,19 @@ def format_chat_detail_menu(chat: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         prefix = "✅ " if mode == target_mode else ""
         return _btn(f"{prefix}{MODE_BADGES[target_mode]}", f"chats:mode:{rec_id}:{target_mode}")
 
+    pub_enabled = bool(chat.get("allow_public_notes"))
+    pub_btn_label = "📚 Публичные заметки: ВКЛ" if pub_enabled else "📚 Публичные заметки: ВЫКЛ"
     markup = _inline(
         [_m_btn("off"), _m_btn("read_only")],
         [_m_btn("draft_approve"), _m_btn("auto_reply")],
-        [_btn("◀️ Все чаты", "chats:menu")],
+        [
+            _btn(pub_btn_label, f"chats:pubtoggle:{rec_id}"),
+            _btn("📋 Заметки чата", f"chats:publist:{rec_id}"),
+        ],
+        [
+            _btn("➕ Добавить справку", f"chats:pubadd:{rec_id}"),
+            _btn("◀️ Все чаты", "chats:menu"),
+        ],
     )
     return text, markup
 
@@ -248,7 +261,175 @@ async def handle_chat_control_callback(
             "already_html": True,
         }
 
+    if data.startswith("chats:pubtoggle:"):
+        rec_id = data.split(":", 2)[2]
+        existing = get_chat_permission_by_id(user_id, rec_id)
+        if not existing:
+            return {"text": "⚠️ Чат не найден.", "already_html": True}
+        new_flag = not bool(existing.get("allow_public_notes"))
+        updated = set_chat_permission(
+            user_id,
+            existing["chat_id"],
+            allow_public_notes=new_flag,
+            platform=existing.get("platform") or "telegram",
+        )
+        text, markup = format_chat_detail_menu(updated)
+        state_lbl = "включены" if new_flag else "выключены"
+        return {
+            "text": f"📚 Публичные заметки для чата <b>{state_lbl}</b>.\n\n{text}",
+            "reply_markup": markup,
+            "chat": updated,
+            "already_html": True,
+        }
+
+    if data.startswith("chats:publist:"):
+        rec_id = data.split(":", 2)[2]
+        existing = get_chat_permission_by_id(user_id, rec_id)
+        if not existing:
+            return {"text": "⚠️ Чат не найден.", "already_html": True}
+        notes = list_chat_public_notes(
+            user_id,
+            chat_id=existing["chat_id"],
+            platform=existing.get("platform") or "telegram",
+        )
+        title = html.escape(str(existing.get("chat_title") or existing["chat_id"]))
+        if not notes:
+            return {
+                "text": (
+                    f"📚 <b>Публичная база чата «{title}»</b>\n\n"
+                    "Пока нет привязанных заметок. Нажмите «➕ Добавить справку», чтобы задать "
+                    "расписание звонков, аудиторию или темы СОР/СОЧ."
+                ),
+                "reply_markup": _inline(
+                    [
+                        _btn("➕ Добавить справку", f"chats:pubadd:{rec_id}"),
+                        _btn("◀️ Назад к чату", f"chats:open:{rec_id}"),
+                    ]
+                ),
+                "already_html": True,
+            }
+        lines = [f"📚 <b>Публичная база чата «{title}»</b>", ""]
+        rows: list[list[dict[str, str]]] = []
+        for n in notes[:10]:
+            scope_lbl = "для всех чатов" if n.get("scope") == "global" else "для этого чата"
+            lines.append(
+                f"• <b>{html.escape(str(n['title']))}</b> ({scope_lbl}): "
+                f"{html.escape(str(n['content'])[:120])}"
+            )
+            rows.append([_btn(f"🗑 {str(n['title'])[:24]}", f"chats:pubdel:{rec_id}:{n['id']}")])
+        rows.append(
+            [
+                _btn("➕ Добавить справку", f"chats:pubadd:{rec_id}"),
+                _btn("◀️ Назад к чату", f"chats:open:{rec_id}"),
+            ]
+        )
+        return {
+            "text": "\n".join(lines),
+            "reply_markup": _inline(*rows),
+            "notes": notes,
+            "already_html": True,
+        }
+
+    if data.startswith("chats:pubadd:"):
+        rec_id = data.split(":", 2)[2]
+        existing = get_chat_permission_by_id(user_id, rec_id)
+        if not existing:
+            return {"text": "⚠️ Чат не найден.", "already_html": True}
+        start_adding_public_note(user_id, rec_id)
+        title = html.escape(str(existing.get("chat_title") or existing["chat_id"]))
+        return {
+            "text": (
+                f"➕ <b>Добавление публичной заметки для чата «{title}»</b>\n\n"
+                "Отправьте следующим сообщением текст в формате:\n"
+                "<code>Название: текст заметки</code>\n"
+                "<i>Например:</i> <code>Расписание звонков: 1 пара 08:30–10:00, каб. 305</code>\n\n"
+                "Для отмены отправьте <code>/cancel</code>."
+            ),
+            "reply_markup": _inline([_btn("◀️ Отмена", f"chats:open:{rec_id}")]),
+            "already_html": True,
+        }
+
+    if data.startswith("chats:pubdel:"):
+        parts = data.split(":", 3)
+        if len(parts) != 4:
+            return {"text": "⚠️ Некорректная команда удаления.", "already_html": True}
+        _, _, rec_id, note_id = parts
+        existing = get_chat_permission_by_id(user_id, rec_id)
+        deleted = delete_chat_public_note(user_id, note_id)
+        msg = (
+            "🗑 Публичная заметка удалена (origin отозван)." if deleted else "ℹ️ Заметка не найдена."
+        )
+        if existing:
+            text, markup = format_chat_detail_menu(existing)
+            return {"text": f"{msg}\n\n{text}", "reply_markup": markup, "already_html": True}
+        return {"text": msg, "already_html": True}
+
     return None
+
+
+def start_adding_public_note(user_id: str, record_id: str) -> None:
+    _PENDING_PUBLIC_NOTE_ADD[str(user_id)] = str(record_id)
+
+
+def clear_pending_public_note(user_id: str) -> None:
+    _PENDING_PUBLIC_NOTE_ADD.pop(str(user_id), None)
+
+
+def handle_pending_public_note_text(user_id: str, text: str) -> dict[str, Any] | None:
+    """Completes adding a public class note when the owner replies with `Title: content`."""
+    clean = str(text or "").strip()
+    if not clean or clean.startswith("/"):
+        return None
+    rec_id = _PENDING_PUBLIC_NOTE_ADD.get(str(user_id))
+    if not rec_id:
+        return None
+    chat = get_chat_permission_by_id(user_id, rec_id)
+    if not chat:
+        clear_pending_public_note(user_id)
+        return None
+    if ":" in clean and len(clean.split(":", 1)[0].strip()) >= 2:
+        raw_title, raw_body = clean.split(":", 1)
+        note_title = raw_title.strip()[:160]
+        note_content = raw_body.strip()[:4000]
+    else:
+        note_title = clean[:48].strip()
+        note_content = clean[:4000]
+    if not note_content:
+        return {
+            "text": "⚠️ Укажите текст после названия: <code>Название: содержание</code>.",
+            "already_html": True,
+        }
+    try:
+        note = add_chat_public_note(
+            user_id,
+            note_title,
+            note_content,
+            chat_id=chat["chat_id"],
+            platform=chat.get("platform") or "telegram",
+        )
+    except ValueError as exc:
+        clear_pending_public_note(user_id)
+        return {"text": f"⚠️ Заметка отклонена: {html.escape(str(exc))}", "already_html": True}
+
+    clear_pending_public_note(user_id)
+    updated_chat = chat
+    if not chat.get("allow_public_notes"):
+        updated_chat = set_chat_permission(
+            user_id,
+            chat["chat_id"],
+            allow_public_notes=True,
+            platform=chat.get("platform") or "telegram",
+        )
+    menu_text, menu_markup = format_chat_detail_menu(updated_chat)
+    return {
+        "text": (
+            f"✅ Публичная заметка «<b>{html.escape(note['title'])}</b>» добавлена "
+            f"(использование в ответах включено).\n\n{menu_text}"
+        ),
+        "reply_markup": menu_markup,
+        "note": note,
+        "already_html": True,
+    }
 
 
 def handle_pending_draft_edit_text(user_id: str, text: str) -> dict[str, Any] | None:

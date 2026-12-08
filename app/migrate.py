@@ -19,6 +19,7 @@ _STRICT_RLS_MIGRATIONS = (
     "20261030142237_knowly_study_pack_versions.sql",
     "20261207000000_chat_permissions_and_drafts.sql",
     "20261207010000_brain_artifacts_and_memory.sql",
+    "20261208000000_chat_public_notes_and_telemetry.sql",
 )
 
 

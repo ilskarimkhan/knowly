@@ -38,6 +38,22 @@
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
 
+### `[Gemini]` — Пилотные улучшения чатов: мультимодальные вложения, кросс-чат дедупликация, публичные заметки и телеметрия воронки (ветка `feat/pilot-multimodal-chats-and-polish`)
+
+- Ветка `feat/pilot-multimodal-chats-and-polish` создана от актуального `main` (`6dd4c42`, содержащего Gate A–D вплоть до merge `350ada3`):
+  - **1. Мультимодальное извлечение из вложений (`app/chat_attachments.py`, `app/chat_access_control.py`, `run_telegram_bot.py`, `app/api_hooks.py`)**:
+    - Реализован `aprocess_incoming_chat_attachment` с fail-closed проверкой доступа (`check_chat_attachment_permission`) строго ДО скачивания байтов, извлечения текста или вызова Vision/STT: в `off`-режиме вложения жёстко отбрасываются; в `read_only`/`draft_approve`/`auto_reply` поддерживаются фото (Vision / офлайн-хук), документы (`PDF`/`DOCX`/`PPTX`/`XLSX`/`TXT`) и голос (`Whisper STT` / офлайн-хук) с маршрутизацией через `app/chat_extraction.py` и сохранением `origin`.
+  - **2. Кросс-чатовая дедупликация (`app/chat_access_control.py`, `app/brain_orchestrator.py`)**:
+    - Реализована консервативная склейка дублей между чатами (`_find_and_merge_cross_chat_duplicate`) в активные `pending` предложения (`brain_proposals`) или уже подтверждённые активные задачи (`tasks`) с прикреплением всех `origins` через `artifact_origins`, `additional_sources` и отметкой дублей в ЛС без создания повторной карточки. В `app/brain_orchestrator.py` добавлено наследование объединённых `origins` при `apply_staged_proposal` и `reject_staged_proposal` (кнопка `k:prop:reject:<id>` в `run_telegram_bot.py`).
+  - **3. Управляемая «Публичная база класса» (`app/chat_permissions_schema.py`, `app/chat_reply_agent.py`, `app/api_chat_permissions.py`, `app/telegram_chat_controls.py`, `app/miniapp.py`, `app/miniapp_shell.py`)**:
+    - Добавлена таблица `chat_public_notes`, CRUD-функции с проверкой prompt injection, `document_id`-provenance и tombstone при удалении (`retire_origin`), REST-маршруты `/api/chats/{chat_id}/public-notes*`, управление в Telegram `/chats` (`pubtoggle`/`publist`/`pubadd`/`pubdel` + `handle_pending_public_note_text`) и раздел в Mini App. Исправлен регэксп номера аудитории `_LOCATION_FACT_RE` в `app/chat_reply_agent.py`.
+  - **4. Телеметрия воронки пилота и миграции (`app/pilot_telemetry.py`, `app/api_runtime.py`, `app/schema_guard.py`, `app/migrate.py`, `supabase/migrations/20261208000000_chat_public_notes_and_telemetry.sql`, `docs/migrations/004_chat_public_notes_and_telemetry.sql`)**:
+    - Добавлены `pilot_funnel_counters` (без PII, агрегация в `/api/runtime/operations` и `/api/runtime/diagnostics`), RLS-миграция №26 и регистрация `pilot_funnel_counters` и `chat_public_notes` в `ERASURE_TABLES`. Обновлён `docs/openapi.json`.
+  - **5. Верификация (`tests/test_pilot_multimodal_chats.py`)**:
+    - `app.migrate --check` и `--dry-run`: `26` миграций, `97` SQLite-таблиц, `99` таблиц миграций — OK; `tools.backup_restore_drill` → `BACKUP_RESTORE_DRILL: OK`; `ruff check` / `ruff format --check` → чисто; `KNOWLY_OFFLINE=1 python -m tools.check_backend` → `OpenAPI contract: OK`, `Ran 2251 tests in 1608.315s — OK (skipped=319)`, `Desktop smoke PASS`.
+- **Что делать дальше / Важный контекст**:
+  - Изменения зафиксированы на ветке `feat/pilot-multimodal-chats-and-polish` (не влиты в `main` — готовы к review/merge). При применении в Supabase нужно накатить `supabase/migrations/20261208000000_chat_public_notes_and_telemetry.sql` (вместе с `20261207*`).
+
 ### `[Gemini]` — Финализация `main` после Gate A–D и Pre-Flight диагностика (ветка `main`)
 
 - Ветка `feat/gate-d-ops-and-reliability` (`2319ac7`) влита в `main` (`350ada3`); все четыре рубежа (**Gate A** `bd10495`, **Gate B** `c0703ab`, **Gate C** `c75af9d` + права чатов `8050d7a`, **Gate D** `350ada3`) объединены в `main`.
