@@ -5933,6 +5933,48 @@
         }
       }
     },
+    "/api/runtime/operations": {
+      "get": {
+        "tags": [
+          "local runtime"
+        ],
+        "summary": "Operations",
+        "description": "Alias for runtime operational and pilot funnel diagnostics.",
+        "operationId": "operations_api_runtime_operations_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/runtime": {
       "get": {
         "tags": [
@@ -7193,6 +7235,201 @@
             }
           }
         },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chats/{chat_id}/public-notes": {
+      "get": {
+        "tags": [
+          "chats"
+        ],
+        "summary": "Get Public Notes",
+        "description": "Lists explicitly enabled public class notes available for `chat_id`.",
+        "operationId": "get_public_notes_api_chats__chat_id__public_notes_get",
+        "parameters": [
+          {
+            "name": "chat_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chat Id"
+            }
+          },
+          {
+            "name": "platform",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "telegram",
+                "whatsapp",
+                "ms_teams"
+              ],
+              "type": "string",
+              "default": "telegram",
+              "title": "Platform"
+            }
+          },
+          {
+            "name": "include_global",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Include Global"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "chats"
+        ],
+        "summary": "Create Public Note",
+        "description": "Adds a public reference note bound to `chat_id` (or global) for isolated chat replies.",
+        "operationId": "create_public_note_api_chats__chat_id__public_notes_post",
+        "parameters": [
+          {
+            "name": "chat_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chat Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatPublicNoteCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chats/{chat_id}/public-notes/{note_id}": {
+      "delete": {
+        "tags": [
+          "chats"
+        ],
+        "summary": "Remove Public Note",
+        "description": "Deletes a public class note and records an origin tombstone.",
+        "operationId": "remove_public_note_api_chats__chat_id__public_notes__note_id__delete",
+        "parameters": [
+          {
+            "name": "chat_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chat Id"
+            }
+          },
+          {
+            "name": "note_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Note Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -16820,6 +17057,159 @@
         }
       }
     },
+    "/mini/{source_id}/chats/public-notes": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Mini Chats Public Notes List",
+        "operationId": "mini_chats_public_notes_list_mini__source_id__chats_public_notes_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MiniChatPublicNotesList"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mini/{source_id}/chats/public-notes/add": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Mini Chats Public Notes Add",
+        "operationId": "mini_chats_public_notes_add_mini__source_id__chats_public_notes_add_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MiniChatPublicNoteCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mini/{source_id}/chats/public-notes/delete": {
+      "post": {
+        "tags": [
+          "telegram-miniapp"
+        ],
+        "summary": "Mini Chats Public Notes Delete",
+        "operationId": "mini_chats_public_notes_delete_mini__source_id__chats_public_notes_delete_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MiniChatPublicNoteDelete"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/mini/{source_id}/onboarding/byob": {
       "post": {
         "tags": [
@@ -18267,6 +18657,60 @@
           "chat_mode"
         ],
         "title": "ChatPermissionUpdate"
+      },
+      "ChatPublicNoteCreate": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Content"
+          },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "telegram",
+              "whatsapp",
+              "ms_teams"
+            ],
+            "title": "Platform",
+            "default": "telegram"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "chat",
+              "global"
+            ],
+            "title": "Scope",
+            "default": "chat"
+          },
+          "document_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "content"
+        ],
+        "title": "ChatPublicNoteCreate"
       },
       "ChatRule": {
         "properties": {
@@ -20334,6 +20778,151 @@
           "chat_mode"
         ],
         "title": "MiniChatPermissionUpdate"
+      },
+      "MiniChatPublicNoteCreate": {
+        "properties": {
+          "init_data": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Init Data"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "default": 0
+          },
+          "chat_id": {
+            "type": "string",
+            "maxLength": 128,
+            "title": "Chat Id",
+            "default": ""
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Content"
+          },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "telegram",
+              "whatsapp",
+              "ms_teams"
+            ],
+            "title": "Platform",
+            "default": "telegram"
+          },
+          "document_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "init_data",
+          "title",
+          "content"
+        ],
+        "title": "MiniChatPublicNoteCreate"
+      },
+      "MiniChatPublicNoteDelete": {
+        "properties": {
+          "init_data": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Init Data"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "default": 0
+          },
+          "note_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Note Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "init_data",
+          "note_id"
+        ],
+        "title": "MiniChatPublicNoteDelete"
+      },
+      "MiniChatPublicNotesList": {
+        "properties": {
+          "init_data": {
+            "type": "string",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Init Data"
+          },
+          "page": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "default": 0
+          },
+          "chat_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chat Id"
+          },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "telegram",
+              "whatsapp",
+              "ms_teams"
+            ],
+            "title": "Platform",
+            "default": "telegram"
+          },
+          "include_global": {
+            "type": "boolean",
+            "title": "Include Global",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "init_data"
+        ],
+        "title": "MiniChatPublicNotesList"
       },
       "MiniDrillAnswer": {
         "properties": {

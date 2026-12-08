@@ -60,4 +60,26 @@ CREATE TABLE IF NOT EXISTS chat_reply_drafts(
 );
 CREATE INDEX IF NOT EXISTS chat_reply_drafts_owner ON chat_reply_drafts(user_id, status, created_at);
 CREATE INDEX IF NOT EXISTS chat_reply_drafts_rate ON chat_reply_drafts(user_id, platform, chat_id, status, sent_at);
+
+CREATE TABLE IF NOT EXISTS chat_public_notes(
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  platform TEXT NOT NULL DEFAULT 'telegram',
+  chat_id TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  document_id TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+  created_at DOUBLE PRECISION NOT NULL,
+  updated_at DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_public_notes_owner ON chat_public_notes(user_id, platform, chat_id, enabled, updated_at);
+
+CREATE TABLE IF NOT EXISTS pilot_funnel_counters(
+  user_id TEXT NOT NULL,
+  metric_key TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  updated_at DOUBLE PRECISION NOT NULL,
+  PRIMARY KEY(user_id, metric_key)
+);
 """

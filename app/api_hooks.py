@@ -156,7 +156,14 @@ async def telegram_hook(source_id: str, request: Request):
         }
     raw_message = payload.get("message")
     if isinstance(raw_message, dict) and "voice" in raw_message:
+        from app.chat_access_control import is_chat_explicitly_off
         from app.telegram_voice import accept, parse
+
+        raw_chat_id = (raw_message.get("chat") or {}).get("id")
+        if raw_chat_id is not None:
+            with db(read_only=True) as c:
+                if is_chat_explicitly_off(c, source["user_id"], "telegram", str(raw_chat_id)):
+                    return {"ok": True, "results": [{"status": "ignored_off"}]}
 
         event = parse(payload)
         return {

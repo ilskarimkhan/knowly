@@ -105,7 +105,7 @@ _LOCATION_TIME_QUESTION_RE = re.compile(
 )
 
 _LOCATION_FACT_RE = re.compile(
-    r"(?:\b(?:аудитор\w*|кабинет\w*|room|auditorium|каб\.?)\s*[#№:]?\s*[a-zа-яё0-9\-]+|"
+    r"(?:\b(?:аудитор\w*|кабинет\w*|room|auditorium|каб\.?)\s*[#№:]?\s*(?=[a-zа-яё0-9\-]*\d)[a-zа-яё0-9\-]+|"
     r"\b(?:в|сағат|at)\s+\d{1,2}[:.]\d{2}\b)",
     re.IGNORECASE,
 )
@@ -295,8 +295,9 @@ def build_isolated_reply_prompt(
         note_lines = [
             f"- {_sanitize_untrusted(n.get('name') or 'Note')}: "
             f"{_sanitize_untrusted(str(n.get('text') or '')[:400])}"
-            for n in public_notes[:5]
+            for n in public_notes[:8]
             if str(n.get("text") or "").strip()
+            and not detect_prompt_injection(str(n.get("text") or ""))[0]
         ]
         if note_lines:
             notes_block = (
@@ -468,20 +469,33 @@ def _deterministic_grounded_reply(
     if best_answer:
         return best_answer, 0.90, best_origins, "grounded_chat_context"
 
-    # Case 3: Explicitly enabled public study notes for this chat (still isolated from private docs).
-    if reply_scope in ("study_qa", "all_chat_context") and public_notes:
-        for note in public_notes:
+    # Case 3: Explicitly enabled public class notes for this chat (Zero Cross-Origin Leakage).
+    if public_notes:
+        best_note_score = 0
+        best_note: dict[str, Any] | None = None
+        for idx, note in enumerate(public_notes):
             note_text = str(note.get("text") or "").strip()
+            if not note_text or detect_prompt_injection(note_text)[0]:
+                continue
             note_tokens = _content_tokens(f"{note.get('name', '')} {note_text}")
-            if q_tokens and len(q_tokens & note_tokens) >= 1 and note_text:
-                snippet = note_text[:280].strip()
-                doc_id = str(note.get("id") or "")
-                return (
-                    f"Из публичной заметки «{note.get('name', 'Материал')}»: {snippet}",
-                    0.85,
-                    [f"document:{doc_id}"] if doc_id else [],
-                    "grounded_public_note",
-                )
+            overlap = len(q_tokens & note_tokens)
+            score = overlap * 100 - idx
+            if overlap >= 1 and score > best_note_score:
+                best_note_score = score
+                best_note = note
+        if best_note is not None:
+            note_text = str(best_note.get("text") or "").strip()
+            snippet = note_text[:280].strip()
+            note_id = str(best_note.get("id") or "")
+            note_kind = str(best_note.get("kind") or "document")
+            if note_kind not in ("chat_public_note", "document"):
+                note_kind = "document"
+            return (
+                f"Из публичной заметки «{best_note.get('name', 'Материал')}»: {snippet}",
+                0.85,
+                [f"{note_kind}:{note_id}"] if note_id else [],
+                "grounded_public_note",
+            )
 
     return "", 0.0, [], "no_grounded_context"
 
@@ -621,6 +635,13 @@ async def agenerate_isolated_reply(
                 for m in prior_messages[-5:]
                 if (m.get("origin_id") or m.get("id"))
             ]
+            for note in public_notes or ():
+                nid = str(note.get("id") or "")
+                nkind = str(note.get("kind") or "document")
+                if nkind not in ("chat_public_note", "document"):
+                    nkind = "document"
+                if nid:
+                    origin_ids.append(f"{nkind}:{nid}")
             return ReplyDecision(
                 should_reply=True,
                 reply_text=cleaned,

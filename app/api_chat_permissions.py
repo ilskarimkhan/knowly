@@ -12,9 +12,12 @@ from app.chat_access_control import (
     CHAT_MODES,
     MODE_BADGES,
     REPLY_SCOPES,
+    add_chat_public_note,
     approve_reply_draft,
+    delete_chat_public_note,
     get_chat_permission,
     list_chat_permissions,
+    list_chat_public_notes,
     list_reply_drafts,
     reject_reply_draft,
     set_chat_permission,
@@ -41,6 +44,14 @@ class ChatPermissionUpdate(Model):
 
 class DraftApproveRequest(Model):
     edited_text: str | None = Field(default=None, min_length=1, max_length=4000)
+
+
+class ChatPublicNoteCreate(Model):
+    title: str = Field(min_length=1, max_length=160)
+    content: str = Field(min_length=1, max_length=4000)
+    platform: Literal["telegram", "whatsapp", "ms_teams"] = "telegram"
+    scope: Literal["chat", "global"] = "chat"
+    document_id: str | None = Field(default=None, max_length=128)
 
 
 @router.get("")
@@ -168,5 +179,76 @@ async def update_chat_permission(
                 c=c,
             )
         return {"chat": chat}
+
+    return await run(work)
+
+
+@router.get("/{chat_id}/public-notes")
+async def get_public_notes(
+    chat_id: str,
+    platform: Literal["telegram", "whatsapp", "ms_teams"] = Query(default="telegram"),
+    include_global: bool = Query(default=True),
+    user: str = Depends(owner),
+):
+    """Lists explicitly enabled public class notes available for `chat_id`."""
+
+    def work():
+        with db(read_only=True) as c:
+            active(c, user)
+            chat = get_chat_permission(user, chat_id, platform=platform, c=c)
+            notes = list_chat_public_notes(
+                user, chat_id=chat_id, platform=platform, include_global=include_global, c=c
+            )
+        return {
+            "notes": notes,
+            "allow_public_notes": bool(chat and chat.get("allow_public_notes")),
+        }
+
+    return await run(work)
+
+
+@router.post("/{chat_id}/public-notes")
+async def create_public_note(
+    chat_id: str,
+    body: ChatPublicNoteCreate,
+    user: str = Depends(owner),
+):
+    """Adds a public reference note bound to `chat_id` (or global) for isolated chat replies."""
+
+    def work():
+        with db(write=True) as c:
+            active(c, user)
+            try:
+                note = add_chat_public_note(
+                    user,
+                    body.title,
+                    body.content,
+                    chat_id="" if body.scope == "global" else chat_id,
+                    platform=body.platform,
+                    document_id=body.document_id or "",
+                    c=c,
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from None
+        return {"note": note}
+
+    return await run(work)
+
+
+@router.delete("/{chat_id}/public-notes/{note_id}")
+async def remove_public_note(
+    chat_id: str,
+    note_id: str,
+    user: str = Depends(owner),
+):
+    """Deletes a public class note and records an origin tombstone."""
+
+    def work():
+        with db(write=True) as c:
+            active(c, user)
+            deleted = delete_chat_public_note(user, note_id, c=c)
+        if not deleted:
+            raise HTTPException(404, "Public note not found")
+        return {"deleted": True, "note_id": note_id, "chat_id": chat_id}
 
     return await run(work)

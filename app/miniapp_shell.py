@@ -1435,10 +1435,10 @@ async function downloadPlan(ticket){
 async function showChatPermissions(ticket){
   status.textContent='Загружаем права чатов…';
   try{
-    const [chatsRes,draftsRes]=await Promise.all([call('/chats'),call('/chats/drafts',{status:'pending'})]);
+    const [chatsRes,draftsRes,notesRes]=await Promise.all([call('/chats'),call('/chats/drafts',{status:'pending'}),call('/chats/public-notes',{})]);
     if(ticket!==navVersion)return;
-    const chats=chatsRes.chats||[],drafts=draftsRes.drafts||[],badges=chatsRes.badges||{off:'🚫 Off',read_only:'👁 Read-Only',draft_approve:'📝 Draft & Approve',auto_reply:'🤖 Auto-Reply'};
-    status.textContent='Чаты: '+chats.length+' · черновики: '+drafts.length;
+    const chats=chatsRes.chats||[],drafts=draftsRes.drafts||[],publicNotes=notesRes.notes||[],badges=chatsRes.badges||{off:'🚫 Off',read_only:'👁 Read-Only',draft_approve:'📝 Draft & Approve',auto_reply:'🤖 Auto-Reply'};
+    status.textContent='Чаты: '+chats.length+' · черновики: '+drafts.length+' · заметки: '+publicNotes.length;
     const intro=base('Доступ по чатам (строго opt-in)');
     intro.append(element('div','Новые группы и диалоги всегда создаются в режиме 🚫 Off. В Draft & Approve и Auto-Reply модель видит только сообщения этого чата.','meta'));
     if(!chats.length)intro.append(element('div','Подключённых чатов пока нет. Добавьте бота в группу и разрешите чтение.','muted'));
@@ -1447,7 +1447,7 @@ async function showChatPermissions(ticket){
       const tagRow=element('div','','card-tag-row');
       tagRow.append(element('span',badges[ch.chat_mode]||ch.chat_mode,'status-tag active'),element('span',ch.platform||'telegram','duration-tag'));
       card.prepend(tagRow);
-      card.append(element('div','ID: '+ch.chat_id+' · тема: '+(ch.reply_scope||'schedule_and_tasks')+' · лимит автоответов: '+(ch.max_replies_per_hour??3)+'/ч','meta'));
+      card.append(element('div','ID: '+ch.chat_id+' · тема: '+(ch.reply_scope||'schedule_and_tasks')+' · лимит автоответов: '+(ch.max_replies_per_hour??3)+'/ч · заметки: '+(ch.allow_public_notes?'вкл':'выкл'),'meta'));
       const row=element('div','','actions');
       for(const mode of ['off','read_only','draft_approve','auto_reply']){
         const btn=button((ch.chat_mode===mode?'✅ ':'')+(badges[mode]||mode),()=>action(async()=>{
@@ -1457,7 +1457,37 @@ async function showChatPermissions(ticket){
         }),ch.chat_mode===mode?'primary':'');
         row.append(btn);
       }
+      row.append(button(ch.allow_public_notes?'📚 Заметки: ВКЛ':'📚 Заметки: ВЫКЛ',()=>action(async()=>{
+        await call('/chats/permission',{chat_id:ch.chat_id,chat_mode:ch.chat_mode||'off',allow_public_notes:!ch.allow_public_notes,platform:ch.platform||'telegram',chat_title:ch.chat_title||ch.chat_id});
+        await show();
+        status.textContent='Публичные заметки чата: '+(!ch.allow_public_notes?'включены':'выключены');
+      })));
       card.append(row);
+    }
+    const pubCard=base('📚 Публичная база класса');
+    pubCard.append(element('div','Только заметки, привязанные к чату (при включённых публичных заметках), попадают в ответы. Личные задачи и чужие чаты остаются полностью изолированными.','meta'));
+    const pubDetails=element('details','','edit');
+    pubDetails.append(element('summary','Добавить публичную заметку ('+publicNotes.length+')'));
+    const pubForm=element('div','','form'),titleLbl=element('label','Название'),titleInp=document.createElement('input'),bodyLbl=element('label','Содержание'),bodyInp=document.createElement('textarea'),scopeLbl=element('label','Чат'),scopeSel=document.createElement('select');
+    titleInp.maxLength=160;titleInp.placeholder='Например, Расписание звонков';titleLbl.append(titleInp);
+    bodyInp.rows=3;bodyInp.maxLength=4000;bodyInp.placeholder='1 пара 08:30–10:00, ауд. 305';bodyLbl.append(bodyInp);
+    const gOpt=document.createElement('option');gOpt.value='';gOpt.textContent='Все чаты с включёнными заметками';scopeSel.append(gOpt);
+    for(const ch of chats){const o=document.createElement('option');o.value=ch.chat_id;o.textContent=ch.chat_title||ch.chat_id;scopeSel.append(o)}
+    scopeLbl.append(scopeSel);
+    pubForm.append(scopeLbl,titleLbl,bodyLbl,button('Сохранить заметку',()=>action(async()=>{
+      if(!titleInp.value.trim()||!bodyInp.value.trim()){status.textContent='Заполните название и содержание заметки.';return}
+      await call('/chats/public-notes/add',{chat_id:scopeSel.value,title:titleInp.value.trim(),content:bodyInp.value.trim()});
+      titleInp.value='';bodyInp.value='';await show();status.textContent='Публичная заметка сохранена.';
+    }),'primary'));
+    pubDetails.append(pubForm);pubCard.append(pubDetails);
+    for(const pn of publicNotes){
+      const nRow=element('div','','actions');
+      nRow.append(element('span',pn.title+' ('+(pn.chat_id?'чат '+pn.chat_id:'глобальная')+'): '+String(pn.content||'').slice(0,90),'meta'));
+      nRow.append(button('Удалить',()=>action(async()=>{
+        await call('/chats/public-notes/delete',{note_id:pn.id});
+        await show();status.textContent='Заметка удалена.';
+      })));
+      pubCard.append(nRow);
     }
     const draftsCard=base('Черновики ответов (Draft & Approve)');
     if(!drafts.length)draftsCard.append(element('div','Ожидающих подтверждения черновиков нет.','muted'));

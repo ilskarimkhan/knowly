@@ -7,6 +7,8 @@ from app.db import db
 # Children precede their parents. This is also the deletion contract: adding a
 # user-owned table to erasure automatically includes it in the schema check.
 ERASURE_TABLES = (
+    "pilot_funnel_counters",
+    "chat_public_notes",
     "chat_reply_drafts",
     "chat_context_messages",
     "chat_permissions",

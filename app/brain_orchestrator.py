@@ -1499,8 +1499,15 @@ def apply_staged_proposal(
         from app.service import add_task
 
         prop_origins = prop.get("context_origins")
+        combined_origins: list[dict[str, str]] = []
         if isinstance(prop_origins, list) and prop_origins:
-            provenance.require(c, user_id, prop_origins)
+            combined_origins.extend(prop_origins)
+        stored_origins = provenance.origins_for(c, user_id, "proposal", proposal_id)
+        if stored_origins:
+            combined_origins.extend(stored_origins)
+        if combined_origins:
+            combined_origins = provenance.normalize(combined_origins)
+            provenance.require(c, user_id, combined_origins)
         try:
             dur = max(5, min(int(prop.get("duration_minutes", 45) or 45), 480))
         except (TypeError, ValueError):
@@ -1514,8 +1521,12 @@ def apply_staged_proposal(
             exam_weight=0.0,
         )
         task_id = add_task(c, user_id, task_obj)
-        if isinstance(prop_origins, list) and prop_origins:
-            provenance.add_origins(c, user_id, "task", task_id, prop_origins)
+        if combined_origins:
+            provenance.add_origins(c, user_id, "task", task_id, combined_origins)
+        if prop.get("source_chat_id"):
+            from app.pilot_telemetry import record_funnel_event
+
+            record_funnel_event(c, user_id, "proposals_confirmed")
         return {
             "applied": True,
             "kind": "create_task",
@@ -1633,6 +1644,46 @@ def apply_staged_proposal(
         }
 
     return None
+
+
+def reject_staged_proposal(c, user_id: str, proposal_id: str) -> dict[str, Any] | None:
+    """Atomically rejects a pending staged proposal and records pilot funnel telemetry."""
+    import json
+
+    from app.agentic_engine import _STAGED_PROPOSALS
+
+    row = c.execute(
+        "SELECT user_id, payload_json, status FROM brain_proposals WHERE id=?",
+        (proposal_id,),
+    ).fetchone()
+    if row:
+        if row["user_id"] != user_id or row["status"] != "pending":
+            return None
+        cur = c.execute(
+            "UPDATE brain_proposals SET status='rejected' WHERE id=? AND user_id=? AND status='pending'",
+            (proposal_id, user_id),
+        )
+        if getattr(cur, "rowcount", 1) == 0:
+            return None
+        _STAGED_PROPOSALS.pop(proposal_id, None)
+        prop = json.loads(row["payload_json"])
+    else:
+        mem = _STAGED_PROPOSALS.get(proposal_id)
+        if not mem or mem.get("user_id") != user_id or mem.get("status", "pending") != "pending":
+            return None
+        _STAGED_PROPOSALS.pop(proposal_id, None)
+        prop = dict(mem)
+
+    if prop.get("source_chat_id"):
+        from app.pilot_telemetry import record_funnel_event
+
+        record_funnel_event(c, user_id, "proposals_rejected")
+    return {
+        "rejected": True,
+        "proposal_id": proposal_id,
+        "title": str(prop.get("title") or ""),
+        "text": f"❌ Предложение «{prop.get('title') or 'Задача'}» отклонено.",
+    }
 
 
 def handle_proposal_callback(c, user_id: str, action: str) -> tuple[str, dict[str, Any]] | None:

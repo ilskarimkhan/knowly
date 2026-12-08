@@ -21,8 +21,13 @@ if str(ROOT) not in sys.path:
 dotenv.load_dotenv(ROOT / ".env")
 
 from app.ai_router import FreeAIRouter  # noqa: E402
-from app.brain_orchestrator import apply_staged_proposal, process_user_request  # noqa: E402
+from app.brain_orchestrator import (  # noqa: E402
+    apply_staged_proposal,
+    process_user_request,
+    reject_staged_proposal,
+)
 from app.chat_access_control import (  # noqa: E402
+    aprocess_incoming_chat_attachment,
     aprocess_incoming_chat_message,
     find_chat_owners,
     get_active_editing_draft,
@@ -38,10 +43,12 @@ from app.session_context import (  # noqa: E402
     record_uploaded_file,
 )
 from app.telegram_chat_controls import (  # noqa: E402
+    clear_pending_public_note,
     format_chats_menu,
     format_discovery_notification,
     handle_chat_control_callback,
     handle_pending_draft_edit_text,
+    handle_pending_public_note_text,
 )
 from app.telegram_format import _math, format_telegram_html  # noqa: E402
 
@@ -391,7 +398,11 @@ async def _handle_external_chat_message(
         str(from_obj.get("first_name") or "") or str(from_obj.get("username") or "") or "Участник"
     )
     text = (msg.get("text") or msg.get("caption") or "").strip()
-    if not text:
+    doc = msg.get("document")
+    photos = msg.get("photo")
+    voice = msg.get("voice") or msg.get("audio")
+    has_attachment = bool(doc or photos or voice)
+    if not text and not has_attachment:
         return
     chat_title = str(chat.get("title") or chat.get("first_name") or chat_id)
     chat_type = "business_private" if is_business else str(chat.get("type") or "group")
@@ -401,19 +412,80 @@ async def _handle_external_chat_message(
     if not targets:
         return
 
+    attachment_kind = ""
+    file_id = ""
+    filename = ""
+    mime_type = ""
+    file_size = 0
+    if photos:
+        best = photos[-1]
+        attachment_kind = "photo"
+        file_id = str(best.get("file_id") or "")
+        filename = f"photo_{ext_msg_id or 'chat'}.jpg"
+        mime_type = "image/jpeg"
+        file_size = int(best.get("file_size") or 0)
+    elif voice:
+        attachment_kind = "voice"
+        file_id = str(voice.get("file_id") or "")
+        filename = str(voice.get("file_name") or f"voice_{ext_msg_id or 'chat'}.ogg")
+        mime_type = str(voice.get("mime_type") or "audio/ogg")
+        file_size = int(voice.get("file_size") or 0)
+    elif doc:
+        attachment_kind = "document"
+        file_id = str(doc.get("file_id") or "")
+        filename = str(doc.get("file_name") or f"document_{ext_msg_id or 'chat'}.bin")
+        mime_type = str(doc.get("mime_type") or "")
+        file_size = int(doc.get("file_size") or 0)
+
+    cached_bytes: bytes | None = None
+
+    async def _fetch_attachment_bytes() -> bytes:
+        nonlocal cached_bytes
+        if cached_bytes is not None:
+            return cached_bytes
+        if not file_id or file_size > 12 * 1024 * 1024:
+            return b""
+        f_res = await tg_post(client, "getFile", json={"file_id": file_id})
+        if not f_res.get("ok"):
+            return b""
+        tg_path = f_res["result"]["file_path"]
+        dl_url = f"https://api.telegram.org/file/bot{BOT_TOKEN}/{tg_path}"
+        resp = await client.get(dl_url)
+        resp.raise_for_status()
+        cached_bytes = resp.content
+        return cached_bytes
+
     for owner_uid, owner_dm_id in targets:
-        res = await aprocess_incoming_chat_message(
-            user_id=owner_uid,
-            chat_id=chat_id,
-            text=text,
-            chat_title=chat_title,
-            chat_type=chat_type,
-            platform="telegram",
-            sender_name=sender_name,
-            sender_id=sender_id,
-            external_message_id=ext_msg_id,
-            owner_chat_id=owner_dm_id,
-        )
+        if has_attachment and file_id:
+            res = await aprocess_incoming_chat_attachment(
+                user_id=owner_uid,
+                chat_id=chat_id,
+                attachment_kind=attachment_kind,
+                fetch_bytes=_fetch_attachment_bytes,
+                filename=filename,
+                mime_type=mime_type,
+                caption=text,
+                chat_title=chat_title,
+                chat_type=chat_type,
+                platform="telegram",
+                sender_name=sender_name,
+                sender_id=sender_id,
+                external_message_id=ext_msg_id,
+                owner_chat_id=owner_dm_id,
+            )
+        else:
+            res = await aprocess_incoming_chat_message(
+                user_id=owner_uid,
+                chat_id=chat_id,
+                text=text,
+                chat_title=chat_title,
+                chat_type=chat_type,
+                platform="telegram",
+                sender_name=sender_name,
+                sender_id=sender_id,
+                external_message_id=ext_msg_id,
+                owner_chat_id=owner_dm_id,
+            )
         if (
             res.status == "discovered_off"
             and res.owner_notification_text
@@ -442,7 +514,11 @@ async def _handle_external_chat_message(
                             {
                                 "text": "✅ Добавить в задачи",
                                 "callback_data": f"k:prop:apply:{prop['id']}",
-                            }
+                            },
+                            {
+                                "text": "❌ Отклонить",
+                                "callback_data": f"k:prop:reject:{prop['id']}",
+                            },
                         ]
                     ]
                 }
@@ -454,6 +530,23 @@ async def _handle_external_chat_message(
                         f"• {html.escape(str(prop['title']))}{dl_note}"
                     ),
                     reply_markup=prop_kb,
+                    already_html=True,
+                )
+
+        if res.merged_duplicates and owner_dm_id.lstrip("-").isdigit():
+            for merged in res.merged_duplicates:
+                src_note = (
+                    f" (источников: {merged['source_count']})"
+                    if merged.get("source_count")
+                    else " (привязано к активной задаче)"
+                )
+                await send_smart_message(
+                    client,
+                    int(owner_dm_id),
+                    (
+                        f"🔗 <b>Подтверждён дубль из чата «{html.escape(chat_title)}»</b>\n"
+                        f"• {html.escape(str(merged.get('title') or ''))}{src_note}"
+                    ),
                     already_html=True,
                 )
 
@@ -822,6 +915,7 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
 
             clear_intake_session(user_id)
             consume_pending_clarification(user_id)
+            clear_pending_public_note(user_id)
             editing = get_active_editing_draft(user_id)
             if editing:
                 with db(write=True) as conn:
@@ -852,6 +946,17 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                 pending_edit["text"],
                 reply_markup=pending_edit.get("reply_markup"),
                 already_html=bool(pending_edit.get("already_html", True)),
+            )
+            return
+
+        pending_pub_note = handle_pending_public_note_text(user_id, text)
+        if pending_pub_note:
+            await send_smart_message(
+                client,
+                chat_id,
+                pending_pub_note["text"],
+                reply_markup=pending_pub_note.get("reply_markup"),
+                already_html=bool(pending_pub_note.get("already_html", True)),
             )
             return
 
@@ -1554,6 +1659,18 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
             except Exception as exc:
                 logger.exception("Error applying proposal %s: %s", prop_id, exc)
                 await send_smart_message(client, chat_id, f"⚠️ Ошибка подтверждения: {exc}")
+            return
+
+        if data.startswith("k:prop:reject:"):
+            prop_id = data.split(":")[-1]
+            with db(write=True) as c:
+                reject_result = reject_staged_proposal(c, user_id, prop_id)
+            if reject_result and reject_result.get("text"):
+                await send_smart_message(client, chat_id, reject_result["text"])
+            else:
+                await send_smart_message(
+                    client, chat_id, "ℹ️ Предложение уже было обработано ранее или устарело."
+                )
             return
 
 
