@@ -7,7 +7,7 @@
 - **Статус:** рабочий backend-каркас и частично проверенный Telegram-пилот, не production-ready. Реальные подключения и приёмка отдельных интеграций не завершены. Миграция версий учебных наборов подготовлена, но к действующей Supabase не применена. Проверки на телефоне отложены до этапа «Общая проверка».
 - **Ограничения:** личные Telegram/WhatsApp-чаты не считаются подключёнными к агенту; QR-эксперимент Telegram не связан с серверным ИИ. Перед внешними действиями нужны явные разрешения, подтверждения и проверка происхождения данных.
 - **Проверки:** `python -m tools.check_backend` — основная проверка; для выбранных изменений — `python -m unittest <модуль>` и `ruff check <файлы>`. PostgreSQL-тесты запускаются только на отдельной disposable БД.
-- **Ориентиры:** `docs/FEATURES.md`, `docs/PROJECT_DESCRIPTION.ru.md`, `docs/PLAN.md`, `docs/reviews/DEVELOPMENT-PLAN-2026-10-26.md`, `docs/STUDY_VERSIONS.md`. Документация может устаревать: сверяй с кодом и последними коммитами.
+- **Ориентиры:** `docs/ARCHITECTURE_MAP.md`, `docs/FEATURES.md`, `docs/PROJECT_DESCRIPTION.ru.md`, `docs/PLAN.md`, `docs/reviews/DEVELOPMENT-PLAN-2026-10-26.md`, `docs/STUDY_VERSIONS.md`. Канонические SQL-миграции — в `supabase/migrations/`. Документация может устаревать: сверяй с кодом и последними коммитами.
 
 ---
 
@@ -37,6 +37,22 @@
 ---
 
 ## 5. Журнал передачи эстафеты (Live Handoff Ledger)
+
+### `[Gemini]` — Очистка наследия и карта архитектуры Knowly (ветка `chore/cleanup-and-structure`)
+
+- Ветка `feat/pilot-multimodal-chats-and-polish` (`415b2dd`) влита в `main` (`606f359`), от `main` создана рабочая ветка `chore/cleanup-and-structure`:
+  - **1. Удаление подтверждённого неиспользуемого балласта (0 обращений по графу импортов и скриптам)**:
+    - Удалены устаревшие модули `app/web_image_fetcher.py`, `app/visual_director.py`, `app/video_agent/asset_manifest.py`, `app/video_agent/media_harvester.py`.
+    - Удалён ранний standalone-прототип инфографики (`main.py`, `infographic_project/`).
+    - Удалены временные/случайные артефакты в корне (`local.db`, `.env.windows-pilot`, `package.json`, `package-lock.json`, `node_modules/`, `output_test/`, `artifacts_3_worlds/`).
+    - Модули `app/video_orchestrator.py` (+ `video_ai_provider.py`, `video_audio_assets.py`, `video_scene_renderer.py`) сохранены для обратной совместимости с `app/agentic_engine.py`, `app/artifact_editor.py` и тестами `test_phase2_video_pipeline.py` / `test_phase3_video_integration.py`.
+  - **2. Упорядочивание миграций и `docs/`**:
+    - Удалена дублирующая папка `docs/migrations/` (`002_*`, `003_*`, `004_*` были побайтовыми копиями `supabase/migrations/20261207*`–`20261208*`); каноническим источником оставлена `supabase/migrations/`.
+    - Завершённые ноябрьские планы (`docs/superpowers/`) и устаревший `docs/GEMINI_HANDOFF.md` перенесены в `docs/archive/`.
+  - **3. Карта архитектуры (`docs/ARCHITECTURE_MAP.md`)**:
+    - Зафиксированы актуальные контуры системы (Cognitive Core, Chats/Provenance/Privacy, Learning/Artifacts, Ops/DB) и точные точки расширения для **Этапа 1** (`Conversational Brain`: `Working Memory` + `LLM-NLU`) и **Этапа 2** (`Personal QR Bridges`: `app/api_personal.py` → `aprocess_incoming_chat_message` / `aprocess_incoming_chat_attachment`).
+- **Что делать дальше / Важный контекст**:
+  - Ветка `chore/cleanup-and-structure` готова к review и слиянию в `main`. Следующий шаг по дорожной карте — Этап 1 (Conversational Brain: `Working Memory` и `LLM-NLU` поверх `UserSessionContext` и `brain_orchestrator.py`).
 
 ### `[Gemini]` — Пилотные улучшения чатов: мультимодальные вложения, кросс-чат дедупликация, публичные заметки и телеметрия воронки (ветка `feat/pilot-multimodal-chats-and-polish`)
 
