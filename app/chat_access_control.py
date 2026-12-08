@@ -888,6 +888,67 @@ def update_reply_draft_text(
         return _row_to_draft(updated) if updated else None
 
 
+def create_owner_reply_draft(
+    user_id: str,
+    chat_id: str,
+    draft_text: str,
+    *,
+    platform: str = "telegram",
+    trigger_text: str = "",
+    trigger_sender: str = "Владелец",
+    c=None,
+) -> dict[str, Any] | None:
+    """Stages a pending owner-initiated reply draft for a draft_approve/auto_reply chat.
+
+    Never sends automatically and strictly refuses 'off' and 'read_only' chats.
+    """
+    clean_draft = str(draft_text or "").strip()[:4000]
+    if not clean_draft:
+        return None
+    now = time.time()
+    with _conn_ctx(c, write=True) as conn:
+        perm = conn.execute(
+            "SELECT * FROM chat_permissions WHERE user_id=? AND platform=? AND chat_id=?",
+            (user_id, platform, str(chat_id)),
+        ).fetchone()
+        if not perm or perm["chat_mode"] in ("off", "read_only"):
+            return None
+        draft_id = str(uuid4())
+        chat_title = str(perm["chat_title"] or chat_id)
+        owner_cid = str(perm["owner_chat_id"] or "")
+        conn.execute(
+            "INSERT INTO chat_reply_drafts("
+            "id,user_id,platform,chat_id,chat_title,trigger_message_id,trigger_sender,"
+            "trigger_text,draft_text,mode,status,confidence,owner_chat_id,"
+            "context_origin_ids,created_at,updated_at,sent_at"
+            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
+            (
+                draft_id,
+                user_id,
+                platform,
+                str(chat_id),
+                chat_title,
+                f"owner_{int(now * 1000)}",
+                str(trigger_sender or "Владелец")[:120],
+                str(trigger_text or "")[:1000],
+                clean_draft,
+                str(perm["chat_mode"]),
+                "pending",
+                1.0,
+                owner_cid,
+                "[]",
+                now,
+                now,
+            ),
+        )
+        record_funnel_event(conn, user_id, "drafts_created")
+        row = conn.execute(
+            "SELECT * FROM chat_reply_drafts WHERE id=? AND user_id=?",
+            (draft_id, user_id),
+        ).fetchone()
+        return _row_to_draft(row) if row else None
+
+
 _TASK_FILLER_TOKENS = frozenset(
     {
         "сдать",

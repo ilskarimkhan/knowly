@@ -1405,6 +1405,7 @@ async def _call_llm_classifier(
     router = FreeAIRouter()
     system_prompt = (
         "You are the Reflex Gate of Knowly AI assistant. Classify the user query into a StructuredIntent JSON.\n"
+        "Use <working_memory> in the context to understand pronouns like 'её', 'туда', 'оны', 'it', 'there'.\n"
         "Set requires_agentic_loop=true and intent='complex_agentic' whenever the user requests 2+ distinct actions "
         "in a single message (e.g. research + schedule, watch URL + schedule, visual + quiz)."
     )

@@ -502,7 +502,16 @@ async def _handle_external_chat_message(
             continue
 
         if res.extracted_proposals and owner_dm_id.lstrip("-").isdigit():
+            from app.session_context import update_working_memory
+
             for prop in res.extracted_proposals:
+                update_working_memory(
+                    owner_uid,
+                    active_proposal_id=str(prop.get("id") or ""),
+                    active_task_title=str(prop.get("title") or ""),
+                    active_chat_id=str(chat_id),
+                    active_chat_title=str(chat_title),
+                )
                 dl_note = (
                     f" (срок: <code>{html.escape(str(prop['deadline']))}</code>)"
                     if prop.get("deadline")
@@ -555,6 +564,16 @@ async def _handle_external_chat_message(
             and res.owner_notification_text
             and owner_dm_id.lstrip("-").isdigit()
         ):
+            from app.session_context import update_working_memory
+
+            draft_obj = res.reply_draft or {}
+            if draft_obj.get("id"):
+                update_working_memory(
+                    owner_uid,
+                    active_draft_id=str(draft_obj["id"]),
+                    active_chat_id=str(chat_id),
+                    active_chat_title=str(chat_title),
+                )
             await send_smart_message(
                 client,
                 int(owner_dm_id),
@@ -1096,6 +1115,23 @@ async def handle_update(client: httpx.AsyncClient, update: dict):
                 return
 
             # Otherwise send text response
+            send_to_chat = (res.metadata or {}).get("send_to_chat")
+            if (
+                isinstance(send_to_chat, dict)
+                and send_to_chat.get("chat_id")
+                and send_to_chat.get("text")
+            ):
+                target_cid = str(send_to_chat["chat_id"])
+                await tg_post(
+                    client,
+                    "sendMessage",
+                    json={
+                        "chat_id": int(target_cid)
+                        if target_cid.lstrip("-").isdigit()
+                        else target_cid,
+                        "text": str(send_to_chat["text"]),
+                    },
+                )
             is_html = bool((res.metadata or {}).get("parse_mode") == "HTML")
             await send_smart_message(
                 client, chat_id, res.text, reply_markup=res.reply_markup, already_html=is_html
